@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -880,17 +881,38 @@ func executableNeedsReview(command string) bool {
 }
 
 func isTrustedExecutablePath(path string) bool {
-	resolved, err := filepath.EvalSymlinks(expandPolicyPath(path))
+	named := expandPolicyPath(path)
+	resolved, err := filepath.EvalSymlinks(named)
 	if err != nil {
 		return false
 	}
-	dir := filepath.Dir(filepath.Clean(resolved))
-	for _, trusted := range []string{"/bin", "/sbin", "/usr/bin", "/usr/sbin"} {
-		if dir == trusted {
-			return true
-		}
+	return isTrustedExecutableTarget(named, resolved)
+}
+
+// isTrustedExecutableTarget decides trust from the path a command was named by
+// and the file it resolves to. A target in a system bin directory is trusted.
+// Distributions also link system tools into /usr/bin from elsewhere under /usr,
+// such as Ubuntu's Rust coreutils and sudo-rs in /usr/lib/cargo/bin (through
+// /etc/alternatives), so a target under /usr, outside /usr/local, is trusted
+// when the command was named in a system bin directory.
+func isTrustedExecutableTarget(named, resolved string) bool {
+	named = filepath.ToSlash(filepath.Clean(named))
+	resolved = filepath.ToSlash(filepath.Clean(resolved))
+	if isSystemBinDir(path.Dir(resolved)) {
+		return true
 	}
-	return false
+	return isSystemBinDir(path.Dir(named)) &&
+		strings.HasPrefix(resolved, "/usr/") &&
+		!strings.HasPrefix(resolved, "/usr/local/")
+}
+
+func isSystemBinDir(dir string) bool {
+	switch dir {
+	case "/bin", "/sbin", "/usr/bin", "/usr/sbin":
+		return true
+	default:
+		return false
+	}
 }
 
 func isTrustedShellBuiltin(command string) bool {
