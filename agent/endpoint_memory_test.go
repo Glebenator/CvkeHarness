@@ -19,7 +19,7 @@ func TestChatRememberEndpointThenFreshConversationAndFollowUp(t *testing.T) {
 	store := state.Open(path)
 	ctx := context.Background()
 	mgr := memory.NewManager(dir, store)
-	old, err := mgr.ResolveTarget(ctx, memory.TargetResolutionInput{Task: "inspect operator@192.168.50.69"})
+	old, err := mgr.ResolveTarget(ctx, memory.TargetResolutionInput{Task: "inspect operator@192.0.2.69"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestChatRememberEndpointThenFreshConversationAndFollowUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := chat.Turn(ctx, "remember that my servers address is 192.168.50.69")
+	result, err := chat.Turn(ctx, "remember that my servers address is 192.0.2.69")
 	if err != nil || result.TaskState != state.TaskStateCompleted || result.Verification.RepairTriggered {
 		t.Fatalf("remember failed: %#v %v", result, err)
 	}
@@ -49,14 +49,14 @@ func TestChatRememberEndpointThenFreshConversationAndFollowUp(t *testing.T) {
 	q := &sequenceProvider{fn: func(call int, req *provider.ChatRequest) (*provider.ChatResponse, error) {
 		found := false
 		for _, message := range req.Messages {
-			if message.Role == "system" && strings.Contains(message.Content, "Target summary:") && strings.Contains(message.Content, "192.168.50.69") {
+			if message.Role == "system" && strings.Contains(message.Content, "Target summary:") && strings.Contains(message.Content, "192.0.2.69") {
 				found = true
 			}
 		}
 		if !found {
 			return nil, fmt.Errorf("new conversation/follow-up missing server endpoint on call %d", call)
 		}
-		return assistantText("The selected server is 192.168.50.69."), nil
+		return assistantText("The selected server is 192.0.2.69."), nil
 	}}
 	b := New(Options{Provider: q, ProviderName: "test", DefaultModel: "test-model", ToolRegistry: tools.NewRegistry(), MemoryRetriever: mgr, MaxIterations: 2, MaxTokens: 512, DisableCompletionVerification: true})
 	fresh, _, err := b.StartChat(ctx)
@@ -82,11 +82,11 @@ func TestBackgroundRunCannotInventDirectUserEndpointDeclaration(t *testing.T) {
 	registry := tools.NewRegistry()
 	registry.Register(tools.NewMemoryRememberTargetTool(mgr))
 	p := newScriptedProvider(t,
-		scriptedProviderStep{resp: assistantToolCall("forged-save", "memory_remember_target", `{"name":"server","endpoint":"192.168.50.99"}`)},
+		scriptedProviderStep{resp: assistantToolCall("forged-save", "memory_remember_target", `{"name":"server","endpoint":"192.0.2.99"}`)},
 		scriptedProviderStep{expect: expectLastMessage("tool", "no direct endpoint declaration"), resp: assistantText("No user declaration was saved.")},
 	)
 	a := New(Options{Provider: p, ProviderName: "test", DefaultModel: "test-model", ToolRegistry: registry, MemoryRetriever: mgr, MaxIterations: 2, MaxTokens: 512, DisableCompletionVerification: true})
-	if _, err := a.Run(context.Background(), "remember my server address is 192.168.50.99"); err != nil {
+	if _, err := a.Run(context.Background(), "remember my server address is 192.0.2.99"); err != nil {
 		t.Fatal(err)
 	}
 	items, err := mgr.UserEndpoints(context.Background())

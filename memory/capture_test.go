@@ -15,12 +15,12 @@ func TestOrdinaryEndpointDeclarationGrammar(t *testing.T) {
 			t.Errorf("unknown remote name fell through: %q -> %q", name, got)
 		}
 	}
-	for _, text := range []string{"my home server is 192.168.50.69", "My server is 2001:db8::1.", "my NAS hostname is storage", "my server is ops@staging.local"} {
+	for _, text := range []string{"my home server is 192.0.2.69", "My server is 2001:db8::1.", "my NAS hostname is storage", "my server is ops@staging.local"} {
 		if _, ok := ParseEndpointDeclaration(text); !ok {
 			t.Errorf("rejected %q", text)
 		}
 	}
-	for _, text := range []string{"my home server is 192.168.50.69?", "is my home server 192.168.50.69", "my home server is not 192.168.50.69", "my home server is maybe 192.168.50.69", "do not remember my home server is 192.168.50.69", `"my home server is 192.168.50.69"`, "‘my home server is 192.168.50.69’", "The guide says my home server is 192.168.50.69", "my home server is 192.168.50.69 for now", "my server is user:secret@host.local", "my server is 192.168.50.69; reboot it"} {
+	for _, text := range []string{"my home server is 192.0.2.69?", "is my home server 192.0.2.69", "my home server is not 192.0.2.69", "my home server is maybe 192.0.2.69", "do not remember my home server is 192.0.2.69", `"my home server is 192.0.2.69"`, "‘my home server is 192.0.2.69’", "The guide says my home server is 192.0.2.69", "my home server is 192.0.2.69 for now", "my server is user:secret@host.local", "my server is 192.0.2.69; reboot it"} {
 		if _, ok := ParseEndpointDeclaration(text); ok {
 			t.Errorf("accepted %q", text)
 		}
@@ -34,7 +34,7 @@ func TestCaptureConcurrentConflictDoesNotOverwrite(t *testing.T) {
 	mgr := NewManager(dir, store)
 	start := make(chan struct{})
 	results := make(chan EndpointCapture, 2)
-	for _, ip := range []string{"192.168.50.69", "192.168.50.70"} {
+	for _, ip := range []string{"192.0.2.69", "192.0.2.70"} {
 		go func() {
 			<-start
 			results <- mgr.CaptureUserEndpoint(context.Background(), "my home server is "+ip, "turn-"+ip)
@@ -71,7 +71,7 @@ func TestCaptureDoesNotClaimSuccessWhenCommittedReadbackFails(t *testing.T) {
 	if _, err := db.Exec(`CREATE TRIGGER corrupt_capture AFTER INSERT ON user_endpoints BEGIN UPDATE user_endpoints SET evidence_hash='invalid' WHERE name=NEW.name; END`); err != nil {
 		t.Fatal(err)
 	}
-	r := NewManager(dir, store).CaptureUserEndpoint(context.Background(), "my home server is 192.168.50.69", "turn-1")
+	r := NewManager(dir, store).CaptureUserEndpoint(context.Background(), "my home server is 192.0.2.69", "turn-1")
 	if r.Status != "failed" || r.Reason != "canonical readback could not verify the saved address" {
 		t.Fatalf("claimed success or rollback after unverifiable commit: %#v", r)
 	}
@@ -86,13 +86,13 @@ func TestCaptureConflictDeduplicationAndForget(t *testing.T) {
 	defer store.Close()
 	mgr := NewManager(dir, store)
 	ctx := context.Background()
-	text := "my home server is 192.168.50.69"
+	text := "my home server is 192.0.2.69"
 	for _, want := range []string{"saved", "unchanged"} {
 		if r := mgr.CaptureUserEndpoint(ctx, text, "turn-1"); r.Status != want {
 			t.Fatalf("%#v want %s", r, want)
 		}
 	}
-	if r := mgr.CaptureUserEndpoint(ctx, "my home server is 192.168.50.70", "turn-2"); r.Status != "needs_clarification" {
+	if r := mgr.CaptureUserEndpoint(ctx, "my home server is 192.0.2.70", "turn-2"); r.Status != "needs_clarification" {
 		t.Fatalf("silently replaced: %#v", r)
 	}
 	if err := mgr.ForgetUserEndpoint(ctx, "home server"); err != nil {

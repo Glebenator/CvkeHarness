@@ -28,7 +28,7 @@ func (p *endpointProbe) Parameters() json.RawMessage { return json.RawMessage(`{
 func (p *endpointProbe) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	p.calls++
 	saved, err := p.manager.UserEndpoints(ctx)
-	if err != nil || len(saved) != 1 || saved[0].Endpoint != "192.168.50.69" {
+	if err != nil || len(saved) != 1 || saved[0].Endpoint != "192.0.2.69" {
 		p.t.Fatalf("probe preceded durable save: %#v %v", saved, err)
 	}
 	return "", tools.PrerequisiteError{Reason: "SSH authentication denied; credentials required"}
@@ -57,7 +57,7 @@ func TestEndpointTwoTurnSaveSurvivesFailedCheckAndRestart(t *testing.T) {
 				}
 			}
 			return nil
-		}, resp: assistantToolCall("disk", "shell_execute", `{"command":"ssh 192.168.50.69 df -h"}`)},
+		}, resp: assistantToolCall("disk", "shell_execute", `{"command":"ssh 192.0.2.69 df -h"}`)},
 		scriptedProviderStep{resp: assistantText("SSH access was denied; disk usage is unavailable.")},
 		scriptedProviderStep{name: "verify original task", expect: func(req *provider.ChatRequest) error {
 			body := req.Messages[len(req.Messages)-1].Content
@@ -76,7 +76,7 @@ func TestEndpointTwoTurnSaveSurvivesFailedCheckAndRestart(t *testing.T) {
 	if err != nil || first.TaskState != state.TaskStateBlockedWaitingUser || len(p.Requests()) != 0 || !first.Target.Ambiguous {
 		t.Fatalf("unresolved remote: %#v %v", first, err)
 	}
-	second, err := chat.Turn(context.Background(), "my home server is 192.168.50.69")
+	second, err := chat.Turn(context.Background(), "my home server is 192.0.2.69")
 	if err == nil || second.MemoryCapture == nil || !second.MemoryCapture.Saved() || !strings.Contains(second.Output, "Remembered:") || second.Verification.StopReason != tools.VerificationStopCapabilityUnavailable || second.Verification.RepairTriggered || probe.calls != 1 {
 		t.Fatalf("wrong independent outcomes: %#v %v", second, err)
 	}
@@ -89,18 +89,18 @@ func TestEndpointTwoTurnSaveSurvivesFailedCheckAndRestart(t *testing.T) {
 	freshMgr := memory.NewManager(dir, reopened)
 	freshProvider := newScriptedProvider(t, scriptedProviderStep{expect: func(req *provider.ChatRequest) error {
 		body, _ := json.Marshal(req)
-		if !strings.Contains(string(body), "192.168.50.69") {
+		if !strings.Contains(string(body), "192.0.2.69") {
 			return fmt.Errorf("fresh chat lost endpoint")
 		}
 		return nil
-	}, resp: assistantText("Your home server address is 192.168.50.69.")})
+	}, resp: assistantText("Your home server address is 192.0.2.69.")})
 	b := New(Options{Provider: freshProvider, ProviderName: "test", DefaultModel: "test", MemoryRetriever: freshMgr, ToolRegistry: tools.NewRegistry(), MaxIterations: 1, DisableCompletionVerification: true})
 	fresh, _, _ := b.StartChat(context.Background())
 	if len(fresh.History()) != 0 {
 		t.Fatal("history leaked")
 	}
 	result, err := fresh.Turn(context.Background(), "what is the address of my home server")
-	if err != nil || result.Target.PrimaryName != "192.168.50.69" {
+	if err != nil || result.Target.PrimaryName != "192.0.2.69" {
 		t.Fatalf("fresh resolution: %#v %v", result, err)
 	}
 }
@@ -132,7 +132,7 @@ func TestEndpointCaptureApprovalResumesWithoutModelOrDuplicateWrite(t *testing.T
 	defer cancel()
 	results := make(chan ChatTurnResult, 1)
 	go func() {
-		result, _ := chat.Turn(ctx, "my home server is 192.168.50.69")
+		result, _ := chat.Turn(ctx, "my home server is 192.0.2.69")
 		results <- result
 	}()
 	for {
@@ -168,7 +168,7 @@ func TestEndpointCaptureApprovalResumesWithoutModelOrDuplicateWrite(t *testing.T
 }
 
 func TestRuntimeMemoryCannotBeOverturnedByVerifier(t *testing.T) {
-	r := &memory.EndpointCapture{Status: "saved", Name: "home server", Endpoint: "192.168.50.69"}
+	r := &memory.EndpointCapture{Status: "saved", Name: "home server", Endpoint: "192.0.2.69"}
 	v := enforceMemoryVerification(CompletionVerification{Status: verificationUnsatisfied, MissingActions: []string{"memory_remember_target must save the address"}, RepairInstruction: "retry the save"}, r)
 	if r.Status != "saved" || v.StopReason != tools.VerificationStopNoProgress || v.RepairInstruction != "" || v.satisfied() {
 		t.Fatalf("memory-only verifier judgment altered independent outcomes: %#v %#v", r, v)
@@ -180,7 +180,7 @@ func TestRuntimeMemoryCannotBeOverturnedByVerifier(t *testing.T) {
 }
 
 func TestEndpointDeclarationDoesNotReviveCancelledOrDifferentTask(t *testing.T) {
-	for _, intervening := range []string{"cancel that", "what is 2 plus 2", "my staging server is 192.168.50.70"} {
+	for _, intervening := range []string{"cancel that", "what is 2 plus 2", "my staging server is 192.0.2.70"} {
 		t.Run(intervening, func(t *testing.T) {
 			dir := t.TempDir()
 			store := state.Open(filepath.Join(dir, "state.db"))
@@ -198,7 +198,7 @@ func TestEndpointDeclarationDoesNotReviveCancelledOrDifferentTask(t *testing.T) 
 			if _, err := chat.Turn(context.Background(), intervening); err != nil {
 				t.Fatal(err)
 			}
-			result, err := chat.Turn(context.Background(), "my home server is 192.168.50.69")
+			result, err := chat.Turn(context.Background(), "my home server is 192.0.2.69")
 			if err != nil || result.MemoryCapture == nil || !result.MemoryCapture.Saved() {
 				t.Fatalf("declaration: %#v %v", result, err)
 			}
@@ -213,12 +213,12 @@ func TestEndpointCaptureSettingsAndPolicy(t *testing.T) {
 		decision     securitypolicy.Decision
 		want         string
 	}{
-		{"declarations", "my home server is 192.168.50.69", securitypolicy.DecisionAllow, "saved"},
-		{"off", "remember my home server is 192.168.50.69", securitypolicy.DecisionAllow, ""},
-		{"explicit_only", "my home server is 192.168.50.69", securitypolicy.DecisionAllow, ""},
-		{"explicit_only", "remember my home server is 192.168.50.69", securitypolicy.DecisionAllow, "saved"},
-		{"declarations", "my home server is 192.168.50.69", securitypolicy.DecisionDeny, "failed"},
-		{"declarations", "my home server is 192.168.50.69", securitypolicy.DecisionAsk, "failed"},
+		{"declarations", "my home server is 192.0.2.69", securitypolicy.DecisionAllow, "saved"},
+		{"off", "remember my home server is 192.0.2.69", securitypolicy.DecisionAllow, ""},
+		{"explicit_only", "my home server is 192.0.2.69", securitypolicy.DecisionAllow, ""},
+		{"explicit_only", "remember my home server is 192.0.2.69", securitypolicy.DecisionAllow, "saved"},
+		{"declarations", "my home server is 192.0.2.69", securitypolicy.DecisionDeny, "failed"},
+		{"declarations", "my home server is 192.0.2.69", securitypolicy.DecisionAsk, "failed"},
 	} {
 		t.Run(tc.mode+string(tc.decision)+tc.prompt, func(t *testing.T) {
 			dir := t.TempDir()

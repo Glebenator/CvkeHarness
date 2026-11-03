@@ -50,14 +50,14 @@ func TestEndpointCapturePendingRequestThroughPTY(t *testing.T) {
 			msg = provider.Message{Role: "assistant", Content: `{"status":"unsatisfied","reason":"Disk check requires network permission.","missing_actions":["shell_execute must perform the disk check"],"repair_instruction":"Use shell_execute after network permission changes"}`}
 		case fresh.Load():
 			raw, _ := json.Marshal(req.Messages)
-			if !strings.Contains(string(raw), "192.168.50.69") {
+			if !strings.Contains(string(raw), "192.0.2.69") {
 				t.Error("new process did not recall endpoint")
 			}
-			msg = provider.Message{Role: "assistant", Content: "Recalled home server: 192.168.50.69"}
+			msg = provider.Message{Role: "assistant", Content: "Recalled home server: 192.0.2.69"}
 		case last.Role == "tool":
 			msg = provider.Message{Role: "assistant", Content: "Disk check blocked by network policy."}
 		default:
-			msg = provider.Message{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "disk-check", Type: "function", Function: provider.ToolFunction{Name: "shell_execute", Arguments: `{"command":"ssh 192.168.50.69 'df -h'"}`}}}}
+			msg = provider.Message{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "disk-check", Type: "function", Function: provider.ToolFunction{Name: "shell_execute", Arguments: `{"command":"ssh 192.0.2.69 'df -h'"}`}}}}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"model": "e2e-model", "choices": []any{map[string]any{"message": msg, "finish_reason": "stop"}}})
@@ -76,7 +76,7 @@ func TestEndpointCapturePendingRequestThroughPTY(t *testing.T) {
 	}
 	output := runConsoleChatJourney(t, home, []consoleChatStep{
 		{input: original, waitFor: "What is the address of your home server?", paste: true},
-		{input: "my home server is 192.168.50.69", waitFor: "Disk check blocked by network policy.", paste: true},
+		{input: "my home server is 192.0.2.69", waitFor: "Disk check blocked by network policy.", paste: true},
 	})
 	if !strings.Contains(output, "Remembered:") {
 		t.Fatal("no memory acknowledgment in terminal")
@@ -90,10 +90,10 @@ func TestEndpointCapturePendingRequestThroughPTY(t *testing.T) {
 	store := state.Open(paths.stateDB)
 	saved, err := store.ListUserEndpoints(context.Background())
 	store.Close()
-	if err != nil || len(saved) != 1 || saved[0].Endpoint != "192.168.50.69" {
+	if err != nil || len(saved) != 1 || saved[0].Endpoint != "192.0.2.69" {
 		t.Fatalf("persisted state: %#v %v", saved, err)
 	}
 	// A new process uses a plain recall response. It has no previous disk task.
 	fresh.Store(true)
-	runConsoleChatJourney(t, home, []consoleChatStep{{input: "what is the address of my home server", waitFor: "Recalled home server: 192.168.50.69", paste: true}})
+	runConsoleChatJourney(t, home, []consoleChatStep{{input: "what is the address of my home server", waitFor: "Recalled home server: 192.0.2.69", paste: true}})
 }

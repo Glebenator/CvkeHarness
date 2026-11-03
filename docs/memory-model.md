@@ -39,7 +39,7 @@ On first startup after an upgrade, if canonical operational tables are empty and
 
 ## Conversational server addresses
 
-Interactive chat saves complete declarations such as `my home server is 192.168.50.69` before executing a task. The words `remember` and `save` are optional. A standalone declaration receives an acknowledgment without probing the server. If it answers the immediately pending request for that server's address, chat saves it and continues that request through normal command policy.
+Interactive chat saves complete declarations such as `my home server is 192.0.2.69` before executing a task. The words `remember` and `save` are optional. A standalone declaration receives an acknowledgment without probing the server. If it answers the immediately pending request for that server's address, chat saves it and continues that request through normal command policy.
 
 Settings → Runtime → Memory Capture controls capture (`memory_capture` in YAML):
 
