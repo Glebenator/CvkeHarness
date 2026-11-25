@@ -266,8 +266,14 @@ func TestDefenseRegressions(t *testing.T) {
 	}
 	for _, prefix := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
 		a := AssessShellCommand(prefix+"/rg needle ./doc", p, opts)
-		if a.Plan == nil || !targetHas(a, sp.SettingReadCommands, "/doc") {
+		if !targetHas(a, sp.SettingReadCommands, "/doc") {
 			t.Errorf("non-system install lost its candidate read effects: %+v", a)
+		}
+	}
+	for _, command := range []string{"./ls", filepath.Join(opts.Dir, "ls")} {
+		a := AssessShellCommand(command, p, opts)
+		if a.Plan != nil || a.Decision == sp.DecisionAllow || !effectsHave(a, sp.SettingReadCommands) {
+			t.Errorf("untrusted executable spelling qualified without host checks: %+v", a)
 		}
 	}
 	minimal := policyFor(t, sp.ProfileMinimal)

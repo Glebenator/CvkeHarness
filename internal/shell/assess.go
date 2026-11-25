@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -311,11 +312,26 @@ func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int) (Stage, b
 		a.add(sp.SettingCredentialAccess, "literal credential in decoded arguments", "")
 	}
 	read, ssh := a.command(argv, remote, depth)
+	if read && !remote && !trustedSpelling(argv[0]) {
+		a.add(sp.SettingUnknownCommands, "executable path is outside the trusted search directories", argv[0])
+		read = false
+	}
 	if len(call.Assigns) == 0 && safe && len(argv) != 0 && !remote && depth == 0 &&
 		baseName(argv[0], false) == "sudo" && a.segments == 1 {
 		a.result.sudo = argv
 	}
 	return Stage{Argv: argv}, safe && read, ssh
+}
+
+// Bare names are resolved against TrustedPath at preflight. Restrict
+// qualified candidates lexically here, then require the same SystemOwned
+// realpath at preflight. Both checks preserve the command's other effects.
+func trustedSpelling(arg string) bool {
+	if filepath.Base(arg) == arg {
+		return true
+	}
+	return filepath.IsAbs(arg) && filepath.Clean(arg) == arg &&
+		slices.Contains(proc.TrustedPath(), filepath.Dir(arg))
 }
 
 func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {

@@ -9,7 +9,7 @@ import (
 
 // OpenSSH options that consume the rest of a short cluster or the next
 // argv word. Arity determines host extraction even for refused options.
-const sshValueOptions = "piloFJbcDEeILmOQRSWw"
+const sshValueOptions = "piloFJbBcDEeILmOPQRSWw"
 
 func (a *analyzer) ssh(args []string, depth int) bool {
 	i, safe := a.sshOptions(args, depth)
