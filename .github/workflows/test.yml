@@ -67,3 +67,37 @@ jobs:
       - name: Unit tests
         if: runner.os == 'Windows'
         run: go test -count=1 ./...
+
+  # The Linux Tier A sandbox (Landlock + seccomp) has root-only code paths
+  # (capability reduction, /sys denies, bind-mount checks) and per-arch
+  # seccomp tables that the unprivileged unit-test job never reaches. Run
+  # the sandbox test binary both unprivileged and under sudo on a real
+  # amd64 kernel. ubuntu-latest has Landlock ABI 4-5; ABI 1-3 paths are
+  # still only emulated there by capping the ABI (testMaxABI), not run on
+  # an old kernel.
+  linux-sandbox:
+    name: Linux sandbox (unprivileged and root)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build sandbox test binaries
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/sandbox.test" ./internal/sandbox
+          CGO_ENABLED=1 go test -race -c -o "$RUNNER_TEMP/sandbox-race.test" ./internal/sandbox
+      - name: Sandbox tests, unprivileged
+        working-directory: ${{ runner.temp }}
+        run: |
+          ./sandbox.test -test.count=1 -test.v
+          ./sandbox-race.test -test.count=1
+      - name: Sandbox tests, root
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo ./sandbox.test -test.count=1 -test.v
+          sudo ./sandbox-race.test -test.count=1
