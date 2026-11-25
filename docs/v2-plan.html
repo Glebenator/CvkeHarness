@@ -647,8 +647,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S1-05" data-status="in-progress" data-note="wave 2">
-        <input type="checkbox" aria-label="S1-05" />
+      <li class="task" id="S1-05" data-status="done" data-note="Sol · reviewed by Opus, fixes by Opus (Sol fix run blocked by provider filter) · restore-across-restart replay within 15m documented as residual">
+        <input type="checkbox" checked aria-label="S1-05" />
         <div>
           <div class="task-head"><span class="task-id">S1-05</span><span class="task-title">Build <code>authority/</code> seam, HMAC grants &amp; journald audit mirror</span></div>
           <div class="task-desc">Create in-process <code>Authority</code> Go interface (grants, policy load/hash, secret resolve, audit emit); set <code>PR_SET_DUMPABLE=0</code> on Linux; length-prefixed HMAC-SHA256 grants bound to scope/payload; journald audit mirror (<code>_PID</code>/<code>_EXE</code> filterable) with <code>0600</code> JSONL fallback.</div>
