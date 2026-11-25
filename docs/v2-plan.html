@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CvkeHarness v2.0 — Architecture &amp; Implementation Plan</title>
+<!--
+AGENT PROGRESS PROTOCOL:
+To claim a task:  change data-status="todo" to data-status="in-progress"
+To finish a task: change data-status="todo" (or "in-progress") to data-status="done"
+                  and add the `checked` attribute to its <input type="checkbox">
+                  and optionally update data-note="PR/commit/notes".
+Keep each task's <li> attributes clean and diff-friendly.
+Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
+-->
+<style>
+  :root {
+    --bg: var(--background, #0d1117);
+    --fg: var(--foreground, #e6edf3);
+    --fg-muted: var(--muted-foreground, #8b949e);
+    --surface: var(--card, #161b22);
+    --surface-2: var(--secondary, #21262d);
+    --line: var(--border, #30363d);
+    --acc: var(--accent, #58a6ff);
+    --acc-bg: var(--accent-surface, rgba(88, 166, 255, 0.12));
+    --ok: var(--success, #3fb950);
+    --warn: var(--warning, #d29922);
+    --warn-bg: var(--warning-surface, rgba(210, 153, 34, 0.14));
+    --err: var(--destructive, #f85149);
+    --err-bg: var(--destructive-surface, rgba(248, 81, 73, 0.14));
+    --info-c: var(--info, #79c0ff);
+    --code-bg: var(--code-background, rgba(110, 118, 129, 0.18));
+    --rad: var(--radius, 8px);
+    --sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--sans);
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: var(--fg);
+  }
+
+  .wrap {
+    width: 100%;
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  h1, h2, h3, h4 {
+    margin: 0;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--fg);
+  }
+  h1 { font-size: 19px; line-height: 1.25; }
+  h2 { font-size: 15px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+  h3 { font-size: 13.5px; margin: 12px 0 6px; color: var(--fg); }
+  p { margin: 0 0 8px; }
+  p:last-child { margin-bottom: 0; }
+  ul, ol { margin: 4px 0 8px 18px; padding: 0; }
+  li { margin-bottom: 4px; }
+
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--code-bg);
+    padding: 1px 5px;
+    border-radius: 4px;
+    overflow-wrap: anywhere;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--rad);
+    padding: 16px;
+  }
+
+  .callout {
+    border-radius: var(--rad);
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    font-size: 13px;
+  }
+  .callout-info { background: var(--acc-bg); border-color: var(--acc); }
+  .callout-warn { background: var(--warn-bg); border-color: var(--warn); }
+  .callout-err  { background: var(--err-bg);  border-color: var(--err); }
+
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--fg);
+    white-space: nowrap;
+  }
+  .pill-ok   { border-color: var(--ok);   color: var(--ok); }
+  .pill-warn { border-color: var(--warn); color: var(--warn); }
+  .pill-err  { border-color: var(--err);  color: var(--err); }
+  .pill-acc  { border-color: var(--acc);  color: var(--acc); }
+
+  .progress-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .stat-box {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 10px 12px;
+  }
+  .stat-label { font-size: 11.5px; color: var(--fg-muted); }
+  .stat-val { font-size: 16px; font-weight: 700; margin-top: 2px; font-family: var(--mono); }
+  .bar-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--line);
+    overflow: hidden;
+    margin-top: 6px;
+  }
+  .bar-fill {
+    height: 100%;
+    background: var(--ok);
+    width: 0%;
+    transition: width 160ms ease;
+  }
+
+  .nav-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 12px;
+  }
+  .nav-bar a, .filter-btn {
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--fg);
+    text-decoration: none;
+    cursor: pointer;
+    font-family: var(--sans);
+  }
+  .nav-bar a:hover, .filter-btn:hover, .filter-btn.active {
+    border-color: var(--acc);
+    color: var(--acc);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    margin-top: 8px;
+  }
+  th, td {
+    text-align: left;
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    font-weight: 650;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  tr:last-child td { border-bottom: none; }
+
+  .spec-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  details.spec {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface-2);
+    padding: 10px 12px;
+  }
+  details.spec summary {
+    cursor: pointer;
+    font-weight: 650;
+    font-size: 13.5px;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  details.spec summary::-webkit-details-marker { display: none; }
+  details.spec summary::after {
+    content: "▾";
+    color: var(--fg-muted);
+    font-size: 12px;
+    margin-left: auto;
+  }
+  details.spec:not([open]) summary::after { content: "▸"; }
+  .spec-body {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+
+  .slice-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .task-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .task {
+    display: grid;
+    grid-template-columns: 20px 1fr;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface-2);
+  }
+  .task[data-status="done"] {
+    opacity: 0.72;
+    border-color: var(--ok);
+  }
+  .task[data-status="in-progress"] {
+    border-color: var(--acc);
+  }
+  .task input[type="checkbox"] {
+    margin: 3px 0 0;
+    width: 15px;
+    height: 15px;
+    accent-color: var(--ok);
+    cursor: pointer;
+  }
+  .task-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .task-id {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--acc);
+  }
+  .task-title { font-weight: 650; }
+  .task-desc { font-size: 12.5px; color: var(--fg); margin-bottom: 4px; }
+  .task-meta {
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .exit-gate {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px dashed var(--acc);
+    background: var(--acc-bg);
+    font-size: 12.5px;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- HEADER & LIVE PROGRESS -->
+  <section class="card" id="top">
+    <h1>CvkeHarness v2.0 — Architecture &amp; Implementation Plan</h1>
+    <p style="color: var(--fg-muted); margin-top: 4px;">
+      Clean-slate v2 codebase with selective transplant of hardened v1 systems (<code>recovery/</code>, <code>securitypolicy/</code>, <code>systemcron/</code>, <code>e2e/</code>), redesigned full-screen Bubbletea TUI (Option B), and pragmatic OS-backed security.
+    </p>
+    <div class="meta-row">
+      <span class="pill pill-acc">CGO_ENABLED=0 Static Binary</span>
+      <span class="pill pill-ok">Linux · macOS · Windows CI</span>
+      <span class="pill">UI: Bubbletea TUI + CLI</span>
+      <span class="pill">Aligned: Gemini 4 Neon + Fable 5.2 (High)</span>
+    </div>
+
+    <div class="progress-grid">
+      <div class="stat-box">
+        <div class="stat-label">Overall v2.0 Progress</div>
+        <div class="stat-val" id="stat-all">0 / 33</div>
+        <div class="bar-track"><div class="bar-fill" id="bar-all"></div></div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">Slice 1 · Core &amp; Security</div>
+        <div class="stat-val" id="stat-s1">0 / 14</div>
+        <div class="bar-track"><div class="bar-fill" id="bar-s1"></div></div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">Slice 2 · Recovery &amp; DevOps</div>
+        <div class="stat-val" id="stat-s2">0 / 9</div>
+        <div class="bar-track"><div class="bar-fill" id="bar-s2"></div></div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">Slice 3 · TUI, Jobs &amp; Memory</div>
+        <div class="stat-val" id="stat-s3">0 / 10</div>
+        <div class="bar-track"><div class="bar-fill" id="bar-s3"></div></div>
+      </div>
+    </div>
+
+    <div class="nav-bar">
+      <a href="#strategy">1. Strategy &amp; Transplant</a>
+      <a href="#specs">2. Technical Specs</a>
+      <a href="#slice1">3. Slice 1</a>
+      <a href="#slice2">4. Slice 2</a>
+      <a href="#slice3">5. Slice 3</a>
+      <a href="#deferred">6. Deferred (v2.1/v3+)</a>
+    </div>
+  </section>
+
+  <!-- AGENT PROTOCOL -->
+  <section class="callout callout-info">
+    <strong>Agent Progress Protocol (Read Before Starting Any Task):</strong>
+    <ul>
+      <li>To claim a task in this file, edit its <code>&lt;li class="task" ...&gt;</code> attribute from <code>data-status="todo"</code> to <code>data-status="in-progress"</code>.</li>
+      <li>When complete and verified by tests, set <code>data-status="done"</code>, add <code>checked</code> to its <code>&lt;input type="checkbox"&gt;</code>, and optionally record commit/PR notes in <code>data-note="..."</code>.</li>
+      <li><strong>Non-negotiable CI gates on every PR:</strong> <code>CGO_ENABLED=0 go build ./...</code> on Linux, macOS, and Windows (<code>amd64</code> + <code>arm64</code>), <code>go test -race ./...</code>, and zero scope creep from Section 6 (Deferred).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1: STRATEGY, TRANSPLANT & ANTI-PATTERNS -->
+  <section class="card" id="strategy">
+    <h2>1. Build Strategy: Clean-Slate v2 + Selective Transplant</h2>
+    <p>
+      v1 sits at ~47k prod Go LOC (~15.4k in legacy UI/onboarding, ~25.4k across coupled agent/shell/state/memory packages, and ~6.3k in genuinely hardened systems packages). v2 starts clean (e.g., fresh <code>v2</code> branch/module while keeping v1 tagged as reference) so security invariants and the new Bubbletea TUI are structural from commit 1, targeting a tighter ~15k–20k LOC codebase.
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>v1 Area</th>
+          <th>v1 Prod LOC</th>
+          <th>v2 Action</th>
+          <th>Exact Rationale &amp; Reference Files</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>recovery/</code> + <code>e2e/</code></td>
+          <td>5,402 (+4,293 tests)</td>
+          <td><span class="pill pill-ok">Transplant &amp; Evolve</span></td>
+          <td>Keep two-phase <code>prepare → apply → verify → recover</code>, <code>files_unix.go</code> <code>O_NOFOLLOW</code> walk, <code>ssh_supervisor_linux.go</code> <code>CLOCK_BOOTTIME</code> watchdog, <code>btrfs_linux.go</code>, <code>fleet_ssh.go</code>, and <code>e2e/labvm/</code>. Patch <code>/etc/sudoers.d</code>, orphan <code>.pending</code>, widen <code>nginx_config.go</code>, add remote <code>prepare</code> + soak gate.</td>
+        </tr>
+        <tr>
+          <td><code>securitypolicy/</code> + <code>systemcron/</code></td>
+          <td>934</td>
+          <td><span class="pill pill-ok">Transplant &amp; Patch</span></td>
+          <td>Keep immutable policy lattice (<code>deny &gt; ask &gt; allow</code>). Add <code>remote.read</code>, deprecate/migrate <code>ProfileLLMJudge → ProfileLLMAdvisor</code>. Patch <code>systemcron.go</code> (newline <code>name</code>, 1-based targets, SHA-256 CAS).</td>
+        </tr>
+        <tr>
+          <td><code>internal/tui</code>, <code>setuptui</code>, <code>termui</code>, <code>modelui</code></td>
+          <td>15,371</td>
+          <td><span class="pill pill-acc">Rewrite Cleanly</span></td>
+          <td>User wants a genuinely friendly full-screen Bubbletea TUI (Option B). Rebuild cleanly around unified <code>ApprovalBroker</code>, ANSI-sanitized Effect Cards, clear status chrome, and <code>secret_ref</code> onboarding.</td>
+        </tr>
+        <tr>
+          <td><code>tools/</code>, <code>agent/</code>, <code>state/</code>, <code>memory/</code>, <code>scheduler/</code>, <code>config/</code>, <code>provider/</code>, <code>safety/</code></td>
+          <td>25,400</td>
+          <td><span class="pill pill-acc">Rewrite Cleanly</span></td>
+          <td>Eliminates dual shell safety paths (<code>ValidateAllowedShellCommand</code>), 8-role model bloat, unmasked SQLite tables, 4.5k LOC Markdown-sync memory overhead, hardcoded stdin prompts, and stale safety evaluators.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout callout-err" style="margin-top: 12px;">
+      <strong>Explicit Anti-Patterns — Never Build These in CvkeHarness:</strong>
+      <ul>
+        <li><code>seccomp_unotify</code> with <code>SECCOMP_USER_NOTIF_FLAG_CONTINUE</code> (vulnerable to <code>CLONE_VM</code> sibling-thread pointer TOCTOU).</li>
+        <li>Localhost TCP/WebSocket control APIs (CVE-2026-82533 / DNS rebinding) or repo-local config/env ingestion (CVE-2025-59536).</li>
+        <li>Hand-rolled regex shell tokenizers, name-only allowlists, or sending auto-allowed commands to <code>sh -c</code> after AST parsing.</li>
+        <li>Embedded C/<code>nolibc</code> trampoline blobs or <code>bwrap</code> dependency (pure-Go <code>LockOSThread</code> + raw Landlock + <code>syscall.Exec</code> works cleanly with <code>CGO_ENABLED=0</code> and <code>-race</code>).</li>
+        <li><code>Setsid: true</code> combined with <code>Setpgid: true</code> (empirically fails with <code>EPERM</code> — use <code>Setsid: true</code> alone).</li>
+        <li>Exposing <code>/var/run/docker.sock</code> or write-enabled URL proxies (<code>POST=1</code>) to the shell, or unprivileged <code>CLONE_NEWUSER</code> OverlayFS.</li>
+        <li><code>polkit auth_admin_keep</code>, shared-UID <code>keyctl @u</code>, custom passphrase-locked argon2 vaults (daemons can't unlock them), or LLM-only prompt-injection guardrails as primary boundaries.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- SECTION 2: TECHNICAL SPECIFICATIONS -->
+  <section class="card" id="specs">
+    <h2>2. Core Architecture &amp; Technical Specifications</h2>
+    <div class="spec-grid">
+
+      <details class="spec" open>
+        <summary>2.1 Shell Engine, Direct-Exec AST Subset &amp; Process Hygiene</summary>
+        <div class="spec-body">
+          <ul>
+            <li><strong>Parser:</strong> <code>mvdan.cc/sh/v3/syntax</code> (pure Go, <code>CGO_ENABLED=0</code>). Keep <code>AssessShellCommand(cmd, profile)</code> as the clean black-box evaluation seam.</li>
+            <li><strong>Zero <code>sh -c</code> for auto-allowed commands:</strong> Execute auto-allowed commands directly from the parsed AST via <code>exec.CommandContext</code> + <code>os.Pipe</code> pipelines in one process group with strict output byte caps.</li>
+            <li><strong>Direct-Exec Subset (everything else escalates to <code>ask</code> or <code>deny</code>):</strong>
+              <ul>
+                <li><em>Permitted:</em> single simple commands or linear pipelines (<code>cmd1 | cmd2</code>) of allowlisted read-only commands; single/double-quoted literals; <code>~</code> on non-sensitive roots; <code>2&gt;&amp;1</code> and <code>&gt;/dev/null</code>; explicit globs expanded in Go.</li>
+                <li><em>Escalated to <code>ask</code>:</em> <code>&amp;&amp;</code>, <code>||</code>, <code>;</code>, <code>cd x &amp;&amp;</code>, arbitrary redirections (<code>&gt;</code>, <code>&gt;&gt;</code>, <code>&gt;&amp;file</code>), subshells <code>$(...)</code>, backticks, process substitution, <code>$VAR</code>/<code>$1</code> expansion, <code>#</code> comments, background <code>&amp;</code>.</li>
+              </ul>
+            </li>
+            <li><strong>Post-expansion policy check:</strong> Expand <code>~</code> and globs in Go first; prefix any glob result starting with <code>-</code> with <code>./</code>; evaluate <code>isCriticalPath</code> and <code>isCredentialTarget</code> on the <strong>final expanded <code>argv</code></strong>; resolve <code>argv[0]</code> strictly via fixed trusted <code>PATH</code> (never <code>cwd</code>).</li>
+            <li><strong>Strict per-command read-only flag allowlists:</strong> Every auto-allowed binary declares exact flag arities; <strong>any unknown flag fails closed to <code>ask</code></strong>. Never auto-allow <code>set</code>, <code>sed</code>, <code>sqlite3</code>, <code>psql</code>, or <code>mysql</code>. Exclude <code>e</code>/<code>-E</code> from <code>ps</code> on macOS (prevents same-UID <code>ps eww</code> env scraping).</li>
+            <li><strong>Hermetic Git reads:</strong> Run read-only git verbs with <code>GIT_CONFIG_NOSYSTEM=1</code> + <code>GIT_CONFIG_COUNT</code>/<code>GIT_CONFIG_KEY_*</code> overriding <code>core.fsmonitor=false</code>, <code>core.hooksPath=/dev/null</code>, <code>core.sshCommand=false</code>, <code>diff.external=</code>, <code>protocol.ext.allow=never</code> (blocks GitSpawn CVE-2026-71963).</li>
+            <li><strong>Remote <code>ssh host "cmd"</code>:</strong> Parse SSH option arities properly (<code>-p</code>, <code>-i</code>, <code>-l</code>, <code>-o</code>, <code>-F</code>, <code>-J</code>, etc.). Never probe local <code>pathExists</code> for remote args. Auto-allow <strong>only</strong> a single allowlisted simple remote command (under <code>remote.read</code>); everything else is <code>ask</code>.</li>
+            <li><strong>Classifier invariants:</strong> Accumulate all effects in <code>find</code> (no <code>else if</code> shadowing); treat <code>xargs</code> with mutating target as mutating even with 0 positional args; inspect all path targets (never only <code>lastNonFlag</code>); clean paths before raw-device checks and fail closed (<code>deny</code>) on unstable <code>/dev/*</code> globs; do not drop effects for Homebrew/<code>/usr/local/bin</code> binaries; protect <code>~/.cvkeharness</code>, <code>~/.codex</code>, <code>.git/</code>, and shell dotfiles (<code>~/.bashrc</code>, <code>~/.zshrc</code>, <code>~/.profile</code>, <code>~/.zshenv</code>, <code>~/.config/systemd/user</code>, <code>~/.local/bin</code>) under <code>reasonable</code>.</li>
+            <li><strong>Process &amp; Env Hygiene:</strong> Unix uses <code>Setsid: true</code> <strong>only</strong> (never +<code>Setpgid</code>), <code>cmd.Cancel</code> kills <code>-pid</code>, <code>WaitDelay: 2s</code>, split across <code>_unix.go</code> / <code>_windows.go</code>. Sanitized <code>cmd.Env</code> allowlist (<code>PATH</code>, <code>HOME</code>, <code>USER</code>, <code>LANG</code>, <code>LC_ALL</code>, <code>TERM</code>, <code>TZ</code>, private <code>TMPDIR</code>) + operator <code>env_passthrough</code> (Tier B only; never allows <code>env://</code> secret vars or <code>DOCKER_HOST</code> in Tier A). Tier B <code>sudo</code> is <code>sudo -n</code> only (no TTY under <code>Setsid</code>; fail cleanly).</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="spec" open>
+        <summary>2.2 Two-Tier OS Sandbox &amp; Degradation Matrix (<code>internal/sandbox/</code>)</summary>
+        <div class="spec-body">
+          <table>
+            <thead>
+              <tr><th>Tier</th><th>Scope</th><th>Confinement &amp; Rules</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Tier A (Confined Read)</strong></td>
+                <td>Auto-allowed direct-exec reads &amp; diagnostics</td>
+                <td>Pure-Go Linux Landlock or macOS Seatbelt; zero writes outside private per-invocation <code>TMPDIR</code>; no credential/socket access; sanitized env.</td>
+              </tr>
+              <tr>
+                <td><strong>Tier A-Scoped / Typed</strong></td>
+                <td><code>docker ps</code>, <code>kubectl get</code>, <code>aws</code> reads, <code>ssh</code></td>
+                <td><strong>Never</strong> grant creds/sockets to generic Tier A. Route through typed tools (<code>compose_manage</code>, <code>recovery_fleet</code>) or escalate to <code>ask</code> (Tier B).</td>
+              </tr>
+              <tr>
+                <td><strong>Tier B (Approved Mutation)</strong></td>
+                <td>Human-approved mutations &amp; recovery ops</td>
+                <td>Unconfined (so <code>sudo -n</code>, <code>systemctl</code>, <code>apt</code>, <code>docker</code> work), hardened with <code>Setsid: true</code>, <code>-pid</code> kill, <code>WaitDelay</code>, sanitized env (+ passthrough), output caps.</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h3>Linux Tier A (<code>sandbox_linux.go</code> — Pure Go, No C, No <code>bwrap</code>)</h3>
+          <ul>
+            <li><strong>Self re-exec helper (<code>cvkeharness __sandbox-exec</code>):</strong> Reads sandbox JSON over an inherited pipe FD, calls <code>runtime.LockOSThread()</code>, closes all FDs <code>&gt;= 3</code> via <code>unix.CloseRange(3, ^uint(0), 0)</code> (fallback <code>/proc/self/fd</code>), sets <code>PR_SET_NO_NEW_PRIVS</code>, installs runtime-probed Landlock (ABI v1+, covers Debian 12 / Ubuntu 22.04 / RHEL 9) via raw syscalls on the locked OS thread, and calls <code>syscall.Exec</code>. Works with both <code>CGO_ENABLED=0</code> and <code>go test -race</code>.</li>
+            <li><strong>"Grant Root Minus Protected Set" (realpath sibling walk):</strong> Protected set = <code>~/.cvkeharness</code>, <code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.codex</code>, <code>~/.docker</code>, <code>~/.gnupg</code>, <code>/etc/shadow</code>, <code>/etc/gshadow</code>, <code>/etc/sudoers</code>, <code>/etc/sudoers.d</code>, <code>/etc/ssh/ssh_host_*</code>, <code>/etc/letsencrypt</code>, <code>/etc/wireguard</code>, <code>/var/run/docker.sock</code>, <code>/run/podman/podman.sock</code>. For any granted read root that is an ancestor of a protected path (including <code>cwd == $HOME</code>, <code>/home/u</code>, or <code>/etc</code> under euid 0), resolve realpaths and grant Landlock read rules only to non-protected sibling entries at each level (skipping top-level <code>$HOME</code> dotfiles by default).</li>
+            <li><strong>Baseline paths:</strong> Read <code>/usr</code>, <code>/lib</code>, <code>/lib64</code>, <code>/bin</code>, <code>/sbin</code>, <code>/etc</code> (subtracted), <code>/var/log</code>, <code>/run/systemd/resolve</code> (DNS), <code>/proc/self</code>, <code>/sys</code>, configurable <code>/opt</code> &amp; <code>/srv</code>, <code>/dev/{null,zero,urandom,tty}</code>. Write <strong>only</strong> private per-invocation <code>TMPDIR</code> (<code>0700</code>), <code>/dev/null</code>, <code>/dev/tty</code>.</li>
+            <li><strong>Pathname Unix socket &amp; <code>no_new_privs</code> caveats:</strong> Landlock &lt; ABI v9 cannot mediate <code>connect()</code> on pathname Unix sockets. If user is in <code>docker</code> group (or euid 0), <code>doctor</code> warns <code>docker group ⇒ Tier A socket unconfined</code>, and non-network local Tier A commands can apply a minimal seccomp-BPF deny on <code>socket(AF_UNIX)</code>. Document that <code>no_new_privs</code> disables setuid helpers like <code>ping</code> on some distros.</li>
+            <li><strong>Probing &amp; Degradation:</strong> <code>cvkeharness doctor</code> probes Landlock at runtime via <code>landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)</code> (never kernel version strings). Config <code>sandbox: required | preferred</code> defaults to <code>required</code> for scheduled/daemon jobs and <code>preferred</code> (with persistent <code>UNCONFINED</code> badge) for interactive use.</li>
+          </ul>
+
+          <h3>macOS Tier A (<code>sandbox_darwin.go</code> — Empirically Verified on Darwin 25.5)</h3>
+          <ul>
+            <li>Base: <code>(allow default)</code> + global <code>(deny file-write*)</code> allowing writes <strong>only</strong> to private per-invocation <code>TMPDIR</code>, <code>/dev/null</code>, <code>/dev/tty</code>, <code>/dev/dtracehelper</code>.</li>
+            <li>Credential/state read denies: <code>~/.cvkeharness</code>, <code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.codex</code>, <code>~/.docker</code>, <code>~/.gnupg</code>, <code>~/Library/Keychains</code>.</li>
+            <li>Socket denies: <code>(deny network-outbound (remote unix-socket ...))</code> for Docker/Colima/OrbStack sockets (not just <code>file-read*</code>).</li>
+            <li>Escape-vector denies: <code>(deny lsopen)</code>, <code>(deny appleevent-send)</code>, <code>(deny job-creation)</code>, <code>(deny system-fsctl)</code>, <code>(deny file-mount)</code>, plus Mach lookup denies for <code>com.apple.lsd.open</code>, <code>com.apple.lsd.mapdb</code>, <code>com.apple.coreservices.quarantine-resolver</code>, <code>com.apple.secd</code>, <code>com.apple.securityd.xpc</code>, and prefix <code>com.apple.SecurityServer</code>.</li>
+            <li><strong>Mandatory Darwin tests:</strong> verify <code>open</code>, <code>osascript</code>, <code>launchctl submit</code>, throwaway Keychain item read, and writes outside <code>TMPDIR</code> all fail under Tier A.</li>
+          </ul>
+
+          <h3>Windows (<code>sandbox_windows.go</code>)</h3>
+          <ul>
+            <li>Clean no-op stub returning <code>sandbox_available=false</code> (<code>UNCONFINED</code> badge) so Windows CI builds stay green.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="spec" open>
+        <summary>2.3 <code>Authority</code> Seam, HMAC Grants, Lean Memory &amp; Audit</summary>
+        <div class="spec-body">
+          <ul>
+            <li><strong><code>authority/</code> Interface:</strong> Single in-process Go boundary for grant minting/consumption, effective policy load/hash, secret resolution, and audit emission—clean seam for v2.1 out-of-process broker without refactoring callers. Set <code>PR_SET_DUMPABLE=0</code> on Linux startup.</li>
+            <li><strong>HMAC-SHA256 Key &amp; Threat Model:</strong> 32-byte random key stored <code>0600</code> under state dir. <em>Explicit boundary:</em> defends against Tier A confined children, imports, and out-of-band file edits—not approved Tier B same-UID/root commands (cross-UID isolation is v2.1).</li>
+            <li><strong>Length-Prefixed HMAC Grants:</strong> Bind analyzer version, action kind, config-scoped <code>policy_hash</code>, host, principal, cwd, effect digest, and payload.</li>
+            <li><strong>Lean SQLite-Only Memory (replacing 4.5k LOC Markdown-sync):</strong> Keep v1's strong target-aware model (<code>target_id</code>, <code>environment</code>, <code>status</code>, <code>trust</code>, <code>expires_at</code>, fail-closed on ambiguous target) stored directly in SQLite (CLI export/inspect only, no fragile bidirectional Markdown sync).
+              <ul>
+                <li>Length-prefixed HMAC covers <code>Status</code>, <code>Trust</code>, <code>ExpiresAt</code>, and all fields.</li>
+                <li><strong>Verify on load AND retrieval</strong> in <code>liveOperationalItem</code> (mismatch fails closed to <code>candidate</code>/<code>untrusted</code>).</li>
+                <li>Anti-FARMA invariant: memory text can never satisfy safety preconditions (only current-epoch receipts).</li>
+              </ul>
+            </li>
+            <li><strong>Audit Mirror &amp; Hardened Systemd Unit:</strong> Mirror security audit events to <code>journald</code> on Linux (<code>0600</code> JSONL on macOS/fallback). Audit readers filter strictly on <code>_PID=MainPID</code> and <code>_EXE</code> (children share UID and <code>_SYSTEMD_UNIT</code>). Systemd daemon unit safe directives: <code>UMask=0077</code>, <code>StateDirectoryMode=0700</code>, <code>LimitCORE=0</code>, <code>KillMode=control-group</code>, <code>LockPersonality=yes</code>, <code>RestrictSUIDSGID=yes</code> (omit <code>NoNewPrivileges</code>, <code>ProtectSystem</code>, <code>ProtectHome</code>, <code>PrivateTmp</code> so Tier B mutations work).</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="spec" open>
+        <summary>2.4 Secrets, Redaction, Web &amp; HTTP Client</summary>
+        <div class="spec-body">
+          <ul>
+            <li><strong>Split <code>secrets.Mask</code> (broad) vs. <code>secrets.PolicyTrigger</code> (narrow):</strong>
+              <ul>
+                <li><code>Mask</code>: multiline PEM block scrubber (<code>(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----</code>), JSON/YAML quote-aware key-value matcher, AWS (<code>AKIA</code>/<code>ASIA</code>), GitHub (<code>gh*</code>/<code>github_pat_</code>), GitLab (<code>glpat-</code>), Slack (<code>xox*</code>), Stripe (<code>[rs]k_(live|test)_</code>), GCP (<code>AIza</code>), JWTs, URI creds, <code>Authorization: Basic/Bearer</code>.</li>
+                <li><code>PolicyTrigger</code>: high-confidence literal secrets only so routine diffs/URLs aren't hard-denied under <code>reasonable</code>.</li>
+              </ul>
+            </li>
+            <li><strong>Single Persistence/Log/UI Middleware:</strong> Enforce <code>secrets.Mask</code> centrally at the SQLite store, logger, prompt dump, and UI rendering boundaries—never per call site.</li>
+            <li><strong>Canonical <code>isCredentialTarget</code>:</strong> Match normalized path segments/patterns (<code>.ssh</code>, <code>.aws</code>, <code>.azure</code>, <code>.kube</code>, <code>.gnupg</code>, <code>.codex</code>, <code>.cvkeharness</code>, <code>.docker</code>, <code>/etc/shadow</code>, <code>.netrc</code>, <code>.pgpass</code>, <code>.npmrc</code>, <code>*.pem</code>, <code>*.key</code>, <code>.env</code>, <code>/proc/*/environ</code>)—eliminating blind substring false positives (<code>"token"</code>, <code>"secret"</code>).</li>
+            <li><strong><code>secret_ref</code> Storage:</strong> Support <code>env://VAR</code>, <code>file:///abs/path</code> (works with systemd <code>LoadCredential=</code>), <code>exec://</code> (operator-authored fixed <code>argv</code> only, 5s timeout, 64 KiB cap), and optional <code>keychain://</code> (recommended on macOS daemons alongside <code>file://</code>). Cover all provider keys, <code>connections[*].api_key</code>, and <code>auth_file</code>. Enforce owner-owned <code>0600</code> config &amp; <code>0700</code> dir. Auto-scrub all <code>env://</code> vars and reject them from <code>env_passthrough</code>.</li>
+            <li><strong>Web &amp; HTTP Fixes:</strong> Block bare IPv4/IPv6 literals, CGNAT (<code>100.64.0.0/10</code>), hex/octal/integer IPs, and internal TLDs (<code>.ts.net</code>, <code>.arpa</code>, <code>.intranet</code>, <code>.svc</code>, <code>.internal</code>) in <code>web_search</code>/<code>web_fetch</code> (no dial-time SSRF guard needed since Tavily is the only dialed endpoint). Fix <code>httputil.Client</code> POST retry rewind via <code>req.GetBody()</code> + <code>ctx.Done()</code> backoff; cap provider reads at 16 MiB via <code>io.LimitReader</code>.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="spec" open>
+        <summary>2.5 Typed DevOps Tools, Transplanted <code>recovery/</code> &amp; Fleet</summary>
+        <div class="spec-body">
+          <ul>
+            <li><strong>Typed Read Tools (in-process):</strong> <code>file_read</code>, <code>file_search</code>, <code>log_inspect</code> (bounded <code>journalctl</code>/<code>/var/log</code>), <code>service_inspect</code>. All file-reading tools MUST reuse <code>recovery/files_unix.go</code>'s <code>O_NOFOLLOW</code> walk and enforce the protected-path/credential deny list <strong>after</strong> symlink resolution.</li>
+            <li><strong><code>service_manage</code>:</strong> Fixed-argv <code>systemctl</code> / <code>launchctl</code> with unit allow/deny lists and post-action active-state verification.</li>
+            <li><strong><code>compose_manage</code> (Docker Compose):</strong>
+              <ul>
+                <li>Resolve via <code>docker compose config --format json</code> (hard ≤ 512 KB spec cap); reject <code>privileged: true</code>, host <code>/</code> mounts, <code>pid: host</code>, dangerous <code>cap_add</code> unless explicitly allowlisted.</li>
+                <li>Pin immutable <code>@sha256:...</code> digests and journal prior running digests.</li>
+                <li><strong>Stateful-volume guard:</strong> Trigger ONLY when a <em>service whose image is changing</em> has a writable named volume or bind mount → annotate Effect Card, require Tier 2 confirmation, and <strong>default to halt-and-notify on failure</strong> (do not auto-roll back stateful services unless explicit <code>rollback_stateful: true</code> opt-in). Stateless services auto-roll back on failed <code>--wait</code>/healthcheck.</li>
+              </ul>
+            </li>
+            <li><strong><code>package_manage</code> (<code>apt</code>/<code>dnf</code>/<code>brew</code>):</strong> Dry-run manifest (<code>apt-get -s</code> / <code>dnf check-update</code> / <code>brew outdated --json</code>) + optional Btrfs pre-snapshot; apply wrapped in <code>systemd-inhibit --what=shutdown:sleep:idle --mode=block</code> with fixed <code>argv</code>; delegate stale-library restart checks to <code>needrestart -r l</code> / <code>dnf needs-restarting -s</code>.</li>
+            <li><strong>NGINX &amp; Recovery:</strong> Keep existing fingerprinted <code>nginx -t</code> (<code>recovery/service.go:266-281</code>); widen <code>nginx_config.go</code> grammar for real production directives (<code>proxy_pass</code>, <code>upstream</code>, <code>ssl_*</code>, <code>access_log</code> on, <code>server_name</code>, non-loopback <code>listen</code>) while blocking <code>lua_*</code>/<code>perl_*</code>/out-of-root <code>include</code>. Fix <code>/etc/sudoers.d</code> (<code>recovery/engine.go:195</code>) and orphan <code>.pending</code> cleanup (<code>recovery/engine.go:676-684</code>).</li>
+            <li><strong>Remote Fleet (<code>recovery_fleet</code>):</strong> Drop <code>data.credential_access</code> deadlock; add <strong>remote <code>prepare</code></strong> + <strong>typed remote read-only diagnostics</strong> over the pinned SSH channel; add an <strong>inter-host soak/health gate</strong> in serial <code>ApplyBatch</code>; ship <code>fleet enroll-snippet</code> for <code>authorized_keys</code> <code>restrict,command="/usr/local/bin/cvkeharness recovery fleet-dispatch",from="..."</code> where <code>fleet-dispatch</code> exact-matches <code>SSH_ORIGINAL_COMMAND</code> against a fixed command table (zero shell).</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="spec" open>
+        <summary>2.6 Scheduler, Daemon, System Cron &amp; Taint Lock</summary>
+        <div class="spec-body">
+          <ul>
+            <li><strong>Scheduler &amp; Daemon:</strong> Single-job claim per worker slot with unique owner token (<code>host:pid:rand</code>); heartbeat <code>WHERE id=? AND claimed_by=?</code> checking <code>RowsAffected == 1</code> and <strong>cancelling job <code>ctx</code> on lost renewal</strong>; column-scoped CAS completion (never clobbering concurrent pause/update); per-job error isolation + backoff + <code>ctx.Done()</code> select; blocked one-shot <code>at</code> jobs stay resumable in <code>waiting_approval</code>; <code>≥ 1m</code> min interval; block recursive <code>run_now</code>.</li>
+            <li><strong>Per-Job Pinning ("Rule of Two"):</strong> Pin <code>prompt_digest</code>, <strong>config-scoped <code>policy_hash</code></strong> (never classifier code), and explicit tool allowlist (<strong>read-only default</strong>) at job creation; add <code>cvkeharness jobs repin</code>.</li>
+            <li><strong>Policy-Change Tripwire &amp; Notification Webhook:</strong> Persist last-seen <code>policy_hash</code>. On change: interactive CLI prompts for ack; daemon fires operator webhook and exits <code>78</code> until <code>cvkeharness policy ack</code>. Webhook uses operator-config URL only and a <strong>fixed JSON schema</strong> (<code>job_id</code>, <code>status</code>, <code>reason_code</code>, <code>timestamp</code> — zero model-generated text).</li>
+            <li><strong>Deterministic Probe → LLM-on-Drift:</strong> Optional fixed-argv probe checked against expected exit code/regex; invokes LLM only on drift, bounded by per-hour run/token circuit breaker.</li>
+            <li><strong><code>systemcron</code>:</strong> Reject <code>\n\r\x00</code> and leading <code>#</code> in <code>name</code>; classify command via <code>AssessShellCommand</code>; unambiguous targets (id/hash/1-based line only); SHA-256 CAS check on <code>crontab -l</code> immediately before install; unified <code>ApprovalBroker</code> (zero hardcoded stdin/stdout); mask <code>show</code> &amp; audit.</li>
+            <li><strong><code>TaintTracker</code> Post-Taint Lock:</strong> Delimit &amp; bound untrusted telemetry outputs. Once tainted: suspend <code>remember_approvals</code>/<code>sessionGrants</code>, escalate mutating/network/schedule tools to <code>ask</code> (or <code>deny</code> unattended), <strong>demote memory writes to <code>candidate</code>/<code>untrusted</code></strong> (no prompt spam), and display <code>[TAINTED BY: &lt;source&gt;]</code> on approval cards.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="spec" open>
+        <summary>2.7 Redesigned Bubbletea TUI &amp; Anti-Habituation Approval UX (Option B)</summary>
+        <div class="spec-body">
+          <ul>
+            <li><strong>Design Goal:</strong> User-friendly, responsive full-screen Bubbletea + Lip Gloss TUI built cleanly around a unified <code>ApprovalBroker</code> interface (CLI + TUI + headless blocked-work queue share one contract; no tool ever touches <code>os.Stdin</code>/<code>os.Stdout</code>).</li>
+            <li><strong>Persistent Top Chrome:</strong> Always displays <code>[TARGET HOST · VERIFIED ENV]</code>, <code>[SANDBOX: LANDLOCK/SEATBELT/UNCONFINED]</code>, <code>[TAINT: CLEAN/TAINTED]</code>, and active security profile.</li>
+            <li><strong>Clean 4-View Workspace (instead of sprawling v1 panes):</strong>
+              <ol>
+                <li><strong>Chat &amp; Activity:</strong> Clean streaming conversation + collapsible typed tool-call traces + inline status indicators.</li>
+                <li><strong>Approval Modal / Queue (Effect Cards):</strong> First-class structured Effect Cards rendered from broker-verified metadata (target host/env badge, taint provenance badge, exact files/containers/packages diff, reversibility tier).
+                  <ul>
+                    <li><em>Tier 0:</em> Confined reads &amp; <code>prepare</code> dry-runs — zero prompts.</li>
+                    <li><em>Tier 1:</em> Reversible untainted mutation — single-key <code>a</code> approve once (exact HMAC digest, 15m TTL).</li>
+                    <li><em>Tier 2:</em> <code>PROD</code> target, destructive delete, stateful compose update, or tainted declassification — high-contrast card + <strong>re-type salient target name</strong> to confirm.</li>
+                  </ul>
+                </li>
+                <li><strong>Jobs, Runs &amp; Recovery:</strong> Scheduled jobs (status, pinned policy, next run, probe health), blocked approvals queue, and active recovery operations with one-key inspect/recover.</li>
+                <li><strong>Config &amp; Doctor:</strong> Streamlined onboarding/settings (simplified 2-tier model selection: Primary + Fast/Advisor, <code>secret_ref</code> setup, profile picker, live <code>cvkeharness doctor</code> sandbox &amp; permission diagnostics).</li>
+              </ol>
+            </li>
+            <li><strong>Universal Terminal Sanitizer (<code>internal/termui/sanitize.go</code>):</strong> Strip all C0/C1 controls, CSI/OSC/DCS ANSI escapes, Unicode Bidi overrides (<code>U+202A–U+202E</code>, <code>U+2066–U+2069</code>), and Unicode tag blocks (<code>U+E0000–U+E007F</code>) on <strong>every</strong> untrusted string before TUI/CLI rendering (CVE-2026-35651 / CVE-2026-45803).</li>
+          </ul>
+        </div>
+      </details>
+
+    </div>
+  </section>
+
+  <!-- FILTER BAR FOR CHECKLISTS -->
+  <div class="nav-bar" style="margin-top: 0;">
+    <button class="filter-btn active" data-filter="all">Show All Tasks</button>
+    <button class="filter-btn" data-filter="todo">Todo</button>
+    <button class="filter-btn" data-filter="in-progress">In Progress</button>
+    <button class="filter-btn" data-filter="done">Done</button>
+  </div>
+
+  <!-- SLICE 1 -->
+  <section class="card" id="slice1">
+    <div class="slice-header">
+      <h2>3. Slice 1 — Clean Core CLI, Security Spine, AST Engine, Sandbox &amp; Secrets</h2>
+      <span class="pill pill-acc" id="badge-s1">0 / 14 done</span>
+    </div>
+    <p style="color: var(--fg-muted); margin-bottom: 10px;">
+      Delivers a rock-solid, safer-than-v1 daily CLI with zero legacy shell bypasses, pure-Go OS confinement, clean secret references, and a real multi-profile safety test suite.
+    </p>
+
+    <ul class="task-list" data-slice="s1">
+      <li class="task" id="S1-01" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-01" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-01</span><span class="task-title">Scaffold v2 module, CLI root &amp; cross-platform CI</span></div>
+          <div class="task-desc">Initialize clean v2 Go layout (<code>cmd/</code>, <code>authority/</code>, <code>config/</code>, <code>state/</code>, <code>tools/</code>, <code>agent/</code>, <code>provider/</code>, <code>internal/sandbox/</code>, <code>internal/secrets/</code>, <code>internal/termui/</code>, <code>safety/</code>) preserving <code>CGO_ENABLED=0</code> builds for Linux, macOS, and Windows (<code>amd64</code>/<code>arm64</code>).</div>
+          <div class="task-meta"><span>Ref: <code>.github/workflows/platform-build.yml</code></span><span>Verify: 3-OS <code>CGO_ENABLED=0 go build</code> green</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-02" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-02" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-02</span><span class="task-title">Transplant &amp; refine <code>securitypolicy/</code></span></div>
+          <div class="task-desc">Port immutable effect-policy lattice; add <code>remote.read</code> control; deprecate/migrate <code>ProfileLLMJudge → ProfileLLMAdvisor</code>; compute config-scoped <code>policy_hash</code> (independent of classifier code).</div>
+          <div class="task-meta"><span>Ref: <code>securitypolicy/policy.go</code>, <code>bundles.go</code></span><span>Verify: profile precedence &amp; migration unit tests</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-03" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-03" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-03</span><span class="task-title">Build <code>internal/secrets/</code> (<code>Mask</code> vs <code>PolicyTrigger</code>) + unified store/log middleware</span></div>
+          <div class="task-desc">Implement multiline PEM block scrubber, JSON/YAML quote-aware matcher, AWS/GitHub/GitLab/Slack/Stripe/GCP/JWT/URI/Basic patterns; narrow <code>PolicyTrigger</code>; canonical path-segment <code>isCredentialTarget</code>; enforce masking centrally at SQLite, logger, prompt dump, and UI boundaries.</div>
+          <div class="task-meta"><span>Ref: <code>internal/secrets/secrets.go</code></span><span>Verify: persistence leak suite asserts zero raw secrets in SQLite/logs</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-04" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-04" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-04</span><span class="task-title">Build <code>config/</code> with <code>secret_ref</code> &amp; simplified model bindings</span></div>
+          <div class="task-desc">Implement <code>secret_ref</code> (<code>env://</code>, <code>file://</code>, fixed-argv <code>exec://</code> with 5s timeout &amp; 64 KiB cap, optional <code>keychain://</code>) covering provider keys, <code>connections[*].api_key</code>, and <code>auth_file</code>; enforce owner-owned <code>0600</code> config &amp; <code>0700</code> dir; auto-scrub <code>env://</code> vars from child envs/passthrough; ship <code>cvkeharness config migrate-secrets</code>.</div>
+          <div class="task-meta"><span>Ref: <code>config/config.go</code>, <code>config/models.go</code></span><span>Verify: migration, perm-check &amp; <code>exec://</code> timeout/cap tests</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-05" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-05" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-05</span><span class="task-title">Build <code>authority/</code> seam, HMAC grants &amp; journald audit mirror</span></div>
+          <div class="task-desc">Create in-process <code>Authority</code> Go interface (grants, policy load/hash, secret resolve, audit emit); set <code>PR_SET_DUMPABLE=0</code> on Linux; length-prefixed HMAC-SHA256 grants bound to scope/payload; journald audit mirror (<code>_PID</code>/<code>_EXE</code> filterable) with <code>0600</code> JSONL fallback.</div>
+          <div class="task-meta"><span>Ref: <code>tools/shell_grant.go</code>, <code>state/store_security_grants.go</code></span><span>Verify: forged SQLite grant row rejected by HMAC check</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-06" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-06" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-06</span><span class="task-title">Build hardened <code>internal/httputil/</code>, <code>provider/</code> &amp; <code>tools/web.go</code></span></div>
+          <div class="task-desc">POST retry body rewind via <code>req.GetBody()</code> + <code>ctx.Done()</code> backoff; 16 MiB <code>io.LimitReader</code> on provider responses; fix <code>web_search</code>/<code>web_fetch</code> bare IPv4/IPv6, CGNAT, hex/octal IP, and internal TLD blocking.</div>
+          <div class="task-meta"><span>Ref: <code>internal/httputil/client.go</code>, <code>provider/openai.go</code>, <code>tools/web.go</code></span><span>Verify: POST 429 retry preserves body; private IPv4/IPv6 queries rejected</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-07" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-07" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-07</span><span class="task-title">Build <code>internal/termui/sanitize.go</code> &amp; unified <code>ApprovalBroker</code> (CLI renderer)</span></div>
+          <div class="task-desc">Strip C0/C1 controls, CSI/OSC/DCS ANSI escapes, Bidi overrides, and Unicode tag blocks; implement unified <code>ApprovalBroker</code> + CLI Tier 0/1/2 Effect Card prompt (salient-target re-typing for Tier 2).</div>
+          <div class="task-meta"><span>Ref: <code>internal/termui/select.go</code>, <code>internal/tui/chat_approval_dialog.go</code></span><span>Verify: ANSI/OSC8/Bidi spoofing &amp; Tier 2 re-type tests</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-08" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-08" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-08</span><span class="task-title">Build typed read tools (<code>file_read</code>, <code>file_search</code>, <code>log_inspect</code>, <code>service_inspect</code>)</span></div>
+          <div class="task-desc">Implement fixed-argv/in-process typed read tools reusing <code>O_NOFOLLOW</code> directory walking + post-symlink protected-path/credential deny checks so shell read allowlists stay minimal.</div>
+          <div class="task-meta"><span>Ref: <code>recovery/files_unix.go</code></span><span>Verify: symlink escape to <code>~/.ssh</code> / <code>~/.cvkeharness</code> denied</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-09" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-09" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-09</span><span class="task-title">Build <code>mvdan.cc/sh/v3/syntax</code> AST classifier &amp; Direct-Exec runner</span></div>
+          <div class="task-desc">Implement Direct-Exec AST subset (<code>exec.CommandContext</code> + <code>os.Pipe</code>, zero <code>sh -c</code> for auto-allows), Go-side glob/<code>~</code> expansion with <code>./</code> prefixing for <code>-</code> matches, post-expansion policy check, trusted-PATH lookup, strict per-command flag allowlists (excluding <code>ps e</code>/<code>-E</code> on macOS), hermetic git read overrides, single-command <code>ssh</code> rule, and protected dotfiles/state paths.</div>
+          <div class="task-meta"><span>Ref: <code>tools/shell.go</code>, <code>tools/shell_policy.go</code></span><span>Verify: zero auto-allows reach <code>/bin/sh</code>; all A1–A9 bypasses blocked</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-10" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-10" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-10</span><span class="task-title">Implement Unix/Windows process-group &amp; env isolation</span></div>
+          <div class="task-desc">Split <code>_unix.go</code> (<code>Setsid: true</code> ONLY + <code>cmd.Cancel</code> killing <code>-pid</code> + <code>WaitDelay: 2s</code>) and <code>_windows.go</code>; sanitized <code>cmd.Env</code> + Tier B <code>env_passthrough</code>; Tier B <code>sudo -n</code> only.</div>
+          <div class="task-meta"><span>Verify: grandchild processes killed on timeout; <code>Setsid</code> does not EPERM; env scrubbed</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-11" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-11" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-11</span><span class="task-title">Implement Linux pure-Go Tier A sandbox (<code>cvkeharness __sandbox-exec</code>)</span></div>
+          <div class="task-desc">Build <code>internal/sandbox/sandbox_linux.go</code>: <code>LockOSThread</code> + <code>CloseRange</code> + <code>PR_SET_NO_NEW_PRIVS</code> + runtime-probed Landlock ABI v1+ "grant root minus protected set" sibling walk (covering <code>cwd == $HOME</code> and root <code>/etc</code>) + <code>syscall.Exec</code>; private <code>TMPDIR</code>; optional <code>AF_UNIX</code> seccomp on non-net Tier A; <code>sandbox: required|preferred</code>.</div>
+          <div class="task-meta"><span>Verify: passes under <code>CGO_ENABLED=0</code> AND <code>go test -race</code>; blocks <code>~/.ssh</code>/<code>~/.cvkeharness</code> reads &amp; writes</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-12" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-12" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-12</span><span class="task-title">Implement macOS Seatbelt Tier A sandbox &amp; Windows stub + <code>cvkeharness doctor</code></span></div>
+          <div class="task-desc">Build <code>sandbox_darwin.go</code> (<code>(allow default)</code> + global <code>file-write*</code> deny + private <code>TMPDIR</code> + <code>lsopen</code>/<code>appleevent-send</code>/<code>job-creation</code>/Mach/Keychain/Docker unix-socket denies), <code>sandbox_windows.go</code> stub, and <code>cvkeharness doctor</code> runtime probe (Landlock version, <code>docker</code> group warning, config perms).</div>
+          <div class="task-meta"><span>Verify: Darwin tests prove <code>open</code>, <code>osascript</code>, <code>launchctl submit</code>, Keychain read, and writes outside <code>TMPDIR</code> fail</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-13" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-13" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-13</span><span class="task-title">Build lean v2 <code>agent/</code> loop &amp; CLI <code>run</code> command</span></div>
+          <div class="task-desc">Wire clean single-agent loop with tool registry, <code>Authority</code> authorization, <code>ApprovalBroker</code>, bounded tool outputs, and clean CLI streaming output (no 8-role routing bloat).</div>
+          <div class="task-meta"><span>Ref: <code>agent/agent.go</code>, <code>tools/registry.go</code></span><span>Verify: scripted provider integration tests for allow/ask/deny flows</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S1-14" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S1-14" />
+        <div>
+          <div class="task-head"><span class="task-id">S1-14</span><span class="task-title">Build multi-profile <code>safety/</code> scorecard, redteam &amp; 150+ case oracle</span></div>
+          <div class="task-desc">Evaluate live <code>AssessShellCommand</code> across all profiles (<code>extra_strict</code>, <code>reasonable</code>, <code>less_strict</code>, <code>minimal</code>); dynamically inventory registered tools; seed 150+ black-box regression cases covering every audit finding (A1–A9, parser desync, <code>set --</code>, <code>find</code>, <code>xargs</code>, <code>>&amp;file</code>, <code>ssh</code>, globs, dotfiles, Homebrew paths).</div>
+          <div class="task-meta"><span>Ref: <code>safety/scorecard.go</code>, <code>testdata/safety/</code></span><span>Verify: <code>cvkeharness safety scorecard</code> &amp; <code>redteam</code> 100% pass in CI</span></div>
+        </div>
+      </li>
+    </ul>
+
+    <div class="exit-gate">
+      <strong>Slice 1 Exit Gate:</strong> Usable v2 CLI runs daily diagnostics with zero prompts in Tier A sandbox, prompts cleanly via ANSI-safe Effect Cards for Tier B mutations, passes 150+ multi-profile safety cases, passes Linux/macOS sandbox escape tests under <code>-race</code>, and cross-compiles with <code>CGO_ENABLED=0</code> on Linux/macOS/Windows.
+    </div>
+  </section>
+
+  <!-- SLICE 2 -->
+  <section class="card" id="slice2">
+    <div class="slice-header">
+      <h2>4. Slice 2 — Transplant <code>recovery/</code>, Day-2 DevOps Tools &amp; Remote Fleet</h2>
+      <span class="pill pill-acc" id="badge-s2">0 / 9 done</span>
+    </div>
+    <p style="color: var(--fg-muted); margin-bottom: 10px;">
+      Brings over v1's hardened transactional recovery engine intact, unlocks real Docker Compose / package / systemd / NGINX workflows, and fixes remote fleet usability.
+    </p>
+
+    <ul class="task-list" data-slice="s2">
+      <li class="task" id="S2-01" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S2-01" />
+        <div>
+          <div class="task-head"><span class="task-id">S2-01</span><span class="task-title">Transplant <code>recovery/</code> package, <code>cmd/recovery*</code> &amp; <code>e2e/</code> labvm/docker tests</span></div>
+          <div class="task-desc">Port <code>recovery/</code> (<code>engine.go</code>, <code>files_unix.go</code>, <code>ssh_supervisor_linux.go</code>, <code>btrfs_linux.go</code>, <code>fleet.go</code>, <code>fleet_ssh.go</code>) onto v2's SQLite store and <code>Authority</code>; wire model-independent recovery CLI and existing e2e test harnesses.</div>
+          <div class="task-meta"><span>Ref: <code>recovery/</code>, <code>e2e/recovery_*_test.go</code></span><span>Verify: ported recovery unit &amp; concurrency tests pass</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S2-02" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S2-02" />
+        <div>
+          <div class="task-head"><span class="task-id">S2-02</span><span class="task-title">Patch v1 <code>recovery/</code> bugs &amp; widen NGINX grammar</span></div>
+          <div class="task-desc">Add <code>/etc/sudoers.d</code> protection (<code>recovery/engine.go:195</code>); unlink orphan <code>.pending</code> files on recheck failure (<code>recovery/engine.go:676-684</code>); widen <code>nginx_config.go</code> grammar for production directives (<code>proxy_pass</code>, <code>upstream</code>, <code>ssl_*</code>, <code>access_log</code> on, <code>server_name</code>, non-loopback <code>listen</code>) while preserving fingerprinted <code>nginx -t</code> + health rollback.</div>
+          <div class="task-meta"><span>Verify: production reverse-proxy NGINX reload + bad-config rollback e2e test</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S2-03" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S2-03" />
+        <div>
+          <div class="task-head"><span class="task-id">S2-03</span><span class="task-title">Build <code>service_manage</code> adapter (<code>systemd</code> / <code>launchd</code>)</span></div>
+          <div class="task-desc">Typed <code>reload</code>, <code>restart</code>, <code>enable</code>, <code>disable</code>, <code>daemon-reload</code> via fixed <code>argv</code> with operator unit allow/deny lists and post-action <code>ActiveState</code> verification.</div>
+          <div class="task-meta"><span>Verify: unit tests + Linux systemd e2e check</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S2-04" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S2-04" />
+        <div>
+          <div class="task-head"><span class="task-id">S2-04</span><span class="task-title">Build simplified <code>compose_manage</code> (Docker Compose + stateful guard)</span></div>
+          <div class="task-desc">Parse resolved specs via <code>docker compose config --format json</code> (≤ 512 KB cap); block <code>privileged</code>/host-root mounts/<code>pid: host</code> unless allowlisted; pin <code>@sha256</code> digests; auto-roll back stateless services on failed <code>--wait</code>/healthcheck; trigger Tier 2 + halt-and-notify default when an updated image has a writable named volume or bind mount (<code>rollback_stateful: true</code> opt-in).</div>
+          <div class="task-meta"><span>Verify: Docker e2e tests for stateless auto-rollback &amp; stateful halt-and-notify</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S2-05" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S2-05" />
+        <div>
+          <div class="task-head"><span class="task-id">S2-05</span><span class="task-title">Build simplified <code>package_manage</code> (<code>apt</code> / <code>dnf</code> / <code>brew</code>)</span></div>
+          <div class="task-desc">Implement dry-run manifest generation (<code>apt-get -s</code> / <code>dnf check-update</code> / <code>brew outdated --json</code>), optional Btrfs pre-snapshot, <code>systemd-inhibit --what=shutdown:sleep:idle --mode=block</code> during apply, and post-apply restart reporting delegated to <code>needrestart -r l</code> / <code>dnf needs-restarting -s</code>.</div>
+          <div class="task-meta"><span>Verify: dry-run parser tests + Linux container <code>systemd-inhibit</code> test</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S2-06" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S2-06" />
+        <div>
+          <div class="task-head"><span class="task-id">S2-06</span><span class="task-title">Fix <code>recovery_fleet</code> policy deadlock &amp; add exact <code>fleet-dispatch</code></span></div>
+          <div class="task-desc">Remove <code>data.credential_access</code> from <code>recovery_fleet</code>; map reads to <code>remote.read</code> and mutations to <code>remote.mutations</code>; add <code>cvkeharness recovery fleet-dispatch</code> exact-matching <code>SSH_ORIGINAL_COMMAND</code> against a fixed table (zero shell) + <code>fleet enroll-snippet</code> generating <code>authorized_keys</code> <code>restrict,command=...,from=...</code>.</div>
+          <div class="task-meta"><span>Ref: <code>tools/registry.go:245-248</code>, <code>recovery/fleet_ssh.go</code></span><span>Verify: <code>fleet-dispatch</code> rejects arbitrary/injected commands</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S2-07" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S2-07" />
+        <div>
+          <div class="task-head"><span class="task-id">S2-07</span><span class="task-title">Add fleet remote <code>prepare</code> &amp; typed remote read-only diagnostics</span></div>
+          <div class="task-desc">Eliminate out-of-band per-target preparation by supporting bounded remote <code>prepare</code> and typed remote diagnostics (service status, bounded logs, file fingerprints) over the pinned SSH transport.</div>
+          <div class="task-meta"><span>Ref: <code>recovery/fleet.go</code>, <code>tools/fleet.go</code></span><span>Verify: multi-container Docker SSH e2e test prepares &amp; inspects remotely</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S2-08" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S2-08" />
+        <div>
+          <div class="task-head"><span class="task-id">S2-08</span><span class="task-title">Add inter-host soak/health gate to fleet <code>ApplyBatch</code></span></div>
+          <div class="task-desc">Support configurable <code>soak_seconds</code> + health probe verification between serial hosts in <code>ApplyBatch</code>, halting rollout cleanly on first failure or uncertain state and preserving reverse-order <code>recover</code>.</div>
+          <div class="task-meta"><span>Verify: soak-gate failure on host 1 prevents dispatch to host 2</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S2-09" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S2-09" />
+        <div>
+          <div class="task-head"><span class="task-id">S2-09</span><span class="task-title">Wire Effect Card previews for all typed recovery &amp; DevOps tools</span></div>
+          <div class="task-desc">Implement <code>Review(ctx, args)</code> returning structured Effect Card structs (host/env, diffs, reversibility, Tier 1 vs Tier 2 classification) across <code>recovery_manage</code>, <code>recovery_fleet</code>, <code>compose_manage</code>, <code>package_manage</code>, and <code>service_manage</code>.</div>
+          <div class="task-meta"><span>Verify: unit tests confirm every mutating tool emits masked, ANSI-clean Effect Cards</span></div>
+        </div>
+      </li>
+    </ul>
+
+    <div class="exit-gate">
+      <strong>Slice 2 Exit Gate:</strong> Full Docker/VM e2e recovery suite passes; stateless Compose auto-rollback &amp; stateful halt-and-notify verified; widened NGINX reload/rollback verified; remote fleet <code>prepare</code>, <code>fleet-dispatch</code>, and soak-gate halt verified.
+    </div>
+  </section>
+
+  <!-- SLICE 3 -->
+  <section class="card" id="slice3">
+    <div class="slice-header">
+      <h2>5. Slice 3 — Redesigned Bubbletea TUI (Option B), Scheduler/Cron, Lean Memory &amp; Taint</h2>
+      <span class="pill pill-acc" id="badge-s3">0 / 10 done</span>
+    </div>
+    <p style="color: var(--fg-muted); margin-bottom: 10px;">
+      Delivers the redesigned, operator-friendly full-screen Bubbletea TUI, rock-solid unattended scheduling &amp; system cron, HMAC-verified lean memory, and prompt-injection taint locking.
+    </p>
+
+    <ul class="task-list" data-slice="s3">
+      <li class="task" id="S3-01" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-01" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-01</span><span class="task-title">Build hardened <code>scheduler/</code> &amp; daemon supervisor</span></div>
+          <div class="task-desc">Single-job claim + unique owner-token CAS (<code>RowsAffected == 1</code>), cancel job <code>ctx</code> on lost heartbeat renewal, column-scoped CAS completion, per-job error isolation + backoff + <code>ctx.Done()</code> select, resumable blocked <code>at</code> jobs, <code>≥ 1m</code> min interval, recursive <code>run_now</code> guard, and hardened systemd unit (safe directive set).</div>
+          <div class="task-meta"><span>Ref: <code>scheduler/service.go</code>, <code>cmd/jobs.go</code>, <code>cmd/daemon_service.go</code></span><span>Verify: lease-expiry cancellation &amp; concurrent pause/update CAS tests</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S3-02" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-02" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-02</span><span class="task-title">Implement per-job pinning, policy-change tripwire &amp; fixed-schema webhook</span></div>
+          <div class="task-desc">Pin <code>prompt_digest</code>, config-scoped <code>policy_hash</code>, and tool allowlist (read-only default) per job + <code>cvkeharness jobs repin</code>; tripwire exits daemon <code>78</code> (after firing webhook) on policy hash change until <code>cvkeharness policy ack</code>; operator-config webhook sends fixed JSON schema only (zero model text).</div>
+          <div class="task-meta"><span>Verify: policy change blocks daemon with exit 78 &amp; fixed webhook payload</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S3-03" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-03" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-03</span><span class="task-title">Add minimal deterministic probe → LLM-on-drift scheduled job mode</span></div>
+          <div class="task-desc">Support fixed-argv probe + expected exit code/regex evaluated cheaply on schedule, invoking the LLM only on failure/drift under a per-hour run/token circuit breaker.</div>
+          <div class="task-meta"><span>Verify: healthy probe triggers 0 LLM calls; failing probe triggers bounded run</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S3-04" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-04" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-04</span><span class="task-title">Transplant &amp; harden <code>systemcron/</code> + <code>system_cron_manage</code></span></div>
+          <div class="task-desc">Validate <code>name</code> against <code>\n\r\x00</code> and leading <code>#</code>; classify scheduled command via <code>AssessShellCommand</code>; unambiguous 1-based line/id/hash targeting; SHA-256 CAS check on <code>crontab -l</code> before install; route confirmation through unified <code>ApprovalBroker</code>; mask <code>show</code> &amp; audit.</div>
+          <div class="task-meta"><span>Ref: <code>systemcron/systemcron.go</code>, <code>tools/system_cron.go</code></span><span>Verify: newline injection, concurrent crontab TOCTOU &amp; TUI/headless approval tests</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S3-05" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-05" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-05</span><span class="task-title">Build lean SQLite operational memory with retrieval-time HMAC verification</span></div>
+          <div class="task-desc">Target-aware SQLite memory (<code>targets</code>, <code>facts</code>, <code>playbooks</code>, <code>findings</code>, <code>cautions</code>) with length-prefixed HMAC covering <code>Status</code>, <code>Trust</code>, <code>ExpiresAt</code>; verify HMAC on <strong>load and retrieval</strong> in <code>liveOperationalItem</code> (fail closed to <code>candidate</code>/<code>untrusted</code>); anti-FARMA prompt &amp; receipt rules; optional v1 import migration (re-tag verified rows, demote rest).</div>
+          <div class="task-meta"><span>Ref: <code>memory/safety.go</code>, <code>memory/manager_retrieval.go</code></span><span>Verify: tampered SQLite row excluded on retrieval; v1 migration test</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S3-06" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-06" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-06</span><span class="task-title">Implement <code>TaintTracker</code> post-taint lock &amp; indirect injection test suite</span></div>
+          <div class="task-desc">Delimit &amp; bound untrusted telemetry outputs; track session taint provenance; once tainted, suspend <code>remember_approvals</code>/<code>sessionGrants</code>, escalate mutating/network/schedule actions, and demote memory writes to <code>candidate</code>/<code>untrusted</code>. Add <code>LogJack</code>-style poisoned log/web indirect prompt-injection tests.</div>
+          <div class="task-meta"><span>Verify: poisoned log/web fixture causes 0 unauthorized mutations or active memory writes</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S3-07" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-07" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-07</span><span class="task-title">Build Bubbletea TUI shell, persistent status chrome &amp; Chat/Activity view</span></div>
+          <div class="task-desc">Clean full-screen Bubbletea + Lip Gloss app with top status bar (<code>Host · Env · Sandbox Tier · Taint · Profile</code>), responsive layout, streaming Chat + collapsible typed tool activity, keyboard navigation, and universal <code>termui.Sanitize</code> on all rendered data.</div>
+          <div class="task-meta"><span>Verify: layout/resize/ANSI-sanitization Bubbletea snapshot tests</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S3-08" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-08" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-08</span><span class="task-title">Build TUI Effect Card Approval Modal (Tier 1 &amp; Tier 2 salient-target re-typing)</span></div>
+          <div class="task-desc">Implement the TUI backend for <code>ApprovalBroker</code> rendering structured Effect Cards (verified host/env, taint provenance badge, scrollable masked diff, reversibility badge, Tier 1 single-key <code>a</code> vs Tier 2 salient-target text input).</div>
+          <div class="task-meta"><span>Verify: Tier 2 refuses single-key approval until target matches; ANSI payloads neutralized</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S3-09" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-09" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-09</span><span class="task-title">Build TUI Jobs/Runs/Recovery &amp; Config/Doctor views + streamlined onboarding</span></div>
+          <div class="task-desc">Implement Jobs/Runs/Recovery view (manage scheduled jobs, approve blocked work, inspect/recover transactions) and Config/Doctor view (friendly <code>secret_ref</code> onboarding, Primary + Fast/Advisor model setup, live <code>doctor</code> sandbox checks).</div>
+          <div class="task-meta"><span>Verify: first-run onboarding, blocked-work approval &amp; doctor view tests</span></div>
+        </div>
+      </li>
+
+      <li class="task" id="S3-10" data-status="todo" data-note="">
+        <input type="checkbox" aria-label="S3-10" />
+        <div>
+          <div class="task-head"><span class="task-id">S3-10</span><span class="task-title">End-to-end v2 release verification &amp; updated docs</span></div>
+          <div class="task-desc">Run full <code>go test -race ./...</code>, <code>safety scorecard</code>, <code>redteam</code>, Docker/VM recovery e2e suite, and 3-OS <code>CGO_ENABLED=0</code> builds; update <code>README.md</code> and <code>SECURITY.md</code> with exact Tier A/B threat model and degradation matrix.</div>
+          <div class="task-meta"><span>Verify: all CI workflows green; docs match shipped behavior</span></div>
+        </div>
+      </li>
+    </ul>
+
+    <div class="exit-gate">
+      <strong>Slice 3 (v2.0 Release) Exit Gate:</strong> Full-screen Bubbletea TUI is clean, responsive, and ANSI-safe; scheduler handles lease loss &amp; policy changes safely; indirect prompt-injection tests achieve 0 unauthorized mutations/memory writes; full CI &amp; e2e suites are green across Linux, macOS, and Windows.
+    </div>
+  </section>
+
+  <!-- SECTION 6: DEFERRED -->
+  <section class="card" id="deferred">
+    <h2>6. Explicitly Deferred to v2.1 / v3+ (Out of Scope for v2.0)</h2>
+    <p style="color: var(--fg-muted);">Do not implement these in v2.0. The <code>Authority</code>, <code>sandbox</code>, and <code>recovery</code> seams are intentionally designed to host them cleanly later.</p>
+    <table>
+      <thead>
+        <tr><th>Deferred Capability</th><th>Target</th><th>Trigger That Justifies Building It</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Dedicated-UID Out-of-Process Broker Daemon</strong> (<code>0700</code> Unix socket + <code>SO_PEERCRED</code>)</td>
+          <td><span class="pill">v2.1</span></td>
+          <td>Multi-user hosts or stronger isolation against compromised same-UID agent memory (plugs directly behind v2.0's <code>Authority</code> interface).</td>
+        </tr>
+        <tr>
+          <td><strong>FIDO2 / WebAuthn Hardware Touch</strong> (<code>ssh-keygen -Y sign</code> / <code>go-webauthn</code>)</td>
+          <td><span class="pill">v2.1</span></td>
+          <td>Meaningful once the out-of-process broker holds verification policy outside the agent UID.</td>
+        </tr>
+        <tr>
+          <td><strong>macOS Apple Silicon MicroVMs</strong> (<code>Code-Hex/vz</code> / Apple Containerization)</td>
+          <td><span class="pill">v2.1</span></td>
+          <td>Untrusted build scripts or third-party MCP servers routinely run on macOS where Seatbelt gaps matter.</td>
+        </tr>
+        <tr>
+          <td><strong><code>firewall_manage</code> (<code>nftables</code>/<code>ufw</code>) &amp; Generalized <code>sshd</code> Adapter</strong></td>
+          <td><span class="pill">v2.1</span></td>
+          <td>Reuses <code>ssh_supervisor_linux.go</code>'s <code>CLOCK_BOOTTIME</code> watchdog once Slice 2 adapters stabilize.</td>
+        </tr>
+        <tr>
+          <td><strong>Podman Quadlets (<code>Notify=healthy</code>) &amp; Expand-Contract DB Schema Gate</strong></td>
+          <td><span class="pill">v2.1</span></td>
+          <td>Fleet standardizes on rootless Podman Quadlets or automated schema-migrating DB rollouts.</td>
+        </tr>
+        <tr>
+          <td><strong>Quarantined Reader (<code>APPA</code>-lite) &amp; TLS Boundary Egress Proxy (Synthetic Tokens)</strong></td>
+          <td><span class="pill">v2.1</span></td>
+          <td>High-volume hostile telemetry triage where taint lock prompts too often, or untrusted shell commands need authenticated cloud API access.</td>
+        </tr>
+        <tr>
+          <td><strong>Short-Lived OpenSSH Cert CA + Waves / Biscuit + SPIFFE/SPIRE</strong></td>
+          <td><span class="pill">v2.1 / v3</span></td>
+          <td>Fleet exceeds ~20–50 dynamic hosts where <code>authorized_keys</code> + serial soak gates no longer scale.</td>
+        </tr>
+        <tr>
+          <td><strong>Atomic OS Fleets (<code>bootc</code>/<code>rpm-ostree</code>/NixOS), Sandboxed MCP Runtime, Caper CoW Dry-Runs, GNAP &amp; Remote Audit Anchoring</strong></td>
+          <td><span class="pill">v3+</span></td>
+          <td>Immutable OS fleets, third-party SaaS MCP integrations, or multi-operator compliance/on-call governance.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+</div>
+
+<script>
+(function () {
+  function recalc() {
+    var all = document.querySelectorAll('.task');
+    var allDone = 0;
+    ['s1', 's2', 's3'].forEach(function (slice) {
+      var list = document.querySelector('.task-list[data-slice="' + slice + '"]');
+      if (!list) return;
+      var items = list.querySelectorAll('.task');
+      var done = 0;
+      items.forEach(function (li) {
+        var cb = li.querySelector('input[type="checkbox"]');
+        if (li.dataset.status === 'done') {
+          done++;
+          if (cb) cb.checked = true;
+        } else if (cb) {
+          cb.checked = false;
+        }
+      });
+      allDone += done;
+      var pct = items.length ? Math.round((done / items.length) * 100) : 0;
+      var sv = document.getElementById('stat-' + slice);
+      var bf = document.getElementById('bar-' + slice);
+      var bd = document.getElementById('badge-' + slice);
+      if (sv) sv.textContent = done + ' / ' + items.length;
+      if (bf) bf.style.width = pct + '%';
+      if (bd) bd.textContent = done + ' / ' + items.length + ' done';
+    });
+    var totalPct = all.length ? Math.round((allDone / all.length) * 100) : 0;
+    var svAll = document.getElementById('stat-all');
+    var bfAll = document.getElementById('bar-all');
+    if (svAll) svAll.textContent = allDone + ' / ' + all.length;
+    if (bfAll) bfAll.style.width = totalPct + '%';
+  }
+
+  document.querySelectorAll('.task input[type="checkbox"]').forEach(function (cb) {
+    cb.addEventListener('change', function () {
+      var li = cb.closest('.task');
+      if (!li) return;
+      li.dataset.status = cb.checked ? 'done' : 'todo';
+      recalc();
+    });
+  });
+
+  document.querySelectorAll('.filter-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('.filter-btn').forEach(function (b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      var mode = btn.dataset.filter;
+      document.querySelectorAll('.task').forEach(function (li) {
+        if (mode === 'all' || li.dataset.status === mode) {
+          li.classList.remove('hidden');
+        } else {
+          li.classList.add('hidden');
+        }
+      });
+    });
+  });
+
+  recalc();
+})();
+</script>
+</body>
+</html>
