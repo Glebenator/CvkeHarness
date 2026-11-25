@@ -65,6 +65,22 @@ func TestCheckPublicURL(t *testing.T) {
 		{`http://example.com\@10.0.0.1/`, false},
 		{"https:///nohost", false},
 		{"example.com", false},
+		// Root dots and empty labels.
+		{"https://example.com./docs", true},
+		{"https://pg.example.internal../docs", false},
+		{"https://pg.example.internal./docs", false},
+		{"https://example.com../docs", false},
+		{"https://a..example.com/", false},
+		{"https://.example.com/", false},
+		// URL-valued query parameters are destinations too.
+		{"https://example.com/login?next=https%3A%2F%2Fexample.org%2Fdocs", true},
+		{"https://example.com/search?q=nginx+1.29&page=2", true},
+		{"https://example.com/login?next=http%3A%2F%2Fpg.example.internal%2Fdocs", false},
+		{"https://example.com/login?next=http%253A%252F%252Fpg.example.internal%252Fdocs", false},
+		{"https://example.com/login?next=%2F%2Fpg.example.internal%2F", false},
+		{"https://example.com/r?u=http://10.0.0.1/", false},
+		{"https://example.com/r?u=http%3A%2F%2F2130706433%2F", false},
+		{"https://example.com/r?target=localhost%3A8080", false},
 	}
 	for _, tc := range cases {
 		_, err := checkPublicURL(tc.url)
@@ -82,11 +98,43 @@ func TestCheckQuery(t *testing.T) {
 		{"nginx 502 bad gateway upstream timeout", true},
 		{"kubernetes 1.29 release notes", true},
 		{"Android 10.0 adb over wifi", true},
-		{"what is 8.8.8.8", true},
+		{"python 3.11.4 changelog", true},
+		{"top 10 kubernetes operators 2026", true},
+		{"local variable scope in go", true},
+		{"ssh permission denied publickey", true},
+		{"curl example.com:8080/api 404", true},
+		{"see docs.docker.com/compose/ healthcheck", true},
+		{"Service1.svc file not found IIS", true},
+		{"IIS /App/Service1.svc 404", true},
+		{"wcf .svc extension handler", true},
+		{"connect to example.com.", true},
 		{"site:docs.docker.com compose healthcheck", true},
 		{"max value 2147483647 int32", true},
 		{"how to configure nginx localhost proxy_pass", true},
 		{"error 0xc0000005 windows", true},
+		// Bare IP literals, public ones included (plan 2.4).
+		{"what is 8.8.8.8", false},
+		{"dns 1.1.1.1 slow", false},
+		{"2606:4700::1111 unreachable", false},
+		{"release 1.2.3.4", false},
+		// Integers and encodings in host positions.
+		{"connect to 2130706433", false},
+		{"ssh 3232235777 timeout", false},
+		{"curl 0x7f000001", false},
+		{"@2130706433", false},
+		{"site:2130706433", false},
+		// Internal names: root dots, paths, host positions.
+		{"connect to localhost.", false},
+		{"ping localhost", false},
+		{"pg.example.internal/docs", false},
+		{"pg.example.internal./docs", false},
+		{"pg.example.internal../docs", false},
+		{"see pg.example.internal.:5432/x", false},
+		{"pg.example.internal.. outage", false},
+		{"grafana.monitoring.svc dashboards", false},
+		{"Service1.svc 404", false},
+		{"file api.default.svc.cluster.local", false},
+		{"10.0.0.0/8 routing", false},
 		// Private IPv4/IPv6 literals.
 		{"why is 10.0.0.12 unreachable", false},
 		{"ssh 192.168.1.20 permission denied", false},
@@ -250,7 +298,7 @@ func TestWebToolsFailClosed(t *testing.T) {
 }
 
 func TestWebToolErrorsAndReview(t *testing.T) {
-	f := &tavilyFake{status: 401, reply: `{"detail":{"error":"Unauthorized: missing or invalid API key."}}`}
+	f := &tavilyFake{status: 401, reply: `{"detail":{"error":"Unauthorized: invalid API key tvly-test"}}`}
 	search, _ := newWebTools(t, f, 0)
 	_, err := search.Run(context.Background(), json.RawMessage(`{"query":"x"}`))
 	if err == nil || strings.Contains(err.Error(), "tvly-test") {
@@ -282,5 +330,81 @@ func TestNonPublicAddrEmbedded(t *testing.T) {
 		if got := nonPublicAddr(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("nonPublicAddr(%s) = %v, want %v", addr, got, want)
 		}
+	}
+}
+
+func TestWebFetchPreservesPort(t *testing.T) {
+	f := &tavilyFake{reply: `{"results":[{"url":"https://example.com:8443/docs","raw_content":"hello"}]}`}
+	_, fetch := newWebTools(t, f, 0)
+	args := json.RawMessage(`{"url":"https://EXAMPLE.com.:8443/docs"}`)
+	effects, err := fetch.Effects(args)
+	if err != nil || effects[0].Target != "https://example.com:8443/docs" {
+		t.Fatalf("effects = %+v, %v", effects, err)
+	}
+	if _, err := fetch.Run(context.Background(), args); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if urls, _ := f.body["urls"].([]any); len(urls) != 1 || urls[0] != "https://example.com:8443/docs" {
+		t.Fatalf("payload urls = %v", f.body["urls"])
+	}
+}
+
+func TestWebUpstreamStringsRedacted(t *testing.T) {
+	const key = "tvly-test"
+	cases := []struct {
+		name  string
+		reply string
+		fetch bool
+		args  string
+	}{
+		{"extract failed_results", `{"results":[],"failed_results":[{"url":"https://example.com","error":"bad key ` + key + ` for ghp_abcdefghijklmnopqrstuvwxyz0123456789"}]}`, true, `{"url":"https://example.com"}`},
+		{"extract content", `{"results":[{"raw_content":"echo ` + key + ` and ghp_abcdefghijklmnopqrstuvwxyz0123456789"}]}`, true, `{"url":"https://example.com"}`},
+		{"search fields", `{"results":[{"title":"t ` + key + `","url":"https://example.com/?k=` + key + `","content":"c ` + key + `"}]}`, false, `{"query":"x"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			search, fetch := newWebTools(t, &tavilyFake{reply: tc.reply}, 0)
+			tool := search
+			if tc.fetch {
+				tool = fetch
+			}
+			res, err := tool.Run(context.Background(), json.RawMessage(tc.args))
+			text := res.Output
+			if err != nil {
+				text = err.Error()
+			}
+			if strings.Contains(text, key) || strings.Contains(text, "ghp_abcdefghij") {
+				t.Fatalf("upstream string leaked a secret: %q", text)
+			}
+		})
+	}
+}
+
+func TestBoundedResultTinyCap(t *testing.T) {
+	for _, limit := range []int{1, 5, 11, 12, 13, 64} {
+		res := boundedResult(strings.Repeat("abcdefghij", 10), limit, "t")
+		if len(res.Output) > limit || !res.Truncated {
+			t.Errorf("limit %d: %d bytes %q truncated=%v", limit, len(res.Output), res.Output, res.Truncated)
+		}
+	}
+}
+
+func TestDomainFilterNormalization(t *testing.T) {
+	f := &tavilyFake{reply: `{"results":[]}`}
+	search, _ := newWebTools(t, f, 0)
+	for _, bad := range []string{`"example.com.."`, `"a..example.com"`, `"pg.example.internal."`, `"8.8.8.8"`} {
+		if _, err := search.Effects(json.RawMessage(`{"query":"x","include_domains":[` + bad + `]}`)); err == nil {
+			t.Errorf("include_domains %s accepted", bad)
+		}
+	}
+	if _, err := search.Run(context.Background(), json.RawMessage(`{"query":"x","include_domains":["Docs.Example.com."]}`)); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if d, _ := f.body["include_domains"].([]any); len(d) != 1 || d[0] != "docs.example.com" {
+		t.Fatalf("include_domains sent = %v", f.body["include_domains"])
 	}
 }

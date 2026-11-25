@@ -59,7 +59,11 @@ func NewWebTools(cfg WebConfig) ([]Tool, error) {
 	}
 	client := cfg.Client
 	if client == nil {
-		client = httputil.New(httputil.Options{Timeout: 30 * time.Second})
+		// Tavily search and extract are read-only from the operator's point
+		// of view (they only spend API credits), so replaying them after an
+		// ambiguous failure is safe. Redirects stay refused: the key and the
+		// query must never reach another origin.
+		client = httputil.New(httputil.Options{Timeout: 30 * time.Second, ReplaySafe: true})
 	}
 	limit := cfg.MaxOutputBytes
 	if limit <= 0 {
@@ -97,16 +101,34 @@ func (tv *tavily) post(ctx context.Context, path string, payload, out any) error
 		return fmt.Errorf("tavily: read response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		msg := strings.ReplaceAll(strings.TrimSpace(string(raw)), tv.key, "[REDACTED]")
-		if len(msg) > 512 {
-			msg = truncateBytes(msg, 512)
-		}
-		return fmt.Errorf("tavily: HTTP %d: %s", resp.StatusCode, secrets.Mask(msg))
+		return fmt.Errorf("tavily: HTTP %d: %s", resp.StatusCode, tv.redactBounded(string(raw)))
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("tavily: decode response: %w", err)
 	}
 	return nil
+}
+
+// maxUpstreamError bounds an upstream error message kept in an error.
+const maxUpstreamError = 512
+
+// redact strips the literal API key and recognized secrets from an
+// upstream-originated string. The whole string is redacted before any
+// truncation so a cut can never leave a key prefix behind.
+func (tv *tavily) redact(s string) string {
+	return secrets.Mask(strings.ReplaceAll(s, tv.key, "[REDACTED]"))
+}
+
+// redactBounded is redact for error messages: trimmed and capped.
+func (tv *tavily) redactBounded(s string) string {
+	msg := tv.redact(strings.TrimSpace(s))
+	if len(msg) > maxUpstreamError {
+		msg = truncateBytes(msg, maxUpstreamError)
+	}
+	if msg == "" {
+		msg = "empty response body"
+	}
+	return msg
 }
 
 // WebSearch is the web_search tool.
@@ -170,10 +192,11 @@ func (t *WebSearch) parse(raw json.RawMessage) (webSearchArgs, error) {
 		}
 		for i, d := range *list {
 			d = strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), "*."), ".")
-			if err := checkHost(d); err != nil {
+			host, err := checkHost(d)
+			if err != nil {
 				return a, fmt.Errorf("domain filter %q: %w", d, err)
 			}
-			(*list)[i] = d
+			(*list)[i] = host
 		}
 	}
 	return a, nil
@@ -231,7 +254,7 @@ func (t *WebSearch) Run(ctx context.Context, raw json.RawMessage) (Result, error
 		if i >= a.MaxResults {
 			break
 		}
-		fmt.Fprintf(&b, "[%d] %s\nURL: %s\n%s\n\n", i+1, strings.TrimSpace(r.Title), strings.TrimSpace(r.URL), strings.TrimSpace(r.Content))
+		fmt.Fprintf(&b, "[%d] %s\nURL: %s\n%s\n\n", i+1, t.tv.redact(strings.TrimSpace(r.Title)), t.tv.redact(strings.TrimSpace(r.URL)), t.tv.redact(strings.TrimSpace(r.Content)))
 	}
 	return boundedResult(strings.TrimSpace(b.String()), t.tv.limit, "web_search:tavily"), nil
 }
@@ -321,11 +344,11 @@ func (t *WebFetch) Run(ctx context.Context, raw json.RawMessage) (Result, error)
 	if len(resp.Results) == 0 || strings.TrimSpace(resp.Results[0].RawContent) == "" {
 		reason := "no content extracted"
 		if len(resp.FailedResults) > 0 && resp.FailedResults[0].Error != "" {
-			reason = resp.FailedResults[0].Error
+			reason = t.tv.redactBounded(resp.FailedResults[0].Error)
 		}
 		return Result{}, fmt.Errorf("web_fetch %s: %s", u, reason)
 	}
-	out := "URL: " + u.String() + "\n\n" + strings.TrimSpace(resp.Results[0].RawContent)
+	out := "URL: " + u.String() + "\n\n" + t.tv.redact(strings.TrimSpace(resp.Results[0].RawContent))
 	return boundedResult(out, t.tv.limit, "web_fetch:"+u.Hostname()), nil
 }
 
@@ -348,6 +371,10 @@ func boundedResult(out string, limit int, taint string) Result {
 	const marker = "\n[truncated]"
 	if len(out) <= limit {
 		return Result{Output: out, Taint: taint}
+	}
+	if limit <= len(marker) {
+		// No room for the marker; Truncated still reports the cut.
+		return Result{Output: truncateBytes(out, limit), Truncated: true, Taint: taint}
 	}
 	return Result{Output: truncateBytes(out, limit-len(marker)) + marker, Truncated: true, Taint: taint}
 }
@@ -442,9 +469,23 @@ func nonPublicAddr(a netip.Addr) bool {
 	return false
 }
 
+// maxURLNesting bounds how deep URLs embedded in query parameters (which
+// may themselves carry URLs) are followed before the input is rejected.
+const maxURLNesting = 4
+
 // checkPublicURL accepts only http(s) URLs without userinfo whose host is a
-// public DNS name (see checkHost).
-func checkPublicURL(raw string) (*url.URL, error) {
+// public DNS name (see checkHost). The returned URL carries the normalized
+// host (lowercase, root dot removed) and the original port; that exact URL
+// is what is shown and sent. Query parameter values are destinations too: each
+// is percent-decoded (up to three rounds, for double encoding) and checked
+// with the query-text rules, so an internal URL or host smuggled inside
+// ?next=... is rejected.
+func checkPublicURL(raw string) (*url.URL, error) { return checkURL(raw, 0) }
+
+func checkURL(raw string, depth int) (*url.URL, error) {
+	if depth > maxURLNesting {
+		return nil, errors.New("url nests too many embedded urls")
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, errors.New("url is required")
@@ -465,50 +506,86 @@ func checkPublicURL(raw string) (*url.URL, error) {
 	if u.Opaque != "" || u.Host == "" {
 		return nil, errors.New("url must have a host")
 	}
-	if p := u.Port(); p != "" {
-		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+	port := u.Port()
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 			return nil, errors.New("url has an invalid port")
 		}
 	}
-	host := u.Hostname()
-	if err := checkHost(host); err != nil {
-		return nil, fmt.Errorf("url host %q: %w", host, err)
+	host, err := checkHost(u.Hostname())
+	if err != nil {
+		return nil, fmt.Errorf("url host %q: %w", u.Hostname(), err)
 	}
-	u.Host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if p := u.Port(); p != "" {
-		u.Host += ":" + p
+	u.Host = host
+	if port != "" {
+		u.Host += ":" + port
+	}
+	for key, values := range u.Query() {
+		for _, v := range values {
+			if err := checkParamValue(v, depth); err != nil {
+				return nil, fmt.Errorf("url parameter %q: %w", key, err)
+			}
+		}
 	}
 	return u, nil
 }
 
-// checkHost requires a multi-label ASCII DNS name (IDNs as punycode) that is
-// not an IP literal in any notation and not under an internal zone.
-func checkHost(host string) error {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+func checkParamValue(v string, depth int) error {
+	for range 3 {
+		if err := checkText(v, depth+1); err != nil {
+			return err
+		}
+		next, err := url.QueryUnescape(v)
+		if err != nil || next == v {
+			return nil
+		}
+		v = next
+	}
+	return checkText(v, depth+1)
+}
+
+// checkHost normalizes host and requires a multi-label ASCII DNS name
+// (IDNs as punycode) that is not an IP literal in any notation and not
+// under an internal zone. Exactly one trailing root dot is removed first;
+// any other empty label is rejected. It returns the normalized name, which
+// is what callers must send.
+func checkHost(host string) (string, error) {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	if h == "" {
-		return errors.New("empty host")
+		return "", errors.New("empty host")
 	}
 	if strings.HasPrefix(h, "[") || strings.Contains(h, ":") {
-		return errors.New("IP address literals are not allowed")
+		return "", errors.New("IP address literals are not allowed")
 	}
 	if _, err := netip.ParseAddr(h); err == nil {
-		return errors.New("IP address literals are not allowed")
+		return "", errors.New("IP address literals are not allowed")
 	}
 	for _, r := range h {
 		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
-			return errors.New("host must be an ASCII DNS name (use punycode for IDNs)")
+			return "", errors.New("host must be an ASCII DNS name (use punycode for IDNs)")
+		}
+	}
+	if len(h) > 253 {
+		return "", errors.New("host name too long")
+	}
+	for _, l := range strings.Split(h, ".") {
+		if l == "" {
+			return "", errors.New("host has an empty DNS label")
+		}
+		if len(l) > 63 {
+			return "", errors.New("host has a DNS label over 63 bytes")
 		}
 	}
 	if _, ok := parseLooseIPv4(h); ok || allNumericLabels(h) {
-		return errors.New("numeric or encoded IP hosts are not allowed")
+		return "", errors.New("numeric or encoded IP hosts are not allowed")
 	}
 	if !strings.Contains(h, ".") {
-		return errors.New("single-label (intranet) hosts are not allowed")
+		return "", errors.New("single-label (intranet) hosts are not allowed")
 	}
 	if internalName(h) {
-		return errors.New("internal hostnames are not allowed")
+		return "", errors.New("internal hostnames are not allowed")
 	}
-	return nil
+	return h, nil
 }
 
 func internalName(h string) bool {
@@ -571,22 +648,46 @@ func parseLooseIPv4(s string) (netip.Addr, bool) {
 	return netip.AddrFrom4([4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}), true
 }
 
-// hasEncodingMarker reports hex or leading-zero octal parts, which ordinary
-// prose (versions, counts) does not contain.
-func hasEncodingMarker(s string) bool {
-	for _, p := range strings.Split(s, ".") {
-		if strings.HasPrefix(p, "0x") || len(p) > 1 && p[0] == '0' {
-			return true
-		}
-	}
-	return false
+// hostWords are words after which the next token names a destination:
+// network commands and connect/host phrasing. A preposition in between
+// ("connect to X", "ssh into X") keeps the host position.
+var hostWords = map[string]bool{
+	"ping": true, "ping6": true, "ssh": true, "scp": true, "sftp": true, "mosh": true, "telnet": true,
+	"curl": true, "wget": true, "nc": true, "ncat": true, "netcat": true, "nslookup": true, "dig": true,
+	"host": true, "hostname": true, "traceroute": true, "tracert": true, "mtr": true, "-h": true, "--host": true,
+	"connect": true, "connects": true, "connecting": true, "connected": true, "connection": true,
+	"ip": true, "addr": true, "address": true, "resolve": true, "resolving": true, "reach": true,
 }
 
-// checkQuery rejects queries that would disclose internal destinations:
-// embedded URLs and site: filters are held to the URL/host rules, and free
-// text may not contain non-public IP literals (any notation), host:port or
-// user@host pointing at internal names, or names under internal zones. A bare
-// word such as "localhost" or a plain number is allowed in prose.
+var hostPrepositions = map[string]bool{"to": true, "into": true, "from": true, "at": true, "via": true, "on": true}
+
+// fileWords mark the neighbouring token as a file name.
+var fileWords = map[string]bool{"file": true, "files": true, "filename": true, "filenames": true}
+
+// checkQuery rejects queries that would disclose destinations. Every
+// whitespace-separated token (surrounding quotes/brackets and trailing
+// sentence punctuation, including root dots, removed) is checked:
+//
+//   - embedded URLs (scheme:// or //host) follow the web_fetch URL rules and
+//     site: filters the host rules (checkHost);
+//   - IPv4 dotted quads and IPv6 literals are rejected anywhere, public or
+//     not (plan 2.4), as are dotted numeric forms that only make sense as an
+//     address: any 0x part, four parts, or a leading-zero octal part
+//     decoding to a non-public address;
+//   - in a host position — after user@, before :port, inside [...], or
+//     right after a host word (ping, ssh,
+//     curl, dig, connect, ip, ... optionally followed by to/into/from/at/
+//     via/on) — any inet_aton form is an address, so bare integers, hex and
+//     octal ("connect to 2130706433") are rejected there and only there;
+//     ordinary counts, versions and error codes elsewhere stay searchable;
+//   - names under internal zones (.internal, .svc, .local, ...) are
+//     rejected wherever they appear as a dotted name, including the first
+//     segment of host/path; a bare single label ("localhost", "local") is
+//     only rejected in a host position. A ".svc" name is allowed in an
+//     explicit file context — a path segment after "/" or a token next to
+//     the word file/files/filename — because it is also the WCF service
+//     file extension; a token starting with "." is an extension, not a
+//     host.
 func checkQuery(q string) error {
 	if q == "" {
 		return errors.New("query is required")
@@ -597,60 +698,124 @@ func checkQuery(q string) error {
 	if secrets.PolicyTrigger(q) {
 		return errors.New("query appears to contain a secret")
 	}
-	for _, tok := range strings.Fields(q) {
-		tok = strings.Trim(tok, "\"'`()<>{},;!?")
-		tok = strings.TrimRight(tok, ".:")
-		lower := strings.ToLower(tok)
-		switch {
-		case lower == "":
-			continue
-		case strings.Contains(lower, "://"):
-			if _, err := checkPublicURL(tok); err != nil {
-				return fmt.Errorf("query contains a disallowed URL: %w", err)
-			}
-			continue
-		case strings.HasPrefix(lower, "site:"):
-			if err := checkHost(lower[len("site:"):]); err != nil {
-				return fmt.Errorf("query site: filter: %w", err)
-			}
+	return checkText(q, 0)
+}
+
+func checkText(q string, depth int) error {
+	fields := strings.Fields(q)
+	words := make([]string, len(fields))
+	for i, f := range fields {
+		words[i] = cleanToken(f)
+	}
+	for i, tok := range words {
+		if tok == "" {
 			continue
 		}
-		if err := checkQueryToken(lower); err != nil {
-			return fmt.Errorf("query token %q: %w", tok, err)
+		hostPos := false
+		if i > 0 && hostWords[words[i-1]] {
+			hostPos = true
+		} else if i > 1 && hostPrepositions[words[i-1]] && hostWords[words[i-2]] {
+			hostPos = true
+		}
+		fileCtx := i > 0 && fileWords[words[i-1]] || i+1 < len(words) && fileWords[words[i+1]]
+		if err := checkToken(tok, hostPos, fileCtx, depth); err != nil {
+			return fmt.Errorf("query token %q: %w", fields[i], err)
 		}
 	}
 	return nil
 }
 
-func checkQueryToken(tok string) error {
-	hostCtx := false // the token names a destination (user@host or host:port)
-	if i := strings.LastIndex(tok, "@"); i >= 0 {
-		tok, hostCtx = tok[i+1:], true
-	}
-	host := tok
-	if h, port, err := net.SplitHostPort(tok); err == nil && port != "" && strings.Trim(port, "0123456789") == "" {
-		host, hostCtx = h, true
-	} else if strings.HasPrefix(tok, "[") && strings.HasSuffix(tok, "]") {
-		host = tok[1 : len(tok)-1]
-	}
-	if strings.HasPrefix(host, ".") || strings.Contains(host, "/") {
-		return nil // file names and paths, not hosts
-	}
-	if a, err := netip.ParseAddr(host); err == nil {
-		if nonPublicAddr(a) {
-			return errors.New("non-public IP address")
+// cleanToken lowercases tok and strips surrounding quotes and brackets and
+// trailing sentence punctuation (so "localhost." and "host:" reduce to the
+// name). Square brackets are kept for [IPv6] literals.
+func cleanToken(tok string) string {
+	tok = strings.Trim(tok, "\"'`()<>{},;!?")
+	tok = strings.TrimRight(tok, ".:,;!?")
+	return strings.ToLower(tok)
+}
+
+func checkToken(tok string, hostPos, fileCtx bool, depth int) error {
+	switch {
+	case strings.Contains(tok, "://"):
+		if _, err := checkURL(tok, depth+1); err != nil {
+			return fmt.Errorf("disallowed URL: %w", err)
+		}
+		return nil
+	case strings.HasPrefix(tok, "//") && len(tok) > 2 && tok[2] != '/':
+		if _, err := checkURL("https:"+tok, depth+1); err != nil {
+			return fmt.Errorf("disallowed URL: %w", err)
+		}
+		return nil
+	case strings.HasPrefix(tok, "site:"):
+		if _, err := checkHost(tok[len("site:"):]); err != nil {
+			return fmt.Errorf("site: filter: %w", err)
 		}
 		return nil
 	}
-	if a, ok := parseLooseIPv4(host); ok {
-		destination := hostCtx && (strings.Contains(host, ".") || len(host) >= 8)
-		if (hasEncodingMarker(host) || destination) && nonPublicAddr(a) {
+	if i := strings.LastIndex(tok, "@"); i >= 0 {
+		tok, hostPos = tok[i+1:], true
+	}
+	// host/path: the first segment is host-like; later segments are files.
+	if i := strings.IndexByte(tok, '/'); i >= 0 {
+		for _, seg := range strings.Split(tok[i+1:], "/") {
+			if err := checkName(seg, false, true); err != nil {
+				return err
+			}
+		}
+		tok = tok[:i]
+		if tok == "" || tok == "." || tok == ".." || tok == "~" {
+			return nil // absolute or relative path
+		}
+	}
+	if h, port, err := net.SplitHostPort(tok); err == nil && port != "" && strings.Trim(port, "0123456789") == "" {
+		tok, hostPos = h, true
+	} else if strings.HasPrefix(tok, "[") && strings.HasSuffix(tok, "]") {
+		tok, hostPos = tok[1:len(tok)-1], true
+	}
+	return checkName(tok, hostPos, fileCtx)
+}
+
+// checkName applies the address and internal-zone rules to one name.
+func checkName(name string, hostPos, fileCtx bool) error {
+	name = strings.TrimRight(name, ".") // root dots, valid or not, never hide a zone
+	if name == "" || strings.HasPrefix(name, ".") {
+		return nil // empty or a file extension such as ".svc"
+	}
+	if _, err := netip.ParseAddr(name); err == nil {
+		return errors.New("IP address literals are not allowed")
+	}
+	if a, ok := parseLooseIPv4(name); ok {
+		parts := strings.Split(name, ".")
+		switch {
+		case hostPos:
+			return errors.New("numeric or encoded IP address in a host position")
+		case len(parts) == 4 || strings.Contains(name, "0x") && len(parts) > 1:
+			return errors.New("encoded IP address")
+		case len(parts) > 1 && hasOctalPart(parts) && nonPublicAddr(a):
 			return errors.New("encoded non-public IP address")
 		}
 		return nil
 	}
-	if internalName(host) && (host != "localhost" || hostCtx) {
-		return errors.New("internal hostname")
+	if !internalName(name) {
+		return nil
 	}
-	return nil
+	if !strings.Contains(name, ".") {
+		if hostPos {
+			return errors.New("internal hostname")
+		}
+		return nil // a bare word such as "local" or "localhost" in prose
+	}
+	if fileCtx && strings.HasSuffix(name, ".svc") {
+		return nil // WCF service file, e.g. "Service1.svc file"
+	}
+	return errors.New("internal hostname")
+}
+
+func hasOctalPart(parts []string) bool {
+	for _, p := range parts {
+		if len(p) > 1 && p[0] == '0' && !strings.HasPrefix(p, "0x") {
+			return true
+		}
+	}
+	return false
 }
