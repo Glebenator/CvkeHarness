@@ -17,9 +17,10 @@ func (r *Resolver) resolveKeychain(ctx context.Context, service, account string)
 		"-a", account,
 		"-w",
 	}
-	val, err := r.runFixedArgv(ctx, argv, fmt.Sprintf("keychain://%s/%s", service, account))
+	label := fmt.Sprintf("keychain://%s/%s lookup (%s)", service, account, macOSSecurityBinary)
+	val, err := r.runHelper(ctx, argv, label)
 	if err != nil {
-		return "", fmt.Errorf("keychain://%s/%s: %w (ensure the generic password exists in your macOS Keychain or switch to file:// or env://)", service, account, err)
+		return "", fmt.Errorf("%w (ensure the generic password exists in your macOS Keychain, or switch to file:// or env://)", err)
 	}
 	return val, nil
 }

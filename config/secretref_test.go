@@ -44,10 +44,26 @@ func TestExecHelperProcess(t *testing.T) {
 	case "sleep":
 		time.Sleep(10 * time.Second)
 		fmt.Print("too-late\n")
+	case "sleep-short":
+		time.Sleep(6 * time.Second)
 	case "exact-64k":
 		fmt.Print(strings.Repeat("A", MaxExecOutputBytes))
 	case "over-64k":
 		fmt.Print(strings.Repeat("B", MaxExecOutputBytes+1024))
+	case "print-env":
+		name := os.Getenv("CVKE_TEST_PRINT_VAR")
+		if v, ok := os.LookupEnv(name); ok {
+			fmt.Print("value:" + v + "\n")
+		} else {
+			fmt.Print("unset:" + name + "\n")
+		}
+	case "print-cwd":
+		wd, _ := os.Getwd()
+		fmt.Print("helper-cwd:" + wd + "\n")
+	case "orphan-holds-stdout":
+		// Leave a process outside our group holding stdout open, then hang.
+		spawnDetachedSleeper()
+		time.Sleep(10 * time.Second)
 	case "empty":
 		// prints nothing
 	case "fail-stderr":
@@ -135,7 +151,8 @@ func TestSecretRefValidation(t *testing.T) {
 func TestResolveEnvRef(t *testing.T) {
 	const secretVal = "env-unique-secret-xyz987654321"
 	r := &Resolver{
-		LookupEnv: func(k string) (string, bool) {
+		ready: true,
+		lookupEnv: func(k string) (string, bool) {
 			if k == "TEST_OPENROUTER_KEY" {
 				return secretVal, true
 			}
@@ -173,12 +190,12 @@ func TestResolveFileRef(t *testing.T) {
 	if err := os.WriteFile(okFile, []byte(secretVal+"\r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ref, err := FormatFileRef(okFile)
+	ref, err := formatFileRef(okFile)
 	if err != nil {
 		t.Fatalf("FormatFileRef: %v", err)
 	}
 
-	r := NewResolver()
+	r := (&Config{}).SecretResolver()
 	got, err := r.Resolve(context.Background(), ref)
 	if err != nil {
 		t.Fatalf("Resolve(file 0600) error: %v", err)
@@ -195,7 +212,7 @@ func TestResolveFileRef(t *testing.T) {
 	if err := os.WriteFile(roFile, []byte(secretVal+"\n"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	roRef, err := FormatFileRef(roFile)
+	roRef, err := formatFileRef(roFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +225,7 @@ func TestResolveFileRef(t *testing.T) {
 	if err := os.WriteFile(emptyFile, []byte("\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	emptyRef, _ := FormatFileRef(emptyFile)
+	emptyRef, _ := formatFileRef(emptyFile)
 	if _, err := r.Resolve(context.Background(), emptyRef); err == nil {
 		t.Fatal("expected error for empty secret file")
 	}
@@ -218,7 +235,7 @@ func TestResolveFileRef(t *testing.T) {
 	if err := os.WriteFile(bigFile, []byte(strings.Repeat("x", MaxSecretFileBytes+10)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bigRef, _ := FormatFileRef(bigFile)
+	bigRef, _ := formatFileRef(bigFile)
 	if _, err := r.Resolve(context.Background(), bigRef); err == nil {
 		t.Fatal("expected error for oversized secret file")
 	}
@@ -228,7 +245,7 @@ func TestResolveFileRef(t *testing.T) {
 		if err := os.WriteFile(looseFile, []byte(secretVal), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		looseRef, _ := FormatFileRef(looseFile)
+		looseRef, _ := formatFileRef(looseFile)
 		_, err := r.Resolve(context.Background(), looseRef)
 		if err == nil || !strings.Contains(err.Error(), "chmod 600") {
 			t.Fatalf("0644 secret file error = %v, want chmod 600 guidance", err)
@@ -245,7 +262,7 @@ func TestResolveExecRef(t *testing.T) {
 	makeRef := func(extraArgs ...string) SecretRef {
 		t.Helper()
 		argv := append([]string{testBin, "-test.run=^TestExecHelperProcess$"}, extraArgs...)
-		ref, err := FormatExecRef(argv)
+		ref, err := formatExecRef(argv)
 		if err != nil {
 			t.Fatalf("FormatExecRef: %v", err)
 		}
@@ -253,11 +270,7 @@ func TestResolveExecRef(t *testing.T) {
 	}
 
 	helperResolver := func(mode string, timeout time.Duration) *Resolver {
-		env := append(sanitizedExecEnv(), testExecHelperEnv+"="+mode)
-		return &Resolver{
-			ExecTimeout: timeout,
-			BaseEnv:     env,
-		}
+		return helperTestResolver(nil, mode, timeout)
 	}
 
 	t.Run("success and literal registration", func(t *testing.T) {
@@ -351,7 +364,7 @@ func TestResolveExecRef(t *testing.T) {
 }
 
 func TestResolveKeychainPlatform(t *testing.T) {
-	r := NewResolver()
+	r := (&Config{}).SecretResolver()
 	_, err := r.Resolve(context.Background(), "keychain://cvkeharness-nonexistent-test/acct")
 	if err == nil {
 		t.Fatal("expected error for nonexistent or unsupported keychain entry")

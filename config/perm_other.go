@@ -4,48 +4,44 @@ package config
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 )
 
-// CheckDirPermissions verifies that dir exists and is a directory.
-// Unix owner and 0700 mode checks are skipped on non-Unix platforms.
-func CheckDirPermissions(dir string) error {
-	fi, err := os.Stat(dir)
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() {
-		return fmt.Errorf("config directory %s is not a directory", dir)
-	}
-	return nil
-}
+// ownershipChecks reports whether POSIX owner and mode rules apply. On
+// Windows privacy relies on the per-user profile ACL; internal/safefs still
+// refuses reparse points on every path.
+const ownershipChecks = false
 
-// CheckFilePermissions verifies that path exists and is a regular file.
-// Unix owner and 0600 mode checks are skipped on non-Unix platforms.
-func CheckFilePermissions(path string) error {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
+// currentUID mirrors the Unix test seam; os.Geteuid returns -1 here.
+var currentUID = os.Geteuid
+
+func checkAncestorDir(string, fs.FileInfo) error { return nil }
+
+func checkOwner(string, string, fs.FileInfo) error { return nil }
+
+func checkPrivateDir(string, string, fs.FileInfo) error { return nil }
+
+func checkConfigFileInfo(path string, fi fs.FileInfo) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("config file %s is not a regular file", path)
 	}
 	return nil
 }
 
-// checkSecretFilePerm verifies that path exists and is a regular file on
-// non-Unix platforms.
-func checkSecretFilePerm(path string) error {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
+func checkSecretFileInfo(path string, fi fs.FileInfo, _ bool) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("secret file %s is not a regular file", path)
 	}
 	return nil
 }
 
-func checkOwner(_, _ string, _ os.FileInfo) error {
-	return nil
+// checkHelperFile fails closed: without an ACL check nothing establishes
+// who can replace a helper binary on Windows.
+func checkHelperFile(path string, _ fs.FileInfo) error {
+	return fmt.Errorf("%s cannot be verified on this platform (no owner/ACL check is implemented); use env:// or file:// instead of exec://", path)
 }
+
+func chmodVerifiedDir(string, fs.FileInfo, fs.FileMode) error { return nil }
+
+func chmodOpenFile(*os.File, fs.FileMode) error { return nil }

@@ -57,13 +57,20 @@ func newConfigShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			for _, notice := range cfg.Deprecations() {
+			policy, err := cfg.EffectiveSecurity()
+			if err != nil {
+				return err
+			}
+			for _, notice := range policy.Deprecations() {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Notice: security.%s (%s -> %s): %s\n",
 					termui.SanitizeLine(notice.Field),
 					termui.SanitizeLine(notice.From),
 					termui.SanitizeLine(notice.To),
 					termui.SanitizeLine(notice.Message),
 				)
+			}
+			for _, warning := range cfg.EnvPassthroughWarnings() {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: env_passthrough %s\n", termui.SanitizeLine(warning))
 			}
 			masked, err := cfg.MaskedYAML()
 			if err != nil {
@@ -86,8 +93,10 @@ func newConfigMigrateSecretsCmd() *cobra.Command {
   - Collapses v1's 8 model roles into Primary + Fast
   - Migrates legacy security settings via securitypolicy
   - Tightens directory/file permissions to 0700/0600 and writes a 0600 timestamped backup
+  - Lists every v1 setting that has no place in v2
 
-Idempotent: safe to run more than once.`,
+Nothing is changed until the whole migration validates; existing secret files
+are never overwritten. Idempotent: safe to run more than once.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dir, err := config.Dir()

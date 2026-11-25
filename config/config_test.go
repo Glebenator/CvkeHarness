@@ -13,6 +13,15 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
+func mustPolicy(t *testing.T, cfg *Config) securitypolicy.EffectivePolicy {
+	t.Helper()
+	p, err := cfg.EffectiveSecurity()
+	if err != nil {
+		t.Fatalf("EffectiveSecurity: %v", err)
+	}
+	return p
+}
+
 func writeSecureConfig(t *testing.T, yamlBody string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), DirName)
@@ -57,11 +66,11 @@ func TestLoadFromDirValidAndFastFallback(t *testing.T) {
 	if cfg.Sandbox != SandboxPreferred {
 		t.Fatalf("Sandbox = %q, want %q", cfg.Sandbox, SandboxPreferred)
 	}
-	if cfg.Policy().Profile != securitypolicy.ProfileReasonable {
-		t.Fatalf("Policy().Profile = %q, want reasonable", cfg.Policy().Profile)
+	if mustPolicy(t, cfg).Profile != securitypolicy.ProfileReasonable {
+		t.Fatalf("Policy().Profile = %q, want reasonable", mustPolicy(t, cfg).Profile)
 	}
-	if len(cfg.Deprecations()) != 0 {
-		t.Fatalf("unexpected deprecations: %+v", cfg.Deprecations())
+	if len(mustPolicy(t, cfg).Deprecations()) != 0 {
+		t.Fatalf("unexpected deprecations: %+v", mustPolicy(t, cfg).Deprecations())
 	}
 
 	primary, err := cfg.ResolveModel(provider.Primary)
@@ -149,6 +158,15 @@ func TestPermissionChecksUnix(t *testing.T) {
 		t.Cleanup(func() { currentUID = orig })
 
 		_, err := LoadFromDir(dir)
+		if err == nil || !strings.Contains(err.Error(), "owned by uid") {
+			t.Fatalf("LoadFromDir with a foreign owner = %v, want owner refusal", err)
+		}
+
+		dirInfo, statErr := os.Stat(dir)
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+		err = checkPrivateDir("config directory", dir, dirInfo)
 		if err == nil {
 			t.Fatal("expected wrong-owner error for dir")
 		}
@@ -156,7 +174,11 @@ func TestPermissionChecksUnix(t *testing.T) {
 			t.Fatalf("dir wrong-owner error %q missing owner/chown guidance", err.Error())
 		}
 
-		err = CheckFilePermissions(PathIn(dir))
+		fi, statErr := os.Stat(PathIn(dir))
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+		err = checkConfigFileInfo(PathIn(dir), fi)
 		if err == nil {
 			t.Fatal("expected wrong-owner error for file")
 		}
@@ -294,15 +316,13 @@ tools:
 		sub  string
 	}{
 		{"env:// secret var exact", "OPENROUTER_API_KEY", "secret"},
-		{"env:// secret var case-insensitive", "openrouter_api_key", "secret"},
 		{"env:// tool secret var", "TAVILY_API_KEY", "secret"},
-		{"DOCKER_HOST", "DOCKER_HOST", "DOCKER_HOST"},
-		{"PODMAN_HOST", "PODMAN_HOST", "PODMAN_HOST"},
 		{"LD_PRELOAD", "LD_PRELOAD", "LD_PRELOAD"},
 		{"DYLD_INSERT_LIBRARIES", "DYLD_INSERT_LIBRARIES", "DYLD_INSERT_LIBRARIES"},
 		{"BASH_ENV", "BASH_ENV", "BASH_ENV"},
 		{"GIT_SSH_COMMAND", "GIT_SSH_COMMAND", "GIT_SSH_COMMAND"},
-		{"SSH_AUTH_SOCK", "SSH_AUTH_SOCK", "SSH_AUTH_SOCK"},
+		{"PATH is harness-managed", "PATH", "PATH"},
+		{"TMPDIR is harness-managed", "TMPDIR", "TMPDIR"},
 		{"invalid name with equals", "FOO=BAR", "env_passthrough"},
 	}
 
@@ -340,10 +360,10 @@ security:
 	if err != nil {
 		t.Fatalf("LoadFromDir error: %v", err)
 	}
-	if cfg.Policy().Profile != securitypolicy.ProfileLLMAdvisor {
-		t.Fatalf("Policy().Profile = %q, want llm_advisor", cfg.Policy().Profile)
+	if mustPolicy(t, cfg).Profile != securitypolicy.ProfileLLMAdvisor {
+		t.Fatalf("Policy().Profile = %q, want llm_advisor", mustPolicy(t, cfg).Profile)
 	}
-	if len(cfg.Deprecations()) == 0 {
+	if len(mustPolicy(t, cfg).Deprecations()) == 0 {
 		t.Fatal("expected security deprecations for llm_judge, got none")
 	}
 }

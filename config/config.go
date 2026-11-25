@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/provider"
 	"github.com/glebenator/cvkeharness/securitypolicy"
@@ -92,7 +95,6 @@ type Config struct {
 	Tools          ToolsConfig               `yaml:"tools,omitempty"`
 
 	sourcePath string
-	policy     securitypolicy.EffectivePolicy
 }
 
 // ResolvedModel is one resolved model slot ready to construct a provider.Model.
@@ -105,12 +107,13 @@ type ResolvedModel struct {
 	Fallback bool
 }
 
-// DefaultConfig returns a minimal, safe v2 configuration template.
+// DefaultConfig returns a minimal, safe v2 configuration template. Sandbox
+// is left unset so EffectiveSandboxMode applies the per-run default:
+// required for unattended runs, preferred for interactive ones.
 func DefaultConfig() *Config {
 	return &Config{
 		Version:  SchemaVersion,
 		Security: securitypolicy.DefaultSelection(),
-		Sandbox:  SandboxPreferred,
 	}
 }
 
@@ -125,37 +128,86 @@ func Load() (*Config, error) {
 	return LoadFromDir(dir)
 }
 
-// LoadFromDir reads and validates config.yaml from dir after verifying owner
-// and permission requirements (0700 dir, 0600 file on Unix).
+// LoadFromDir reads and validates config.yaml from dir. On Unix every
+// directory above dir must be owned by root or the current uid and not be
+// group/other-writable, dir must be a real (non-symlink) owner-owned 0700
+// directory, and config.yaml a real, single-link, owner-owned 0600 file. The
+// checks are made on what is actually opened: the walk is
+// descriptor-relative and the file's owner and mode come from fstat.
 func LoadFromDir(dir string) (*Config, error) {
-	path := PathIn(dir)
-	if err := CheckDirPermissions(dir); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("config directory %s does not exist; create it with mode 0700 or run setup", dir)
-		}
-		return nil, err
-	}
-	if err := CheckFilePermissions(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("config file %s not found; create %s (mode 0600) or migrate a v1 config with \"cvkeharness config migrate-secrets\"", path, path)
-		}
-		return nil, err
-	}
-
-	f, err := os.Open(path)
+	td, err := openConfigDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open config file %s: %w", path, err)
+		return nil, err
+	}
+	defer td.Close()
+	if err := checkPrivateDir("config directory", td.path, td.info); err != nil {
+		return nil, err
+	}
+	f, fi, err := openConfigFile(td)
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
-
-	data, err := io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read config file %s: %w", path, err)
+	path := filepath.Join(td.path, FileName)
+	if err := checkConfigFileInfo(path, fi); err != nil {
+		return nil, err
 	}
-	if len(data) > maxConfigFileBytes {
-		return nil, fmt.Errorf("config file %s exceeds %d byte limit", path, maxConfigFileBytes)
+	data, err := readCapped(f.File, maxConfigFileBytes, path)
+	if err != nil {
+		return nil, err
 	}
 	return DecodeStrict(data, path)
+}
+
+// openConfigDir opens dir after the ancestor walk, without judging dir's own
+// mode (callers do: Load requires 0700, Save and migration tighten it).
+func openConfigDir(dir string) (*trustedDir, error) {
+	td, err := openTrustedDir(dir)
+	if err == nil {
+		return td, nil
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("config directory %s does not exist; create it with mode 0700 or run setup: %w", dir, err)
+	case errors.Is(err, safefs.ErrSymlink):
+		return nil, fmt.Errorf("config directory %s must be a real directory, not a symlink; replace it with a real directory owned by you (mode 0700): %w", dir, err)
+	default:
+		return nil, fmt.Errorf("config directory %s cannot be trusted: %w", dir, err)
+	}
+}
+
+// openConfigFile opens config.yaml inside td without following a symlink
+// and returns the descriptor's fstat.
+func openConfigFile(td *trustedDir) (*safefs.File, fs.FileInfo, error) {
+	path := filepath.Join(td.path, FileName)
+	f, err := td.OpenFile(FileName)
+	if err != nil {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, nil, fmt.Errorf("config file %s not found; create %s (mode 0600) or migrate a v1 config with \"cvkeharness config migrate-secrets\"", path, path)
+		case errors.Is(err, safefs.ErrSymlink):
+			return nil, nil, fmt.Errorf("config file %s must be a regular file, not a symlink; replace it with a real file owned by you (mode 0600)", path)
+		default:
+			return nil, nil, describeOpenError("config file", path, err)
+		}
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("config file %s: %w", path, err)
+	}
+	return f, fi, nil
+}
+
+func readCapped(r io.Reader, limit int, path string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s exceeds the %d KiB size limit", path, limit>>10)
+	}
+	return data, nil
 }
 
 // DecodeStrict parses YAML bytes with unknown-field rejection and validates
@@ -164,18 +216,14 @@ func DecodeStrict(data []byte, sourcePath string) (*Config, error) {
 	if sourcePath == "" {
 		sourcePath = FileName
 	}
+	if _, err := parseConfigDocument(data, sourcePath); err != nil {
+		return nil, err
+	}
 	var cfg Config
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&cfg); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("%s: config file is empty; define version, connections, models, and security", sourcePath)
-		}
 		return nil, formatDecodeError(sourcePath, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: multiple YAML documents are not allowed; keep a single configuration document", sourcePath)
 	}
 
 	cfg.sourcePath = sourcePath
@@ -186,8 +234,8 @@ func DecodeStrict(data []byte, sourcePath string) (*Config, error) {
 	return &cfg, nil
 }
 
-// Save validates and atomically writes c to ~/.cvkeharness/config.yaml with
-// 0700 directory and 0600 file permissions.
+// Save validates and atomically writes c to ~/.cvkeharness/config.yaml (see
+// SaveToDir).
 func (c *Config) Save() error {
 	dir, err := Dir()
 	if err != nil {
@@ -196,8 +244,9 @@ func (c *Config) Save() error {
 	return c.SaveToDir(dir)
 }
 
-// SaveToDir validates and atomically writes c to dir/config.yaml with 0700
-// directory and 0600 file permissions.
+// SaveToDir validates and atomically writes c to dir/config.yaml. The
+// ancestor walk and symlink refusal of LoadFromDir run first; only then is
+// dir created (0700) or tightened to 0700 through a no-follow descriptor.
 func (c *Config) SaveToDir(dir string) error {
 	if c == nil {
 		return errors.New("configuration is required")
@@ -206,19 +255,94 @@ func (c *Config) SaveToDir(dir string) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	if err := ensureSecureDir(dir); err != nil {
-		return err
-	}
 	data, err := yaml.Marshal(c)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	path := PathIn(dir)
+	td, _, err := prepareConfigDir(dir, true)
+	if err != nil {
+		return err
+	}
+	defer td.Close()
+	path := filepath.Join(td.path, FileName)
+	switch fi, err := td.Lstat(FileName); {
+	case err == nil && fi.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("config file %s is a symlink; remove it and save again so the config is a real file you own", path)
+	case err == nil && !fi.Mode().IsRegular():
+		return fmt.Errorf("config file %s is not a regular file; move it aside and save again", path)
+	case err == nil:
+		if err := checkOwner("config file", path, fi); err != nil {
+			return err
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("inspect config file %s: %w", path, err)
+	}
 	if err := writeFileAtomic(path, data, 0o600); err != nil {
 		return fmt.Errorf("write config %s: %w", path, err)
 	}
 	c.sourcePath = path
 	return nil
+}
+
+// prepareConfigDir opens dir for writing: ancestors verified, dir not a
+// symlink and owned by the current uid, created with 0700 if create is set
+// and it is missing, and tightened to 0700 if looser. It returns a note for
+// each permission it fixed.
+func prepareConfigDir(dir string, create bool) (*trustedDir, []string, error) {
+	td, err := openConfigDir(dir)
+	if err != nil && create && errors.Is(err, fs.ErrNotExist) {
+		if err := createPrivateDir(dir); err != nil {
+			return nil, nil, err
+		}
+		td, err = openConfigDir(dir)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	fixed, err := tightenDir("config directory", td)
+	if err != nil {
+		_ = td.Close()
+		return nil, nil, err
+	}
+	return td, fixed, nil
+}
+
+// createPrivateDir creates dir with mode 0700 inside its verified parent.
+func createPrivateDir(dir string) error {
+	parent, err := openTrustedDir(filepath.Dir(filepath.Clean(dir)))
+	if err != nil {
+		return describeOpenError("directory", filepath.Dir(dir), err)
+	}
+	defer parent.Close()
+	if ownershipChecks && !coveredByTrustedRoot(parent.path) {
+		if err := checkAncestorDir(parent.path, parent.info); err != nil {
+			return err
+		}
+	}
+	target := parent.ChildPath(filepath.Base(dir))
+	if err := os.Mkdir(target, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("create directory %s: %w", target, err)
+	}
+	return nil
+}
+
+// tightenDir requires td to be owned by the current uid and sets 0700 if its
+// mode is looser, through a no-follow descriptor checked against td.
+func tightenDir(kind string, td *trustedDir) ([]string, error) {
+	if !ownershipChecks {
+		return nil, nil
+	}
+	if err := checkOwner(kind, td.path, td.info); err != nil {
+		return nil, err
+	}
+	perm := td.info.Mode().Perm()
+	if perm == 0o700 {
+		return nil, nil
+	}
+	if err := chmodVerifiedDir(td.path, td.info, 0o700); err != nil {
+		return nil, fmt.Errorf("tighten permissions on %s to 0700: %w", td.path, err)
+	}
+	return []string{fmt.Sprintf("%s (%04o -> 0700)", td.path, perm)}, nil
 }
 
 // SourcePath returns the path this Config was loaded from or saved to, if any.
@@ -291,11 +415,9 @@ func (c *Config) Validate() error {
 	}
 
 	// Validate security selection via securitypolicy.Resolve (handles v1->v2 migration notices).
-	effective, err := securitypolicy.Resolve(c.Security)
-	if err != nil {
+	if _, err := securitypolicy.Resolve(c.Security); err != nil {
 		return fmt.Errorf("%s: security: %w", loc, err)
 	}
-	c.policy = effective
 
 	// Validate connections in deterministic order.
 	connIDs := make([]string, 0, len(c.Connections))
@@ -330,39 +452,54 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Validate env_passthrough against env:// secret vars and dangerous vars.
-	if err := ValidateEnvPassthrough(c.EnvPassthrough, c.ReferencedEnvVars()); err != nil {
-		return fmt.Errorf("%s: %w", loc, err)
+	// env_passthrough: internal/proc is the single authority (plan 2.1).
+	if _, err := proc.ValidatePassthrough(c.EnvPassthrough, c.ReferencedEnvVars()); err != nil {
+		return &passthroughError{loc: loc, err: err}
 	}
 
 	return nil
 }
 
-// EffectiveSecurity resolves and returns the immutable security policy.
+// passthroughError reports every rejected env_passthrough name on one line
+// and keeps proc.ErrPassthroughDenied in the chain.
+type passthroughError struct {
+	loc string
+	err error
+}
+
+func (e *passthroughError) Error() string {
+	reasons := strings.ReplaceAll(e.err.Error(), "\n", "; ")
+	reasons = strings.ReplaceAll(reasons, proc.ErrPassthroughDenied.Error()+": ", "")
+	return fmt.Sprintf("%s: env_passthrough: not allowed: %s; remove these entries from env_passthrough", e.loc, reasons)
+}
+
+func (e *passthroughError) Unwrap() error { return e.err }
+
+// EnvPassthroughWarnings lists env_passthrough entries that are allowed for
+// Tier B but deserve the operator's attention (proxy variables and daemon
+// selectors such as DOCKER_HOST or SSH_AUTH_SOCK), as "NAME: reason", so
+// doctor and the UI can show them. It is empty for an invalid passthrough
+// list, which Validate rejects.
+func (c *Config) EnvPassthroughWarnings() []string {
+	if c == nil {
+		return nil
+	}
+	warnings, err := proc.ValidatePassthrough(c.EnvPassthrough, c.ReferencedEnvVars())
+	if err != nil {
+		return nil
+	}
+	return warnings
+}
+
+// EffectiveSecurity resolves the current Security selection into the
+// immutable policy. It is the one accessor: it re-resolves on every call, so
+// it always reflects c.Security as it is now, and its Deprecations() carry
+// the migration notices to surface to the operator.
 func (c *Config) EffectiveSecurity() (securitypolicy.EffectivePolicy, error) {
 	if c == nil {
 		return securitypolicy.EffectivePolicy{}, errors.New("configuration is required")
 	}
 	return securitypolicy.Resolve(c.Security)
-}
-
-// Policy returns the resolved securitypolicy.EffectivePolicy computed during
-// Load or Validate.
-func (c *Config) Policy() securitypolicy.EffectivePolicy {
-	if c == nil {
-		return securitypolicy.EffectivePolicy{}
-	}
-	if c.policy.Hash != "" {
-		return c.policy
-	}
-	p, _ := securitypolicy.Resolve(c.Security)
-	return p
-}
-
-// Deprecations returns security migration notices produced by
-// securitypolicy.Resolve so callers can surface them to the operator.
-func (c *Config) Deprecations() []securitypolicy.Deprecation {
-	return c.Policy().Deprecations()
 }
 
 // EffectiveSandboxMode returns the active Tier A sandbox mode. When sandbox is
@@ -387,7 +524,7 @@ func (c *Config) ReferencedEnvVars() []string {
 	}
 	var names []string
 	for _, ref := range c.allSecretRefs() {
-		if v, ok := ref.EnvVar(); ok {
+		if v, ok := ref.envVar(); ok {
 			names = append(names, v)
 		}
 	}
@@ -396,17 +533,6 @@ func (c *Config) ReferencedEnvVars() []string {
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
-}
-
-// ScrubEnvSet returns ReferencedEnvVars as a lookup set for fast child-env
-// scrubbing.
-func (c *Config) ScrubEnvSet() map[string]struct{} {
-	vars := c.ReferencedEnvVars()
-	out := make(map[string]struct{}, len(vars))
-	for _, v := range vars {
-		out[v] = struct{}{}
-	}
-	return out
 }
 
 // ResolveModel resolves provider.Primary or provider.Fast. When models.fast is
@@ -623,7 +749,7 @@ var v1FieldHints = []string{
 func formatDecodeError(sourcePath string, err error) error {
 	var typeErr *yaml.TypeError
 	if errors.As(err, &typeErr) {
-		msg := strings.Join(typeErr.Errors, "; ")
+		msg := secrets.Mask(strings.Join(typeErr.Errors, "; "))
 		hint := "remove unknown fields or check the field spelling"
 		for _, f := range v1FieldHints {
 			if strings.Contains(msg, "field "+f+" not found") {
@@ -633,17 +759,7 @@ func formatDecodeError(sourcePath string, err error) error {
 		}
 		return fmt.Errorf("%s: invalid YAML fields (%s); %s", sourcePath, msg, hint)
 	}
-	return fmt.Errorf("%s: parse YAML: %w", sourcePath, err)
-}
-
-func ensureSecureDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create directory %s: %w", dir, err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("set 0700 permissions on %s: %w", dir, err)
-	}
-	return CheckDirPermissions(dir)
+	return fmt.Errorf("%s: parse YAML: %s", sourcePath, secrets.Mask(err.Error()))
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

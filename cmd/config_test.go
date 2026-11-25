@@ -10,9 +10,33 @@ import (
 	"github.com/glebenator/cvkeharness/config"
 )
 
+// privateTempBase returns a fresh directory whose whole ancestor chain is
+// private, as config requires. The system temp dir qualifies on macOS; on
+// Linux /tmp is shared and sticky, so fall back to a throwaway directory in
+// the user's home (never ~/.cvkeharness itself), removed afterwards.
+func privateTempBase(t *testing.T) string {
+	t.Helper()
+	if base := t.TempDir(); chainIsPrivate(base) {
+		return base
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no private temp location: %v", err)
+	}
+	base, err := os.MkdirTemp(userHome, ".cvkeharness-cmdtest-")
+	if err != nil {
+		t.Skipf("no private temp location: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	if !chainIsPrivate(base) {
+		t.Skipf("neither %s nor the home directory has a private ancestor chain", os.TempDir())
+	}
+	return base
+}
+
 func setupCmdHome(t *testing.T) (home string, cfgDir string) {
 	t.Helper()
-	home = t.TempDir()
+	home = privateTempBase(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	cfgDir = filepath.Join(home, config.DirName)
@@ -154,5 +178,40 @@ api_keys:
 	}
 	if !strings.Contains(out, "env://OPENAI_API_KEY") {
 		t.Fatalf("migrate-secrets --env output missing env:// ref:\n%s", out)
+	}
+}
+
+func TestConfigShowHidesExecArgumentsAndWarnsOnPassthrough(t *testing.T) {
+	_, cfgDir := setupCmdHome(t)
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rawYAML := `version: 2
+connections:
+  vault:
+    provider: openai
+    api_key: exec:///usr/local/bin/vault-helper?arg=read&arg=opaque-cmdshow-token-0123456789
+models:
+  primary:
+    connection: vault
+    model: gpt-5
+env_passthrough:
+  - DOCKER_HOST
+`
+	if err := os.WriteFile(config.PathIn(cfgDir), []byte(rawYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runRootCmd(t, "config", "show")
+	if code != 0 {
+		t.Fatalf("config show exited %d, stderr: %s", code, errOut)
+	}
+	if strings.Contains(out+errOut, "opaque-cmdshow-token") {
+		t.Fatalf("config show printed an exec argument:\n%s", out)
+	}
+	if !strings.Contains(out, "vault-helper") {
+		t.Fatalf("config show should still name the helper:\n%s", out)
+	}
+	if !strings.Contains(errOut, "DOCKER_HOST") {
+		t.Fatalf("config show should warn about DOCKER_HOST passthrough, stderr:\n%s", errOut)
 	}
 }

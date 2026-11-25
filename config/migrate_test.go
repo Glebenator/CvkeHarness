@@ -135,18 +135,18 @@ func TestMigrateSecretsFileModeAndIdempotency(t *testing.T) {
 	}
 
 	// Security migrated from llm_judge -> llm_advisor with llm_review -> ask.
-	if cfg.Policy().Profile != securitypolicy.ProfileLLMAdvisor {
-		t.Fatalf("migrated profile = %q, want llm_advisor", cfg.Policy().Profile)
+	if mustPolicy(t, cfg).Profile != securitypolicy.ProfileLLMAdvisor {
+		t.Fatalf("migrated profile = %q, want llm_advisor", mustPolicy(t, cfg).Profile)
 	}
-	if cfg.Policy().Decision(securitypolicy.SettingNetworkAccess) != securitypolicy.DecisionAsk {
-		t.Fatalf("migrated network.outbound = %q, want ask", cfg.Policy().Decision(securitypolicy.SettingNetworkAccess))
+	if mustPolicy(t, cfg).Decision(securitypolicy.SettingNetworkAccess) != securitypolicy.DecisionAsk {
+		t.Fatalf("migrated network.outbound = %q, want ask", mustPolicy(t, cfg).Decision(securitypolicy.SettingNetworkAccess))
 	}
 	if len(report.SecurityNotices) == 0 {
 		t.Fatal("expected security deprecation notices in report")
 	}
 
 	// All moved secrets resolve back to their original values via file://.
-	r := NewResolver()
+	r := cfg.SecretResolver()
 	orVal, err := r.Resolve(context.Background(), cfg.Connections["openrouter"].APIKey)
 	if err != nil || orVal != "sk-or-v1-fixturesecretopenrouter000001" {
 		t.Fatalf("resolved openrouter key = (%q, %v)", orVal, err)
@@ -227,11 +227,11 @@ api_keys:
 	if cfg.Tools.TavilyAPIKey != "env://TAVILY_API_KEY" {
 		t.Fatalf("tavily_api_key = %q, want env://TAVILY_API_KEY", cfg.Tools.TavilyAPIKey)
 	}
-	if cfg.Policy().Profile != securitypolicy.ProfileExtraStrict {
-		t.Fatalf("profile = %q, want extra_strict from user_confirm_all", cfg.Policy().Profile)
+	if mustPolicy(t, cfg).Profile != securitypolicy.ProfileExtraStrict {
+		t.Fatalf("profile = %q, want extra_strict from user_confirm_all", mustPolicy(t, cfg).Profile)
 	}
-	if cfg.Policy().Decision(securitypolicy.SettingReadCommands) != securitypolicy.DecisionAsk {
-		t.Fatalf("user_confirm_all should keep commands.read=ask, got %q", cfg.Policy().Decision(securitypolicy.SettingReadCommands))
+	if mustPolicy(t, cfg).Decision(securitypolicy.SettingReadCommands) != securitypolicy.DecisionAsk {
+		t.Fatalf("user_confirm_all should keep commands.read=ask, got %q", mustPolicy(t, cfg).Decision(securitypolicy.SettingReadCommands))
 	}
 	// Fast should fall back to Primary since no separate advisor/judge model was set.
 	fast, err := cfg.ResolveModel(provider.Fast)
@@ -263,8 +263,8 @@ api_keys:
 	if err != nil {
 		t.Fatalf("LoadFromDir error: %v", err)
 	}
-	if cfg.Policy().Profile != securitypolicy.ProfileMinimal {
-		t.Fatalf("profile = %q, want minimal (yolo removed in v2)", cfg.Policy().Profile)
+	if mustPolicy(t, cfg).Profile != securitypolicy.ProfileMinimal {
+		t.Fatalf("profile = %q, want minimal (yolo removed in v2)", mustPolicy(t, cfg).Profile)
 	}
 	if len(report.SecurityNotices) == 0 {
 		t.Fatal("expected deprecation notice for yolo -> minimal migration")

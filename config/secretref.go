@@ -1,11 +1,9 @@
 package config
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -14,20 +12,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/secrets"
-	"github.com/glebenator/cvkeharness/internal/termui"
 )
 
 const (
 	// DefaultExecTimeout bounds exec:// and keychain:// secret resolution.
 	DefaultExecTimeout = 5 * time.Second
-	// MaxExecOutputBytes caps stdout read from exec:// and keychain:// helpers (64 KiB).
+	// MaxExecOutputBytes caps stdout read from exec:// and keychain:// helpers
+	// (64 KiB). More output is an error, not a truncated secret.
 	MaxExecOutputBytes = 64 << 10
 	// MaxSecretFileBytes caps bytes read from file:// secrets (64 KiB).
 	MaxSecretFileBytes = 64 << 10
-
-	maxExecStderrBytes = 4 << 10
 )
+
+// credentialsRoot is where systemd places per-service credential
+// directories ($CREDENTIALS_DIRECTORY). A test seam.
+var credentialsRoot = "/run/credentials"
 
 // SecretRefKind identifies the scheme of a SecretRef.
 type SecretRefKind string
@@ -44,17 +45,22 @@ const (
 // config.yaml. Supported schemes:
 //
 //   - env://VAR: read from process environment variable VAR (auto-scrubbed
-//     from child process environments and forbidden in env_passthrough).
-//   - file:///abs/path: read from an absolute, owner-only (0600 or 0400 on
-//     Unix) regular file; compatible with systemd LoadCredential=. Trailing
-//     CR/LF is trimmed.
-//   - exec:///abs/path[?arg=<url-encoded>&arg=<url-encoded>...]: execute an
-//     operator-authored fixed argv directly without a shell or variable
-//     interpolation, with a 5s timeout, 64 KiB output cap, and sanitized env.
+//     from child process environments, including exec:// helpers, and
+//     forbidden in env_passthrough).
+//   - file:///abs/path: read from a real (non-symlink, single-link) regular
+//     file owned by you with mode 0600 or 0400, in directories that pass the
+//     ancestor trust rule (see trust.go). Inside the service's systemd
+//     credentials directory ($CREDENTIALS_DIRECTORY under /run/credentials/,
+//     as LoadCredential= creates it) root-owned 0400/0440 files are accepted.
+//     Trailing CR/LF is trimmed.
+//   - exec:///abs/path[?arg=<url-encoded>&arg=<url-encoded>...]: run an
+//     operator-authored fixed argv directly, without a shell or variable
+//     interpolation. See Resolver for the launch rules.
 //   - keychain://service/account: read a generic password from the macOS
 //     Keychain via fixed-argv /usr/bin/security (macOS only).
 //
-// Plaintext values are rejected during validation without echoing the value.
+// Plaintext values are rejected during validation without echoing the value,
+// and so are exec:// arguments that look like inline credentials.
 type SecretRef string
 
 // IsZero reports whether r is unset or whitespace-only.
@@ -62,22 +68,38 @@ func (r SecretRef) IsZero() bool {
 	return strings.TrimSpace(string(r)) == ""
 }
 
-// String returns the raw reference string.
+// String returns SafeDisplay, so formatting a SecretRef with %s or %v never
+// prints an exec:// argument. Use string(r) for the raw reference.
 func (r SecretRef) String() string {
-	return string(r)
+	return r.SafeDisplay()
 }
 
-// SafeDisplay returns a display-safe form of r. Valid secret references never
-// contain secret material and are returned as-is; invalid or plaintext values
-// are replaced with "REDACTED".
+// SafeDisplay returns reference metadata that is safe to show an operator:
+// env://NAME, file:///path, keychain://service/account, or for exec:// the
+// helper's base name and how many arguments were hidden (arguments may carry
+// opaque tokens). Invalid or plaintext values render as "REDACTED".
 func (r SecretRef) SafeDisplay() string {
-	if r.IsZero() {
+	s := strings.TrimSpace(string(r))
+	if s == "" {
 		return ""
 	}
-	if r.Validate() != nil {
+	kind, err := r.Kind()
+	if err != nil {
 		return "REDACTED"
 	}
-	return strings.TrimSpace(string(r))
+	if kind != SecretRefExec {
+		return s
+	}
+	argv, _ := parseExecRef(s)
+	display := "exec://.../" + filepath.Base(argv[0])
+	switch n := len(argv) - 1; n {
+	case 0:
+	case 1:
+		display += " [1 argument hidden]"
+	default:
+		display += fmt.Sprintf(" [%d arguments hidden]", n)
+	}
+	return display
 }
 
 // Kind parses the scheme of r and validates its syntax.
@@ -113,7 +135,7 @@ func (r SecretRef) Kind() (SecretRefKind, error) {
 		return SecretRefKeychain, nil
 	default:
 		// Do not echo the rest of the string in case it contains credentials.
-		if !isSafeSchemeToken(scheme) {
+		if !isSafeSchemeToken(scheme) || len(scheme) > 32 {
 			return "", errors.New(`inline plaintext secret is not allowed; use a secret_ref (env://, file://, exec://, or keychain://) or run "cvkeharness config migrate-secrets"`)
 		}
 		return "", fmt.Errorf("unsupported secret_ref scheme %q; supported schemes are env://, file://, exec://, and keychain://", scheme)
@@ -126,8 +148,8 @@ func (r SecretRef) Validate() error {
 	return err
 }
 
-// EnvVar returns the environment variable name if r is a valid env:// reference.
-func (r SecretRef) EnvVar() (string, bool) {
+// envVar returns the environment variable name if r is a valid env:// reference.
+func (r SecretRef) envVar() (string, bool) {
 	v, err := parseEnvRef(strings.TrimSpace(string(r)))
 	if err != nil {
 		return "", false
@@ -135,43 +157,16 @@ func (r SecretRef) EnvVar() (string, bool) {
 	return v, true
 }
 
-// FilePath returns the absolute filesystem path if r is a valid file:// reference.
-func (r SecretRef) FilePath() (string, bool) {
-	p, err := parseFileRef(strings.TrimSpace(string(r)))
-	if err != nil {
-		return "", false
-	}
-	return p, true
-}
-
-// ExecArgv returns the fixed argv slice if r is a valid exec:// reference.
-func (r SecretRef) ExecArgv() ([]string, bool) {
-	argv, err := parseExecRef(strings.TrimSpace(string(r)))
-	if err != nil {
-		return nil, false
-	}
-	return argv, true
-}
-
-// KeychainTarget returns service and account if r is a valid keychain:// reference.
-func (r SecretRef) KeychainTarget() (service, account string, ok bool) {
-	svc, acct, err := parseKeychainRef(strings.TrimSpace(string(r)))
-	if err != nil {
-		return "", "", false
-	}
-	return svc, acct, true
-}
-
-// FormatEnvRef constructs an env:// SecretRef for varName.
-func FormatEnvRef(varName string) (SecretRef, error) {
+// formatEnvRef constructs an env:// SecretRef for varName.
+func formatEnvRef(varName string) (SecretRef, error) {
 	if !isValidEnvVarName(varName) {
-		return "", fmt.Errorf("invalid env:// variable name %q; must match [A-Za-z_][A-Za-z0-9_]*", varName)
+		return "", errors.New("invalid env:// variable name; it must match [A-Za-z_][A-Za-z0-9_]*")
 	}
 	return SecretRef("env://" + varName), nil
 }
 
-// FormatFileRef constructs a file:///abs/path SecretRef from an absolute path.
-func FormatFileRef(absPath string) (SecretRef, error) {
+// formatFileRef constructs a file:///abs/path SecretRef from an absolute path.
+func formatFileRef(absPath string) (SecretRef, error) {
 	if absPath == "" {
 		return "", errors.New("file:// path must not be empty")
 	}
@@ -179,10 +174,9 @@ func FormatFileRef(absPath string) (SecretRef, error) {
 		return "", errors.New("file:// path must not contain control characters")
 	}
 	if !filepath.IsAbs(absPath) {
-		return "", fmt.Errorf("file:// path %q must be absolute", absPath)
+		return "", errors.New("file:// path must be absolute")
 	}
-	clean := filepath.Clean(absPath)
-	slash := filepath.ToSlash(clean)
+	slash := filepath.ToSlash(filepath.Clean(absPath))
 	if !strings.HasPrefix(slash, "/") {
 		// Windows drive paths (C:/...) become file:///C:/...
 		slash = "/" + slash
@@ -194,14 +188,11 @@ func FormatFileRef(absPath string) (SecretRef, error) {
 	return ref, nil
 }
 
-// FormatExecRef constructs an exec:// SecretRef for a fixed argv slice.
+// formatExecRef constructs an exec:// SecretRef for a fixed argv slice.
 // argv[0] must be an absolute path.
-func FormatExecRef(argv []string) (SecretRef, error) {
-	if len(argv) == 0 || argv[0] == "" {
+func formatExecRef(argv []string) (SecretRef, error) {
+	if len(argv) == 0 || argv[0] == "" || !filepath.IsAbs(argv[0]) {
 		return "", errors.New("exec:// requires an absolute executable path in argv[0]")
-	}
-	if !filepath.IsAbs(argv[0]) {
-		return "", fmt.Errorf("exec:// argv[0] %q must be an absolute path", argv[0])
 	}
 	if containsControlOrNul(argv[0]) {
 		return "", errors.New("exec:// argv[0] must not contain control characters")
@@ -210,14 +201,10 @@ func FormatExecRef(argv []string) (SecretRef, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	encodedPath := escapeURIPath(slash)
 	var b strings.Builder
 	b.WriteString("exec://")
-	b.WriteString(encodedPath)
+	b.WriteString(escapeURIPath(slash))
 	for i, arg := range argv[1:] {
-		if strings.ContainsRune(arg, '\x00') {
-			return "", fmt.Errorf("exec:// argument %d contains NUL byte", i+1)
-		}
 		if i == 0 {
 			b.WriteByte('?')
 		} else {
@@ -233,34 +220,41 @@ func FormatExecRef(argv []string) (SecretRef, error) {
 	return ref, nil
 }
 
-// FormatKeychainRef constructs a keychain://service/account SecretRef.
-func FormatKeychainRef(service, account string) (SecretRef, error) {
-	ref := SecretRef("keychain://" + service + "/" + account)
-	if err := ref.Validate(); err != nil {
-		return "", err
-	}
-	return ref, nil
-}
-
-// Resolver resolves SecretRef values and registers every resolved literal with
-// internal/secrets so it is masked at every persistence, log, and UI boundary.
+// Resolver resolves SecretRef values and registers every resolved literal
+// with internal/secrets so it is masked at every persistence, log, and UI
+// boundary. Create it with Config.SecretResolver so exec:// helpers run
+// without the config's env:// variables.
+//
+// exec:// and keychain:// helpers are launched as follows:
+//
+//   - argv[0] is resolved with proc.Resolve and must earn a trust verdict:
+//     SystemOwned (root-owned, in root-owned directories nobody else can
+//     write), or a regular file owned by you or root, not group/other-
+//     writable, whose every directory passes the ancestor trust rule. The
+//     resolved real path is what runs. Windows has no verdict and refuses.
+//   - The environment is built by proc.Env (Tier B, no passthrough): a
+//     fixed trusted PATH, a private TMPDIR, HOME/USER from the user
+//     database, locale variables — minus every variable named by the
+//     config's env:// references.
+//   - The working directory is "/" (the private TMPDIR on Windows), never
+//     the caller's.
+//   - proc.Run enforces a 5 s timeout, kills the whole process group, caps
+//     stdout at 64 KiB (more is an error) and discards stderr, which is
+//     never echoed: errors say "run it manually to see its output".
 type Resolver struct {
-	// ExecTimeout bounds exec:// and keychain:// commands. Defaults to DefaultExecTimeout (5s).
-	ExecTimeout time.Duration
-	// MaxOutputBytes bounds bytes read from file://, exec://, or keychain://. Defaults to MaxExecOutputBytes (64 KiB).
-	MaxOutputBytes int
-	// LookupEnv overrides os.LookupEnv when non-nil (intended for tests).
-	LookupEnv func(string) (string, bool)
-	// BaseEnv overrides the sanitized child env for exec:// when non-nil (intended for tests).
-	BaseEnv []string
+	ready bool
+	scrub []string
+
+	// Test seams.
+	lookupEnv func(string) (string, bool)
+	timeout   time.Duration
+	extraEnv  []string
 }
 
-// NewResolver returns a Resolver with default timeouts and caps.
-func NewResolver() *Resolver {
-	return &Resolver{
-		ExecTimeout:    DefaultExecTimeout,
-		MaxOutputBytes: MaxExecOutputBytes,
-	}
+// SecretResolver returns a Resolver whose helpers never receive the
+// variables named by c's env:// references.
+func (c *Config) SecretResolver() *Resolver {
+	return &Resolver{ready: true, scrub: c.ReferencedEnvVars()}
 }
 
 // ResolveSecret resolves a raw secret_ref string. Its signature matches
@@ -271,8 +265,8 @@ func (r *Resolver) ResolveSecret(ctx context.Context, ref string) (string, error
 
 // Resolve resolves ref and registers the resulting secret with secrets.RegisterLiteral.
 func (r *Resolver) Resolve(ctx context.Context, ref SecretRef) (string, error) {
-	if r == nil {
-		r = NewResolver()
+	if r == nil || !r.ready {
+		return "", errors.New("secret resolver is not initialized; create it with Config.SecretResolver")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -294,7 +288,7 @@ func (r *Resolver) Resolve(ctx context.Context, ref SecretRef) (string, error) {
 		val, err = r.resolveFile(path)
 	case SecretRefExec:
 		argv, _ := parseExecRef(s)
-		val, err = r.runFixedArgv(ctx, argv, s)
+		val, err = r.runHelper(ctx, argv, "exec:// helper "+argv[0])
 	case SecretRefKeychain:
 		service, account, _ := parseKeychainRef(s)
 		val, err = r.resolveKeychain(ctx, service, account)
@@ -322,12 +316,15 @@ func registerResolvedSecret(value string) error {
 	return nil
 }
 
-func (r *Resolver) resolveEnv(varName string) (string, error) {
-	lookup := r.LookupEnv
-	if lookup == nil {
-		lookup = os.LookupEnv
+func (r *Resolver) lookup(name string) (string, bool) {
+	if r.lookupEnv != nil {
+		return r.lookupEnv(name)
 	}
-	val, ok := lookup(varName)
+	return os.LookupEnv(name)
+}
+
+func (r *Resolver) resolveEnv(varName string) (string, error) {
+	val, ok := r.lookup(varName)
 	if !ok {
 		return "", fmt.Errorf("env://%s: environment variable %s is not set; export %s or change this secret_ref to file://, exec://, or keychain://", varName, varName, varName)
 	}
@@ -338,121 +335,136 @@ func (r *Resolver) resolveEnv(varName string) (string, error) {
 }
 
 func (r *Resolver) resolveFile(path string) (string, error) {
-	if err := checkSecretFilePerm(path); err != nil {
-		return "", fmt.Errorf("file://%s: %w", path, err)
-	}
-	f, err := os.Open(path)
+	f, td, err := openTrustedFile(path, "secret file")
 	if err != nil {
-		return "", fmt.Errorf("file://%s: open secret file: %w", path, err)
+		return "", fmt.Errorf("file://%s: %w", filepath.ToSlash(path), err)
 	}
+	defer td.Close()
 	defer f.Close()
-
-	limit := r.maxOutputBytes()
-	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	fi, err := f.Stat()
 	if err != nil {
-		return "", fmt.Errorf("file://%s: read secret file: %w", path, err)
+		return "", fmt.Errorf("file://%s: %w", filepath.ToSlash(path), err)
 	}
-	if len(data) > limit {
-		return "", fmt.Errorf("file://%s: secret file exceeds %d KiB cap", path, limit>>10)
+	if err := checkSecretFileInfo(path, fi, r.inCredentialsDir(td.path)); err != nil {
+		return "", fmt.Errorf("file://%s: %w", filepath.ToSlash(path), err)
+	}
+	data, err := readCapped(f.File, MaxSecretFileBytes, "secret file "+path)
+	if err != nil {
+		return "", fmt.Errorf("file://%s: %w (secrets larger than %d KiB are not supported)", filepath.ToSlash(path), err, MaxSecretFileBytes>>10)
 	}
 	val := strings.TrimRight(string(data), "\r\n")
 	if val == "" {
-		return "", fmt.Errorf("file://%s: secret file is empty; write the secret value to %s", path, path)
+		return "", fmt.Errorf("file://%s: secret file is empty; write the secret value to %s", filepath.ToSlash(path), path)
 	}
 	return val, nil
 }
 
-func (r *Resolver) runFixedArgv(ctx context.Context, argv []string, label string) (string, error) {
-	timeout := r.ExecTimeout
+// inCredentialsDir reports whether dir (a verified real path) is this
+// service's systemd credentials directory: $CREDENTIALS_DIRECTORY must be a
+// clean absolute path naming a directory directly under /run/credentials/.
+func (r *Resolver) inCredentialsDir(dir string) bool {
+	v, ok := r.lookup("CREDENTIALS_DIRECTORY")
+	if !ok || v == "" || !filepath.IsAbs(v) || filepath.Clean(v) != v {
+		return false
+	}
+	rel, err := filepath.Rel(credentialsRoot, v)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsRune(rel, filepath.Separator) {
+		return false
+	}
+	return v == dir
+}
+
+// runHelper runs a fixed argv secret helper under the rules documented on
+// Resolver. label names the helper in errors (never its arguments).
+func (r *Resolver) runHelper(ctx context.Context, argv []string, label string) (string, error) {
+	resolved, err := proc.Resolve(argv[0])
+	if err != nil {
+		return "", fmt.Errorf("%s: not found or not executable; check the path in config.yaml", label)
+	}
+	if err := checkHelperTrust(resolved); err != nil {
+		return "", fmt.Errorf("%s is not trusted to run: %w", label, err)
+	}
+
+	env, err := proc.Env(proc.TierB, proc.EnvOptions{Scrub: r.scrub, LookupEnv: r.lookupEnv})
+	if err != nil {
+		return "", fmt.Errorf("%s: build helper environment: %w (an env:// reference may name a variable the harness manages, such as PATH or HOME; store that secret in a different variable)", label, err)
+	}
+	defer func() { _ = env.Cleanup() }()
+
+	timeout := r.timeout
 	if timeout <= 0 {
 		timeout = DefaultExecTimeout
 	}
-	limit := r.maxOutputBytes()
-
-	execCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(execCtx, argv[0], argv[1:]...)
-	configureExecCmd(cmd)
-	cmd.Stdin = strings.NewReader("")
-	if r.BaseEnv != nil {
-		cmd.Env = append([]string(nil), r.BaseEnv...)
-	} else {
-		cmd.Env = sanitizedExecEnv()
-	}
-
-	stdoutPipe, err := cmd.StdoutPipe()
+	cmd := exec.CommandContext(ctx, resolved.RealPath, argv[1:]...)
+	cmd.Env = append(env.Vars, r.extraEnv...)
+	cmd.Dir = helperWorkDir(env.TempDir)
+	res, err := proc.Run(ctx, proc.Options{
+		Tier:      proc.TierB,
+		Timeout:   timeout,
+		StdoutCap: MaxExecOutputBytes,
+		StderrCap: 1, // stderr is never shown; keep nothing
+	}, cmd)
 	if err != nil {
-		return "", fmt.Errorf("exec secret helper %s: stdout pipe: %w", argv[0], err)
+		return "", fmt.Errorf("%s: could not start: %v", label, err)
 	}
-	stderrBuf := &limitedBuffer{limit: maxExecStderrBytes}
-	cmd.Stderr = stderrBuf
-
-	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("exec secret helper %s: start failed: %w", argv[0], err)
-	}
-
-	outBytes, readErr := io.ReadAll(io.LimitReader(stdoutPipe, int64(limit)+1))
-	exceeded := len(outBytes) > limit
-	if exceeded {
-		cancel()
-		_ = stdoutPipe.Close()
-	}
-	waitErr := cmd.Wait()
-
-	if exceeded {
-		return "", fmt.Errorf("%s: helper output exceeded %d KiB limit", label, limit>>10)
-	}
-	if errors.Is(execCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-		return "", fmt.Errorf("%s: helper %s timed out after %s", label, argv[0], timeout)
-	}
-	if ctx.Err() != nil {
+	switch {
+	case res.TimedOut:
+		return "", fmt.Errorf("%s timed out after %s; make sure it does not wait for input, and run it manually to see what it is doing", label, timeout)
+	case res.Canceled:
 		return "", fmt.Errorf("%s: cancelled: %w", label, ctx.Err())
+	case res.StdoutTruncated:
+		return "", fmt.Errorf("%s printed more than %d KiB; a secret helper must print only the secret", label, MaxExecOutputBytes>>10)
 	}
-	if readErr != nil {
-		return "", fmt.Errorf("%s: read stdout: %w", label, readErr)
-	}
-	if waitErr != nil {
-		stderrMsg := strings.TrimSpace(secrets.Mask(termui.SanitizeLine(stderrBuf.String())))
-		if stderrMsg != "" {
-			return "", fmt.Errorf("%s: helper %s failed (%v): %s", label, argv[0], waitErr, stderrMsg)
+	if code := res.ExitCode(); code != 0 {
+		if code < 0 {
+			return "", fmt.Errorf("%s was killed before it finished; run it manually to see its output", label)
 		}
-		return "", fmt.Errorf("%s: helper %s failed: %w", label, argv[0], waitErr)
+		return "", fmt.Errorf("%s exited with status %d; run it manually to see its output", label, code)
 	}
-
-	val := strings.TrimRight(string(outBytes), "\r\n")
+	if stageErr := res.Stages[len(res.Stages)-1].Err; stageErr != nil {
+		if errors.Is(stageErr, exec.ErrWaitDelay) {
+			return "", fmt.Errorf("%s left a background process holding its output open; the helper must exit after printing the secret", label)
+		}
+		return "", fmt.Errorf("%s failed: %v", label, stageErr)
+	}
+	val := strings.TrimRight(string(res.Stdout), "\r\n")
 	if val == "" {
-		return "", fmt.Errorf("%s: helper %s produced empty output", label, argv[0])
+		return "", fmt.Errorf("%s printed nothing; it must print the secret on stdout", label)
 	}
 	return val, nil
 }
 
-func (r *Resolver) maxOutputBytes() int {
-	if r.MaxOutputBytes > 0 {
-		return r.MaxOutputBytes
+// checkHelperTrust establishes that nobody but root or the operator can
+// have planted or can replace the helper that is about to run.
+func checkHelperTrust(res proc.Resolved) error {
+	if res.SystemOwned {
+		return nil
 	}
-	return MaxExecOutputBytes
-}
-
-type limitedBuffer struct {
-	buf   bytes.Buffer
-	limit int
-}
-
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	rem := l.limit - l.buf.Len()
-	if rem > 0 {
-		if len(p) > rem {
-			l.buf.Write(p[:rem])
-		} else {
-			l.buf.Write(p)
+	td, err := openTrustedDir(filepath.Dir(res.RealPath))
+	if err != nil {
+		return fmt.Errorf("its directory failed verification: %w", err)
+	}
+	defer td.Close()
+	if ownershipChecks {
+		if err := checkAncestorDir(td.path, td.info); err != nil {
+			return err
 		}
 	}
-	return len(p), nil
+	fi, err := td.Lstat(filepath.Base(res.RealPath))
+	if err != nil {
+		return err
+	}
+	if err := checkHelperFile(res.RealPath, fi); err != nil {
+		return fmt.Errorf("%w; helpers must be root-owned system binaries, or owned by you in directories only you or root can write", err)
+	}
+	return nil
 }
 
-func (l *limitedBuffer) String() string {
-	return l.buf.String()
+func helperWorkDir(tempDir string) string {
+	if runtime.GOOS == "windows" {
+		return tempDir
+	}
+	return "/"
 }
 
 func parseEnvRef(s string) (string, error) {
@@ -461,7 +473,7 @@ func parseEnvRef(s string) (string, error) {
 		return "", errors.New("not an env:// secret_ref")
 	}
 	if !isValidEnvVarName(rest) {
-		return "", fmt.Errorf("invalid env:// secret_ref %q; expected env://VAR_NAME matching [A-Za-z_][A-Za-z0-9_]*", s)
+		return "", errors.New("invalid env:// secret_ref; expected env://VAR_NAME where VAR_NAME matches [A-Za-z_][A-Za-z0-9_]*")
 	}
 	return rest, nil
 }
@@ -507,7 +519,7 @@ func parseExecRef(s string) ([]string, error) {
 	}
 	decodedPath, err := url.PathUnescape(rawPath)
 	if err != nil {
-		return nil, fmt.Errorf("exec:// secret_ref has invalid percent-encoding in path: %w", err)
+		return nil, errors.New("exec:// secret_ref has invalid percent-encoding in its path")
 	}
 	if containsControlOrNul(decodedPath) {
 		return nil, errors.New("exec:// executable path must not contain control characters")
@@ -521,22 +533,31 @@ func parseExecRef(s string) ([]string, error) {
 	}
 	argv := []string{exePath}
 	if hasQuery && rawQuery != "" {
-		for _, pair := range strings.Split(rawQuery, "&") {
+		for i, pair := range strings.Split(rawQuery, "&") {
 			if pair == "" {
 				return nil, errors.New("exec:// secret_ref has an empty query parameter; encode each argument as arg=<value>")
 			}
 			k, v, hasEq := strings.Cut(pair, "=")
 			if !hasEq || k != "arg" {
-				return nil, fmt.Errorf("exec:// secret_ref only accepts repeated 'arg=<value>' query parameters (found %q)", k)
+				return nil, fmt.Errorf("exec:// secret_ref parameter %d is not of the form arg=<value>; only repeated 'arg=<value>' parameters are accepted", i+1)
 			}
 			decodedArg, err := url.QueryUnescape(v)
 			if err != nil {
-				return nil, fmt.Errorf("exec:// secret_ref has invalid percent-encoding in arg: %w", err)
+				return nil, fmt.Errorf("exec:// secret_ref argument %d has invalid percent-encoding", i+1)
 			}
 			if strings.ContainsRune(decodedArg, '\x00') {
-				return nil, errors.New("exec:// argument must not contain NUL bytes")
+				return nil, fmt.Errorf("exec:// argument %d must not contain NUL bytes", i+1)
 			}
 			argv = append(argv, decodedArg)
+		}
+	}
+	for i, arg := range argv {
+		if secrets.PolicyTrigger(arg) {
+			what := fmt.Sprintf("argument %d", i)
+			if i == 0 {
+				what = "executable path"
+			}
+			return nil, fmt.Errorf("exec:// %s looks like an inline credential; config.yaml must not hold secrets — let the helper read the credential from its own store", what)
 		}
 	}
 	return argv, nil
@@ -554,6 +575,9 @@ func parseKeychainRef(s string) (service, account string, err error) {
 	if !found || svc == "" || acct == "" {
 		return "", "", errors.New("keychain:// secret_ref must have the form keychain://service/account with non-empty service and account")
 	}
+	if secrets.PolicyTrigger(svc) || secrets.PolicyTrigger(acct) {
+		return "", "", errors.New("keychain:// service or account looks like an inline credential; name the Keychain item instead")
+	}
 	return svc, acct, nil
 }
 
@@ -566,7 +590,7 @@ func uriPathToOSPath(uriPath string) (string, error) {
 		if len(uriPath) >= 3 && uriPath[0] == '/' && isASCIIAlpha(uriPath[1]) && uriPath[2] == ':' {
 			osPath := filepath.FromSlash(uriPath[1:])
 			if !filepath.IsAbs(osPath) {
-				return "", fmt.Errorf("path %q must be absolute", osPath)
+				return "", errors.New("path must be absolute")
 			}
 			return filepath.Clean(osPath), nil
 		}
@@ -574,7 +598,7 @@ func uriPathToOSPath(uriPath string) (string, error) {
 	}
 	osPath := filepath.Clean(filepath.FromSlash(uriPath))
 	if !filepath.IsAbs(osPath) {
-		return "", fmt.Errorf("path %q must be absolute", osPath)
+		return "", errors.New("path must be absolute")
 	}
 	return osPath, nil
 }

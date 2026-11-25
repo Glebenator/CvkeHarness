@@ -3,14 +3,14 @@ package config
 import (
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 	"gopkg.in/yaml.v3"
@@ -42,7 +42,10 @@ type MigrationReport struct {
 	MovedSecrets     []MovedSecret
 	ModelChanges     []string
 	SecurityNotices  []securitypolicy.Deprecation
-	Warnings         []string
+	// DroppedSettings names every v1 setting that has no place in v2, each
+	// with one sentence on what replaces it or that it is gone.
+	DroppedSettings []string
+	Warnings        []string
 }
 
 // FormatSummary renders a concise, plain-language summary suitable for CLI
@@ -50,10 +53,8 @@ type MigrationReport struct {
 func (r MigrationReport) FormatSummary() string {
 	var b strings.Builder
 	if r.AlreadyMigrated {
-		if len(r.PermissionsFixed) > 0 {
-			for _, fix := range r.PermissionsFixed {
-				fmt.Fprintf(&b, "Permissions fixed: %s\n", fix)
-			}
+		for _, fix := range r.PermissionsFixed {
+			fmt.Fprintf(&b, "Permissions fixed: %s\n", fix)
 		}
 		fmt.Fprintf(&b, "Config at %s is already migrated (v2); no changes needed.\n", r.ConfigPath)
 		return secrets.Mask(b.String())
@@ -88,6 +89,12 @@ func (r MigrationReport) FormatSummary() string {
 			fmt.Fprintf(&b, "  - %s (%s -> %s): %s\n", n.Field, n.From, n.To, n.Message)
 		}
 	}
+	if len(r.DroppedSettings) > 0 {
+		b.WriteString("Dropped v1 settings (not carried into v2):\n")
+		for _, d := range r.DroppedSettings {
+			fmt.Fprintf(&b, "  - %s\n", d)
+		}
+	}
 	if len(r.Warnings) > 0 {
 		b.WriteString("Notes:\n")
 		for _, w := range r.Warnings {
@@ -103,146 +110,342 @@ func (r MigrationReport) FormatSummary() string {
 // MigrateSecrets upgrades a v1 (or partially migrated) config.yaml inside dir
 // to v2: inline secrets become 0600 files under dir/secrets/ (or env:// refs
 // when opts.UseEnv is true), v1's 8 model roles collapse to Primary + Fast,
-// legacy security settings migrate via securitypolicy, directory/file modes
-// are tightened to 0700/0600, and a 0600 timestamped backup is saved first.
-// Running MigrateSecrets again on an already-migrated v2 config is a no-op.
+// legacy security settings migrate via securitypolicy, and directory/file
+// modes are tightened to 0700/0600.
+//
+// Nothing is changed until the whole migration has been computed and
+// validated in memory: an unsupported version, extra YAML documents, YAML
+// anchors/aliases or an invalid result are reported with the files exactly
+// as they were. Every destination (secret file and env var name) is
+// reserved up front so two fields never share one, and secret files are
+// created with O_EXCL, so an existing credential is never replaced (a new
+// name is picked). The write order is backup, then secrets, then config.yaml
+// (temp file, fsync, rename); a failure after the backup names the backup
+// and lists what was and was not written.
+//
+// Running MigrateSecrets again on an already-migrated v2 config is a no-op
+// apart from tightening permissions.
 func MigrateSecrets(dir string, opts MigrateOptions) (MigrationReport, error) {
-	cfgPath := PathIn(dir)
-	report := MigrationReport{ConfigPath: cfgPath}
+	report := MigrationReport{ConfigPath: PathIn(dir)}
 
-	// Verify existence and reject symlinks before reading or changing modes.
-	dirInfo, err := os.Lstat(dir)
+	td, err := openTrustedDir(dir)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			return report, fmt.Errorf("config directory %s does not exist; nothing to migrate", dir)
+		case errors.Is(err, safefs.ErrSymlink):
+			return report, fmt.Errorf("config directory %s is a symlink; refusing to migrate a symlinked config directory — replace it with a real directory you own", dir)
+		default:
+			return report, fmt.Errorf("config directory %s cannot be trusted: %w", dir, err)
 		}
-		return report, fmt.Errorf("inspect config directory %s: %w", dir, err)
 	}
-	if dirInfo.Mode()&os.ModeSymlink != 0 {
-		return report, fmt.Errorf("config directory %s is a symlink; refusing to migrate a symlinked config directory", dir)
+	defer td.Close()
+	cfgPath := filepath.Join(td.path, FileName)
+	report.ConfigPath = cfgPath
+	if err := checkOwner("config directory", td.path, td.info); err != nil {
+		return report, err
 	}
-	if !dirInfo.IsDir() {
-		return report, fmt.Errorf("config directory %s is not a directory", dir)
+	if _, err := td.Lstat(FileName); errors.Is(err, fs.ErrNotExist) {
+		return report, fmt.Errorf("config file %s not found; nothing to migrate", cfgPath)
 	}
-
-	fileInfo, err := os.Lstat(cfgPath)
+	f, fi, err := openConfigFile(td)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return report, fmt.Errorf("config file %s not found; nothing to migrate", cfgPath)
-		}
-		return report, fmt.Errorf("inspect config file %s: %w", cfgPath, err)
+		return report, err
 	}
-	if fileInfo.Mode()&os.ModeSymlink != 0 {
-		return report, fmt.Errorf("config file %s is a symlink; refusing to migrate a symlinked config file", cfgPath)
-	}
-	if !fileInfo.Mode().IsRegular() {
+	defer f.Close()
+	if !fi.Mode().IsRegular() {
 		return report, fmt.Errorf("config file %s is not a regular file", cfgPath)
 	}
-
-	// Tighten permissions (v1 created ~/.cvkeharness with 0755) while verifying ownership.
-	if err := tightenDirPerm(dir, dirInfo, &report); err != nil {
+	if err := checkOwner("config file", cfgPath, fi); err != nil {
 		return report, err
 	}
-	if err := tightenFilePerm(cfgPath, fileInfo, &report); err != nil {
-		return report, err
-	}
-
-	f, err := os.Open(cfgPath)
+	rawBytes, err := readCapped(f.File, maxConfigFileBytes, "config file "+cfgPath)
 	if err != nil {
-		return report, fmt.Errorf("open config file %s: %w", cfgPath, err)
-	}
-	rawBytes, readErr := io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
-	_ = f.Close()
-	if readErr != nil {
-		return report, fmt.Errorf("read config file %s: %w", cfgPath, readErr)
-	}
-	if len(rawBytes) > maxConfigFileBytes {
-		return report, fmt.Errorf("config file %s exceeds %d byte limit", cfgPath, maxConfigFileBytes)
+		return report, err
 	}
 
-	// Idempotency check: if the file already decodes strictly as v2 with
-	// explicit version 2, valid secret_refs, and zero security deprecations,
-	// leave it untouched.
-	if existing, err := DecodeStrict(rawBytes, cfgPath); err == nil {
-		var versionProbe struct {
-			Version int `yaml:"version"`
-		}
-		_ = yaml.Unmarshal(rawBytes, &versionProbe)
-		if versionProbe.Version == SchemaVersion && len(existing.Deprecations()) == 0 {
+	// ---- Everything below until "mutations" only reads. ----
+	doc, err := parseConfigDocument(rawBytes, cfgPath)
+	if err != nil {
+		return report, fmt.Errorf("%w (nothing was changed)", err)
+	}
+	version, err := documentVersion(doc, cfgPath)
+	if err != nil {
+		return report, fmt.Errorf("%w (nothing was changed)", err)
+	}
+	if version < 0 || version > SchemaVersion {
+		return report, fmt.Errorf("%s: config version %d is not supported by this release, which migrates v1 files and checks v%d files; nothing was changed — use a CvkeHarness release that understands version %d", cfgPath, version, SchemaVersion, version)
+	}
+
+	// Idempotency: a file that already loads strictly as explicit v2 with no
+	// security deprecations is left alone.
+	if existing, err := DecodeStrict(rawBytes, cfgPath); err == nil && version == SchemaVersion {
+		if policy, err := existing.EffectiveSecurity(); err == nil && len(policy.Deprecations()) == 0 {
 			report.AlreadyMigrated = true
-			return report, nil
+			fixed, err := fixConfigPermissions(td, f.File, fi, cfgPath)
+			report.PermissionsFixed = fixed
+			return report, err
 		}
 	}
 
 	// Leniently parse v1 (or partial v2) YAML.
 	var raw v1RawConfig
 	if err := yaml.Unmarshal(rawBytes, &raw); err != nil {
-		return report, fmt.Errorf("%s: parse YAML for migration: %w", cfgPath, err)
+		return report, fmt.Errorf("%s: parse YAML for migration: %s (nothing was changed)", cfgPath, secrets.Mask(err.Error()))
 	}
-
-	v2Cfg, err := buildMigratedConfig(dir, &raw, opts, &report)
+	plan, err := buildMigratedConfig(SecretsDirIn(td.path), doc, version, &raw, opts, &report)
 	if err != nil {
-		return report, err
+		return report, fmt.Errorf("%w (nothing was changed)", err)
+	}
+	plan.cfg.sourcePath = cfgPath
+	plan.cfg.Normalize()
+	if err := plan.cfg.Validate(); err != nil {
+		return report, fmt.Errorf("migrated config failed validation (nothing was changed): %w", err)
+	}
+	if _, err := yaml.Marshal(plan.cfg); err != nil {
+		return report, fmt.Errorf("marshal migrated v2 config (nothing was changed): %w", err)
 	}
 
-	v2Cfg.sourcePath = cfgPath
-	v2Cfg.Normalize()
-	if err := v2Cfg.Validate(); err != nil {
-		return report, fmt.Errorf("migrated config failed validation: %w", err)
+	// ---- Mutations: permissions, backup, secrets, config. ----
+	fixed, err := fixConfigPermissions(td, f.File, fi, cfgPath)
+	report.PermissionsFixed = fixed
+	if err != nil {
+		return report, fmt.Errorf("%w (nothing else was changed)", err)
 	}
 
-	// Write timestamped 0600 backup before overwriting config.yaml.
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 	backupPath, err := writeBackup(cfgPath, rawBytes, nowFn().UTC())
 	if err != nil {
-		return report, fmt.Errorf("write backup of %s: %w", cfgPath, err)
+		return report, fmt.Errorf("write backup of %s: %w (config.yaml was not changed)", cfgPath, err)
 	}
 	report.BackupPath = backupPath
 
-	outBytes, err := yaml.Marshal(v2Cfg)
+	written, err := plan.writeSecrets(td, &report)
 	if err != nil {
-		return report, fmt.Errorf("marshal migrated v2 config: %w", err)
+		return report, afterBackupError("writing secret files", err, backupPath, written)
+	}
+	plan.cfg.Normalize()
+	if err := plan.cfg.Validate(); err != nil {
+		return report, afterBackupError("validating the final config", err, backupPath, written)
+	}
+	outBytes, err := yaml.Marshal(plan.cfg)
+	if err != nil {
+		return report, afterBackupError("encoding the final config", err, backupPath, written)
 	}
 	if err := writeFileAtomic(cfgPath, outBytes, 0o600); err != nil {
-		return report, fmt.Errorf("write migrated config %s: %w", cfgPath, err)
+		return report, afterBackupError("writing "+cfgPath, err, backupPath, written)
 	}
-
 	return report, nil
 }
 
-func tightenDirPerm(dir string, fi os.FileInfo, report *MigrationReport) error {
-	if runtime.GOOS == "windows" {
-		return nil
+// afterBackupError explains a failure that happened after the backup was
+// written: where the original is, that config.yaml is unchanged, and which
+// secret files exist now.
+func afterBackupError(stage string, err error, backup string, written []string) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "migration stopped while %s: %v. Your original configuration is saved in %s and config.yaml was not changed.", stage, err, backup)
+	if len(written) == 0 {
+		b.WriteString(" No secret files were written.")
+	} else {
+		fmt.Fprintf(&b, " These secret files were written and hold copies of the old inline secrets (a retry picks new names; delete them if you do not retry): %s.", strings.Join(written, ", "))
 	}
-	if err := checkOwner("config directory", dir, fi); err != nil {
-		return err
-	}
-	if fi.Mode().Perm() != 0o700 {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return fmt.Errorf("tighten permissions on %s to 0700: %w", dir, err)
-		}
-		report.PermissionsFixed = append(report.PermissionsFixed, fmt.Sprintf("%s (%04o -> 0700)", dir, fi.Mode().Perm()))
-	}
-	return CheckDirPermissions(dir)
+	b.WriteString(" Fix the problem above and run \"cvkeharness config migrate-secrets\" again.")
+	return errors.New(b.String())
 }
 
-func tightenFilePerm(path string, fi os.FileInfo, report *MigrationReport) error {
-	if runtime.GOOS == "windows" {
+// fixConfigPermissions tightens the verified config dir to 0700 and the
+// opened config file to 0600 (fchmod on the descriptor that was read).
+func fixConfigPermissions(td *trustedDir, f *os.File, fi fs.FileInfo, cfgPath string) ([]string, error) {
+	fixed, err := tightenDir("config directory", td)
+	if err != nil {
+		return fixed, err
+	}
+	if ownershipChecks {
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			if err := chmodOpenFile(f, 0o600); err != nil {
+				return fixed, fmt.Errorf("tighten permissions on %s to 0600: %w", cfgPath, err)
+			}
+			fixed = append(fixed, fmt.Sprintf("%s (%04o -> 0600)", cfgPath, perm))
+		}
+	}
+	return fixed, nil
+}
+
+// migrationPlan is a fully computed migration: the v2 config with tentative
+// secret_refs and the secret files still to be written.
+type migrationPlan struct {
+	cfg        *Config
+	secretsDir string
+	files      []*plannedSecretFile
+	fileNames  map[string]bool // reserved file names in secretsDir
+	envNames   map[string]bool // reserved env var names (upper-case)
+}
+
+type plannedSecretFile struct {
+	field  string
+	name   string
+	value  string
+	report int // index into MigrationReport.MovedSecrets
+	assign func(SecretRef)
+}
+
+// reserveFile returns a file name based on base that no other planned
+// secret uses.
+func (p *migrationPlan) reserveFile(base string) string {
+	name := base
+	for i := 2; p.fileNames[name]; i++ {
+		name = fmt.Sprintf("%s_%d", base, i)
+	}
+	p.fileNames[name] = true
+	return name
+}
+
+// reserveEnv returns an env var name based on base that no other
+// destination, existing env:// reference or env_passthrough entry uses.
+func (p *migrationPlan) reserveEnv(base string) string {
+	name := base
+	for i := 2; p.envNames[strings.ToUpper(name)]; i++ {
+		name = fmt.Sprintf("%s_%d", base, i)
+	}
+	p.envNames[strings.ToUpper(name)] = true
+	return name
+}
+
+// moveSecret plans one inline secret's destination and records it.
+func (p *migrationPlan) moveSecret(report *MigrationReport, useEnv bool, field, fileBase, envBase, value string, assign func(SecretRef)) error {
+	if useEnv {
+		envVar := p.reserveEnv(envBase)
+		ref, err := formatEnvRef(envVar)
+		if err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+		assign(ref)
+		report.MovedSecrets = append(report.MovedSecrets, MovedSecret{Field: field, Destination: ref, EnvVar: envVar})
 		return nil
 	}
-	if err := checkOwner("config file", path, fi); err != nil {
-		return err
+	name := p.reserveFile(fileBase)
+	ref, err := formatFileRef(filepath.Join(p.secretsDir, name))
+	if err != nil {
+		return fmt.Errorf("%s: %w", field, err)
 	}
-	if fi.Mode().Perm() != 0o600 {
-		if err := os.Chmod(path, 0o600); err != nil {
-			return fmt.Errorf("tighten permissions on %s to 0600: %w", path, err)
+	assign(ref)
+	report.MovedSecrets = append(report.MovedSecrets, MovedSecret{Field: field, Destination: ref})
+	p.files = append(p.files, &plannedSecretFile{field: field, name: name, value: value, report: len(report.MovedSecrets) - 1, assign: assign})
+	return nil
+}
+
+// writeSecrets creates every planned secret file with O_EXCL inside the
+// verified secrets directory. A name taken on disk is never replaced: the
+// next free name is used and the config and report follow it. It returns
+// the paths it created.
+func (p *migrationPlan) writeSecrets(td *trustedDir, report *MigrationReport) ([]string, error) {
+	if len(p.files) == 0 {
+		return nil, nil
+	}
+	sd, fixed, err := prepareSecretsDir(td)
+	report.PermissionsFixed = append(report.PermissionsFixed, fixed...)
+	if err != nil {
+		return nil, err
+	}
+	defer sd.Close()
+	var written []string
+	for _, s := range p.files {
+		name, err := createSecretFile(sd.path, s.name, s.value, p.fileNames)
+		if err != nil {
+			return written, fmt.Errorf("%s: %w", s.field, err)
 		}
-		report.PermissionsFixed = append(report.PermissionsFixed, fmt.Sprintf("%s (%04o -> 0600)", path, fi.Mode().Perm()))
+		path := filepath.Join(sd.path, name)
+		written = append(written, path)
+		if name != s.name {
+			ref, err := formatFileRef(path)
+			if err != nil {
+				return written, err
+			}
+			s.assign(ref)
+			report.MovedSecrets[s.report].Destination = ref
+			report.Warnings = append(report.Warnings, fmt.Sprintf("%s already existed and was left untouched; %s now uses %s", filepath.Join(sd.path, s.name), s.field, path))
+		}
 	}
-	return CheckFilePermissions(path)
+	syncDir(sd.path)
+	return written, nil
+}
+
+// prepareSecretsDir creates (0700) or verifies the secrets directory inside
+// the verified config dir: never a symlink, owned by you, tightened to 0700.
+func prepareSecretsDir(td *trustedDir) (*trustedDir, []string, error) {
+	path := td.ChildPath(SecretsDirName)
+	switch fi, err := td.Lstat(SecretsDirName); {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, nil, fmt.Errorf("create secrets directory %s: %w", path, err)
+		}
+	case err != nil:
+		return nil, nil, fmt.Errorf("inspect secrets directory %s: %w", path, err)
+	case fi.Mode()&fs.ModeSymlink != 0:
+		return nil, nil, fmt.Errorf("secrets directory %s is a symlink; replace it with a real directory you own (mode 0700)", path)
+	case !fi.IsDir():
+		return nil, nil, fmt.Errorf("secrets directory %s exists but is not a directory; move it aside", path)
+	}
+	sd, err := openTrustedDir(path)
+	if err != nil {
+		return nil, nil, describeOpenError("secrets directory", path, err)
+	}
+	fixed, err := tightenDir("secrets directory", sd)
+	if err != nil {
+		_ = sd.Close()
+		return nil, nil, err
+	}
+	return sd, fixed, nil
+}
+
+// createSecretFile writes value to a new 0600 file in dir named base, or
+// base_2, base_3, ... when a name already exists on disk or is reserved for
+// another planned secret. Existing files are never opened for writing.
+func createSecretFile(dir, base, value string, reserved map[string]bool) (string, error) {
+	for i := 1; i <= 100; i++ {
+		name := base
+		if i > 1 {
+			name = fmt.Sprintf("%s_%d", base, i)
+			if reserved[name] {
+				continue
+			}
+		}
+		path := filepath.Join(dir, name)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("create secret file %s: %w", path, err)
+		}
+		werr := f.Chmod(0o600)
+		if werr == nil {
+			_, werr = f.WriteString(value + "\n")
+		}
+		if werr == nil {
+			werr = f.Sync()
+		}
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			_ = os.Remove(path)
+			return "", fmt.Errorf("write secret file %s: %w", path, werr)
+		}
+		reserved[name] = true
+		return name, nil
+	}
+	return "", fmt.Errorf("no free file name for %s in %s; remove old copies and retry", base, dir)
+}
+
+func syncDir(dir string) {
+	if handle, err := os.Open(dir); err == nil {
+		_ = handle.Sync()
+		_ = handle.Close()
+	}
 }
 
 // v1RawConfig captures v1's config.yaml fields plus v2 fields so MigrateSecrets
@@ -305,7 +508,11 @@ type v1CapabilityPolicy struct {
 	InstallMissingTools   string `yaml:"install_missing_tools"`
 }
 
-func buildMigratedConfig(dir string, raw *v1RawConfig, opts MigrateOptions, report *MigrationReport) (*Config, error) {
+// buildMigratedConfig computes the whole migration in memory. It performs no
+// I/O: inline secrets get tentative destinations in secretsDir (or env
+// names), reserved so no two fields share one; MigrateSecrets writes them
+// later.
+func buildMigratedConfig(secretsDir string, doc *yaml.Node, fileVersion int, raw *v1RawConfig, opts MigrateOptions, report *MigrationReport) (*migrationPlan, error) {
 	cfg := &Config{
 		Version:        SchemaVersion,
 		Connections:    make(map[string]Connection),
@@ -364,7 +571,7 @@ func buildMigratedConfig(dir string, raw *v1RawConfig, opts MigrateOptions, repo
 			continue
 		}
 		if !supportedProvider(low) {
-			report.Warnings = append(report.Warnings, fmt.Sprintf("ignored unsupported legacy api_keys entry %q", k))
+			report.Warnings = append(report.Warnings, fmt.Sprintf("ignored unsupported legacy api_keys entry %s", displayKey(k)))
 			continue
 		}
 		existing, exists := cfg.Connections[low]
@@ -384,47 +591,25 @@ func buildMigratedConfig(dir string, raw *v1RawConfig, opts MigrateOptions, repo
 	}
 
 	// 2. Collapse v1's 8 model roles into Primary + Fast.
+	ensureConn := func(b ModelBinding) {
+		if _, ok := cfg.Connections[b.Connection]; !ok && supportedProvider(b.Connection) {
+			cfg.Connections[b.Connection] = Connection{Provider: b.Connection}
+		}
+	}
 	primary := resolveV1Role(raw, "primary", map[string]bool{})
 	if !primary.IsZero() {
 		cfg.Models.Primary = primary
-		// Ensure the connection exists if synthesized from a legacy provider string.
-		if _, ok := cfg.Connections[primary.Connection]; !ok && supportedProvider(primary.Connection) {
-			cfg.Connections[primary.Connection] = Connection{Provider: primary.Connection}
-		}
+		ensureConn(primary)
 	}
-
-	// Pick Fast from explicit v2 fast, then v1 safety_advisor -> safety_judge -> classifier -> curation -> legacy safety_model.
-	fastCandidates := []struct {
-		name string
-		b    ModelBinding
-	}{
-		{"fast", resolveV1Role(raw, "fast", map[string]bool{})},
-		{"safety_advisor", resolveV1Role(raw, "safety_advisor", map[string]bool{})},
-		{"safety_judge", resolveV1Role(raw, "safety_judge", map[string]bool{})},
-		{"classifier", resolveV1Role(raw, "classifier", map[string]bool{})},
-		{"curation", resolveV1Role(raw, "curation", map[string]bool{})},
-	}
-	var chosenFastFrom string
-	for _, cand := range fastCandidates {
-		if cand.b.IsZero() || cand.b == cfg.Models.Primary {
-			continue
-		}
-		if _, ok := cfg.Connections[cand.b.Connection]; !ok && supportedProvider(cand.b.Connection) {
-			cfg.Connections[cand.b.Connection] = Connection{Provider: cand.b.Connection}
-		}
-		cfg.Models.Fast = cand.b
-		chosenFastFrom = cand.name
-		break
-	}
-	if chosenFastFrom != "" && chosenFastFrom != "fast" {
-		report.ModelChanges = append(report.ModelChanges, fmt.Sprintf("models.fast set from v1 %s (%s / %s)", chosenFastFrom, cfg.Models.Fast.Connection, cfg.Models.Fast.Model))
-	} else if cfg.Models.Fast.IsZero() && !cfg.Models.Primary.IsZero() {
-		report.ModelChanges = append(report.ModelChanges, fmt.Sprintf("collapsed v1 roles into models.primary (%s / %s); models.fast inherits primary", cfg.Models.Primary.Connection, cfg.Models.Primary.Model))
+	fastFrom := chooseFast(raw, cfg.Models.Primary, report)
+	if fastFrom.binding != (ModelBinding{}) {
+		cfg.Models.Fast = fastFrom.binding
+		ensureConn(fastFrom.binding)
 	}
 
 	// Warn if any other v1 role had a distinct model that was dropped during collapse.
 	for _, role := range []string{"safety_judge", "safety_advisor", "classifier", "verifier", "planning", "execution", "curation"} {
-		if role == chosenFastFrom {
+		if role == fastFrom.role {
 			continue
 		}
 		resolved := resolveV1Role(raw, role, map[string]bool{})
@@ -434,28 +619,23 @@ func buildMigratedConfig(dir string, raw *v1RawConfig, opts MigrateOptions, repo
 	}
 
 	// 3. Migrate security policy via securitypolicy.
-	sec, notices, err := migrateSecuritySelection(raw)
+	sec, notices, err := migrateSecuritySelection(raw, fileVersion)
 	if err != nil {
 		return nil, fmt.Errorf("migrate security policy: %w", err)
 	}
 	cfg.Security = sec
 	report.SecurityNotices = notices
 
-	// 4. Migrate inline secrets to file:// (0600 under dir/secrets/) or env://.
-	secretsDir := SecretsDirIn(dir)
-	secretsDirCreated := false
-	writeSecret := func(filename, value string) (SecretRef, error) {
-		if !secretsDirCreated {
-			if err := ensureSecureDir(secretsDir); err != nil {
-				return "", err
-			}
-			secretsDirCreated = true
+	// 4. Plan inline secrets: file:// (0600 under secretsDir) or env://, with
+	//    every destination reserved before anything is written.
+	plan := &migrationPlan{cfg: cfg, secretsDir: secretsDir, fileNames: map[string]bool{}, envNames: map[string]bool{}}
+	for _, ref := range cfg.allSecretRefs() {
+		if v, ok := ref.envVar(); ok {
+			plan.envNames[strings.ToUpper(v)] = true
 		}
-		targetPath := filepath.Join(secretsDir, filename)
-		if err := writeFileAtomic(targetPath, []byte(value+"\n"), 0o600); err != nil {
-			return "", fmt.Errorf("write secret file %s: %w", targetPath, err)
-		}
-		return FormatFileRef(targetPath)
+	}
+	for _, name := range cfg.EnvPassthrough {
+		plan.envNames[strings.ToUpper(strings.TrimSpace(name))] = true
 	}
 
 	connIDs := make([]string, 0, len(cfg.Connections))
@@ -466,104 +646,186 @@ func buildMigratedConfig(dir string, raw *v1RawConfig, opts MigrateOptions, repo
 	for _, id := range connIDs {
 		conn := cfg.Connections[id]
 		if !conn.APIKey.IsZero() && conn.APIKey.Validate() != nil {
-			rawSecret := string(conn.APIKey)
-			if opts.UseEnv {
-				envVar := envVarNameForConnection(id)
-				ref, err := FormatEnvRef(envVar)
-				if err != nil {
-					return nil, err
-				}
-				conn.APIKey = ref
-				report.MovedSecrets = append(report.MovedSecrets, MovedSecret{
-					Field:       fmt.Sprintf("connections.%s.api_key", id),
-					Destination: ref,
-					EnvVar:      envVar,
-				})
-			} else {
-				ref, err := writeSecret(safeSecretFilename(id+"_api_key"), rawSecret)
-				if err != nil {
-					return nil, err
-				}
-				conn.APIKey = ref
-				report.MovedSecrets = append(report.MovedSecrets, MovedSecret{
-					Field:       fmt.Sprintf("connections.%s.api_key", id),
-					Destination: ref,
-				})
+			setKey := func(ref SecretRef) {
+				c := cfg.Connections[id]
+				c.APIKey = ref
+				cfg.Connections[id] = c
+			}
+			if err := plan.moveSecret(report, opts.UseEnv, fmt.Sprintf("connections.%s.api_key", id),
+				safeSecretFilename(id+"_api_key"), envVarNameForConnection(id), string(conn.APIKey), setKey); err != nil {
+				return nil, err
 			}
 		}
+		conn = cfg.Connections[id]
 		if !conn.AuthFile.IsZero() && conn.AuthFile.Validate() != nil {
+			field := fmt.Sprintf("connections.%s.auth_file", id)
+			setAuth := func(ref SecretRef) {
+				c := cfg.Connections[id]
+				c.AuthFile = ref
+				cfg.Connections[id] = c
+			}
 			rawAuth := expandHomeTilde(string(conn.AuthFile))
 			if filepath.IsAbs(rawAuth) {
-				ref, err := FormatFileRef(rawAuth)
+				ref, err := formatFileRef(rawAuth)
 				if err != nil {
-					return nil, fmt.Errorf("connections.%s.auth_file: %w", id, err)
+					return nil, fmt.Errorf("%s: %w", field, err)
 				}
-				conn.AuthFile = ref
-				report.MovedSecrets = append(report.MovedSecrets, MovedSecret{
-					Field:       fmt.Sprintf("connections.%s.auth_file", id),
-					Destination: ref,
-				})
-			} else if opts.UseEnv {
-				envVar := envVarNameForField(id + "_auth_file")
-				ref, err := FormatEnvRef(envVar)
-				if err != nil {
-					return nil, err
-				}
-				conn.AuthFile = ref
-				report.MovedSecrets = append(report.MovedSecrets, MovedSecret{
-					Field:       fmt.Sprintf("connections.%s.auth_file", id),
-					Destination: ref,
-					EnvVar:      envVar,
-				})
-			} else {
-				ref, err := writeSecret(safeSecretFilename(id+"_auth_file"), rawAuth)
-				if err != nil {
-					return nil, err
-				}
-				conn.AuthFile = ref
-				report.MovedSecrets = append(report.MovedSecrets, MovedSecret{
-					Field:       fmt.Sprintf("connections.%s.auth_file", id),
-					Destination: ref,
-				})
+				setAuth(ref)
+				report.MovedSecrets = append(report.MovedSecrets, MovedSecret{Field: field, Destination: ref})
+			} else if err := plan.moveSecret(report, opts.UseEnv, field,
+				safeSecretFilename(id+"_auth_file"), envVarNameForField(id+"_auth_file"), rawAuth, setAuth); err != nil {
+				return nil, err
 			}
 		}
-		cfg.Connections[id] = conn
 	}
 
 	if !cfg.Tools.TavilyAPIKey.IsZero() && cfg.Tools.TavilyAPIKey.Validate() != nil {
-		rawKey := string(cfg.Tools.TavilyAPIKey)
-		if opts.UseEnv {
-			ref := SecretRef("env://TAVILY_API_KEY")
-			cfg.Tools.TavilyAPIKey = ref
-			report.MovedSecrets = append(report.MovedSecrets, MovedSecret{
-				Field:       "tools.tavily_api_key",
-				Destination: ref,
-				EnvVar:      "TAVILY_API_KEY",
-			})
-		} else {
-			ref, err := writeSecret("tavily_api_key", rawKey)
-			if err != nil {
-				return nil, err
-			}
-			cfg.Tools.TavilyAPIKey = ref
-			report.MovedSecrets = append(report.MovedSecrets, MovedSecret{
-				Field:       "tools.tavily_api_key",
-				Destination: ref,
-			})
+		setTavily := func(ref SecretRef) { cfg.Tools.TavilyAPIKey = ref }
+		if err := plan.moveSecret(report, opts.UseEnv, "tools.tavily_api_key",
+			"tavily_api_key", "TAVILY_API_KEY", string(cfg.Tools.TavilyAPIKey), setTavily); err != nil {
+			return nil, err
 		}
 	}
 
-	return cfg, nil
+	report.DroppedSettings = droppedSettings(doc)
+	return plan, nil
 }
 
-func migrateSecuritySelection(raw *v1RawConfig) (*securitypolicy.Selection, []securitypolicy.Deprecation, error) {
+type fastChoice struct {
+	role    string
+	binding ModelBinding
+}
+
+// chooseFast picks models.fast (v2's cheap model and approval Advisor). An
+// explicit v2 fast or an explicit v1 safety_advisor decides on its own,
+// including an advisor that inherits primary (fast stays unset, so the
+// advisor keeps using primary). Only when neither is set is the cheaper
+// safety_judge / classifier / curation model used, and the summary says so.
+func chooseFast(raw *v1RawConfig, primary ModelBinding, report *MigrationReport) fastChoice {
+	decide := func(role string) fastChoice {
+		b := resolveV1Role(raw, role, map[string]bool{})
+		if b.IsZero() || b == primary {
+			if !primary.IsZero() {
+				report.ModelChanges = append(report.ModelChanges, fmt.Sprintf("v1 models.%s used primary (%s / %s); models.fast is left unset so it keeps using primary", role, primary.Connection, primary.Model))
+			}
+			return fastChoice{role: role}
+		}
+		if role != "fast" {
+			report.ModelChanges = append(report.ModelChanges, fmt.Sprintf("models.fast set from v1 %s (%s / %s); v2 also uses it as the approval advisor", role, b.Connection, b.Model))
+		}
+		return fastChoice{role: role, binding: b}
+	}
+	switch {
+	case !raw.Models.Fast.isZero():
+		return decide("fast")
+	case !raw.Models.SafetyAdvisor.isZero():
+		return decide("safety_advisor")
+	}
+	for _, role := range []string{"safety_judge", "classifier", "curation"} {
+		b := resolveV1Role(raw, role, map[string]bool{})
+		if b.IsZero() || b == primary {
+			continue
+		}
+		report.ModelChanges = append(report.ModelChanges, fmt.Sprintf("models.fast set from v1 %s (%s / %s); v2 also uses it as the approval advisor, which in v1 used primary — clear models.fast to keep primary", role, b.Connection, b.Model))
+		return fastChoice{role: role, binding: b}
+	}
+	if !primary.IsZero() {
+		report.ModelChanges = append(report.ModelChanges, fmt.Sprintf("collapsed v1 roles into models.primary (%s / %s); models.fast inherits primary", primary.Connection, primary.Model))
+	}
+	return fastChoice{}
+}
+
+// migratedV1Keys are top-level v1 keys MigrateSecrets carries into v2.
+var migratedV1Keys = map[string]bool{
+	"version": true, "connections": true, "models": true, "provider": true,
+	"api_keys": true, "base_url": true, "model": true, "default_model": true,
+	"planning_model": true, "execution_model": true, "curation_model": true,
+	"safety_mode": true, "safety_model": true, "capability_policy": true,
+	"security": true, "sandbox": true, "env_passthrough": true, "tools": true,
+}
+
+// droppedV1Settings explains, in one sentence each, what happened to every
+// v1 setting that v2 does not carry over.
+var droppedV1Settings = map[string]string{
+	"max_tokens":                 "gone; v2 has no output token limit setting",
+	"max_iterations":             "gone; v2 has no agent iteration limit setting",
+	"log_level":                  "gone; v2 has no log level setting",
+	"allowed_commands":           "replaced by the security policy: security.profile and security.overrides decide which commands may run without asking",
+	"routing_enabled":            "gone; model routing was removed and v2 uses only models.primary and models.fast",
+	"routing_mode":               "gone; model routing was removed and v2 uses only models.primary and models.fast",
+	"routing_min_confidence":     "gone; model routing was removed and v2 uses only models.primary and models.fast",
+	"approved_models":            "gone; v2 uses only the models.primary and models.fast bindings",
+	"favorite_models":            "gone; v2 uses only the models.primary and models.fast bindings",
+	"memory_capture":             "gone; v2 has no memory capture setting",
+	"memory_dir":                 "gone; v2 has no memory directory setting",
+	"state_db_path":              "gone; v2 has no state database path setting",
+	"debug_prompt_dumps":         "gone; v2 has no prompt dump setting",
+	"prompt_dump_dir":            "gone; v2 has no prompt dump setting",
+	"prompt_dump_retention_days": "gone; v2 has no prompt dump setting",
+	"setup_agent_mode":           "gone; v2 has no setup agent mode",
+	"web_search":                 "gone; the Tavily key now lives in tools.tavily_api_key (moved from api_keys.tavily) and the other web_search options have no v2 setting",
+	"recovery":                   "gone from config.yaml; v2 has no recovery section yet",
+}
+
+// droppedSettings lists every top-level key (and capability_policy key)
+// that the migration does not carry into v2.
+func droppedSettings(doc *yaml.Node) []string {
+	keys := topLevelKeys(doc)
+	names := make([]string, 0, len(keys))
+	for k := range keys {
+		if !migratedV1Keys[k] {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	var out []string
+	for _, k := range names {
+		note, known := droppedV1Settings[k]
+		if !known {
+			note = "not a v1 or v2 setting; dropped"
+		}
+		out = append(out, fmt.Sprintf("%s: %s", displayKeyPlain(k), note))
+	}
+	if cp, ok := keys["capability_policy"]; ok && cp.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(cp.Content); i += 2 {
+			if cp.Content[i].Value == "script_write_dir" {
+				out = append(out, "capability_policy.script_write_dir: gone; scripts are no longer written to a configurable directory, and running them is governed by the security policy")
+			}
+		}
+	}
+	return out
+}
+
+// displayKeyPlain prints a plain identifier key as-is and anything else
+// through displayKey.
+func displayKeyPlain(k string) string {
+	for _, r := range k {
+		if !(r == '_' || r == '-' || r == '.' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			return displayKey(k)
+		}
+	}
+	if len(k) > 64 {
+		return displayKey(k)
+	}
+	return k
+}
+
+// migrateSecuritySelection returns the v2 selection with every legacy pin
+// written out as an explicit override at version 2, so the result means the
+// same thing when it is loaded again. A v1 file without a security block is
+// a legacy selection too (v1's implicit default was the reasonable profile),
+// so it goes through the same securitypolicy legacy resolution as an
+// explicit one; only a file that already declares version 2 gets the v2
+// default.
+func migrateSecuritySelection(raw *v1RawConfig, fileVersion int) (*securitypolicy.Selection, []securitypolicy.Deprecation, error) {
 	var sel *securitypolicy.Selection
-	if raw.Security != nil {
+	switch {
+	case raw.Security != nil:
 		sel = raw.Security.Clone()
-	} else if raw.SafetyMode != "" || raw.CapabilityPolicy != (v1CapabilityPolicy{}) {
-		sel = synthesizeLegacySecurity(raw)
-	} else {
+	case fileVersion >= SchemaVersion && raw.SafetyMode == "" && raw.CapabilityPolicy == (v1CapabilityPolicy{}):
 		sel = securitypolicy.DefaultSelection()
+	default:
+		sel = synthesizeLegacySecurity(raw)
 	}
 
 	notices := sel.Migrate()

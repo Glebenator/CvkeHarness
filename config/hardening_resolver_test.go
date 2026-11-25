@@ -1,0 +1,284 @@
+package config
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/glebenator/cvkeharness/internal/secrets"
+)
+
+// Regression tests for the secret resolver findings (C1 file reads, C2, I2,
+// I3, I5).
+
+// helperTestResolver returns a resolver for cfg whose helpers also receive
+// the test-helper mode variable (and extra, if given).
+func helperTestResolver(cfg *Config, mode string, timeout time.Duration, extra ...string) *Resolver {
+	r := cfg.SecretResolver()
+	r.timeout = timeout
+	r.extraEnv = append([]string{testExecHelperEnv + "=" + mode}, extra...)
+	return r
+}
+
+func testBinary(t *testing.T) string {
+	t.Helper()
+	bin, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func helperRef(t *testing.T, bin string, args ...string) SecretRef {
+	t.Helper()
+	ref, err := formatExecRef(append([]string{bin, "-test.run=^TestExecHelperProcess$"}, args...))
+	if err != nil {
+		t.Fatalf("formatExecRef: %v", err)
+	}
+	return ref
+}
+
+func skipNoExec(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("exec:// helpers fail closed on Windows (no trust verdict)")
+	}
+}
+
+// C2: a helper an untrusted account could have replaced must not run.
+func TestExecHelperInWritableDirRefused(t *testing.T) {
+	skipNoExec(t)
+	for _, mode := range []os.FileMode{0o775, 0o777} {
+		base := privateDir(t)
+		shared := filepath.Join(base, "shared-bin")
+		mkdirMode(t, shared, mode)
+		helper := filepath.Join(shared, "helper")
+		copyFile(t, testBinary(t), helper, 0o755)
+
+		r := helperTestResolver(&Config{}, "echo-secret", 5*time.Second)
+		_, err := r.Resolve(context.Background(), helperRef(t, helper))
+		if err == nil {
+			t.Fatalf("helper under a %04o directory ran", mode)
+		}
+		for _, want := range []string{"not trusted", shared, "chmod go-w"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q missing %q", err, want)
+			}
+		}
+	}
+
+	// A group-writable helper file itself is refused too.
+	base := privateDir(t)
+	helper := filepath.Join(base, "helper")
+	copyFile(t, testBinary(t), helper, 0o775)
+	r := helperTestResolver(&Config{}, "echo-secret", 5*time.Second)
+	if _, err := r.Resolve(context.Background(), helperRef(t, helper)); err == nil || !strings.Contains(err.Error(), "writable by group") {
+		t.Fatalf("group-writable helper = %v, want refusal", err)
+	}
+}
+
+// C2: helpers get proc.Env's environment minus the config's env:// names, a
+// trusted PATH and a fixed working directory.
+func TestExecHelperEnvironmentAndCwd(t *testing.T) {
+	skipNoExec(t)
+	cfg := &Config{Connections: map[string]Connection{
+		"x": {Provider: "openai", APIKey: "env://LANG"},
+	}}
+	t.Setenv("LANG", "xx_SCRUBBED.UTF-8")
+	sentinel := privateDir(t)
+	t.Setenv("PATH", sentinel+string(os.PathListSeparator)+os.Getenv("PATH"))
+	bin := testBinary(t) // before Chdir: os.Args[0] may be relative
+	t.Chdir(privateDir(t))
+
+	out, err := helperTestResolver(cfg, "print-env", 5*time.Second, "CVKE_TEST_PRINT_VAR=LANG").Resolve(context.Background(), helperRef(t, bin))
+	if err != nil {
+		t.Fatalf("print LANG: %v", err)
+	}
+	if out != "unset:LANG" {
+		t.Fatalf("helper saw LANG although env://LANG is referenced: %q", out)
+	}
+
+	// Without the env:// reference LANG is an ordinary locale variable.
+	out, err = helperTestResolver(&Config{}, "print-env", 5*time.Second, "CVKE_TEST_PRINT_VAR=LANG").Resolve(context.Background(), helperRef(t, bin))
+	if err != nil || out != "value:xx_SCRUBBED.UTF-8" {
+		t.Fatalf("LANG without env:// ref = (%q, %v)", out, err)
+	}
+
+	out, err = helperTestResolver(cfg, "print-env", 5*time.Second, "CVKE_TEST_PRINT_VAR=PATH").Resolve(context.Background(), helperRef(t, bin))
+	if err != nil {
+		t.Fatalf("print PATH: %v", err)
+	}
+	if strings.Contains(out, sentinel) {
+		t.Fatalf("helper inherited the ambient PATH: %q", out)
+	}
+
+	out, err = helperTestResolver(cfg, "print-cwd", 5*time.Second).Resolve(context.Background(), helperRef(t, bin))
+	if err != nil {
+		t.Fatalf("print cwd: %v", err)
+	}
+	if out != "helper-cwd:/" {
+		t.Fatalf("helper cwd = %q, want /", out)
+	}
+}
+
+// I3: a descendant that leaves the process group and keeps stdout open
+// must not hold Resolve past the timeout (plus proc.WaitDelay).
+func TestExecHelperTimeoutWithOrphanHoldingStdout(t *testing.T) {
+	skipNoExec(t)
+	r := helperTestResolver(&Config{}, "orphan-holds-stdout", 300*time.Millisecond)
+	start := time.Now()
+	_, err := r.Resolve(context.Background(), helperRef(t, testBinary(t)))
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("Resolve = %v, want timeout", err)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("Resolve took %v; an orphan holding stdout kept it past the deadline", elapsed)
+	}
+}
+
+// I2: references are displayed as metadata only; errors never carry values.
+func TestSecretRefDisplayAndErrorsCarryNoValues(t *testing.T) {
+	const opaque = "opaque-vault-token-0123456789"
+	ref := SecretRef("exec:///usr/local/bin/vault-helper?arg=read&arg=" + opaque)
+	if err := ref.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	for _, shown := range []string{ref.SafeDisplay(), ref.String()} {
+		if strings.Contains(shown, opaque) || !strings.Contains(shown, "vault-helper") || !strings.Contains(shown, "2 arguments hidden") {
+			t.Fatalf("display = %q, want helper base name and hidden-argument count only", shown)
+		}
+	}
+	cfg := &Config{Connections: map[string]Connection{"x": {Provider: "openai", APIKey: ref}}}
+	masked, err := cfg.MaskedYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(masked), opaque) {
+		t.Fatalf("MaskedYAML printed an exec argument:\n%s", masked)
+	}
+
+	token := "ghp_" + strings.Repeat("A1b2C3d4", 5)[:36]
+	if !secrets.PolicyTrigger(token) {
+		t.Fatalf("test token %q is not recognised by PolicyTrigger", token)
+	}
+	inline := SecretRef("exec:///usr/local/bin/helper?arg=--token&arg=" + token)
+	if err := inline.Validate(); err == nil || strings.Contains(err.Error(), token) || !strings.Contains(err.Error(), "inline credential") {
+		t.Fatalf("exec argv with an inline token: Validate = %v", err)
+	}
+
+	malformed := SecretRef("env://sk-or-v1-notavalidname-0123456789")
+	if err := malformed.Validate(); err == nil || strings.Contains(err.Error(), "sk-or-v1") {
+		t.Fatalf("malformed env ref error echoes the raw text: %v", err)
+	}
+	for _, raw := range []string{
+		"exec:///usr/bin/helper?sk-or-v1-queryleak0123456789",
+		"exec:///usr/bin/helper?arg=%zzsk-or-v1-escapeleak0123",
+	} {
+		if err := SecretRef(raw).Validate(); err == nil || strings.Contains(err.Error(), "leak") {
+			t.Fatalf("Validate(%q) = %v; want an error without the raw text", raw, err)
+		}
+	}
+}
+
+// I2: a failing helper's stderr is never echoed.
+func TestExecHelperFailureHidesStderr(t *testing.T) {
+	skipNoExec(t)
+	r := helperTestResolver(&Config{}, "fail-stderr", 5*time.Second)
+	_, err := r.Resolve(context.Background(), helperRef(t, testBinary(t), "--", "opaque-arg-not-shown-9876"))
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, forbidden := range []string{"helper failed with token", "sk-or-v1", "opaque-arg-not-shown"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Fatalf("error %q contains %q", err, forbidden)
+		}
+	}
+	for _, want := range []string{"status 1", "run it manually"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing %q", err, want)
+		}
+	}
+}
+
+// C1: file:// secrets are opened without following symlinks and only from
+// trusted directories.
+func TestSecretFileOpenedSafely(t *testing.T) {
+	skipOnWindows(t)
+	const value = "file-secret-value-safe-open-1234"
+	r := (&Config{}).SecretResolver()
+	resolve := func(p string) error {
+		ref, err := formatFileRef(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.Resolve(context.Background(), ref)
+		return err
+	}
+
+	base := privateDir(t)
+	realDir := filepath.Join(base, "secrets")
+	mkdirMode(t, realDir, 0o700)
+	realFile := filepath.Join(realDir, "key")
+	writeMode(t, realFile, value, 0o600)
+	if err := resolve(realFile); err != nil {
+		t.Fatalf("plain secret file: %v", err)
+	}
+
+	link := filepath.Join(realDir, "link")
+	if err := os.Symlink(realFile, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolve(link); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlinked secret file = %v, want symlink refusal", err)
+	}
+
+	dirLink := filepath.Join(base, "secrets-link")
+	if err := os.Symlink(realDir, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolve(filepath.Join(dirLink, "key")); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("secret in a symlinked directory = %v, want symlink refusal", err)
+	}
+
+	shared := filepath.Join(base, "shared")
+	mkdirMode(t, shared, 0o777)
+	planted := filepath.Join(shared, "key")
+	writeMode(t, planted, value, 0o600)
+	if err := resolve(planted); err == nil || !strings.Contains(err.Error(), "chmod go-w") {
+		t.Fatalf("secret in a world-writable directory = %v, want ancestor refusal", err)
+	}
+	nested := filepath.Join(shared, "private")
+	mkdirMode(t, nested, 0o700)
+	writeMode(t, filepath.Join(nested, "key"), value, 0o600)
+	if err := resolve(filepath.Join(nested, "key")); err == nil || !strings.Contains(err.Error(), shared) {
+		t.Fatalf("secret below a world-writable ancestor = %v, want refusal naming %s", err, shared)
+	}
+}
+
+func copyFile(t *testing.T, src, dst string, mode os.FileMode) {
+	t.Helper()
+	in, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dst, mode); err != nil {
+		t.Fatal(err)
+	}
+}
