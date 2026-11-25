@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestConcurrentKeyCreation(t *testing.T) {
@@ -103,5 +105,31 @@ func TestReloadRejectsUnsafeKey(t *testing.T) {
 				t.Fatal("accepted unsafe key")
 			}
 		})
+	}
+}
+
+func TestNewRemovesStaleKeyTemps(t *testing.T) {
+	store := testStore(t)
+	dir := filepath.Dir(store.Path())
+	stale := filepath.Join(dir, keyFile+"."+strings.Repeat("a", 32))
+	fresh := filepath.Join(dir, keyFile+"."+strings.Repeat("b", 32))
+	unrelated := filepath.Join(dir, keyFile+".backup")
+	for _, path := range []string{stale, fresh, unrelated} {
+		if err := os.WriteFile(path, make([]byte, 32), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * staleKeyTempAge)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	testAuthority(t, store, Options{})
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Errorf("stale key temp still present (err %v)", err)
+	}
+	for _, path := range []string{fresh, unrelated} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("%s removed: %v", filepath.Base(path), err)
+		}
 	}
 }

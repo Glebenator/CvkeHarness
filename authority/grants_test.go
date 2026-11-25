@@ -128,7 +128,7 @@ func TestConsumeRejectsSQLiteTampering(t *testing.T) {
 		}},
 		{"mac copied from same scope", false, func(t *testing.T, a Authority, s *state.Store, g Grant) {
 			other := mint(t, a, testScope(), MaxGrantTTL)
-			tamperGrant(t, s, "mac = ?", g.ID, other.Digest)
+			tamperGrant(t, s, "mac = ?", g.ID, grantMACOnDisk(t, s, other.ID))
 			if _, err := s.Exec(context.Background(), "DELETE FROM authority_grants WHERE id = ?", other.ID); err != nil {
 				t.Fatal(err)
 			}

@@ -14,6 +14,14 @@ type Authority interface {
 	// Hash is the config-scoped policy_hash (S1-02) that grants and jobs pin.
 	Policy() securitypolicy.EffectivePolicy
 
+	// ScopeDigest returns the keyed HMAC digest of scope bound to the
+	// current policy hash: the exact thing an approval would authorize. It
+	// is deterministic for an identical scope and policy, so the agent loop
+	// can show it on the approval card (approval.Request.GrantDigest) before
+	// the operator decides, and it equals the Digest of the Grant that
+	// MintGrant then returns for that scope.
+	ScopeDigest(ctx context.Context, scope GrantScope) (string, error)
+
 	// MintGrant records a single-use grant for exactly scope after a human
 	// approval. TTL must be positive and no longer than MaxGrantTTL. The
 	// implementation binds the current policy hash itself.
@@ -55,8 +63,9 @@ type GrantScope struct {
 // Grant is a minted approval.
 type Grant struct {
 	ID string
-	// Digest is the HMAC binding of scope + policy hash; shown on approval
-	// cards as the exact thing being approved.
+	// Digest is the scope digest (see Authority.ScopeDigest): the HMAC
+	// binding of scope + policy hash, identical for every grant of the same
+	// action under the same policy. It is not the row MAC.
 	Digest    string
 	IssuedAt  time.Time
 	ExpiresAt time.Time
@@ -67,8 +76,9 @@ type Grant struct {
 type AuditEvent struct {
 	Time time.Time `json:"time"`
 	// Kind is a dotted event name such as "grant.minted", "grant.consumed",
-	// "approval.decided", "policy.loaded" or "tool.denied". Use the
-	// Audit constants.
+	// "grant.tamper", "approval.decided", "policy.loaded" or "tool.denied".
+	// Use the Audit constants. Each text field is capped at 4 KiB
+	// bytes, with a truncation marker, after masking.
 	Kind       string `json:"kind"`
 	ActionKind string `json:"action_kind,omitempty"`
 	Target     string `json:"target,omitempty"`

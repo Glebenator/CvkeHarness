@@ -32,7 +32,7 @@ func writeJournal(ctx context.Context, socket string, event AuditEvent) error {
 	if errors.Is(err, unix.ECONNREFUSED) {
 		return os.ErrNotExist // stale socket with no listening journal
 	}
-	if err != nil {
+	if err != nil { // the caller falls back to JSONL on any error
 		return err
 	}
 	defer conn.Close()

@@ -6,9 +6,16 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
 )
 
 const keyFile = "authority.key"
+
+// staleKeyTempAge is far longer than publishKey holds its temp file, so a
+// concurrent publisher's in-flight temp file is never removed.
+const staleKeyTempAge = time.Minute
 
 const (
 	createKey   = os.O_WRONLY | os.O_CREATE | os.O_EXCL
@@ -17,13 +24,36 @@ const (
 
 func loadOrCreateKey(path string) ([32]byte, error) {
 	key, err := loadKey(path)
-	if !errors.Is(err, os.ErrNotExist) {
-		return key, err
+	if errors.Is(err, os.ErrNotExist) {
+		if err := publishKey(path); err != nil && !errors.Is(err, os.ErrExist) {
+			return key, err
+		}
+		key, err = loadKey(path)
 	}
-	if err := publishKey(path); err != nil && !errors.Is(err, os.ErrExist) {
-		return key, err
+	if err == nil {
+		removeStaleKeyTemps(path)
 	}
-	return loadKey(path)
+	return key, err
+}
+
+// removeStaleKeyTemps deletes key temp files left by a process that crashed
+// between creating and linking one. Failures are ignored: a leftover file is
+// owner-only and is never read as the key.
+func removeStaleKeyTemps(path string) {
+	dir, prefix := filepath.Dir(path), filepath.Base(path)+"."
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok || len(suffix) != 32 || strings.Trim(suffix, "0123456789abcdef") != "" || !entry.Type().IsRegular() {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > staleKeyTempAge {
+			os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 func loadKey(path string) ([32]byte, error) {

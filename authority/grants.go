@@ -19,6 +19,13 @@ import (
 // MaxGrantTTL is the maximum lifetime of an approve-once grant by plan 2.7.
 const MaxGrantTTL = 15 * time.Minute
 
+// grantRetention keeps expired rows briefly, for inspection and so clock
+// differences between processes sharing the store never prune a live grant.
+const grantRetention = time.Hour
+
+// maxTamperEvents bounds per-call audit output when many forged rows match.
+const maxTamperEvents = 16
+
 // Hex constraints make the masked store reject any write whose digest was
 // altered by a registered masking literal.
 var grantMigration = state.Migration{
@@ -41,6 +48,11 @@ type grantRow struct {
 	id, mac             string
 	issuedAt, expiresAt int64
 	consumed            bool
+}
+
+// suspectRow is a candidate grant row that lookup refused.
+type suspectRow struct {
+	id, reason string
 }
 
 // writeField prefixes the byte length, including for arbitrary payload bytes.
@@ -78,13 +90,33 @@ func (a *localAuthority) grantMAC(scopeDigest string, row grantRow) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// currentScopeDigest reads the policy once, outside any transaction.
+func (a *localAuthority) currentScopeDigest(scope GrantScope) (string, error) {
+	policyHash := a.Policy().Hash
+	if policyHash == "" {
+		return "", errors.New("effective policy is unavailable")
+	}
+	return a.scopeDigest(scope, policyHash), nil
+}
+
+func (a *localAuthority) ScopeDigest(ctx context.Context, scope GrantScope) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	digest, err := a.currentScopeDigest(scope)
+	if err != nil {
+		return "", fmt.Errorf("authority: scope digest: %w", err)
+	}
+	return digest, nil
+}
+
 func (a *localAuthority) MintGrant(ctx context.Context, scope GrantScope, ttl time.Duration) (Grant, error) {
 	if ttl <= 0 || ttl > MaxGrantTTL {
 		return Grant{}, fmt.Errorf("authority: grant lifetime must be positive and at most %s", MaxGrantTTL)
 	}
-	policyHash := a.Policy().Hash
-	if policyHash == "" {
-		return Grant{}, errors.New("authority: effective policy is unavailable")
+	scopeDigest, err := a.currentScopeDigest(scope)
+	if err != nil {
+		return Grant{}, fmt.Errorf("authority: %w", err)
 	}
 
 	var nonce [16]byte
@@ -92,31 +124,41 @@ func (a *localAuthority) MintGrant(ctx context.Context, scope GrantScope, ttl ti
 	now := a.now().UTC()
 	grant := Grant{
 		ID:        hex.EncodeToString(nonce[:]),
+		Digest:    scopeDigest,
 		IssuedAt:  now,
 		ExpiresAt: now.Add(ttl),
 	}
 	row := grantRow{id: grant.ID, issuedAt: now.UnixNano(), expiresAt: grant.ExpiresAt.UnixNano()}
-	scopeDigest := a.scopeDigest(scope, policyHash)
-	grant.Digest = a.grantMAC(scopeDigest, row)
-	if _, err := a.store.Exec(ctx, `
-		INSERT INTO authority_grants (id, scope_digest, issued_at, expires_at, consumed, mac)
-		VALUES (?, ?, ?, ?, 0, ?)`, row.id, scopeDigest, row.issuedAt, row.expiresAt, grant.Digest); err != nil {
+	err = a.store.InTx(ctx, func(tx *state.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM authority_grants WHERE expires_at < ?`,
+			now.Add(-grantRetention).UnixNano()); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO authority_grants (id, scope_digest, issued_at, expires_at, consumed, mac)
+			VALUES (?, ?, ?, ?, 0, ?)`, row.id, scopeDigest, row.issuedAt, row.expiresAt, a.grantMAC(scopeDigest, row))
+		return err
+	})
+	if err != nil {
 		return Grant{}, fmt.Errorf("authority: record grant: %w", err)
 	}
-	_ = a.Audit(ctx, AuditEvent{Kind: AuditGrantMinted, ActionKind: scope.ActionKind, Target: scope.Host, GrantID: grant.ID})
+	a.auditAutomatic(ctx, AuditEvent{Kind: AuditGrantMinted, ActionKind: scope.ActionKind, Target: scope.Host, GrantID: grant.ID})
 	return grant, nil
 }
 
 func (a *localAuthority) ConsumeGrant(ctx context.Context, scope GrantScope) (bool, error) {
-	var id string
-	err := a.store.InTx(ctx, func(tx *state.Tx) error {
-		policyHash := a.Policy().Hash
-		if policyHash == "" {
-			return errors.New("effective policy is unavailable")
-		}
-		scopeDigest := a.scopeDigest(scope, policyHash)
-		now := a.now().UnixNano()
-		row, err := a.findGrant(ctx, tx, scopeDigest, now)
+	// The policy loader runs before the write transaction. The policy hash
+	// is still compared inside it, through the scope digest lookup.
+	scopeDigest, err := a.currentScopeDigest(scope)
+	if err != nil {
+		return false, fmt.Errorf("authority: consume grant: %w", err)
+	}
+	now := a.now().UnixNano()
+	var consumed grantRow
+	var suspects []suspectRow
+	err = a.store.InTx(ctx, func(tx *state.Tx) error {
+		row, bad, err := a.findGrant(ctx, tx, scopeDigest, now)
+		suspects = bad
 		if err != nil || row.id == "" {
 			return err
 		}
@@ -138,36 +180,64 @@ func (a *localAuthority) ConsumeGrant(ctx context.Context, scope GrantScope) (bo
 		if count != 1 {
 			return fmt.Errorf("expected to consume one grant, updated %d", count)
 		}
-		id = row.id
+		consumed = row
 		return nil
 	})
+	if err == nil && consumed.id != "" {
+		// Only after commit: a rolled-back consumption must stay usable.
+		a.spent.add(consumed.id, consumed.expiresAt, now)
+	}
+	a.auditAutomatic(ctx, tamperEvents(suspects)...)
 	if err != nil {
 		return false, fmt.Errorf("authority: consume grant: %w", err)
 	}
-	if id == "" {
+	if consumed.id == "" {
 		return false, nil
 	}
-	_ = a.Audit(ctx, AuditEvent{Kind: AuditGrantConsumed, ActionKind: scope.ActionKind, Target: scope.Host, GrantID: id})
+	a.auditAutomatic(ctx, AuditEvent{Kind: AuditGrantConsumed, ActionKind: scope.ActionKind, Target: scope.Host, GrantID: consumed.id})
 	return true, nil
 }
 
-func (a *localAuthority) findGrant(ctx context.Context, tx *state.Tx, scopeDigest string, now int64) (grantRow, error) {
+// findGrant returns the first authentic, unspent candidate and every
+// candidate it refused.
+func (a *localAuthority) findGrant(ctx context.Context, tx *state.Tx, scopeDigest string, now int64) (grantRow, []suspectRow, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id, issued_at, expires_at, consumed, mac FROM authority_grants
 		WHERE scope_digest = ? AND consumed = 0 AND issued_at <= ? AND expires_at > ?
 		ORDER BY expires_at, id`, scopeDigest, now, now)
 	if err != nil {
-		return grantRow{}, err
+		return grantRow{}, nil, err
 	}
 	defer rows.Close()
+	var suspects []suspectRow
 	for rows.Next() {
 		var row grantRow
 		if err := rows.Scan(&row.id, &row.issuedAt, &row.expiresAt, &row.consumed, &row.mac); err != nil {
-			return grantRow{}, err
+			return grantRow{}, suspects, err
 		}
-		if hmac.Equal([]byte(a.grantMAC(scopeDigest, row)), []byte(row.mac)) {
-			return row, nil
+		switch {
+		case !hmac.Equal([]byte(a.grantMAC(scopeDigest, row)), []byte(row.mac)):
+			suspects = append(suspects, suspectRow{row.id, "row MAC verification failed"})
+		case a.spent.contains(row.id):
+			suspects = append(suspects, suspectRow{row.id, "spent grant row restored"})
+		default:
+			return row, suspects, nil
 		}
 	}
-	return grantRow{}, rows.Err()
+	return grantRow{}, suspects, rows.Err()
+}
+
+func tamperEvents(suspects []suspectRow) []AuditEvent {
+	var events []AuditEvent
+	for i, suspect := range suspects {
+		if i == maxTamperEvents {
+			events = append(events, AuditEvent{
+				Kind:   AuditGrantTamper,
+				Reason: fmt.Sprintf("%d more grant rows refused", len(suspects)-i),
+			})
+			break
+		}
+		events = append(events, AuditEvent{Kind: AuditGrantTamper, GrantID: suspect.id, Reason: suspect.reason})
+	}
+	return events
 }
