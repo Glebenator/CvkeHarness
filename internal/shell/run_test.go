@@ -1,0 +1,328 @@
+package shell
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/internal/secrets"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+type recordingSandbox struct {
+	available bool
+	specs     []sandbox.Spec
+	err       error
+}
+
+func (s *recordingSandbox) Status() sandbox.Status {
+	return sandbox.Status{Available: s.available}
+}
+
+func (s *recordingSandbox) Prepare(ctx context.Context, spec sandbox.Spec) (*sandbox.Prepared, error) {
+	s.specs = append(s.specs, spec)
+	if s.err != nil {
+		return nil, s.err
+	}
+	cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
+	cmd.Dir, cmd.Env = spec.Dir, spec.Env
+	return &sandbox.Prepared{Cmd: cmd}, nil
+}
+
+func executionEngine(t *testing.T, required ...string) (*Engine, *recordingSandbox) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("proc.Resolve cannot attest Windows executable ownership")
+	}
+	for _, binary := range required {
+		resolved, err := proc.Resolve(binary)
+		if err != nil || !resolved.SystemOwned || filepath.Base(resolved.RealPath) != binary {
+			t.Skipf("system-owned %s unavailable: %v", binary, err)
+		}
+	}
+	sb := &recordingSandbox{available: true}
+	return &Engine{Options: assessmentOptions(t), Policy: policyFor(t, sp.ProfileReasonable), Sandbox: sb}, sb
+}
+
+// The test sandbox executes the exact argv it sees. It will expose any
+// fallback to an approval shell in the unapproved code path.
+func TestAutoAllowPipelineNeverExecutesShell(t *testing.T) {
+	e, runner := executionEngine(t, "printf", "cat")
+	x, err := e.Preflight(`printf '<%s>' 'a b' "a'b" '*.txt' vanished* 'two
+lines' | cat`)
+	if err != nil || x.NeedsApproval() {
+		t.Fatalf("preflight: %+v %v", x.Assessment(), err)
+	}
+	out, err := x.Run(t.Context())
+	if err != nil || out.Text != "Exit status 0\n<a b><a'b><*.txt><vanished*><two\nlines>" || !out.Confined {
+		t.Fatalf("output = %+v, err = %v", out, err)
+	}
+	if len(runner.specs) != 2 ||
+		filepath.Base(runner.specs[0].Argv[0]) != "printf" ||
+		filepath.Base(runner.specs[1].Argv[0]) != "cat" {
+		t.Fatalf("unexpected sandbox argv: %+v", runner.specs)
+	}
+	for _, spec := range runner.specs {
+		if spec.Tier != sandbox.TierA || !filepath.IsAbs(spec.Argv[0]) || spec.Env == nil {
+			t.Fatalf("bad direct-exec launch: %+v", spec)
+		}
+	}
+}
+
+func TestDirectRedirectOrderAndPipeline(t *testing.T) {
+	e, _ := executionEngine(t, "cat", "printf")
+	for _, tc := range []struct {
+		command, want string
+		exclude       string
+	}{
+		{"cat missing 2>&1 | cat", "missing", "stderr:"},
+		{"cat missing >/dev/null 2>&1", "Exit status 1\n", "missing"},
+		{"cat missing 2>&1 >/dev/null", "missing", "stderr:"},
+		{"printf '%s' nope >/dev/null | cat", "Exit status 0\n", "nope"},
+	} {
+		x, err := e.Preflight(tc.command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := x.Run(t.Context())
+		if err != nil || !strings.Contains(out.Text, tc.want) || strings.Contains(out.Text, tc.exclude) {
+			t.Errorf("%q: %+v %v", tc.command, out, err)
+		}
+	}
+}
+
+func TestTrustedPATHRejectsCwdAndEnvironmentShadowing(t *testing.T) {
+	e, runner := executionEngine(t, "ls")
+	fake := filepath.Join(e.Options.Dir, "ls")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf 'planted'"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", e.Options.Dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, cmd := range []string{"./ls", "'" + fake + "'"} {
+		x, err := e.Preflight(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x.Confined() || !effectsHave(x.Assessment(), sp.SettingReadCommands) ||
+			!effectsHave(x.Assessment(), sp.SettingUnknownCommands) {
+			t.Fatalf("mismatched executable not escalated: %+v", x.Assessment())
+		}
+		if _, err := x.Run(t.Context()); !errors.Is(err, ErrApprovalRequired) {
+			t.Fatal(err)
+		}
+	}
+	x, err := e.Preflight("ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := x.Run(t.Context())
+	if err != nil || strings.Contains(out.Text, "planted") || len(runner.specs) != 1 ||
+		runner.specs[0].Argv[0] == fake {
+		t.Fatalf("planted binary ran: %+v, %v, %+v", out, err, runner.specs)
+	}
+	trusted := runner.specs[0].Argv[0]
+	x, err = e.Preflight("'" + trusted + "'")
+	if err != nil || !x.Confined() {
+		t.Fatalf("trusted alias with the same identity did not qualify: %v", err)
+	}
+}
+
+func TestPreflightRechecksSymlinkTargetsAndExistingParents(t *testing.T) {
+	e, _ := executionEngine(t, "cat")
+	protectedDir := filepath.Join(e.Options.Home, ".codex")
+	if err := os.Mkdir(protectedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(e.Options.Dir, "alias")
+	if err := os.Symlink(protectedDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"cat alias/missing", "touch alias/new", "cat a*/*.txt"} {
+		if strings.Contains(command, "*") {
+			if err := os.WriteFile(filepath.Join(protectedDir, "file.txt"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		x, err := e.Preflight(command)
+		if !errors.Is(err, ErrDenied) || !effectsHave(x.Assessment(), sp.SettingCredentialAccess) {
+			t.Fatalf("%q: %+v %v", command, x.Assessment(), err)
+		}
+	}
+}
+
+func TestSandboxDegradationAndApprovalBoundToMode(t *testing.T) {
+	e, runner := executionEngine(t, "printf")
+	runner.available = false
+	if _, err := e.Preflight("printf ok"); !errors.Is(err, sandbox.ErrUnavailable) {
+		t.Fatalf("required sandbox failure: %v", err)
+	}
+	e.AllowUnconfined = true
+	x, err := e.Preflight("printf ok")
+	if err != nil || x.Confined() || !x.NeedsApproval() {
+		t.Fatalf("preferred sandbox: %+v %v", x, err)
+	}
+	if _, err := x.Run(t.Context()); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatal(err)
+	}
+	ctx := WithApproval(t.Context(), x.Digest())
+	out, err := x.Run(ctx)
+	if err != nil || out.Confined || !strings.HasPrefix(out.Text, "UNCONFINED\n") || !strings.HasSuffix(out.Text, "ok") {
+		t.Fatalf("preferred output: %+v %v", out, err)
+	}
+	if _, err := x.Run(ctx); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("reused permit: %v", err)
+	}
+	runner.available = true
+	runner.err = sandbox.ErrUnavailable
+	y, err := e.Preflight("printf ok")
+	if err != nil || !y.Confined() || x.Digest() == y.Digest() {
+		t.Fatalf("digest does not bind confinement: %+v %v", y, err)
+	}
+	if _, err := y.Run(WithApproval(t.Context(), x.Digest())); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatal(err)
+	}
+	if _, err := y.Run(t.Context()); !errors.Is(err, sandbox.ErrUnavailable) {
+		t.Fatalf("preparation failure degraded silently: %v", err)
+	}
+}
+
+func TestApprovedExactShellBytesAndSudoOnlyThroughProc(t *testing.T) {
+	e, runner := executionEngine(t, "printf")
+	cmd := "printf '%s' 'a b'; printf '%s' ' c'"
+	x, err := e.Preflight(cmd)
+	if err != nil || len(x.stages) != 1 || x.mode != approvedShell ||
+		x.stages[0].Argv[len(x.stages[0].Argv)-1] != cmd {
+		t.Fatalf("approved route: %+v %v", x, err)
+	}
+	if _, err := x.Run(t.Context()); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatal(err)
+	}
+	y, err := e.Preflight(cmd + " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	permit := WithApproval(t.Context(), x.Digest())
+	if _, err := y.Run(permit); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatal(err)
+	}
+	out, err := x.Run(permit)
+	if err != nil || !strings.HasSuffix(out.Text, "a b c") || len(runner.specs) != 0 {
+		t.Fatalf("approved output: %+v %v", out, err)
+	}
+	for _, cmd := range []string{"sudo id; true", "sudo id > out", "printf ok | sudo cat", "env sudo id", "busybox su"} {
+		if _, err := e.Preflight(cmd); !errors.Is(err, ErrDenied) {
+			t.Errorf("privilege wrapper reached a shell for %q: %v", cmd, err)
+		}
+	}
+	if _, err := proc.Resolve("sudo"); err == nil {
+		s, err := e.Preflight("sudo id")
+		if err != nil || s.mode != approvedSudo || !slices.Contains(s.stages[0].Argv, "-n") ||
+			!filepath.IsAbs(s.stages[0].Argv[0]) {
+			t.Fatalf("standalone sudo must use proc.SudoArgv: %+v %v", s, err)
+		}
+	}
+}
+
+func TestSSHExecIsPinnedAndNeverConfined(t *testing.T) {
+	e, runner := executionEngine(t, "ssh")
+	x, err := e.Preflight("ssh -p 2222 edge.test 'uname -a'")
+	if err != nil || x.mode != remoteRead || x.Confined() || !x.NeedsApproval() || len(runner.specs) != 0 {
+		t.Fatalf("SSH route: %+v %v", x, err)
+	}
+	want := []string{"-p", "2222", "edge.test", "uname -a"}
+	argv := x.stages[0].Argv
+	if filepath.Base(argv[0]) != "ssh" || !slices.Contains(argv, "PermitLocalCommand=no") ||
+		!slices.Contains(argv, "StrictHostKeyChecking=yes") ||
+		!slices.Equal(argv[len(argv)-len(want):], want) {
+		t.Fatalf("SSH argv: %q", argv)
+	}
+	if _, err := x.Run(t.Context()); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("SSH should require Tier 1+ authorization: %v", err)
+	}
+}
+
+func TestGitHermeticReadsAgainstHostileConfig(t *testing.T) {
+	e, _ := executionEngine(t, "git")
+	dir := e.Options.Dir
+	r, _ := proc.Resolve("git")
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(r.RealPath, args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+	git("init", "-q")
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.test")
+	source := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(source, []byte("before\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "file.txt")
+	git("commit", "-qm", "initial")
+	if err := os.WriteFile(source, []byte("after\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "file.txt")
+	script, marker := filepath.Join(dir, "hostile-helper"), filepath.Join(dir, "helper-ran")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"core.fsmonitor", "core.pager", "diff.external", "gpg.program", "diff.test.textconv"} {
+		git("config", key, script)
+	}
+	git("config", "format.pretty", "format:%G?")
+	git("config", "log.showSignature", "true")
+	if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.txt diff=test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ command, want string }{
+		{"git diff --cached", "+after"},
+		{"git log -n 1", "initial"},
+		{"git show HEAD", "initial"},
+		{"git ls-files", "file.txt"},
+	} {
+		x, err := e.Preflight(tc.command)
+		if err != nil || !x.Confined() {
+			t.Fatalf("%q: %+v %v", tc.command, x.Assessment(), err)
+		}
+		out, err := x.Run(t.Context())
+		if err != nil || out.ExitCode != 0 || !strings.Contains(out.Text, tc.want) {
+			t.Fatalf("%q: %+v %v", tc.command, out, err)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("hostile Git helper executed for %q: %v", tc.command, err)
+		}
+	}
+}
+
+func TestOutputMaskCapAndTaint(t *testing.T) {
+	e, _ := executionEngine(t, "cat")
+	key := "registered-fixture-4T98bN27"
+	secrets.RegisterLiteral(key)
+	limit := e.Policy.Int(sp.SettingMaxOutputBytes)
+	file := key + "\n" + strings.Repeat("a", limit) + "\n"
+	if err := os.WriteFile(filepath.Join(e.Options.Dir, "log"), []byte(file), 0600); err != nil {
+		t.Fatal(err)
+	}
+	x, err := e.Preflight("cat log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := x.Run(t.Context())
+	if err != nil || !out.Truncated || len(out.Text) != limit || !strings.Contains(out.Text, "REDACTED") ||
+		strings.Contains(out.Text, key) || out.Taint == "" {
+		t.Fatalf("output metadata incomplete: truncated=%v bytes=%d taint=%q err=%v", out.Truncated, len(out.Text), out.Taint, err)
+	}
+}
