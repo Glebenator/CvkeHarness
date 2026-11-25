@@ -692,8 +692,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S1-10" data-status="in-progress" data-note="wave 2">
-        <input type="checkbox" aria-label="S1-10" />
+      <li class="task" id="S1-10" data-status="done" data-note="Opus 5.5 · reviewed by Sol (8 important), all fixed · Linux run in container; Windows compile-verified only">
+        <input type="checkbox" checked aria-label="S1-10" />
         <div>
           <div class="task-head"><span class="task-id">S1-10</span><span class="task-title">Implement Unix/Windows process-group &amp; env isolation</span></div>
           <div class="task-desc">Split <code>_unix.go</code> (<code>Setsid: true</code> ONLY + <code>cmd.Cancel</code> killing <code>-pid</code> + <code>WaitDelay: 2s</code>) and <code>_windows.go</code>; sanitized <code>cmd.Env</code> + Tier B <code>env_passthrough</code>; Tier B <code>sudo -n</code> only.</div>
