@@ -153,14 +153,69 @@ func TestSanitize(t *testing.T) {
 			want: "benign text",
 		},
 		{
-			name: "replaces invalid UTF-8 bytes without passing raw bytes",
+			name: "replaces invalid UTF-8 bytes and treats raw C1 bytes as C1",
 			in:   "bad\xff\xfe\x80\x9b31m",
-			want: "bad\uFFFD\uFFFD\uFFFD\uFFFD31m",
+			want: "bad\uFFFD\uFFFD",
 		},
 		{
 			name: "replaces truncated multibyte UTF-8",
 			in:   "cut\xe2\x80end",
-			want: "cut\uFFFD\uFFFDend",
+			want: "cut\uFFFDend",
+		},
+		{
+			name: "raw 8-bit OSC byte consumes payload like U+009D",
+			in:   "keep\x9d8;;https://evil.example\x07metadata",
+			want: "keepmetadata",
+		},
+		{
+			name: "UTF-8 U+009D OSC consumes the same payload",
+			in:   "keep\u009d8;;https://evil.example\x07metadata",
+			want: "keepmetadata",
+		},
+		{
+			name: "raw 8-bit CSI byte consumes parameters",
+			in:   "a\x9b31mred",
+			want: "ared",
+		},
+		{
+			name: "raw non-introducer C1 bytes are dropped",
+			in:   "a\x80\x85\x8eb",
+			want: "ab",
+		},
+		{
+			name: "raw ST terminates a 7-bit OSC without hiding the suffix",
+			in:   "a\x1b]0;title\x9cvisible",
+			want: "avisible",
+		},
+		{
+			name: "raw ST terminates a raw OSC",
+			in:   "a\x9d0;title\x9cvisible",
+			want: "avisible",
+		},
+		{
+			name: "raw ST terminates a 7-bit DCS",
+			in:   "a\x1bPpayload\x9cvisible",
+			want: "avisible",
+		},
+		{
+			name: "continuation byte 0x9C inside a valid rune is not a terminator",
+			in:   "\x1b]0;a\u271cb\x07c \u271c",
+			want: "c \u271c",
+		},
+		{
+			name: "tmux DCS passthrough with doubled ESC hides the enclosed CSI text",
+			in:   "ok\x1bPtmux;\x1b\x1b[31mINNER\x1b\\done",
+			want: "okdone",
+		},
+		{
+			name: "tmux DCS passthrough with doubled-ESC OSC 8 hides enclosed link text",
+			in:   "ok\x1bPtmux;\x1b\x1b]8;;https://evil\x1b\x1b\\click\x1b\x1b]8;;\x1b\x1b\\\x1b\\done",
+			want: "okdone",
+		},
+		{
+			name: "single ESC inside OSC aborts the string and starts a new sequence",
+			in:   "a\x1b]0;t\x1b[31mb",
+			want: "ab",
 		},
 	}
 
@@ -285,6 +340,22 @@ func TestSanitizeExhaustiveForbiddenRunes(t *testing.T) {
 		}
 	}
 
+	// Every raw (non-UTF-8) C1 byte 0x80-0x9F behaves exactly like its UTF-8
+	// encoded C1 rune, so an 8-bit terminal and the sanitizer agree.
+	payloads := []string{"", "y", "31mred", "8;;https://evil\x07meta", "title\x9cvisible", "title\u009cvisible", "p\x1b\\after", "q\x1b[1mz"}
+	for b := 0x80; b <= 0x9F; b++ {
+		raw := string([]byte{byte(b)})
+		enc := string(rune(b))
+		if got := Sanitize("x" + raw); got != "x" {
+			t.Errorf("Sanitize raw C1 0x%02X = %q, want %q", b, got, "x")
+		}
+		for _, p := range payloads {
+			if gotRaw, gotEnc := Sanitize("x"+raw+p), Sanitize("x"+enc+p); gotRaw != gotEnc {
+				t.Errorf("raw C1 0x%02X + %q = %q, UTF-8 form = %q; want identical", b, p, gotRaw, gotEnc)
+			}
+		}
+	}
+
 	// Every Unicode Bidi override/isolate and directional mark.
 	bidiRunes := []rune{0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
 	for _, r := range bidiRunes {
@@ -313,6 +384,14 @@ func FuzzSanitize(f *testing.F) {
 		"\x1bPtmux;\x1b\x1b]52;c;abc\x07\x1b\\",
 		"a\r\nb\rc\x00\x7f\xff\xfe",
 		"\u009b31m\u009d8;;http://x\u009c\u202e\U000E0041",
+		"\x9d8;;https://evil\x07metadata",
+		"\x1b]0;title\x9cvisible",
+		"\x9b31mred\x9c\x90dcs\x9cend",
+		"ok\x1bPtmux;\x1b\x1b[31mINNER\x1b\\done",
+		"\x1bPtmux;\x1b\x1b]8;;u\x1b\x1b\\t\x1b\\",
+		"\x1bXsos\x1b\x1bx\x1b\\y\xe2\x9c\x9c",
+		"cut\xe2\x80end\xc2",
+		"\u200b\u00ad\ufeff\ufe0f\u0301",
 	}
 	for _, s := range seeds {
 		f.Add(s)

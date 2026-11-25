@@ -12,7 +12,10 @@ import (
 //     and '\t'. '\r' is stripped, which normalizes CRLF to LF and prevents
 //     carriage-return line-overwrite spoofing.
 //   - all C1 control characters (U+0080–U+009F), consuming 8-bit CSI/OSC/DCS/
-//     SOS/PM/APC sequences through their terminators or EOF.
+//     SOS/PM/APC sequences through their terminators or EOF. A standalone raw
+//     byte 0x80–0x9F (invalid UTF-8, but a C1 control to an 8-bit terminal)
+//     is treated exactly like the UTF-8 encoded rune, both as an introducer
+//     and as the ST (0x9C) terminator.
 //   - all 7-bit ANSI/ECMA-48 escape sequences (CSI, OSC including OSC 8
 //     hyperlinks, DCS, SOS, PM, APC, and 2-byte/nF escapes), including
 //     unterminated sequences.
@@ -21,7 +24,10 @@ import (
 //     U+200F).
 //   - the Unicode tag block (U+E0000–U+E007F).
 //
-// Invalid UTF-8 bytes are replaced with U+FFFD so raw invalid bytes never
+// Inside DCS and SOS strings a doubled ESC (tmux passthrough) is payload; in
+// OSC, PM and APC strings any ESC other than ST aborts the string.
+//
+// Other invalid UTF-8 bytes are replaced with U+FFFD so raw invalid bytes never
 // reach the terminal. Sanitize is idempotent and allocates nothing when s is
 // already clean.
 func Sanitize(s string) string {
@@ -79,6 +85,12 @@ func sanitize(s string, singleLine bool) string {
 				out.WriteString(s[:i])
 				writing = true
 			}
+			if b <= 0x9F {
+				// A standalone raw byte 0x80-0x9F is a C1 control to an 8-bit
+				// terminal; handle it exactly like its UTF-8 encoded form.
+				i = skipC1(s, rune(b), i+1)
+				continue
+			}
 			out.WriteRune(utf8.RuneError)
 			i++
 			continue
@@ -90,16 +102,7 @@ func sanitize(s string, singleLine bool) string {
 				out.WriteString(s[:i])
 				writing = true
 			}
-			switch r {
-			case 0x9B: // 8-bit C1 CSI
-				i = skipCSI(s, i+size)
-			case 0x9D: // 8-bit C1 OSC
-				i = skipStringSequence(s, i+size, true)
-			case 0x90, 0x98, 0x9E, 0x9F: // 8-bit C1 DCS, SOS, PM, APC
-				i = skipStringSequence(s, i+size, false)
-			default:
-				i += size
-			}
+			i = skipC1(s, r, i+size)
 			continue
 		}
 
@@ -165,9 +168,11 @@ func skipESC(s string, escIdx int) int {
 	case '[':
 		return skipCSI(s, j+1)
 	case ']':
-		return skipStringSequence(s, j+1, true)
-	case 'P', 'X', '^', '_':
-		return skipStringSequence(s, j+1, false)
+		return skipStringSequence(s, j+1, stringOSC)
+	case 'P', 'X':
+		return skipStringSequence(s, j+1, stringDCS)
+	case '^', '_':
+		return skipStringSequence(s, j+1, stringPMAPC)
 	default:
 		// ECMA-48 nF / Fp / Fe / Fs sequence: 0+ intermediate bytes (0x20-0x2F)
 		// followed by a final byte (0x30-0x7E).
@@ -197,13 +202,47 @@ func skipCSI(s string, start int) int {
 	return j
 }
 
+// skipC1 advances past the C1 control c (whose encoding ends just before
+// next) and, for introducers, through the sequence it starts.
+func skipC1(s string, c rune, next int) int {
+	switch c {
+	case 0x9B: // CSI
+		return skipCSI(s, next)
+	case 0x9D: // OSC
+		return skipStringSequence(s, next, stringOSC)
+	case 0x90, 0x98: // DCS, SOS
+		return skipStringSequence(s, next, stringDCS)
+	case 0x9E, 0x9F: // PM, APC
+		return skipStringSequence(s, next, stringPMAPC)
+	default:
+		return next
+	}
+}
+
+// stringKind selects how a control string payload ends.
+type stringKind int
+
+const (
+	// stringOSC ends at ST, BEL, CAN/SUB, or an ESC that starts a new
+	// sequence (xterm accepts BEL as the OSC terminator).
+	stringOSC stringKind = iota
+	// stringDCS (DCS and SOS) ends at ST or CAN/SUB. A doubled ESC is part
+	// of the payload (tmux passthrough escapes inner ESC bytes this way), so
+	// the enclosed sequence and its text are removed with the wrapper. Any
+	// other ESC aborts the string and starts a new sequence.
+	stringDCS
+	// stringPMAPC ends at ST, CAN/SUB, or an ESC that starts a new sequence.
+	stringPMAPC
+)
+
 // skipStringSequence advances past an OSC/DCS/SOS/PM/APC string payload until
-// ST (ESC \ or C1 U+009C), BEL (when allowBEL is true), CAN/SUB (0x18/0x1A),
-// a new ESC sequence, or EOF (unterminated).
-func skipStringSequence(s string, start int, allowBEL bool) int {
+// its terminator (see stringKind) or EOF (unterminated). ST is recognized as
+// ESC \, as UTF-8 U+009C, and as a standalone raw 0x9C byte; a 0x9C byte
+// inside a valid multi-byte rune is ordinary text.
+func skipStringSequence(s string, start int, kind stringKind) int {
 	for j := start; j < len(s); {
 		b := s[j]
-		if allowBEL && b == 0x07 {
+		if kind == stringOSC && b == 0x07 {
 			return j + 1
 		}
 		if b == 0x18 || b == 0x1A {
@@ -213,12 +252,16 @@ func skipStringSequence(s string, start int, allowBEL bool) int {
 			if j+1 < len(s) && s[j+1] == '\\' {
 				return j + 2
 			}
+			if kind == stringDCS && j+1 < len(s) && s[j+1] == 0x1B {
+				j += 2
+				continue
+			}
 			// Another ESC cancels the string and starts a fresh escape sequence.
 			return j
 		}
 		if b >= utf8.RuneSelf {
 			r, size := utf8.DecodeRuneInString(s[j:])
-			if r == 0x9C {
+			if r == 0x9C || (r == utf8.RuneError && size == 1 && b == 0x9C) {
 				return j + size
 			}
 			j += size
