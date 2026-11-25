@@ -79,7 +79,7 @@ func probeSeatbelt() Status {
 
 	cmd := exec.CommandContext(ctx, seatbeltBinary, "-p", "(version 1)\n(allow default)", "--", "/usr/bin/true")
 	cmd.Env = env.Vars
-	res, err := proc.Run(ctx, proc.Options{Timeout: probeTimeout}, cmd)
+	res, err := proc.Run(ctx, proc.Options{Tier: proc.TierA, Timeout: probeTimeout}, cmd)
 	if err != nil {
 		return Status{
 			Available: false,

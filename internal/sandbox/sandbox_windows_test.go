@@ -55,7 +55,7 @@ func TestWindowsStubStatusAndPrepare(t *testing.T) {
 	if prep.TempDir != "" {
 		t.Fatalf("Tier B TempDir = %q, want empty", prep.TempDir)
 	}
-	res, err := proc.Run(context.Background(), proc.Options{}, prep.Cmd)
+	res, err := proc.Run(context.Background(), proc.Options{Tier: proc.TierB}, prep.Cmd)
 	if err != nil {
 		t.Fatalf("proc.Run Tier B: %v", err)
 	}

@@ -42,7 +42,7 @@ func runTierA(t *testing.T, dir string, env []string, timeout time.Duration, arg
 	}
 	defer prep.Cleanup()
 
-	res, err := proc.Run(ctx, proc.Options{Timeout: timeout}, prep.Cmd)
+	res, err := proc.Run(ctx, proc.Options{Tier: proc.TierA, Timeout: timeout}, prep.Cmd)
 	if err != nil {
 		t.Fatalf("proc.Run(%v) failed: %v", argv, err)
 	}
@@ -452,7 +452,7 @@ func TestDarwinTierBRunsUnconfined(t *testing.T) {
 	if prep.TempDir != "" {
 		t.Fatalf("Tier B TempDir = %q, want empty", prep.TempDir)
 	}
-	res, err := proc.Run(ctx, proc.Options{Timeout: 10 * time.Second}, prep.Cmd)
+	res, err := proc.Run(ctx, proc.Options{Tier: proc.TierB, Timeout: 10 * time.Second}, prep.Cmd)
 	if err != nil {
 		t.Fatalf("proc.Run Tier B: %v", err)
 	}
