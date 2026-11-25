@@ -247,6 +247,9 @@ func TestServiceInspectArgv(t *testing.T) {
 	if !strings.Contains(res.Output, "exited with status 3") {
 		t.Errorf("exit status not reported:\n%s", res.Output)
 	}
+	if _, err := NewServiceInspect(diagConfig(t, "darwin")).Effects(json.RawMessage(`{"action":"list_units","state":"failed"}`)); err == nil {
+		t.Error("launchd accepted a systemd state filter")
+	}
 	// launchd labels are stricter than systemd unit names.
 	if _, err := NewServiceInspect(diagConfig(t, "darwin")).Effects(json.RawMessage(`{"action":"status","unit":"getty@tty1"}`)); err == nil {
 		t.Error("launchd accepted a systemd-style label")

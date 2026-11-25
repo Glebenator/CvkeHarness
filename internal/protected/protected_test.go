@@ -58,8 +58,12 @@ func TestDeniedIncludesCredentialTargets(t *testing.T) {
 }
 
 func TestCaseFoldingOnCaseInsensitiveHosts(t *testing.T) {
-	set := New(filepath.FromSlash("/home/op"))
-	_, got := set.Contains(filepath.FromSlash("/home/op/.SSH/id_rsa"))
+	home := filepath.FromSlash("/home/op")
+	if runtime.GOOS == "windows" {
+		home = `C:\home\op`
+	}
+	set := New(home)
+	_, got := set.Contains(filepath.Join(home, ".SSH", "id_rsa"))
 	want := runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 	if got != want {
 		t.Errorf("Contains(.SSH) = %v, want %v on %s", got, want, runtime.GOOS)

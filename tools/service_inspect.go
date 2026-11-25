@@ -77,6 +77,9 @@ func (t *serviceInspectTool) parse(raw json.RawMessage) (serviceInspectArgs, err
 		if a.State != "" && !serviceStates[a.State] {
 			return a, fmt.Errorf("invalid state %q", a.State)
 		}
+		if a.State != "" && t.env.goos != "linux" {
+			return a, errors.New("state filter is only supported with systemd")
+		}
 	default:
 		return a, errors.New("action must be status, show, is_active or list_units")
 	}
@@ -96,7 +99,7 @@ func (t *serviceInspectTool) Effects(raw json.RawMessage) ([]securitypolicy.Effe
 }
 
 // argv builds the fixed command line for the configured OS.
-func (t *serviceInspectTool) argv(a serviceInspectArgs) ([]string, error) {
+func (t *serviceInspectTool) argv(a serviceInspectArgs) []string {
 	switch t.env.goos {
 	case "linux":
 		argv := []string{"systemctl"}
@@ -105,35 +108,32 @@ func (t *serviceInspectTool) argv(a serviceInspectArgs) ([]string, error) {
 		}
 		switch a.Action {
 		case "status":
-			return append(argv, "status", "--no-pager", "--full", "--lines=20", "--", a.Unit), nil
+			return append(argv, "status", "--no-pager", "--full", "--lines=20", "--", a.Unit)
 		case "show":
-			return append(argv, "show", "--no-pager", "--property="+systemdShowProperties, "--", a.Unit), nil
+			return append(argv, "show", "--no-pager", "--property="+systemdShowProperties, "--", a.Unit)
 		case "is_active":
-			return append(argv, "is-active", "--", a.Unit), nil
+			return append(argv, "is-active", "--", a.Unit)
 		default:
 			argv = append(argv, "list-units", "--no-pager", "--no-legend", "--plain", "--all", "--type=service")
 			if a.State != "" {
 				argv = append(argv, "--state="+a.State)
 			}
-			return argv, nil
+			return argv
 		}
 	case "darwin":
-		if a.State != "" {
-			return nil, errors.New("state filter is only supported with systemd")
-		}
 		domain := "system"
 		if a.Scope == "user" {
 			domain = "gui/" + strconv.Itoa(os.Getuid())
 		}
 		if a.Action == "list_units" {
 			if a.Scope == "user" {
-				return []string{"launchctl", "list"}, nil
+				return []string{"launchctl", "list"}
 			}
-			return []string{"launchctl", "print", "system"}, nil
+			return []string{"launchctl", "print", "system"}
 		}
-		return []string{"launchctl", "print", domain + "/" + a.Unit}, nil
+		return []string{"launchctl", "print", domain + "/" + a.Unit}
 	}
-	return nil, nil
+	return nil
 }
 
 func (t *serviceInspectTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
@@ -141,10 +141,7 @@ func (t *serviceInspectTool) Run(ctx context.Context, raw json.RawMessage) (Resu
 	if err != nil {
 		return Result{}, err
 	}
-	argv, err := t.argv(a)
-	if err != nil {
-		return Result{}, err
-	}
+	argv := t.argv(a)
 	if argv == nil {
 		return Result{Output: fmt.Sprintf("service_inspect: unsupported on this OS (%s); it supports systemd on Linux and launchd on macOS.", t.env.goos)}, nil
 	}
