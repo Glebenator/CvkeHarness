@@ -61,7 +61,7 @@ func settings(effects []securitypolicy.Effect) []string {
 
 func TestFileReadEffects(t *testing.T) {
 	f := newReadFixture(t)
-	tool := NewFileRead(f.cfg)
+	tool := newTool(t, NewFileRead, f.cfg)
 	cases := []struct {
 		name string
 		args string
@@ -88,7 +88,7 @@ func TestFileReadEffects(t *testing.T) {
 
 func TestFileReadMalformedArgsFailClosed(t *testing.T) {
 	f := newReadFixture(t)
-	tool := NewFileRead(f.cfg)
+	tool := newTool(t, NewFileRead, f.cfg)
 	for _, raw := range []string{
 		``, `null`, `[]`, `"x"`, `{}`, `{"path":""}`,
 		`{"path":"a","unknown":1}`,
@@ -117,7 +117,7 @@ func TestFileReadModes(t *testing.T) {
 		lines = append(lines, fmt.Sprintf("line %02d", i))
 	}
 	writeFile(t, filepath.Join(f.work, "fifty.txt"), strings.Join(lines, "\n")+"\n")
-	tool := NewFileRead(f.cfg)
+	tool := newTool(t, NewFileRead, f.cfg)
 	cases := []struct {
 		name          string
 		args          map[string]any
@@ -168,7 +168,7 @@ func TestFileReadOutputCapAndMasking(t *testing.T) {
 	// Place the key so it straddles the output cap.
 	writeFile(t, filepath.Join(f.work, "big.log"), strings.Repeat("x", 950)+key+strings.Repeat("y", 5000))
 	writeFile(t, filepath.Join(f.work, "small.env.txt"), "aws_key="+key+"\n")
-	tool := NewFileRead(f.cfg)
+	tool := newTool(t, NewFileRead, f.cfg)
 	res, err := tool.Run(context.Background(), args(t, map[string]any{"path": "big.log"}))
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestFileReadOutputCapAndMasking(t *testing.T) {
 func TestFileReadBinary(t *testing.T) {
 	f := newReadFixture(t)
 	writeFile(t, filepath.Join(f.work, "blob.bin"), "ELF\x00\x01\x02binary")
-	res, err := NewFileRead(f.cfg).Run(context.Background(), args(t, map[string]any{"path": "blob.bin"}))
+	res, err := newTool(t, NewFileRead, f.cfg).Run(context.Background(), args(t, map[string]any{"path": "blob.bin"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestFileReadBinary(t *testing.T) {
 
 func TestFileReadRefusals(t *testing.T) {
 	f := newReadFixture(t)
-	tool := NewFileRead(f.cfg)
+	tool := newTool(t, NewFileRead, f.cfg)
 	cases := map[string]string{
 		"protected direct":  "~/.ssh/id_ed25519",
 		"protected state":   "~/.cvkeharness/hmac.key",
@@ -237,4 +237,13 @@ func TestFileReadRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newTool(t *testing.T, ctor func(ReadConfig) (Tool, error), cfg ReadConfig) Tool {
+	t.Helper()
+	tool, err := ctor(cfg)
+	if err != nil {
+		t.Fatalf("constructor: %v", err)
+	}
+	return tool
 }

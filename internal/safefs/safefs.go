@@ -19,12 +19,24 @@
 //     FILE_SHARE_DELETE so they cannot be renamed or replaced during the
 //     walk, and device names and alternate data streams are rejected.
 //
-// The deny list is checked twice: by name on the real path and by identity
-// (device and inode, or volume and file index) against every existing
-// protected entry, so a case-variant spelling on a case-insensitive volume, a
-// bind mount or a renamed protected directory is still refused. Regular files
+// The deny list is checked three ways: by name on the real path the walk
+// tracked, by name on the path the kernel reports for the opened descriptor
+// (Linux /proc/self/fd, Darwin F_GETPATH, Windows GetFinalPathNameByHandle,
+// which turns an NTFS 8.3 short name back into its long form), and by
+// identity (device and inode, or volume and file index) against every
+// existing protected entry, so a case-variant or short-name spelling, a bind
+// mount or a renamed protected directory is still refused. Regular files
 // with more than one hard link are refused because their other names cannot
 // be checked (v1 recovery applied the same rule).
+//
+// Kernel pseudo-filesystems (procfs, sysfs, debugfs, tracefs, securityfs,
+// cgroupfs, ...) are refused by filesystem type at the descriptor boundary:
+// their files report as single-link regular files, but reading one can
+// block (/proc/kmsg) or expose process state (/proc/*/environ).
+//
+// An FS always applies a deny list. New refuses a nil Protected set; the
+// only way to turn the checks off is the explicitly named Unguarded option,
+// meant for the recovery engine, which enforces its own target rules.
 //
 // Out of scope: a protected file whose contents were copied elsewhere, and
 // files reached through a mount the operator created on purpose.
@@ -60,32 +72,57 @@ var (
 	ErrChanged = errors.New("safefs: path changed during resolution")
 	// ErrUnsupported reports a platform without a safe implementation.
 	ErrUnsupported = errors.New("safefs: unsupported on this platform")
+	// ErrNoGuard reports an FS without a deny list: New was given neither
+	// Protected nor Unguarded, or the FS was not built by New.
+	ErrNoGuard = errors.New("safefs: no protected set configured")
+	// ErrPseudoFS reports a file or directory on a kernel pseudo-filesystem
+	// (procfs, sysfs, debugfs, tracefs, securityfs, cgroupfs, devfs, ...).
+	ErrPseudoFS = errors.New("safefs: kernel pseudo-filesystem")
 )
 
-// Options configures an FS.
+// Options configures an FS. Exactly one of Protected and Unguarded must be
+// set.
 type Options struct {
-	// Protected is the deny list applied after resolution. Nil applies none;
-	// that is for callers such as the recovery engine that enforce their own
-	// target rules, never for tools that read on the model's behalf.
+	// Protected is the deny list applied after resolution. It is required
+	// unless Unguarded is set.
 	Protected *protected.Set
+	// Unguarded explicitly disables the deny list (name, handle-path and
+	// identity checks). It exists for callers such as the S2-01 recovery
+	// engine that enforce their own target rules, never for tools that read
+	// on the model's behalf. Type checks (regular file, single link, no
+	// pseudo-filesystem) still apply.
+	Unguarded bool
 	// RefuseSymlinks rejects every symlink on the path instead of resolving
 	// it (the v1 recovery behaviour).
 	RefuseSymlinks bool
 }
 
-// FS opens paths safely. It is immutable and safe for concurrent use.
+// FS opens paths safely. It is immutable and safe for concurrent use. The
+// zero FS refuses every operation with ErrNoGuard; build one with New.
 type FS struct {
-	opts Options
+	opts  Options
+	built bool
 }
 
-// New returns an FS.
-func New(opts Options) *FS {
+// New returns an FS. It fails with ErrNoGuard when opts has no Protected set
+// and does not say Unguarded, so a forgotten set can never silently mean "no
+// protection".
+func New(opts Options) (*FS, error) {
+	switch {
+	case opts.Protected == nil && !opts.Unguarded:
+		return nil, fmt.Errorf("%w: set Options.Protected (or Options.Unguarded for recovery)", ErrNoGuard)
+	case opts.Protected != nil && opts.Unguarded:
+		return nil, errors.New("safefs: Options.Protected and Options.Unguarded are mutually exclusive")
+	}
 	if opts.Protected != nil {
 		set := *opts.Protected
 		opts.Protected = &set
 	}
-	return &FS{opts: opts}
+	return &FS{opts: opts, built: true}, nil
 }
+
+// Guarded reports whether fsys applies a deny list.
+func (fsys *FS) Guarded() bool { return fsys.built && !fsys.opts.Unguarded }
 
 // File is a regular file opened for reading.
 type File struct {
@@ -150,7 +187,11 @@ func (fsys *FS) OpenFile(p string) (*File, error) {
 	if err := checkAbs(p); err != nil {
 		return nil, err
 	}
-	return fsys.openFile(fsys.newGuard(), p)
+	g, err := fsys.newGuard()
+	if err != nil {
+		return nil, err
+	}
+	return fsys.openFile(g, p)
 }
 
 // OpenDir opens the directory at the absolute path p.
@@ -158,7 +199,11 @@ func (fsys *FS) OpenDir(p string) (*Dir, error) {
 	if err := checkAbs(p); err != nil {
 		return nil, err
 	}
-	return fsys.openDir(fsys.newGuard(), p)
+	g, err := fsys.newGuard()
+	if err != nil {
+		return nil, err
+	}
+	return fsys.openDir(g, p)
 }
 
 // Lstat describes the absolute path p without following its final
@@ -167,22 +212,34 @@ func (fsys *FS) Lstat(p string) (fs.FileInfo, string, error) {
 	if err := checkAbs(p); err != nil {
 		return nil, "", err
 	}
-	return fsys.lstat(fsys.newGuard(), p)
+	g, err := fsys.newGuard()
+	if err != nil {
+		return nil, "", err
+	}
+	return fsys.lstat(g, p)
 }
 
 // guard is a per-operation snapshot of the deny list: the set itself plus
-// the identities of every protected entry that exists right now.
+// the identities of every protected entry that exists right now. off is set
+// only for an FS built with Options.Unguarded.
 type guard struct {
 	set *protected.Set
+	off bool
 	ids map[fileID]string
 }
 
 const maxGlobMatches = 64
 
-func (fsys *FS) newGuard() *guard {
+func (fsys *FS) newGuard() (*guard, error) {
+	if !fsys.built {
+		return nil, ErrNoGuard
+	}
+	if fsys.opts.Unguarded {
+		return &guard{off: true}, nil
+	}
 	g := &guard{set: fsys.opts.Protected}
 	if g.set == nil {
-		return g
+		return nil, ErrNoGuard
 	}
 	g.ids = map[fileID]string{}
 	for _, entry := range g.set.Entries() {
@@ -199,11 +256,11 @@ func (fsys *FS) newGuard() *guard {
 			}
 		}
 	}
-	return g
+	return g, nil
 }
 
 func (g *guard) checkPath(real string) error {
-	if g.set == nil {
+	if g.off {
 		return nil
 	}
 	if reason, denied := g.set.Denied(real); denied {
@@ -232,6 +289,20 @@ func checkAbs(p string) error {
 func validName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
 		return fmt.Errorf("%w: %q is not a single path component", ErrInvalidPath, name)
+	}
+	return nil
+}
+
+// checkHandle applies the name rules to the path the OS reports for an open
+// handle. It catches spellings the walked path does not show (an NTFS short
+// name, a case variant). An unavailable handle path ("") adds nothing
+// beyond the walked-path check, which has already run.
+func (g *guard) checkHandle(handle, real string) error {
+	if handle == "" || handle == real {
+		return nil
+	}
+	if err := g.checkPath(handle); err != nil {
+		return fmt.Errorf("%w (opened as %s)", err, real)
 	}
 	return nil
 }

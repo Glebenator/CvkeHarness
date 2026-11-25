@@ -25,7 +25,11 @@ func newFixture(t *testing.T) fixture {
 	write(t, filepath.Join(f.home, ".cvkeharness", "hmac.key"), "HMAC KEY")
 	write(t, filepath.Join(f.work, "notes.txt"), "hello\n")
 	set := protected.New(f.home)
-	f.fsys = New(Options{Protected: &set})
+	fsys, err := New(Options{Protected: &set})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.fsys = fsys
 	return f
 }
 
@@ -108,5 +112,34 @@ func TestDirWalk(t *testing.T) {
 	}
 	if _, err := d.OpenFile("../work/notes.txt"); !errors.Is(err, ErrInvalidPath) {
 		t.Errorf("multi-component child err = %v", err)
+	}
+}
+
+// A nil deny list must never mean "no protection" by accident: New refuses
+// it, and only the explicitly named Unguarded option turns checks off.
+func TestNewRequiresGuard(t *testing.T) {
+	if _, err := New(Options{}); !errors.Is(err, ErrNoGuard) {
+		t.Fatalf("New(Options{}) err = %v, want ErrNoGuard", err)
+	}
+	set := protected.New(t.TempDir())
+	if _, err := New(Options{Protected: &set, Unguarded: true}); err == nil {
+		t.Fatal("Protected and Unguarded together accepted")
+	}
+	f := newFixture(t)
+	open, err := New(Options{Unguarded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := open.OpenFile(filepath.Join(f.home, ".ssh", "id_ed25519"))
+	if err != nil {
+		t.Fatalf("explicitly unguarded FS refused: %v", err)
+	}
+	file.Close()
+	if (&FS{}).Guarded() || !f.fsys.Guarded() || open.Guarded() {
+		t.Error("Guarded() misreports")
+	}
+	// The zero FS (no constructor) refuses instead of reading unchecked.
+	if _, err := (&FS{}).OpenFile(filepath.Join(f.work, "notes.txt")); !errors.Is(err, ErrNoGuard) {
+		t.Errorf("zero FS err = %v, want ErrNoGuard", err)
 	}
 }

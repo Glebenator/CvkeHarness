@@ -33,16 +33,23 @@ type fileReadArgs struct {
 type fileReadTool struct{ env *readEnv }
 
 // NewFileRead returns the file_read tool: a bounded read of one regular file
-// (optionally a line range or the last N lines) through safefs.
-func NewFileRead(cfg ReadConfig) Tool { return &fileReadTool{env: newReadEnv(cfg)} }
+// (optionally a line range or the last N lines) through safefs. It fails
+// when no valid home directory (and so no complete deny list) is available.
+func NewFileRead(cfg ReadConfig) (Tool, error) {
+	env, err := newReadEnv(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &fileReadTool{env: env}, nil
+}
 
 func (t *fileReadTool) Name() string { return "file_read" }
 
 func (t *fileReadTool) Description() string {
 	return "Read a text file with bounded output. Optionally give start_line/end_line (1-based, inclusive) " +
 		"or tail_lines. Only regular files are read; directories, devices, FIFOs, sockets, binary files, " +
-		"hard-linked files and protected or credential paths (for example ~/.ssh, ~/.aws, /etc/shadow, .env, " +
-		"*.pem) are refused, including when reached through a symlink."
+		"hard-linked files, kernel pseudo-files (/proc, /sys) and protected or credential paths (for example " +
+		"~/.ssh, ~/.aws, /etc/shadow, .env, *.pem) are refused, including when reached through a symlink."
 }
 
 func (t *fileReadTool) Schema() json.RawMessage {
@@ -86,14 +93,34 @@ func (t *fileReadTool) Effects(raw json.RawMessage) ([]securitypolicy.Effect, er
 	return t.env.readEffects("read file", p), nil
 }
 
-func (t *fileReadTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
-	a, p, err := t.parse(raw)
+// Precheck refuses a lexically protected or credential path before any
+// approval is sought (see Prechecker).
+func (t *fileReadTool) Precheck(raw json.RawMessage) error {
+	if err := t.env.ready(); err != nil {
+		return err
+	}
+	_, p, err := t.parse(raw)
 	if err != nil {
+		return err
+	}
+	return t.env.refuseProtected(t.Name(), p)
+}
+
+func (t *fileReadTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
+	return t.env.seal(t.run(ctx, raw))
+}
+
+func (t *fileReadTool) run(ctx context.Context, raw json.RawMessage) (Result, error) {
+	if err := t.Precheck(raw); err != nil {
+		return Result{}, err
+	}
+	a, p, _ := t.parse(raw)
+	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
 	f, err := t.env.fs.OpenFile(p)
 	if err != nil {
-		return Result{}, fmt.Errorf("file_read refused: %w", err)
+		return Result{}, openError(t.Name(), err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
@@ -101,17 +128,17 @@ func (t *fileReadTool) Run(ctx context.Context, raw json.RawMessage) (Result, er
 		return Result{}, err
 	}
 	keep := t.env.outputBytes + maskSlack
-	var body textRead
-	if a.TailLines > 0 {
-		body, err = readTail(f, info.Size(), a.TailLines, keep)
-	} else {
-		body, err = readLines(f, a.StartLine, a.EndLine, keep)
-	}
+	body, err := readWithContext(ctx, f.File, func(r ctxReader) (textRead, error) {
+		if a.TailLines > 0 {
+			return readTail(r, info.Size(), a.TailLines)
+		}
+		return readLines(r, a.StartLine, a.EndLine, keep)
+	})
 	if err != nil {
 		return Result{}, fmt.Errorf("file_read %s: %w", f.RealPath(), err)
 	}
 	if body.binary {
-		return Result{Output: fmt.Sprintf("%s: binary file (%d bytes); not shown", f.RealPath(), info.Size())}, nil
+		return t.env.notice(fmt.Sprintf("%s: binary file (%d bytes); not shown", f.RealPath(), info.Size())), nil
 	}
 	header := fmt.Sprintf("%s (%d bytes, %s)\n", f.RealPath(), info.Size(), body.span)
 	// max_bytes bounds the file content; OutputBytes bounds the whole Output.
@@ -122,7 +149,7 @@ func (t *fileReadTool) Run(ctx context.Context, raw json.RawMessage) (Result, er
 	return finish(header, body.text, body.truncated, a.TailLines > 0, limit), nil
 }
 
-// textRead is a bounded slice of a text file.
+// textRead is a bounded, already line-masked slice of a text file.
 type textRead struct {
 	text      string
 	span      string
@@ -130,8 +157,47 @@ type textRead struct {
 	binary    bool
 }
 
-// readLines returns lines [start, end] (end 0: to EOF), keeping at most keep
-// bytes and scanning at most readScanBytes.
+// Masking context: a range read keeps up to this many lines before
+// start_line so a record that begins earlier (a PEM header, a YAML key) is
+// masked whole; leading lines that may continue a record beginning before
+// the context are withheld instead.
+const (
+	maskContextLines = 256
+	maskContextBytes = 64 << 10
+)
+
+// maskWindow masks context+sel (lines with their newlines) line by line
+// and returns the masked selection. When cut is set the window does not
+// begin at the start of the file, and leading lines that may continue a
+// secret begun before it are withheld behind a marker.
+func maskWindow(context, sel []string, cut bool) string {
+	all := make([]string, 0, len(context)+len(sel))
+	all = append(all, context...)
+	all = append(all, sel...)
+	bare := make([]string, len(all))
+	for i, l := range all {
+		bare[i] = strings.TrimSuffix(l, "\n")
+	}
+	masked := maskLines(bare)
+	withheld := 0
+	if cut {
+		withheld = max(0, suspectLeading(masked)-len(context))
+	}
+	var b strings.Builder
+	if withheld > 0 {
+		b.WriteString(withheldNote(withheld) + "\n")
+	}
+	for i := len(context) + withheld; i < len(all); i++ {
+		b.WriteString(masked[i])
+		if strings.HasSuffix(all[i], "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+// readLines returns lines [start, end] (end 0: to EOF), masked, keeping at
+// most keep bytes and scanning at most readScanBytes.
 func readLines(r io.Reader, start, end, keep int) (textRead, error) {
 	if start == 0 {
 		start = 1
@@ -141,29 +207,44 @@ func readLines(r io.Reader, start, end, keep int) (textRead, error) {
 	if looksBinary(sample) {
 		return textRead{binary: true}, nil
 	}
-	var out strings.Builder
+	var context, sel []string
+	contextBytes, selBytes := 0, 0
 	line, last, scanned := 0, 0, 0
+	done := func(truncated bool) (textRead, error) {
+		text := maskWindow(context, sel, start-1 > len(context))
+		return textRead{text: text, span: lineSpan(start, last), truncated: truncated}, nil
+	}
 	for {
 		s, err := br.ReadString('\n')
 		scanned += len(s)
 		if s != "" {
 			line++
-			if line >= start {
-				if out.Len()+len(s) > keep {
-					out.WriteString(s[:keep-out.Len()])
-					return textRead{text: out.String(), span: lineSpan(start, line), truncated: true}, nil
+			switch {
+			case line < start:
+				context = append(context, s)
+				contextBytes += len(s)
+				for len(context) > maskContextLines || contextBytes > maskContextBytes {
+					contextBytes -= len(context[0])
+					context = context[1:]
 				}
-				out.WriteString(s)
+			case selBytes+len(s) > keep:
+				// The cut lands beyond the output cap plus maskSlack, so
+				// finish always drops the partial line after masking.
+				sel = append(sel, s[:keep-selBytes])
+				last = line
+				return done(true)
+			default:
+				sel = append(sel, s)
+				selBytes += len(s)
 				last = line
 			}
 		}
 		if end > 0 && line >= end {
-			return textRead{text: out.String(), span: lineSpan(start, last)}, nil
+			return done(false)
 		}
 		if err == io.EOF {
 			// Hitting the scan cap rather than the real end is a cut.
-			cut := scanned >= readScanBytes
-			return textRead{text: out.String(), span: lineSpan(start, last), truncated: cut}, nil
+			return done(scanned >= readScanBytes)
 		}
 		if err != nil {
 			return textRead{}, err
@@ -178,8 +259,11 @@ func lineSpan(start, last int) string {
 	return fmt.Sprintf("lines %d-%d", start, last)
 }
 
-// readTail returns the last n lines within the final tailScanBytes.
-func readTail(r io.ReadSeeker, size int64, n, keep int) (textRead, error) {
+// readTail returns the last n lines within the final tailScanBytes. The
+// whole window is masked as context, so a record that begins before the
+// selected lines is masked whole; when the window starts mid-file, leading
+// lines that may continue a secret from before it are withheld.
+func readTail(r io.ReadSeeker, size int64, n int) (textRead, error) {
 	offset := size - tailScanBytes
 	if offset < 0 {
 		offset = 0
@@ -199,7 +283,6 @@ func readTail(r io.ReadSeeker, size int64, n, keep int) (textRead, error) {
 		return textRead{binary: true}, nil
 	}
 	text := string(data)
-	truncated := false
 	if offset > 0 {
 		// Drop the partial first line of the window.
 		if i := strings.IndexByte(text, '\n'); i >= 0 {
@@ -210,15 +293,12 @@ func readTail(r io.ReadSeeker, size int64, n, keep int) (textRead, error) {
 	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	} else if offset > 0 {
-		truncated = true // fewer than n lines fit in the scan window
-	}
-	text = strings.Join(lines, "")
-	if len(text) > keep {
-		// Keep the end: the most recent lines matter most in a tail.
-		text, truncated = text[len(text)-keep:], true
-	}
-	return textRead{text: text, span: fmt.Sprintf("last %d lines", len(lines)), truncated: truncated}, nil
+	from := max(0, len(lines)-n)
+	// Fewer than n lines fit in the scan window.
+	truncated := offset > 0 && from == 0
+	return textRead{
+		text:      maskWindow(lines[:from], lines[from:], offset > 0),
+		span:      fmt.Sprintf("last %d lines", len(lines)-from),
+		truncated: truncated,
+	}, nil
 }

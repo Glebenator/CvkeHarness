@@ -20,7 +20,7 @@ func TestFileReadRefusesFIFOWithoutBlocking(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewFileRead(f.cfg).Run(context.Background(), args(t, map[string]any{"path": "pipe"}))
+		_, err := newTool(t, NewFileRead, f.cfg).Run(context.Background(), args(t, map[string]any{"path": "pipe"}))
 		done <- err
 	}()
 	select {

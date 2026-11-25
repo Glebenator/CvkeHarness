@@ -18,7 +18,10 @@ import (
 // cannot be renamed, deleted or replaced while the walk depends on it), and
 // UNC/device paths, alternate data streams and reserved device names are
 // rejected before anything is opened. ".." is resolved lexically, which is
-// exact when no component is a reparse point.
+// exact when no component is a reparse point. Every opened handle's final
+// path (GetFinalPathNameByHandle, normalized long form) is checked against
+// the deny list too, so an 8.3 short name such as C:\Users\OP\SSH~1 cannot
+// stand in for a protected long name.
 
 type fileID struct{ vol, hi, lo uint32 }
 
@@ -102,6 +105,44 @@ func pin(p string) (pinned, error) {
 	return e, nil
 }
 
+// finalPath returns the normalized DOS path of an open handle with the
+// \\?\ prefix removed (\\?\UNC\host\share becomes \\host\share).
+func finalPath(h windows.Handle) (string, error) {
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	for {
+		// Flags 0: FILE_NAME_NORMALIZED | VOLUME_NAME_DOS.
+		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+		if err != nil {
+			return "", err
+		}
+		if int(n) < len(buf) {
+			p := windows.UTF16ToString(buf[:n])
+			switch {
+			case strings.HasPrefix(p, `\\?\UNC\`):
+				p = `\\` + p[len(`\\?\UNC\`):]
+			case strings.HasPrefix(p, `\\?\`):
+				p = p[len(`\\?\`):]
+			}
+			return p, nil
+		}
+		buf = make([]uint16, n)
+	}
+}
+
+// checkFinal applies the deny list to the handle's final path. Failing to
+// read it is a refusal: the long form is the only spelling that is checked
+// independently of how the caller spelled the path.
+func checkFinal(g *guard, h windows.Handle, real string) error {
+	if g.off {
+		return nil
+	}
+	final, err := finalPath(h)
+	if err != nil {
+		return &fs.PathError{Op: "final path", Path: real, Err: err}
+	}
+	return g.checkHandle(final, real)
+}
+
 func (e pinned) isReparse() bool {
 	return e.info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
@@ -175,7 +216,9 @@ func holdParents(g *guard, p string) (handles []windows.Handle, final string, er
 			case !e.isDir():
 				err = &fs.PathError{Op: "open", Path: cur, Err: windows.ERROR_DIRECTORY}
 			default:
-				err = g.checkID(idOf(&e.info), cur)
+				if err = g.checkID(idOf(&e.info), cur); err == nil {
+					err = checkFinal(g, e.h, cur)
+				}
 			}
 		}
 		if err != nil {
@@ -208,6 +251,9 @@ func openRegular(g *guard, real string) (*File, error) {
 	if err := g.checkID(idOf(&e.info), real); err != nil {
 		return nil, err
 	}
+	if err := checkFinal(g, e.h, real); err != nil {
+		return nil, err
+	}
 	name, _ := windows.UTF16PtrFromString(real)
 	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
 		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
@@ -222,6 +268,10 @@ func openRegular(g *guard, real string) (*File, error) {
 			return nil, fmt.Errorf("%w: %s is not a disk file", ErrNotRegular, real)
 		}
 		return nil, fmt.Errorf("%w: %s", ErrChanged, real)
+	}
+	if err := checkFinal(g, h, real); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
 	}
 	return &File{File: os.NewFile(uintptr(h), real), real: real}, nil
 }
@@ -238,7 +288,9 @@ func openDirPinned(fsys *FS, g *guard, real string, held []windows.Handle) (*Dir
 		case !e.isDir():
 			err = &fs.PathError{Op: "opendir", Path: real, Err: windows.ERROR_DIRECTORY}
 		default:
-			err = g.checkID(idOf(&e.info), real)
+			if err = g.checkID(idOf(&e.info), real); err == nil {
+				err = checkFinal(g, e.h, real)
+			}
 		}
 		if err != nil {
 			windows.CloseHandle(e.h)
@@ -260,6 +312,9 @@ func lstatPinned(g *guard, real string) (fs.FileInfo, error) {
 	}
 	defer windows.CloseHandle(e.h)
 	if err := g.checkID(idOf(&e.info), real); err != nil {
+		return nil, err
+	}
+	if err := checkFinal(g, e.h, real); err != nil {
 		return nil, err
 	}
 	return os.Lstat(real)

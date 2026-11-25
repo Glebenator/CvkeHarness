@@ -95,3 +95,16 @@ func TestResolvedAliasProtected(t *testing.T) {
 		t.Error("lexical spelling not protected")
 	}
 }
+
+func TestHomeRecorded(t *testing.T) {
+	if got := New("").Home(); got != "" {
+		t.Errorf("New(\"\").Home() = %q, want empty", got)
+	}
+	if got := New("relative/home").Home(); got != "" {
+		t.Errorf("relative home recorded as %q", got)
+	}
+	home := filepath.Join(t.TempDir(), "op")
+	if got := New(home + string(filepath.Separator)).Home(); got != home {
+		t.Errorf("Home() = %q, want %q", got, home)
+	}
+}

@@ -242,8 +242,11 @@ func (fsys *FS) lstat(g *guard, p string) (fs.FileInfo, string, error) {
 }
 
 // openRegular opens a file only after its lstat shows a single-link regular
-// file, so devices and FIFOs are never opened (opening one can block or have
-// side effects).
+// file outside any kernel pseudo-filesystem, so devices, FIFOs and procfs or
+// sysfs files are never opened (opening or reading one can block or have
+// side effects). The descriptor is re-checked after the open: type, link
+// count, filesystem (a mount point below the parent), identity and the
+// kernel's own path for it.
 func openRegular(g *guard, dirfd int, name, real string, st *unix.Stat_t) (*File, error) {
 	if err := g.checkPath(real); err != nil {
 		return nil, err
@@ -251,15 +254,14 @@ func openRegular(g *guard, dirfd int, name, real string, st *unix.Stat_t) (*File
 	if err := regularOnly(real, st); err != nil {
 		return nil, err
 	}
+	if err := checkFS(dirfd, real); err != nil {
+		return nil, err
+	}
 	fd, err := openSame(dirfd, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, st)
 	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: real, Err: err}
 	}
-	if err := regularOnly(real, st); err != nil {
-		unix.Close(fd)
-		return nil, err
-	}
-	if err := g.checkID(idOf(st), real); err != nil {
+	if err := checkOpened(g, fd, real, st, regularOnly); err != nil {
 		unix.Close(fd)
 		return nil, err
 	}
@@ -268,6 +270,41 @@ func openRegular(g *guard, dirfd int, name, real string, st *unix.Stat_t) (*File
 		return nil, err
 	}
 	return &File{File: os.NewFile(uintptr(fd), real), real: real}, nil
+}
+
+// checkOpened re-validates an open descriptor: kind (when kind is set),
+// filesystem type, identity against the protected entries, and the deny list
+// applied to the path the kernel reports for the descriptor.
+func checkOpened(g *guard, fd int, real string, st *unix.Stat_t, kind func(string, *unix.Stat_t) error) error {
+	if kind != nil {
+		if err := kind(real, st); err != nil {
+			return err
+		}
+	}
+	if err := checkFS(fd, real); err != nil {
+		return err
+	}
+	if err := g.checkID(idOf(st), real); err != nil {
+		return err
+	}
+	if g.off {
+		return nil
+	}
+	handle, _ := handlePath(fd)
+	return g.checkHandle(handle, real)
+}
+
+// checkFS refuses a descriptor (or a directory whose children are about to
+// be opened) that lives on a kernel pseudo-filesystem.
+func checkFS(fd int, real string) error {
+	var sfs unix.Statfs_t
+	if err := unix.Fstatfs(fd, &sfs); err != nil {
+		return &fs.PathError{Op: "statfs", Path: real, Err: err}
+	}
+	if name, pseudo := pseudoFS(&sfs); pseudo {
+		return fmt.Errorf("%w: %s is on %s", ErrPseudoFS, real, name)
+	}
+	return nil
 }
 
 func regularOnly(real string, st *unix.Stat_t) error {
@@ -298,11 +335,14 @@ func (fsys *FS) openDirAt(g *guard, dirfd int, name, real string, st *unix.Stat_
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return nil, &fs.PathError{Op: "opendir", Path: real, Err: unix.ENOTDIR}
 	}
+	if err := checkFS(dirfd, real); err != nil {
+		return nil, err
+	}
 	fd, err := openSame(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY, st)
 	if err != nil {
 		return nil, &fs.PathError{Op: "opendir", Path: real, Err: err}
 	}
-	if err := g.checkID(idOf(st), real); err != nil {
+	if err := checkOpened(g, fd, real, st, nil); err != nil {
 		unix.Close(fd)
 		return nil, err
 	}

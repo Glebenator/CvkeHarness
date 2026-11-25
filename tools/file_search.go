@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/safefs"
@@ -33,6 +33,16 @@ const (
 	searchMaxPattern    = 512
 )
 
+// searchMaxEntries is the invocation-wide budget of directory entries a
+// search may visit: every file, directory, skipped and unreadable entry is
+// charged, so a wide tree with no matching files still ends. A variable so
+// tests can lower it.
+var searchMaxEntries = 50000
+
+// protectedNote is printed by every search, whatever it met, so the output
+// never reveals whether a directory holds protected entries.
+const protectedNote = "protected and credential paths are never searched"
+
 type fileSearchArgs struct {
 	Root            string `json:"root"`
 	Pattern         string `json:"pattern"`
@@ -47,16 +57,24 @@ type fileSearchTool struct{ env *readEnv }
 
 // NewFileSearch returns the file_search tool: an in-process, bounded literal
 // or RE2 search under a root that never follows symlinks and silently skips
-// (but counts) protected paths.
-func NewFileSearch(cfg ReadConfig) Tool { return &fileSearchTool{env: newReadEnv(cfg)} }
+// protected paths (without counting them). It fails when no valid home
+// directory (and so no complete deny list) is available.
+func NewFileSearch(cfg ReadConfig) (Tool, error) {
+	env, err := newReadEnv(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &fileSearchTool{env: env}, nil
+}
 
 func (t *fileSearchTool) Name() string { return "file_search" }
 
 func (t *fileSearchTool) Description() string {
 	return "Search text files under a directory for a literal string or RE2 regular expression and return " +
-		"matching lines as path:line: text. Bounded by depth, files visited, file size, matches and output. " +
-		"Symlinks are not followed; binary, special, oversized and protected or credential files are skipped " +
-		"and counted. Prefer this over shell grep/find."
+		"matching lines as path:line: text. Bounded by depth, entries visited, file size, matches, time and " +
+		"output. Symlinks are not followed; binary, special, oversized and kernel pseudo-files (/proc, /sys) " +
+		"are skipped and counted; protected and credential paths are skipped silently. Matching runs on the " +
+		"secret-masked text. Prefer this over shell grep/find."
 }
 
 func (t *fileSearchTool) Schema() json.RawMessage {
@@ -134,8 +152,22 @@ func (t *fileSearchTool) Effects(raw json.RawMessage) ([]securitypolicy.Effect, 
 	return t.env.readEffects("search files", plan.root), nil
 }
 
+// Precheck refuses a lexically protected search root before any approval
+// is sought (see Prechecker).
+func (t *fileSearchTool) Precheck(raw json.RawMessage) error {
+	if err := t.env.ready(); err != nil {
+		return err
+	}
+	plan, err := t.parse(raw)
+	if err != nil {
+		return err
+	}
+	return t.env.refuseProtected(t.Name(), plan.root)
+}
+
 // searchRun accumulates one search.
 type searchRun struct {
+	ctx     context.Context
 	plan    searchPlan
 	set     *protected.Set
 	root    string
@@ -143,22 +175,31 @@ type searchRun struct {
 	keep    int
 	matches int
 	files   int
+	entries int
 	scanned int64
+	budget  time.Duration
 	stopped string
 	skipped map[string]int
 }
 
 func (t *fileSearchTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
-	plan, err := t.parse(raw)
-	if err != nil {
+	return t.env.seal(t.run(ctx, raw))
+}
+
+func (t *fileSearchTool) run(ctx context.Context, raw json.RawMessage) (Result, error) {
+	if err := t.Precheck(raw); err != nil {
 		return Result{}, err
 	}
+	plan, _ := t.parse(raw)
 	dir, err := t.env.fs.OpenDir(plan.root)
 	if err != nil {
-		return Result{}, fmt.Errorf("file_search refused: %w", err)
+		return Result{}, openError(t.Name(), err)
 	}
-	s := &searchRun{plan: plan, set: &t.env.set, root: dir.RealPath(), keep: t.env.outputBytes + maskSlack, skipped: map[string]int{}}
-	s.walk(ctx, dir, "", 0)
+	ctx, cancel := context.WithTimeout(ctx, t.env.timeout)
+	defer cancel()
+	s := &searchRun{ctx: ctx, plan: plan, set: &t.env.set, root: dir.RealPath(), keep: t.env.outputBytes + maskSlack,
+		budget: t.env.timeout, skipped: map[string]int{}}
+	s.walk(dir, "", 0)
 	dir.Close()
 	header := fmt.Sprintf("search %s for %q\n", s.root, plan.re.String())
 	return finish(header, s.out.String()+s.summary(), s.stopped != "", false, t.env.outputBytes), nil
@@ -170,34 +211,59 @@ func (s *searchRun) stop(reason string) {
 	}
 }
 
+// charge counts one visited entry against the invocation-wide budgets
+// (entries and wall clock) and reports whether the walk may go on.
+func (s *searchRun) charge() bool {
+	if s.stopped != "" {
+		return false
+	}
+	if err := s.ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			s.stop(fmt.Sprintf("reached the time budget (%s)", s.budget))
+		} else {
+			s.stop("canceled")
+		}
+		return false
+	}
+	if s.entries >= searchMaxEntries {
+		s.stop(fmt.Sprintf("visited %d entries", searchMaxEntries))
+		return false
+	}
+	s.entries++
+	return true
+}
+
 // walk searches dir (rel is its path below the root) depth-first in name
 // order. Children are opened through dir, so a symlink is never followed and
 // safefs applies the deny list to every directory and file.
-func (s *searchRun) walk(ctx context.Context, dir *safefs.Dir, rel string, depth int) {
-	entries, err := dir.ReadDir(searchMaxDirEntries + 1)
+func (s *searchRun) walk(dir *safefs.Dir, rel string, depth int) {
+	if !s.charge() {
+		return
+	}
+	limit := min(searchMaxDirEntries, searchMaxEntries-s.entries)
+	entries, err := dir.ReadDir(limit + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
 		s.skipped["unreadable"]++
 		return
 	}
-	if len(entries) > searchMaxDirEntries {
-		s.skipped["beyond per-directory entry cap"] += len(entries) - searchMaxDirEntries
-		entries = entries[:searchMaxDirEntries]
+	more := len(entries) > limit
+	if more {
+		if limit == searchMaxDirEntries {
+			s.skipped["beyond per-directory entry cap"] += len(entries) - limit
+		}
+		entries = entries[:limit]
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, entry := range entries {
-		if s.stopped != "" {
-			return
-		}
-		if ctx.Err() != nil {
-			s.stop("cancelled")
+		if !s.charge() {
 			return
 		}
 		name := entry.Name()
 		childRel := path.Join(rel, name)
-		// Count protected entries by name before touching them; safefs
-		// re-checks by real path and identity when a child is opened.
+		// Skip protected entries by name before touching them, without a
+		// trace in the output; safefs re-checks by real path, handle path
+		// and identity when a child is opened.
 		if _, denied := s.set.Denied(dir.ChildPath(name)); denied {
-			s.skipped["protected"]++
 			continue
 		}
 		switch typ := entry.Type(); {
@@ -213,7 +279,7 @@ func (s *searchRun) walk(ctx context.Context, dir *safefs.Dir, rel string, depth
 				s.countError(err)
 				continue
 			}
-			s.walk(ctx, child, childRel, depth+1)
+			s.walk(child, childRel, depth+1)
 			child.Close()
 		case !typ.IsRegular():
 			s.skipped["special file"]++
@@ -226,12 +292,18 @@ func (s *searchRun) walk(ctx context.Context, dir *safefs.Dir, rel string, depth
 			s.searchFile(dir, name, childRel)
 		}
 	}
+	if more && limit < searchMaxDirEntries {
+		// The directory had more entries than the budget left.
+		s.stop(fmt.Sprintf("visited %d entries", searchMaxEntries))
+	}
 }
 
 func (s *searchRun) countError(err error) {
 	switch {
 	case errors.Is(err, safefs.ErrProtected):
-		s.skipped["protected"]++
+		// Silent: see protectedNote.
+	case errors.Is(err, safefs.ErrPseudoFS):
+		s.skipped["kernel pseudo-filesystem"]++
 	case errors.Is(err, safefs.ErrSymlink):
 		s.skipped["symlink"]++
 	case errors.Is(err, safefs.ErrNotRegular):
@@ -245,7 +317,7 @@ func (s *searchRun) countError(err error) {
 
 func (s *searchRun) searchFile(dir *safefs.Dir, name, rel string) {
 	if s.files >= searchMaxFiles {
-		s.stop(fmt.Sprintf("visited %d files", searchMaxFiles))
+		s.stop(fmt.Sprintf("searched %d files", searchMaxFiles))
 		return
 	}
 	if s.scanned >= searchMaxScanBytes {
@@ -268,9 +340,13 @@ func (s *searchRun) searchFile(dir *safefs.Dir, name, rel string) {
 		s.skipped["larger than 1 MiB"]++
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(f, searchMaxFileBytes))
+	data, err := readWithContext(s.ctx, f.File, func(r ctxReader) ([]byte, error) {
+		return io.ReadAll(io.LimitReader(r, searchMaxFileBytes))
+	})
 	if err != nil {
-		s.skipped["unreadable"]++
+		if s.ctx.Err() == nil {
+			s.skipped["unreadable"]++
+		}
 		return
 	}
 	s.scanned += int64(len(data))
@@ -282,11 +358,24 @@ func (s *searchRun) searchFile(dir *safefs.Dir, name, rel string) {
 		s.skipped["binary"]++
 		return
 	}
-	for n, line := range bytes.Split(data, []byte("\n")) {
-		if !s.plan.re.Match(line) {
+	raw := strings.Split(string(data), "\n")
+	// Cheap pre-filter on the raw text; the matches that count are found on
+	// the masked text, so a pattern cannot probe a secret's characters.
+	hit := false
+	for _, line := range raw {
+		if s.plan.re.MatchString(line) {
+			hit = true
+			break
+		}
+	}
+	if !hit {
+		return
+	}
+	for n, line := range maskLines(raw) {
+		if !s.plan.re.MatchString(line) {
 			continue
 		}
-		text := string(bytes.TrimRight(line, "\r"))
+		text := strings.TrimRight(line, "\r")
 		if len(text) > searchMaxLineBytes {
 			text = strings.ToValidUTF8(text[:searchMaxLineBytes], "") + "…"
 		}
@@ -318,5 +407,6 @@ func (s *searchRun) summary() string {
 	for _, reason := range reasons {
 		fmt.Fprintf(&b, "%d paths skipped (%s)\n", s.skipped[reason], reason)
 	}
+	b.WriteString(protectedNote + "\n")
 	return b.String()
 }

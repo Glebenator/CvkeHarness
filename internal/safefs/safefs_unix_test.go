@@ -88,7 +88,10 @@ func TestRefuseSymlinksOption(t *testing.T) {
 	if err := os.Symlink("notes.txt", filepath.Join(f.work, "alias")); err != nil {
 		t.Fatal(err)
 	}
-	strict := New(Options{RefuseSymlinks: true})
+	strict, err := New(Options{RefuseSymlinks: true, Unguarded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := strict.OpenFile(filepath.Join(f.work, "alias")); !errors.Is(err, ErrSymlink) {
 		t.Errorf("err = %v, want ErrSymlink", err)
 	}
@@ -175,7 +178,10 @@ func TestIdentityCheckCatchesLateAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	set := protected.New(home)
-	fsys := New(Options{Protected: &set})
+	fsys, err := New(Options{Protected: &set})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(other, filepath.Join(home, ".aws")); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +253,10 @@ func TestSwapBetweenCheckAndOpenRefused(t *testing.T) {
 // read may ever return the protected content.
 func TestConcurrentSwapNeverLeaks(t *testing.T) {
 	f := newFixture(t)
-	write(t, filepath.Join(f.work, "real", "id_ed25519"), "public")
+	// The benign name must itself be allowed, or every open fails by name
+	// and the test passes without ever reading through the flipping path.
+	write(t, filepath.Join(f.work, "real", "notes.txt"), "public")
+	write(t, filepath.Join(f.home, ".ssh", "notes.txt"), "PRIVATE notes")
 	flip := filepath.Join(f.work, "flip")
 	var stop atomic.Bool
 	var wg sync.WaitGroup
@@ -269,7 +278,7 @@ func TestConcurrentSwapNeverLeaks(t *testing.T) {
 	deadline := time.Now().Add(300 * time.Millisecond)
 	opened := 0
 	for time.Now().Before(deadline) {
-		file, err := f.fsys.OpenFile(filepath.Join(flip, "id_ed25519"))
+		file, err := f.fsys.OpenFile(filepath.Join(flip, "notes.txt"))
 		if err != nil {
 			continue
 		}
@@ -282,5 +291,27 @@ func TestConcurrentSwapNeverLeaks(t *testing.T) {
 	}
 	stop.Store(true)
 	wg.Wait()
+	if opened == 0 {
+		t.Fatal("no benign open succeeded during the swap storm; the test exercised nothing")
+	}
 	t.Logf("benign opens during swap storm: %d", opened)
+}
+
+// The deny list is applied to the path the kernel reports for the open
+// descriptor as well as to the walked path.
+func TestHandlePathMatchesRealPath(t *testing.T) {
+	f := newFixture(t)
+	file, err := f.fsys.OpenFile(filepath.Join(f.work, "notes.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	got, ok := handlePath(int(file.Fd()))
+	if !ok {
+		t.Skip("platform cannot report a descriptor's path")
+	}
+	want, _ := filepath.EvalSymlinks(filepath.Join(f.work, "notes.txt"))
+	if got != want {
+		t.Errorf("handlePath = %q, want %q", got, want)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -29,15 +30,25 @@ type serviceInspectArgs struct {
 type serviceInspectTool struct{ env *readEnv }
 
 // NewServiceInspect returns the service_inspect tool: read-only service
-// status through fixed-argv systemctl (Linux) or launchctl (macOS).
-func NewServiceInspect(cfg ReadConfig) Tool { return &serviceInspectTool{env: newReadEnv(cfg)} }
+// status through fixed-argv systemctl (Linux) or launchctl (macOS). It
+// fails when no valid home directory is available (one configuration is
+// shared by all typed read tools).
+func NewServiceInspect(cfg ReadConfig) (Tool, error) {
+	env, err := newReadEnv(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &serviceInspectTool{env: env}, nil
+}
 
 func (t *serviceInspectTool) Name() string { return "service_inspect" }
 
 func (t *serviceInspectTool) Description() string {
 	return "Inspect services without changing them. action=status|show|is_active need unit (systemd unit such as " +
 		"nginx.service on Linux, launchd label on macOS); action=list_units lists services, optionally filtered by " +
-		"state (systemd only). scope=user inspects the user's service manager. Unsupported on Windows."
+		"state (systemd only). scope=user inspects your own user service manager (systemctl --user, launchd " +
+		"gui/<uid>). On macOS only selected launchd fields are shown (state, pid, last exit code, program, " +
+		"path, type, ...), never a job's environment or arguments. Unsupported on Windows."
 }
 
 func (t *serviceInspectTool) Schema() json.RawMessage {
@@ -137,27 +148,40 @@ func (t *serviceInspectTool) argv(a serviceInspectArgs) []string {
 }
 
 func (t *serviceInspectTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
+	return t.env.seal(t.run(ctx, raw))
+}
+
+func (t *serviceInspectTool) run(ctx context.Context, raw json.RawMessage) (Result, error) {
+	if err := t.env.ready(); err != nil {
+		return Result{}, err
+	}
 	a, err := t.parse(raw)
 	if err != nil {
 		return Result{}, err
 	}
 	argv := t.argv(a)
 	if argv == nil {
-		return Result{Output: fmt.Sprintf("service_inspect: unsupported on this OS (%s); it supports systemd on Linux and launchd on macOS.", t.env.goos)}, nil
+		return t.env.notice(fmt.Sprintf("service_inspect: unsupported on this OS (%s); it supports systemd on Linux and launchd on macOS.", t.env.goos)), nil
 	}
-	d, err := t.env.runDiagnostic(ctx, argv...)
+	var extraEnv []string
+	if t.env.goos == "linux" && a.Scope == "user" {
+		if extraEnv, err = userBusEnv(); err != nil {
+			return Result{}, fmt.Errorf("service_inspect: %w", err)
+		}
+	}
+	d, err := t.env.runDiagnostic(ctx, extraEnv, argv...)
 	if err != nil {
 		return Result{}, fmt.Errorf("service_inspect: %w", err)
 	}
 	body := d.out
-	if t.env.goos == "darwin" && a.Action == "is_active" {
-		body = launchdState(body)
+	if t.env.goos == "darwin" {
+		if body, err = launchdView(a, d); err != nil {
+			return Result{}, fmt.Errorf("service_inspect: %w", err)
+		}
 	}
-	if d.exitCode != 0 {
-		// is-active exits non-zero for inactive units; that is an answer,
-		// not a failure, so report the status alongside the output.
-		body += fmt.Sprintf("\n[%s exited with status %d]", argv[0], d.exitCode)
-	}
+	// is-active exits non-zero for inactive units; that is an answer, not a
+	// failure, so the status is reported alongside the output.
+	body += d.statusLine(argv[0])
 	res := finish("$ "+strings.Join(argv, " ")+"\n", body, d.truncated, false, t.env.outputBytes)
 	if t.env.goos == "linux" && a.Action == "status" {
 		// systemctl status embeds recent journal lines.
@@ -166,17 +190,149 @@ func (t *serviceInspectTool) Run(ctx context.Context, raw json.RawMessage) (Resu
 	return res, nil
 }
 
-// launchdState reduces launchctl print output to its state and pid lines.
-func launchdState(out string) string {
-	var keep []string
-	for _, line := range strings.Split(out, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "state = ") || strings.HasPrefix(trimmed, "pid = ") || strings.HasPrefix(trimmed, "last exit code = ") {
-			keep = append(keep, trimmed)
+// launchctl print dumps a job's environment, arguments, sockets and more.
+// Only these top-level fields of a service are ever surfaced.
+var launchdFields = map[string]bool{
+	"state": true, "pid": true, "last exit code": true, "last terminating signal": true,
+	"program": true, "path": true, "type": true, "domain": true, "active count": true,
+	"runs": true, "forks": true, "execs": true, "spawn type": true, "immediate reason": true,
+	"job state": true, "exit timeout": true, "minimum runtime": true,
+}
+
+var (
+	launchdServiceHeader = regexp.MustCompile(`^(?:system|gui/\d+|user/\d+|login/\d+|pid/\d+)/[A-Za-z0-9._-]+ = \{$`)
+	launchdDomainHeader  = regexp.MustCompile(`^(?:system|gui/\d+|user/\d+) = \{$`)
+	launchdField         = regexp.MustCompile(`^([a-z][a-z ]{0,40}[a-z]) = ([[:print:]]{0,512})$`)
+	launchdServiceRow    = regexp.MustCompile(`^(-|\d{1,10})\s+(-|-?\d{1,10}|\(\S{1,40}\))\s+([A-Za-z0-9][A-Za-z0-9._-]{0,254})$`)
+	launchdListRow       = regexp.MustCompile(`^(-|\d{1,10})\t(-|-?\d{1,10})\t([A-Za-z0-9][A-Za-z0-9._-]{0,254})$`)
+)
+
+// errLaunchdShape is the fail-closed refusal for output the parser does not
+// recognise: it is never shown, because it may carry the job's secrets.
+var errLaunchdShape = errors.New("unrecognised launchctl output; refusing to show it (it may contain the job's environment or arguments)")
+
+// launchdView reduces launchctl output to allowlisted content. A non-zero
+// exit (service not found, not permitted) withholds the output and reports
+// only the status.
+func launchdView(a serviceInspectArgs, d diagnostic) (string, error) {
+	if d.exitCode != 0 || d.status != "" {
+		return "[launchctl output withheld]\n", nil
+	}
+	lines := strings.Split(strings.TrimRight(d.out, "\n"), "\n")
+	switch {
+	case a.Action == "list_units" && a.Scope == "user":
+		return launchdList(lines)
+	case a.Action == "list_units":
+		return launchdDomainServices(lines)
+	}
+	fields, err := launchdService(lines)
+	if err != nil {
+		return "", err
+	}
+	if a.Action == "is_active" {
+		for _, f := range fields {
+			if f[0] == "state" {
+				return "state = " + f[1] + "\n", nil
+			}
+		}
+		return "", errLaunchdShape
+	}
+	var b strings.Builder
+	for _, f := range fields {
+		b.WriteString(f[0] + " = " + f[1] + "\n")
+	}
+	return b.String(), nil
+}
+
+// launchdBlocks walks launchctl's nested "key = {" ... "}" structure and
+// calls visit for every line with its depth (the header is depth 0). It
+// fails unless the first line matches header and the braces balance.
+func launchdBlocks(lines []string, header *regexp.Regexp, visit func(depth int, line string)) error {
+	if len(lines) == 0 || !header.MatchString(strings.TrimSpace(lines[0])) {
+		return errLaunchdShape
+	}
+	depth := 1
+	for _, raw := range lines[1:] {
+		line := strings.TrimSpace(raw)
+		if depth == 0 {
+			if line != "" {
+				return errLaunchdShape
+			}
+			continue
+		}
+		switch {
+		case line == "}":
+			depth--
+		case strings.HasSuffix(line, " = {") || strings.HasSuffix(line, " => {"):
+			visit(depth, line)
+			depth++
+		default:
+			visit(depth, line)
 		}
 	}
-	if len(keep) == 0 {
-		return out
+	if depth != 0 {
+		return errLaunchdShape
 	}
-	return strings.Join(keep, "\n") + "\n"
+	return nil
+}
+
+// launchdService keeps the allowlisted top-level fields of launchctl print
+// <domain>/<label>.
+func launchdService(lines []string) ([][2]string, error) {
+	var fields [][2]string
+	err := launchdBlocks(lines, launchdServiceHeader, func(depth int, line string) {
+		if depth != 1 {
+			return
+		}
+		if m := launchdField.FindStringSubmatch(line); m != nil && launchdFields[m[1]] {
+			fields = append(fields, [2]string{m[1], m[2]})
+		}
+	})
+	if err != nil || len(fields) == 0 {
+		return nil, errLaunchdShape
+	}
+	return fields, nil
+}
+
+// launchdDomainServices keeps only the rows of the "services = {" block of
+// launchctl print system.
+func launchdDomainServices(lines []string) (string, error) {
+	var b strings.Builder
+	inServices, found := false, false
+	err := launchdBlocks(lines, launchdDomainHeader, func(depth int, line string) {
+		switch {
+		case depth == 1:
+			inServices = line == "services = {"
+			found = found || inServices
+		case depth == 2 && inServices:
+			if m := launchdServiceRow.FindStringSubmatch(line); m != nil {
+				fmt.Fprintf(&b, "%s\t%s\t%s\n", m[1], m[2], m[3])
+			}
+		}
+	})
+	if err != nil || !found {
+		return "", errLaunchdShape
+	}
+	return "PID\tSTATUS\tLABEL\n" + b.String(), nil
+}
+
+// launchdList validates launchctl list's three-column table.
+func launchdList(lines []string) (string, error) {
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "PID\tStatus\tLabel" {
+		return "", errLaunchdShape
+	}
+	var b strings.Builder
+	b.WriteString("PID\tSTATUS\tLABEL\n")
+	omitted := 0
+	for _, line := range lines[1:] {
+		if m := launchdListRow.FindStringSubmatch(line); m != nil {
+			fmt.Fprintf(&b, "%s\t%s\t%s\n", m[1], m[2], m[3])
+		} else if line != "" {
+			omitted++
+		}
+	}
+	if omitted > 0 {
+		fmt.Fprintf(&b, "[%d unrecognised rows omitted]\n", omitted)
+	}
+	return b.String(), nil
 }

@@ -44,10 +44,12 @@ var systemEntries = []string{
 type Set struct {
 	entries []string
 	fold    bool
+	home    string
 }
 
 // Host returns the set for the current user, using os.UserHomeDir. A missing
-// home directory only drops the home-relative entries.
+// home directory drops the home-relative entries; check Home before relying
+// on the result.
 func Host() Set {
 	home, _ := os.UserHomeDir()
 	return New(home)
@@ -62,6 +64,7 @@ func New(home string) Set {
 	set := Set{fold: runtime.GOOS == "darwin" || runtime.GOOS == "windows"}
 	var raw []string
 	if home != "" && filepath.IsAbs(home) {
+		set.home = filepath.Clean(home)
 		for _, e := range homeEntries {
 			raw = append(raw, filepath.Join(home, filepath.FromSlash(e)))
 		}
@@ -80,6 +83,12 @@ func New(home string) Set {
 	}
 	return set
 }
+
+// Home is the cleaned home directory the home-relative entries were built
+// from, or "" when the set has none (New("") or a relative home). Callers
+// that read on the model's behalf must refuse a set without a home: it
+// silently lacks ~/.ssh, ~/.aws, ~/Library/Keychains and the harness state.
+func (s Set) Home() string { return s.home }
 
 // Entries returns the absolute entries, lexical and resolved spellings both,
 // in a stable order. An entry may contain path.Match metacharacters in a

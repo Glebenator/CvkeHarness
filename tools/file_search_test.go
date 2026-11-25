@@ -17,7 +17,7 @@ import (
 
 func runSearch(t *testing.T, cfg ReadConfig, a map[string]any) Result {
 	t.Helper()
-	res, err := NewFileSearch(cfg).Run(context.Background(), args(t, a))
+	res, err := newTool(t, NewFileSearch, cfg).Run(context.Background(), args(t, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestFileSearchMatches(t *testing.T) {
 	}
 }
 
-func TestFileSearchSkipsProtectedCounted(t *testing.T) {
+func TestFileSearchSkipsProtectedSilently(t *testing.T) {
 	f := newReadFixture(t)
 	writeFile(t, filepath.Join(f.home, "projects", "readme.txt"), "secret sauce recipe\n")
 	writeFile(t, filepath.Join(f.home, "projects", ".env"), "secret=hunter2\n")
@@ -67,9 +67,10 @@ func TestFileSearchSkipsProtectedCounted(t *testing.T) {
 	if !strings.Contains(res.Output, "projects/readme.txt:1:") {
 		t.Errorf("ordinary match missing:\n%s", res.Output)
 	}
-	// ~/.ssh, ~/.cvkeharness, .env and *.key are all skipped by name.
-	if !strings.Contains(res.Output, "4 paths skipped (protected)") {
-		t.Errorf("protected skip count missing:\n%s", res.Output)
+	// ~/.ssh, ~/.cvkeharness, .env and *.key are all skipped by name, and
+	// silently: a count would reveal which directories hold credentials.
+	if strings.Contains(res.Output, "(protected)") || !strings.Contains(res.Output, protectedNote) {
+		t.Errorf("protected entries counted, or the fixed note missing:\n%s", res.Output)
 	}
 	for _, leak := range []string{"PRIVATE KEY", "hunter2", "secret key", ".ssh/", ".cvkeharness/"} {
 		if strings.Contains(res.Output, leak) {
@@ -131,7 +132,7 @@ func TestFileSearchCaps(t *testing.T) {
 
 func TestFileSearchRootRefusals(t *testing.T) {
 	f := newReadFixture(t)
-	tool := NewFileSearch(f.cfg)
+	tool := newTool(t, NewFileSearch, f.cfg)
 	effects, err := tool.Effects(json.RawMessage(`{"root":"~/.ssh","pattern":"x"}`))
 	if err != nil {
 		t.Fatal(err)
