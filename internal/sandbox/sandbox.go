@@ -34,6 +34,13 @@ type Spec struct {
 	// ReadRoots are extra read grants for Tier A beyond the platform
 	// baseline; protected paths under them stay denied.
 	ReadRoots []string
+	// Local marks a Tier A command that needs no sockets (ls, cat, grep,
+	// df, ...). Linux then denies socket(AF_UNIX) with a seccomp filter,
+	// because Landlock below ABI 9 cannot mediate connect() on pathname
+	// Unix sockets such as /var/run/docker.sock, and on Landlock ABI >= 4
+	// denies TCP bind/connect. Prepare fails with ErrUnavailable when the
+	// filter cannot be installed. Ignored for Tier B.
+	Local bool
 }
 
 // Prepared is a ready-to-start confined command.
