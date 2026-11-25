@@ -107,12 +107,18 @@ func (s *Store) Exec(ctx context.Context, query string, args ...any) (sql.Result
 
 // Query runs a read statement.
 func (s *Store) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if !isReadQuery(query) {
+		return nil, errReadQuery
+	}
 	return s.db.QueryContext(ctx, query, args...)
 }
 
 // QueryRow runs a read statement expected to return at most one row.
-func (s *Store) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	return s.db.QueryRowContext(ctx, query, args...)
+func (s *Store) QueryRow(ctx context.Context, query string, args ...any) *Row {
+	if !isReadQuery(query) {
+		return &Row{err: errReadQuery}
+	}
+	return &Row{row: s.db.QueryRowContext(ctx, query, args...)}
 }
 
 // Tx is a transaction whose writes go through the same masking hook.
@@ -126,12 +132,18 @@ func (t *Tx) Exec(ctx context.Context, query string, args ...any) (sql.Result, e
 
 // Query runs a read statement inside the transaction.
 func (t *Tx) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if !isReadQuery(query) {
+		return nil, errReadQuery
+	}
 	return t.tx.QueryContext(ctx, query, args...)
 }
 
 // QueryRow runs a single-row read inside the transaction.
-func (t *Tx) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	return t.tx.QueryRowContext(ctx, query, args...)
+func (t *Tx) QueryRow(ctx context.Context, query string, args ...any) *Row {
+	if !isReadQuery(query) {
+		return &Row{err: errReadQuery}
+	}
+	return &Row{row: t.tx.QueryRowContext(ctx, query, args...)}
 }
 
 // InTx runs fn in an immediate transaction, committing when fn returns nil

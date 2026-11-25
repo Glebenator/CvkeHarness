@@ -14,9 +14,10 @@
 //     released step, add a new one.
 //   - Every write (Store.Exec and Tx.Exec) passes its string and []byte
 //     arguments through maskArg, the single write-path hook, which applies
-//     secrets.Mask. The raw *sql.DB is never exposed, so no package can
-//     bypass it. Values must therefore be bound as arguments, never
-//     interpolated into SQL text.
+//     secrets.Mask. Exec masks all arguments, including WHERE values.
+//     Use digests or IDs for lookup keys and bind values as arguments.
+//     Query and QueryRow accept a single read statement and leave its
+//     lookup arguments intact.
 //   - Values that must round-trip byte-exactly (HMAC keys, digests) must
 //     not look like secrets; authority stores digests, never raw payloads.
 package state

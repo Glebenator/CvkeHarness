@@ -118,3 +118,58 @@ func TestSecretPersistenceBoundaries(t *testing.T) {
 		t.Error("structured logger failed to mask secret attributes or retain numeric metadata")
 	}
 }
+
+func TestQueryRejectsWrites(t *testing.T) {
+	ctx := context.Background()
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Exec(ctx, "CREATE TABLE secret_corpus (payload TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+
+	const insert = " -- comment\n /* write */ INSERT INTO secret_corpus VALUES (?) RETURNING payload"
+	const cte = "WITH value(payload) AS (SELECT ?) INSERT INTO secret_corpus SELECT payload FROM value RETURNING payload"
+	const stacked = "SELECT 1; INSERT INTO secret_corpus VALUES (?) RETURNING payload"
+	if _, err := store.Query(ctx, "PRAGMA user_version = 99"); err == nil {
+		t.Error("Query accepted a mutating PRAGMA")
+	}
+	if err := store.QueryRow(ctx, "EXPLAIN PRAGMA user_version(99)").Err(); err == nil {
+		t.Error("QueryRow accepted a mutating PRAGMA via EXPLAIN")
+	}
+	for _, query := range []string{insert, cte, stacked} {
+		check := func(q interface {
+			Query(context.Context, string, ...any) (*sql.Rows, error)
+			QueryRow(context.Context, string, ...any) *state.Row
+		}) error {
+			if rows, err := q.Query(ctx, query, "password=hunter2"); err == nil {
+				rows.Close()
+				t.Errorf("Query accepted %q", query)
+			}
+			var payload string
+			if err := q.QueryRow(ctx, query, "password=hunter2").Scan(&payload); err == nil {
+				t.Errorf("QueryRow accepted %q", query)
+			}
+			return nil
+		}
+		_ = check(store)
+		if err := store.InTx(ctx, func(tx *state.Tx) error { return check(tx) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var count int
+	if err := store.QueryRow(ctx, " /* read */ -- comment\n WITH rows AS (SELECT count(*) AS n FROM secret_corpus) SELECT n FROM rows;").Scan(&count); err != nil || count != 0 {
+		t.Errorf("read after rejected writes = %d, %v", count, err)
+	}
+	var version int
+	if err := store.QueryRow(ctx, "PRAGMA main.user_version").Scan(&version); err != nil || version != 0 {
+		t.Errorf("user_version after rejected writes = %d, %v", version, err)
+	}
+	var literal string
+	if err := store.QueryRow(ctx, "SELECT ? AS [field;name]; /* comment; */", "password=hunter2").Scan(&literal); err != nil || literal != "password=hunter2" {
+		t.Errorf("read argument = %q, %v", literal, err)
+	}
+}
