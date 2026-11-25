@@ -272,7 +272,7 @@ func (s *Selection) Normalize() {
 	if s.Profile == "" {
 		s.Profile = ProfileReasonable
 	}
-	s.Profile = Profile(strings.ToLower(strings.TrimSpace(string(s.Profile))))
+	s.Profile = normalizeProfile(s.Profile)
 	for key, value := range s.Overrides {
 		s.Overrides[key] = strings.ToLower(strings.TrimSpace(value))
 	}
@@ -397,6 +397,11 @@ func Resolve(selection *Selection) (EffectivePolicy, error) {
 	}
 	selection = selection.Clone()
 	notices := selection.Migrate()
+	// Check list shape before Normalize, which drops blank entries and empty
+	// lists: a typo'd list ID or blank entry must fail, not vanish.
+	if err := validateRawLists(selection.Lists); err != nil {
+		return EffectivePolicy{}, err
+	}
 	selection.Normalize()
 	if err := selection.Validate(); err != nil {
 		return EffectivePolicy{}, err
@@ -507,6 +512,20 @@ func validateValue(setting Setting, value string) error {
 	default:
 		return fmt.Errorf("has unsupported value kind %q", setting.Kind)
 	}
+}
+
+func validateRawLists(lists map[string][]string) error {
+	for id, entries := range lists {
+		if !listByID(id) {
+			return fmt.Errorf("unknown security list %q", id)
+		}
+		for _, entry := range entries {
+			if strings.TrimSpace(entry) == "" {
+				return fmt.Errorf("security list %s: blank entry", id)
+			}
+		}
+	}
+	return nil
 }
 
 func validateListEntry(entry string) error {

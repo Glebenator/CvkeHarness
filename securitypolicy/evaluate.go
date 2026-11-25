@@ -66,8 +66,7 @@ func describe(effect Effect, head string) string {
 	var b strings.Builder
 	b.WriteString(head)
 	if effect.Detail != "" {
-		b.WriteString(" — ")
-		b.WriteString(effect.Detail)
+		fmt.Fprintf(&b, " — %q", effect.Detail)
 	}
 	if effect.Target != "" {
 		fmt.Fprintf(&b, " [target %q]", effect.Target)

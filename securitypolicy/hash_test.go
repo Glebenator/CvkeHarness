@@ -7,6 +7,7 @@ import (
 
 func sampleSelection() *Selection {
 	return &Selection{
+		Version:   SchemaVersion,
 		Profile:   ProfileReasonable,
 		Overrides: map[string]string{SettingFileDelete: "deny", SettingNetworkAccess: "allow", SettingMaxSegments: "8"},
 		Lists:     map[string][]string{ListServiceAllow: {"nginx.service", "app-*.service"}, ListServiceDeny: {"sshd.service"}},
@@ -54,10 +55,7 @@ func TestPolicyHashIgnoresInsignificantForm(t *testing.T) {
 	cases := map[string]func(*Selection){
 		"list order":       func(s *Selection) { slices.Reverse(s.Lists[ListServiceAllow]) },
 		"list duplicates":  func(s *Selection) { s.Lists[ListServiceDeny] = append(s.Lists[ListServiceDeny], " sshd.service ") },
-		"empty list":       func(s *Selection) { s.Lists[ListServiceDeny] = append(s.Lists[ListServiceDeny], "") },
 		"value case":       func(s *Selection) { s.Overrides[SettingFileDelete] = " DENY " },
-		"explicit version": func(s *Selection) { s.Version = SchemaVersion },
-		"legacy version":   func(s *Selection) { s.Version = 1 },
 		"profile spelling": func(s *Selection) { s.Profile = " Reasonable" },
 		"rebuilt map": func(s *Selection) {
 			s.Overrides = map[string]string{SettingMaxSegments: "8", SettingNetworkAccess: "allow", SettingFileDelete: "deny"}
@@ -84,10 +82,12 @@ func TestPolicyHashIgnoresInsignificantForm(t *testing.T) {
 
 func TestPolicyHashChangesOnAnyPolicyChange(t *testing.T) {
 	cases := map[string]func(*Selection){
-		"profile":                   func(s *Selection) { s.Profile = ProfileLessStrict },
+		"profile": func(s *Selection) { s.Profile = ProfileLessStrict },
+		// Legacy selections get migration pins (see Migrate).
+		"legacy version":            func(s *Selection) { s.Version = 1 },
 		"override value":            func(s *Selection) { s.Overrides[SettingFileDelete] = "ask" },
 		"override int":              func(s *Selection) { s.Overrides[SettingMaxSegments] = "9" },
-		"override added":            func(s *Selection) { s.Overrides[SettingRemoteRead] = "ask" },
+		"override added":            func(s *Selection) { s.Overrides[SettingRemoteRead] = "deny" },
 		"override restates default": func(s *Selection) { s.Overrides[SettingFileOverwrite] = "ask" },
 		"override removed":          func(s *Selection) { delete(s.Overrides, SettingNetworkAccess) },
 		"list entry added":          func(s *Selection) { s.Lists[ListServiceDeny] = append(s.Lists[ListServiceDeny], "cron.service") },

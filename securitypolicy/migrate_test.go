@@ -81,7 +81,12 @@ func TestLLMReviewOverrideLoadsAsAsk(t *testing.T) {
 	if got := policy.Decision(SettingPackageChanges); got != DecisionDeny {
 		t.Errorf("unrelated override changed: %s", got)
 	}
-	notices := policy.Deprecations()
+	var notices []Deprecation
+	for _, notice := range policy.Deprecations() {
+		if notice.From == legacyDecisionLLMReview {
+			notices = append(notices, notice)
+		}
+	}
 	if len(notices) != 2 || notices[0].Field != SettingFileDelete || notices[1].Field != SettingNetworkAccess {
 		t.Fatalf("want two notices in sorted order, got %#v", notices)
 	}
@@ -102,11 +107,9 @@ func TestYOLOLoadsAsMinimal(t *testing.T) {
 
 func TestCurrentSelectionsHaveNoNotices(t *testing.T) {
 	for _, bundle := range Profiles() {
-		for _, version := range []int{0, 1, SchemaVersion} {
-			policy := mustResolve(t, &Selection{Version: version, Profile: bundle.ID})
-			if len(policy.Deprecations()) != 0 {
-				t.Errorf("%s v%d produced notices: %#v", bundle.ID, version, policy.Deprecations())
-			}
+		policy := mustResolve(t, &Selection{Version: SchemaVersion, Profile: bundle.ID})
+		if len(policy.Deprecations()) != 0 || policy.OverrideCount() != 0 {
+			t.Errorf("%s produced notices: %#v", bundle.ID, policy.Deprecations())
 		}
 	}
 }
@@ -124,5 +127,98 @@ func TestMigratedSelectionHashesLikeItsLegacyForm(t *testing.T) {
 	}
 	if len(b.Deprecations()) != 0 {
 		t.Fatalf("re-migrating produced notices: %#v", b.Deprecations())
+	}
+}
+
+// v1LegacyProfiles are the profile names a v1 selection could carry.
+var v1LegacyProfiles = []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMJudge, ProfileLessStrict, ProfileMinimal, legacyProfileYOLO}
+
+// v1 classified every ssh command as network.outbound and, with a remote
+// command, also remote.mutations; v2's remote.read must not end up looser
+// than the strictest of the two for any migrated selection.
+func TestLegacyRemoteReadNeverLooserThanV1SSH(t *testing.T) {
+	decisions := []string{"allow", "ask", "deny", "llm_review"}
+	for _, profile := range v1LegacyProfiles {
+		for _, version := range []int{0, 1} {
+			for _, network := range append([]string{""}, decisions...) {
+				for _, mutation := range append([]string{""}, decisions...) {
+					overrides := map[string]string{}
+					if network != "" {
+						overrides[SettingNetworkAccess] = network
+					}
+					if mutation != "" {
+						overrides[SettingRemoteMutation] = mutation
+					}
+					policy := mustResolve(t, &Selection{Version: version, Profile: profile, Overrides: overrides})
+					v1 := policy.Decision(SettingNetworkAccess)
+					if m := policy.Decision(SettingRemoteMutation); m.rank() > v1.rank() {
+						v1 = m
+					}
+					got := policy.Evaluate([]Effect{{Setting: SettingRemoteRead, Target: "host"}}).Decision
+					if got.rank() < v1.rank() {
+						t.Errorf("%s v%d network=%q mutations=%q: remote.read %s, v1 enforced %s", profile, version, network, mutation, got, v1)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestLegacyRemoteReadPinHasNotice(t *testing.T) {
+	policy := mustResolve(t, &Selection{Version: 1, Profile: ProfileLLMJudge, Overrides: map[string]string{SettingRemoteMutation: "deny"}})
+	if got := policy.Decision(SettingRemoteRead); got != DecisionDeny || policy.Origin(SettingRemoteRead) != OriginOverride {
+		t.Fatalf("remote.read = %s (%s), want pinned deny", got, policy.Origin(SettingRemoteRead))
+	}
+	if n, ok := fields(policy.Deprecations())[SettingRemoteRead]; !ok || n.To != "deny" || n.Message == "" {
+		t.Fatalf("missing remote.read notice: %#v", policy.Deprecations())
+	}
+	// Minimal allowed all ssh in v1: nothing to pin.
+	if minimal := mustResolve(t, &Selection{Version: 1, Profile: ProfileMinimal}); minimal.Origin(SettingRemoteRead) != OriginProfile {
+		t.Fatalf("minimal remote.read pinned without cause")
+	}
+	// Current-schema selections are not legacy and keep the profile default.
+	if current := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileReasonable}); current.Origin(SettingRemoteRead) != OriginProfile {
+		t.Fatalf("v2 selection got a legacy pin")
+	}
+}
+
+// v1 reused session approvals only for plain ask decisions (never for
+// llm_review) and yolo had reuse off; no migrated selection may gain reuse.
+func TestLegacyMigrationNeverGainsApprovalReuse(t *testing.T) {
+	cases := map[string]*Selection{
+		"yolo":                       {Version: 1, Profile: legacyProfileYOLO},
+		"less_strict unknown review": {Version: 1, Profile: ProfileLessStrict},
+		"minimal llm_review":         {Version: 1, Profile: ProfileMinimal, Overrides: map[string]string{SettingFileDelete: "llm_review"}},
+		"judge explicit reuse":       {Version: 1, Profile: ProfileLLMJudge, Overrides: map[string]string{SettingRememberApprovals: "true"}},
+		"less_strict explicit reuse": {Version: 0, Profile: ProfileLessStrict, Overrides: map[string]string{SettingRememberApprovals: " TRUE "}},
+	}
+	for name, selection := range cases {
+		policy := mustResolve(t, selection)
+		if policy.Bool(SettingRememberApprovals) {
+			t.Errorf("%s: migrated selection gained session approval reuse", name)
+		}
+		if _, ok := fields(policy.Deprecations())[SettingRememberApprovals]; !ok {
+			t.Errorf("%s: no reuse notice: %#v", name, policy.Deprecations())
+		}
+	}
+	// v1 minimal reused plain asks; that is kept.
+	if policy := mustResolve(t, &Selection{Version: 1, Profile: ProfileMinimal}); !policy.Bool(SettingRememberApprovals) {
+		t.Errorf("minimal lost reuse it had in v1")
+	}
+	// An explicit yolo reuse=true had reuse in v1 and is respected.
+	if policy := mustResolve(t, &Selection{Version: 1, Profile: legacyProfileYOLO, Overrides: map[string]string{SettingRememberApprovals: "true"}}); !policy.Bool(SettingRememberApprovals) {
+		t.Errorf("explicit yolo reuse override discarded")
+	}
+}
+
+func TestLegacySelectionsMigrateIdempotently(t *testing.T) {
+	for _, profile := range v1LegacyProfiles {
+		legacy := &Selection{Version: 1, Profile: profile, Overrides: map[string]string{SettingNetworkAccess: "llm_review"}}
+		migrated := legacy.Clone()
+		migrated.Migrate()
+		a, b := mustResolve(t, legacy), mustResolve(t, migrated)
+		if a.Hash != b.Hash || len(b.Deprecations()) != 0 {
+			t.Errorf("%s: persisted migration differs (hash %s vs %s, notices %#v)", profile, a.Hash, b.Hash, b.Deprecations())
+		}
 	}
 }

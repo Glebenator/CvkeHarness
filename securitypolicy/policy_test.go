@@ -105,7 +105,7 @@ func TestProfilePrecedence(t *testing.T) {
 
 func TestRemoteReadDefaults(t *testing.T) {
 	for _, bundle := range Profiles() {
-		policy := mustResolve(t, &Selection{Profile: bundle.ID})
+		policy := mustResolve(t, &Selection{Version: SchemaVersion, Profile: bundle.ID})
 		want := policy.Decision(SettingReadCommands)
 		if bundle.ID == ProfileExtraStrict {
 			want = DecisionAsk
@@ -190,8 +190,24 @@ func TestApplyProfileClearsOverridesKeepsLists(t *testing.T) {
 }
 
 func TestSummary(t *testing.T) {
-	policy := mustResolve(t, &Selection{Profile: ProfileLessStrict, Overrides: map[string]string{SettingFileDelete: "deny", SettingNetworkAccess: "ask"}})
+	policy := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileLessStrict, Overrides: map[string]string{SettingFileDelete: "deny", SettingNetworkAccess: "ask"}})
 	if got := policy.Summary(); got != "less strict + 2 overrides" {
 		t.Fatalf("Summary() = %q", got)
+	}
+}
+
+func TestMalformedListsAreRejectedNotDropped(t *testing.T) {
+	for name, lists := range map[string]map[string][]string{
+		"unknown empty list": {"services.denyy": {}},
+		"unknown nil list":   {"services.denyy": nil},
+		"blank entry":        {ListServiceDeny: {"   "}},
+		"empty entry":        {ListServiceDeny: {"sshd.service", ""}},
+	} {
+		if _, err := Resolve(&Selection{Version: SchemaVersion, Profile: ProfileReasonable, Lists: lists}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := Resolve(&Selection{Version: SchemaVersion, Profile: ProfileReasonable, Lists: map[string][]string{ListServiceDeny: {}}}); err != nil {
+		t.Errorf("known empty list rejected: %v", err)
 	}
 }
