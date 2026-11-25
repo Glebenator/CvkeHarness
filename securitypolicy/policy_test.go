@@ -1,140 +1,197 @@
 package securitypolicy
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
-func TestEveryBundleResolvesEverySetting(t *testing.T) {
-	for _, bundle := range Profiles() {
-		resolved, err := Resolve(&Selection{Version: SchemaVersion, Profile: bundle.ID})
-		if err != nil {
-			t.Fatalf("Resolve(%s): %v", bundle.ID, err)
+func mustResolve(t *testing.T, selection *Selection) EffectivePolicy {
+	t.Helper()
+	policy, err := Resolve(selection)
+	if err != nil {
+		t.Fatalf("Resolve(%#v): %v", selection, err)
+	}
+	return policy
+}
+
+func decisionSettings() []Setting {
+	var out []Setting
+	for _, setting := range Catalog() {
+		if setting.Kind == KindDecision {
+			out = append(out, setting)
 		}
+	}
+	return out
+}
+
+func TestEveryBundleDefinesExactlyTheCatalog(t *testing.T) {
+	for _, bundle := range Profiles() {
+		if len(bundle.Values) != len(Catalog()) {
+			t.Errorf("%s defines %d values, catalog has %d", bundle.ID, len(bundle.Values), len(Catalog()))
+		}
+		policy := mustResolve(t, &Selection{Profile: bundle.ID})
 		for _, setting := range Catalog() {
-			value := resolved.Value(setting.ID)
-			if value == "" {
-				t.Fatalf("profile %s omitted %s", bundle.ID, setting.ID)
+			if err := validateValue(setting, policy.Value(setting.ID)); err != nil {
+				t.Errorf("%s has invalid %s=%q: %v", bundle.ID, setting.ID, policy.Value(setting.ID), err)
 			}
-			if err := validateValue(setting, value); err != nil {
-				t.Fatalf("profile %s has invalid %s=%q: %v", bundle.ID, setting.ID, value, err)
+		}
+		if _, ok := bundleRevision[bundle.ID]; !ok {
+			t.Errorf("%s has no bundle revision", bundle.ID)
+		}
+	}
+}
+
+func TestProfilesAreTheV2Set(t *testing.T) {
+	var got []Profile
+	for _, bundle := range Profiles() {
+		got = append(got, bundle.ID)
+	}
+	want := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLessStrict, ProfileMinimal}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Profiles() = %v, want %v", got, want)
+	}
+	for _, removed := range []Profile{ProfileLLMJudge, legacyProfileYOLO} {
+		if _, ok := BundleFor(removed); ok {
+			t.Errorf("BundleFor(%s) must not exist in v2", removed)
+		}
+	}
+}
+
+func TestProfileStrictnessIsMonotonic(t *testing.T) {
+	order := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLessStrict, ProfileMinimal}
+	for _, setting := range decisionSettings() {
+		for i := 1; i < len(order); i++ {
+			stricter := mustResolve(t, &Selection{Profile: order[i-1]}).Decision(setting.ID)
+			looser := mustResolve(t, &Selection{Profile: order[i]}).Decision(setting.ID)
+			if stricter.rank() < looser.rank() {
+				t.Errorf("%s: %s=%s is looser than %s=%s", setting.ID, order[i-1], stricter, order[i], looser)
 			}
 		}
 	}
 }
 
-func TestReasonableIsDefaultAndOverridesAreIsolated(t *testing.T) {
-	selection := DefaultSelection()
-	if selection.Profile != ProfileReasonable {
-		t.Fatalf("default profile = %q", selection.Profile)
+func TestProfilePrecedence(t *testing.T) {
+	cases := []struct {
+		name      string
+		selection *Selection
+		setting   string
+		want      Decision
+		origin    Origin
+	}{
+		{"default is reasonable", nil, SettingFileDelete, DecisionAsk, OriginProfile},
+		{"extra strict denies delete", &Selection{Profile: ProfileExtraStrict}, SettingFileDelete, DecisionDeny, OriginProfile},
+		{"less strict asks delete", &Selection{Profile: ProfileLessStrict}, SettingFileDelete, DecisionAsk, OriginProfile},
+		{"minimal allows delete", &Selection{Profile: ProfileMinimal}, SettingFileDelete, DecisionAllow, OriginProfile},
+		{"credentials stay denied under reasonable", nil, SettingCredentialAccess, DecisionDeny, OriginProfile},
+		{"override tightens profile", &Selection{Profile: ProfileMinimal, Overrides: map[string]string{SettingFileDelete: "deny"}}, SettingFileDelete, DecisionDeny, OriginOverride},
+		{"override loosens profile", &Selection{Profile: ProfileExtraStrict, Overrides: map[string]string{SettingFileDelete: " Allow "}}, SettingFileDelete, DecisionAllow, OriginOverride},
+		{"override is isolated", &Selection{Profile: ProfileReasonable, Overrides: map[string]string{SettingFileDelete: "deny"}}, SettingFileOverwrite, DecisionAsk, OriginProfile},
+		{"unknown setting fails closed", nil, "nope.unknown", DecisionDeny, ""},
+		{"non-decision setting fails closed", nil, SettingProtectCritical, DecisionDeny, OriginProfile},
 	}
-	base, err := Resolve(selection)
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := mustResolve(t, tc.selection)
+			if got := policy.Decision(tc.setting); got != tc.want {
+				t.Fatalf("Decision(%s) = %s, want %s", tc.setting, got, tc.want)
+			}
+			if got := policy.Origin(tc.setting); got != tc.origin {
+				t.Fatalf("Origin(%s) = %q, want %q", tc.setting, got, tc.origin)
+			}
+		})
 	}
-	if got := base.Decision(SettingFileDelete); got != DecisionAsk {
-		t.Fatalf("reasonable delete = %q", got)
+}
+
+func TestRemoteReadDefaults(t *testing.T) {
+	for _, bundle := range Profiles() {
+		policy := mustResolve(t, &Selection{Profile: bundle.ID})
+		want := policy.Decision(SettingReadCommands)
+		if bundle.ID == ProfileExtraStrict {
+			want = DecisionAsk
+		}
+		if got := policy.Decision(SettingRemoteRead); got != want {
+			t.Errorf("%s remote.read = %s, want %s", bundle.ID, got, want)
+		}
+		if policy.Decision(SettingRemoteMutation).rank() < policy.Decision(SettingRemoteRead).rank() {
+			t.Errorf("%s: remote.mutations looser than remote.read", bundle.ID)
+		}
 	}
-	if err := selection.SetOverride(SettingFileDelete, string(DecisionDeny)); err != nil {
-		t.Fatal(err)
+}
+
+func TestAdvisorIsReasonablePlusAdviceOnly(t *testing.T) {
+	advisor := mustResolve(t, &Selection{Profile: ProfileLLMAdvisor})
+	reasonable := mustResolve(t, &Selection{Profile: ProfileReasonable})
+	if !advisor.Advisor() || reasonable.Advisor() {
+		t.Fatalf("Advisor(): advisor=%v reasonable=%v", advisor.Advisor(), reasonable.Advisor())
 	}
-	custom, err := Resolve(selection)
-	if err != nil {
-		t.Fatal(err)
+	for _, setting := range Catalog() {
+		if advisor.Value(setting.ID) != reasonable.Value(setting.ID) {
+			t.Errorf("advisor %s=%q differs from reasonable %q", setting.ID, advisor.Value(setting.ID), reasonable.Value(setting.ID))
+		}
 	}
-	if got := custom.Decision(SettingFileDelete); got != DecisionDeny {
-		t.Fatalf("overridden delete = %q", got)
-	}
-	if got := custom.Decision(SettingFileOverwrite); got != base.Decision(SettingFileOverwrite) {
-		t.Fatalf("unrelated overwrite changed from %q to %q", base.Decision(SettingFileOverwrite), got)
-	}
-	if custom.Origins[SettingFileDelete] != "override" || custom.OverrideCount() != 1 {
-		t.Fatalf("unexpected origins/count: %#v %d", custom.Origins, custom.OverrideCount())
+	for _, setting := range decisionSettings() {
+		effects := []Effect{{Setting: setting.ID}}
+		if got, want := advisor.Evaluate(effects).Decision, reasonable.Evaluate(effects).Decision; got != want {
+			t.Errorf("advisor evaluates %s to %s, reasonable to %s", setting.ID, got, want)
+		}
 	}
 }
 
 func TestInvalidSelectionFailsClosed(t *testing.T) {
-	cases := []*Selection{
-		{Version: SchemaVersion, Profile: "mystery"},
-		{Version: SchemaVersion, Profile: ProfileReasonable, Overrides: map[string]string{"unknown.setting": "allow"}},
-		{Version: SchemaVersion, Profile: ProfileReasonable, Overrides: map[string]string{SettingFileDelete: "maybe"}},
-		{Version: SchemaVersion + 1, Profile: ProfileReasonable},
+	cases := map[string]*Selection{
+		"unknown profile":  {Profile: "mystery"},
+		"unknown setting":  {Overrides: map[string]string{"unknown.setting": "allow"}},
+		"bad decision":     {Overrides: map[string]string{SettingFileDelete: "maybe"}},
+		"bad bool":         {Overrides: map[string]string{SettingProtectCritical: "yes"}},
+		"int out of range": {Overrides: map[string]string{SettingMaxSegments: "65"}},
+		"future version":   {Version: SchemaVersion + 1},
+		"unknown list":     {Lists: map[string][]string{"hosts.allow": {"a"}}},
+		"control char":     {Lists: map[string][]string{ListServiceAllow: {"nginx\n.service"}}},
+		"oversized entry":  {Lists: map[string][]string{ListServiceAllow: {strings.Repeat("a", maxListEntryByte+1)}}},
 	}
-	for _, selection := range cases {
-		if _, err := Resolve(selection); err == nil {
-			t.Fatalf("expected invalid selection %#v to fail", selection)
-		}
-	}
-}
-
-func TestProfileRiskOrderingForDestructiveEffects(t *testing.T) {
-	want := map[Profile]Decision{
-		ProfileExtraStrict: DecisionDeny,
-		ProfileReasonable:  DecisionAsk,
-		ProfileLLMJudge:    DecisionLLMReview,
-		ProfileLessStrict:  DecisionAsk,
-		ProfileMinimal:     DecisionAllow,
-		ProfileYOLO:        DecisionAllow,
-	}
-	for profile, expected := range want {
-		resolved, err := Resolve(&Selection{Version: SchemaVersion, Profile: profile})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := resolved.Decision(SettingFileDelete); got != expected {
-			t.Fatalf("%s delete = %q, want %q", profile, got, expected)
-		}
+	for name, selection := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Resolve(selection); err == nil {
+				t.Fatalf("expected %#v to fail", selection)
+			}
+		})
 	}
 }
 
-func TestLLMJudgePresetReviewsAllNonReadEffectsExceptHardBlocks(t *testing.T) {
-	policy, err := Resolve(&Selection{Profile: ProfileLLMJudge})
-	if err != nil {
+func TestResolveDoesNotMutateInputAndPolicyIsIsolated(t *testing.T) {
+	selection := &Selection{Version: 1, Profile: ProfileLLMJudge, Lists: map[string][]string{ListServiceDeny: {"b", "a"}}}
+	policy := mustResolve(t, selection)
+	if selection.Profile != ProfileLLMJudge || selection.Version != 1 || selection.Overrides != nil || selection.Lists[ListServiceDeny][0] != "b" {
+		t.Fatalf("Resolve mutated its input: %#v", selection)
+	}
+	list := policy.List(ListServiceDeny)
+	list[0] = "tampered"
+	if got := policy.List(ListServiceDeny); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("List leaked internal state: %v", got)
+	}
+}
+
+func TestApplyProfileClearsOverridesKeepsLists(t *testing.T) {
+	selection := DefaultSelection()
+	selection.Lists = map[string][]string{ListServiceAllow: {"nginx.service"}}
+	if err := selection.SetOverride(SettingNetworkAccess, "deny"); err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range Catalog() {
-		if setting.Kind != KindDecision {
-			continue
-		}
-		want := DecisionLLMReview
-		switch setting.ID {
-		case SettingReadCommands:
-			want = DecisionAllow
-		case SettingCredentialAccess, SettingRawDeviceAccess:
-			want = DecisionDeny
-		}
-		if got := policy.Decision(setting.ID); got != want {
-			t.Errorf("%s = %s, want %s", setting.ID, got, want)
-		}
-	}
-	if !policy.Bool(SettingProtectCritical) || !policy.Bool(SettingProtectCredentials) || policy.Bool(SettingRememberApprovals) {
-		t.Fatal("judge preset must preserve path protection and disable approval reuse")
-	}
-	reasonable, _ := Resolve(DefaultSelection())
-	for _, setting := range Catalog() {
-		if setting.Kind == KindInt && policy.Value(setting.ID) != reasonable.Value(setting.ID) {
-			t.Errorf("judge preset changed runtime limit %s", setting.ID)
-		}
-	}
-}
-
-func TestApplyProfileClearsOverrides(t *testing.T) {
-	selection := DefaultSelection()
-	_ = selection.SetOverride(SettingNetworkAccess, string(DecisionDeny))
 	if err := selection.ApplyProfile(ProfileMinimal); err != nil {
 		t.Fatal(err)
 	}
-	if selection.Profile != ProfileMinimal || len(selection.Overrides) != 0 {
+	if selection.Profile != ProfileMinimal || len(selection.Overrides) != 0 || len(selection.Lists[ListServiceAllow]) != 1 {
 		t.Fatalf("unexpected selection after apply: %#v", selection)
+	}
+	if err := selection.ApplyProfile(ProfileLLMJudge); err == nil {
+		t.Fatal("ApplyProfile must reject the deprecated judge profile")
 	}
 }
 
-func TestEverySettingCyclesToAValidValue(t *testing.T) {
-	resolved, err := Resolve(DefaultSelection())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, setting := range Catalog() {
-		next := NextValue(setting, resolved.Value(setting.ID), 1)
-		if err := validateValue(setting, next); err != nil {
-			t.Fatalf("%s cycled to invalid value %q: %v", setting.ID, next, err)
-		}
+func TestSummary(t *testing.T) {
+	policy := mustResolve(t, &Selection{Profile: ProfileLessStrict, Overrides: map[string]string{SettingFileDelete: "deny", SettingNetworkAccess: "ask"}})
+	if got := policy.Summary(); got != "less strict + 2 overrides" {
+		t.Fatalf("Summary() = %q", got)
 	}
 }
