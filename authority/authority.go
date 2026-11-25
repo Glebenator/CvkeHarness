@@ -10,13 +10,13 @@ import (
 // Authority is the trust seam every privileged decision goes through.
 // Implementations must be safe for concurrent use.
 type Authority interface {
-	// Policy returns the immutable effective policy for this process. Its
+	// Policy returns the current immutable effective policy snapshot. Its
 	// Hash is the config-scoped policy_hash (S1-02) that grants and jobs pin.
 	Policy() securitypolicy.EffectivePolicy
 
 	// MintGrant records a single-use grant for exactly scope after a human
-	// approval. The implementation binds the current policy hash itself;
-	// callers cannot supply it.
+	// approval. TTL must be positive and no longer than MaxGrantTTL. The
+	// implementation binds the current policy hash itself.
 	MintGrant(ctx context.Context, scope GrantScope, ttl time.Duration) (Grant, error)
 
 	// ConsumeGrant atomically consumes an unexpired grant whose binding
@@ -29,7 +29,7 @@ type Authority interface {
 	// persisted or rendered.
 	ResolveSecret(ctx context.Context, ref string) (string, error)
 
-	// Audit emits a security audit event to the durable audit sink.
+	// Audit mirrors a security audit event and reports any delivery error.
 	Audit(ctx context.Context, event AuditEvent) error
 }
 
@@ -65,15 +65,15 @@ type Grant struct {
 // AuditEvent is one security-relevant event. All string fields are masked
 // by the implementation before they reach any sink.
 type AuditEvent struct {
-	Time time.Time
+	Time time.Time `json:"time"`
 	// Kind is a dotted event name such as "grant.minted", "grant.consumed",
-	// "approval.decided", "policy.loaded" or "tool.denied"; the catalog is
-	// owned by S1-05.
-	Kind       string
-	ActionKind string
-	Target     string
+	// "approval.decided", "policy.loaded" or "tool.denied". Use the
+	// Audit constants.
+	Kind       string `json:"kind"`
+	ActionKind string `json:"action_kind,omitempty"`
+	Target     string `json:"target,omitempty"`
 	// Decision is the policy or approval outcome, when applicable.
-	Decision string
-	Reason   string
-	GrantID  string
+	Decision string `json:"decision,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	GrantID  string `json:"grant_id,omitempty"`
 }
