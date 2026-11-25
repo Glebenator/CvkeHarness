@@ -44,7 +44,7 @@ func NewAnthropic(cfg AnthropicConfig) *Anthropic {
 	}
 	client := cfg.Client
 	if client == nil {
-		client = httputil.New(httputil.Options{})
+		client = newClient()
 	}
 	headers := map[string]string{"anthropic-version": anthropicVersion}
 	if cfg.APIKey != "" {
@@ -136,8 +136,8 @@ func (p *Anthropic) Chat(ctx context.Context, req Request, onEvent func(Event)) 
 	defer body.Close()
 	if onEvent == nil {
 		var resp anResponse
-		if err := json.NewDecoder(body).Decode(&resp); err != nil {
-			return Response{}, fmt.Errorf("%s: decode response: %w", p.ep.name, err)
+		if err := p.ep.decodeJSON(body, &resp); err != nil {
+			return Response{}, err
 		}
 		out := Response{Message: Message{Role: RoleAssistant}, FinishReason: stopReason(resp.StopReason), Model: resp.Model}
 		if resp.Usage != nil {

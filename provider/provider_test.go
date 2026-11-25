@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/glebenator/cvkeharness/internal/httputil"
@@ -159,7 +162,8 @@ func TestOpenAIStreamQuirks(t *testing.T) {
 		{
 			name: "missing ids and index, bad json kept as string",
 			stream: "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"a\",\"arguments\":\"{\\\"x\\\":\"}}]}}]}\n\n" +
-				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"1\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"1\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+				"data: [DONE]\n\n",
 			want: []ToolCall{{ID: "call_0", Name: "a", Arguments: json.RawMessage(`"{\"x\":1"`)}},
 		},
 		{
@@ -325,29 +329,60 @@ func TestAPIErrorRedactsKey(t *testing.T) {
 func oversized(prefix, line string) func(w http.ResponseWriter) {
 	return func(w http.ResponseWriter) {
 		_, _ = io.WriteString(w, prefix)
-		chunk := strings.Repeat(line, 4096)
-		for written := 0; written <= httputil.MaxProviderResponseBytes+len(chunk); written += len(chunk) {
-			if _, err := io.WriteString(w, chunk); err != nil {
-				return
-			}
+		writePadding(w, line)
+	}
+}
+
+func writePadding(w io.Writer, line string) {
+	chunk := strings.Repeat(line, 4096)
+	for written := 0; written <= httputil.MaxProviderResponseBytes+len(chunk); written += len(chunk) {
+		if _, err := io.WriteString(w, chunk); err != nil {
+			return
 		}
 	}
+}
+
+// gzipOversized sends prefix plus over-cap padding gzip-compressed, so the
+// wire size is tiny while the decoded size exceeds the cap.
+func gzipOversized(status int, prefix, line string) func(w http.ResponseWriter) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = io.WriteString(zw, prefix)
+	writePadding(zw, line)
+	_ = zw.Close()
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(status)
+		_, _ = w.Write(buf.Bytes())
+	}
+}
+
+func openaiP(u string) Provider { return NewOpenAI(OpenAIConfig{BaseURL: u, Client: noRetry()}) }
+func anthropicP(u string) Provider {
+	return NewAnthropic(AnthropicConfig{BaseURL: u, Client: noRetry()})
 }
 
 func TestProviderResponseCap(t *testing.T) {
 	openaiLine := "data: {\"choices\":[{\"delta\":{\"content\":\"xxxxxxxxxxxxxxxx\"}}]}\n\n"
 	anthropicLine := "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"xxxxxxxx\"}}\n\n"
+	openaiJSON := `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`
+	anthropicJSON := `{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`
 	cases := []struct {
 		name   string
 		handle func(w http.ResponseWriter)
 		mk     func(string) Provider
 		stream bool
 	}{
-		{"openai stream", oversized("", openaiLine), func(u string) Provider { return NewOpenAI(OpenAIConfig{BaseURL: u, Client: noRetry()}) }, true},
-		{"openai json", oversized(`{"choices":[{"message":{"content":"`, "aaaaaaaaaaaaaaaa"), func(u string) Provider { return NewOpenAI(OpenAIConfig{BaseURL: u, Client: noRetry()}) }, false},
-		{"anthropic stream", oversized("", anthropicLine), func(u string) Provider { return NewAnthropic(AnthropicConfig{BaseURL: u, Client: noRetry()}) }, true},
-		{"anthropic json", oversized(`{"content":[{"type":"text","text":"`, "aaaaaaaaaaaaaaaa"), func(u string) Provider { return NewAnthropic(AnthropicConfig{BaseURL: u, Client: noRetry()}) }, false},
-		{"error body", func(w http.ResponseWriter) { w.WriteHeader(500); oversized("", "e")(w) }, func(u string) Provider { return NewOpenAI(OpenAIConfig{BaseURL: u, Client: noRetry()}) }, false},
+		{"openai stream", oversized("", openaiLine), openaiP, true},
+		{"openai json", oversized(`{"choices":[{"message":{"content":"`, "aaaaaaaaaaaaaaaa"), openaiP, false},
+		{"anthropic stream", oversized("", anthropicLine), anthropicP, true},
+		{"anthropic json", oversized(`{"content":[{"type":"text","text":"`, "aaaaaaaaaaaaaaaa"), anthropicP, false},
+		// A complete, valid document followed by over-cap padding.
+		{"openai valid json then padding", oversized(openaiJSON, "                "), openaiP, false},
+		{"anthropic valid json then padding", oversized(anthropicJSON, "                "), anthropicP, false},
+		{"openai gzip valid json then padding", gzipOversized(200, openaiJSON, "                "), openaiP, false},
+		{"anthropic gzip valid json then padding", gzipOversized(200, anthropicJSON, "                "), anthropicP, false},
+		{"openai gzip stream", gzipOversized(200, "", openaiLine), openaiP, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,13 +392,6 @@ func TestProviderResponseCap(t *testing.T) {
 				on = func(Event) {}
 			}
 			_, err := tc.mk(srv.URL).Chat(context.Background(), Request{Model: "m"}, on)
-			if tc.name == "error body" {
-				var apiErr *APIError
-				if !errors.As(err, &apiErr) || len(apiErr.Message) > maxErrorMessage+8 {
-					t.Fatalf("err = %v", err)
-				}
-				return
-			}
 			if !errors.Is(err, httputil.ErrResponseTooLarge) {
 				t.Fatalf("err = %v, want ErrResponseTooLarge", err)
 			}
@@ -371,18 +399,148 @@ func TestProviderResponseCap(t *testing.T) {
 	}
 }
 
-func TestReadSSE(t *testing.T) {
-	in := ": comment\r\nevent: a\r\ndata: one\r\ndata:two\r\n\r\ndata: tail"
-	var got []string
-	err := readSSE(strings.NewReader(in), func(ev, data string) error {
-		got = append(got, ev+"|"+data)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
+func TestProviderErrorBodyCap(t *testing.T) {
+	for name, h := range map[string]func(w http.ResponseWriter){
+		"plain": func(w http.ResponseWriter) { w.WriteHeader(500); oversized("", "e")(w) },
+		"gzip":  gzipOversized(500, `{"error":{"message":"boom"}}`, " "),
+	} {
+		for pname, mk := range map[string]func(string) Provider{"openai": openaiP, "anthropic": anthropicP} {
+			t.Run(name+"/"+pname, func(t *testing.T) {
+				srv, _ := newServer(t, h)
+				_, err := mk(srv.URL).Chat(context.Background(), Request{Model: "m"}, nil)
+				var apiErr *APIError
+				if !errors.As(err, &apiErr) || apiErr.Status != 500 || len(apiErr.Message) > maxErrorMessage+8 {
+					t.Fatalf("err = %v, want bounded *APIError 500", err)
+				}
+				if !errors.Is(err, httputil.ErrResponseTooLarge) {
+					t.Fatalf("err = %v, must keep ErrResponseTooLarge", err)
+				}
+			})
+		}
 	}
-	if want := []string{"a|one\ntwo", "|tail"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %q, want %q", got, want)
+}
+
+// countingTransport counts response body bytes handed to the provider.
+type countingTransport struct{ n atomic.Int64 }
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil {
+		resp.Body = &countingBody{ReadCloser: resp.Body, n: &c.n}
+	}
+	return resp, err
+}
+
+type countingBody struct {
+	io.ReadCloser
+	n *atomic.Int64
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n.Add(int64(n))
+	return n, err
+}
+
+func TestStreamStopsReadingAtTerminator(t *testing.T) {
+	cases := map[string]struct {
+		stream string
+		mk     func(string, *httputil.Client) Provider
+	}{
+		"openai": {"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+			func(u string, c *httputil.Client) Provider { return NewOpenAI(OpenAIConfig{BaseURL: u, Client: c}) }},
+		"anthropic": {"data: {\"type\":\"message_start\",\"message\":{\"model\":\"m\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+			func(u string, c *httputil.Client) Provider {
+				return NewAnthropic(AnthropicConfig{BaseURL: u, Client: c})
+			}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := newServer(t, func(w http.ResponseWriter) {
+				_, _ = io.WriteString(w, tc.stream)
+				w.(http.Flusher).Flush()
+				writePadding(w, ": padding after the terminator\n")
+			})
+			ct := &countingTransport{}
+			client := httputil.New(httputil.Options{Retry: httputil.RetryPolicy{MaxAttempts: 1}, Transport: ct})
+			if _, err := tc.mk(srv.URL, client).Chat(context.Background(), Request{Model: "m"}, func(Event) {}); err != nil {
+				t.Fatalf("Chat: %v", err)
+			}
+			if n := ct.n.Load(); n > 1<<20 {
+				t.Fatalf("read %d bytes; the stream must stop at its terminator instead of draining", n)
+			}
+		})
+	}
+}
+
+func TestReadSSE(t *testing.T) {
+	cases := map[string]struct {
+		in   string
+		want []string
+	}{
+		"crlf and comments":  {": comment\r\nevent: a\r\ndata: one\r\ndata:two\r\n\r\n", []string{"a|one\ntwo"}},
+		"lf":                 {"data: one\n\ndata: two\n\n", []string{"|one", "|two"}},
+		"cr only":            {"data: one\r\rdata: two\r\r", []string{"|one", "|two"}},
+		"mixed":              {"data: a\r\n\rdata: b\n\r\n", []string{"|a", "|b"}},
+		"unterminated tail":  {"data: one\n\ndata: [DONE]", []string{"|one"}},
+		"tail without blank": {"data: one\n\ndata: [DONE]\n", []string{"|one"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			err := readSSE(strings.NewReader(tc.in), func(ev, data string) error {
+				got = append(got, ev+"|"+data)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenAIRequiresDone(t *testing.T) {
+	finishOnly := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n"
+	srv, _ := newServer(t, serveString(200, finishOnly))
+	_, err := NewOpenAI(OpenAIConfig{BaseURL: srv.URL, Client: noRetry()}).Chat(context.Background(), Request{Model: "m"}, func(Event) {})
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("err = %v; EOF after finish_reason without [DONE] must fail by default", err)
+	}
+	resp, err := NewOpenAI(OpenAIConfig{BaseURL: srv.URL, Client: noRetry(), AllowMissingDone: true}).Chat(context.Background(), Request{Model: "m"}, func(Event) {})
+	if err != nil || resp.Message.Content != "hi" || resp.FinishReason != "stop" {
+		t.Fatalf("compat mode: resp = %+v, err = %v", resp, err)
+	}
+	// An unterminated [DONE] at EOF is not a dispatched event.
+	srv2, _ := newServer(t, serveString(200, finishOnly+"data: [DONE]"))
+	if _, err := NewOpenAI(OpenAIConfig{BaseURL: srv2.URL, Client: noRetry()}).Chat(context.Background(), Request{Model: "m"}, func(Event) {}); err == nil {
+		t.Fatal("unterminated [DONE] at EOF must not complete the stream")
+	}
+}
+
+func TestProviderRefusesCrossOriginRedirect(t *testing.T) {
+	var leaked atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked.Add(1)
+	}))
+	t.Cleanup(other.Close)
+	srv, _ := newServer(t, func(w http.ResponseWriter) {
+		w.Header().Set("Location", other.URL+"/v1/messages")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	})
+	for name, p := range map[string]Provider{
+		"openai":    NewOpenAI(OpenAIConfig{BaseURL: srv.URL, APIKey: testKey}),
+		"anthropic": NewAnthropic(AnthropicConfig{BaseURL: srv.URL, APIKey: testKey}),
+	} {
+		_, err := p.Chat(context.Background(), Request{Model: "m"}, nil)
+		if !errors.Is(err, httputil.ErrRedirectRefused) || strings.Contains(err.Error(), testKey) {
+			t.Errorf("%s: err = %v, want ErrRedirectRefused", name, err)
+		}
+	}
+	if leaked.Load() != 0 {
+		t.Fatalf("redirect target received %d request(s)", leaked.Load())
 	}
 }
 

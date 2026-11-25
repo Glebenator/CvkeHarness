@@ -32,6 +32,11 @@ type OpenAIConfig struct {
 	Headers map[string]string
 	// Client overrides the HTTP client; nil uses a default httputil.Client.
 	Client *httputil.Client
+	// AllowMissingDone accepts a stream that ends right after a chunk with
+	// finish_reason but without the "data: [DONE]" terminator. Some local
+	// servers omit it; leave it false for hosted APIs, where a missing
+	// terminator means a truncated stream (and usually lost usage).
+	AllowMissingDone bool
 }
 
 // OpenAI is a chat-completions Provider.
@@ -40,6 +45,7 @@ type OpenAI struct {
 	// completionTokensField is true for api.openai.com, whose current
 	// models reject max_tokens in favour of max_completion_tokens.
 	completionTokensField bool
+	allowMissingDone      bool
 }
 
 // NewOpenAI returns a chat-completions provider.
@@ -61,12 +67,13 @@ func NewOpenAI(cfg OpenAIConfig) *OpenAI {
 	}
 	client := cfg.Client
 	if client == nil {
-		client = httputil.New(httputil.Options{})
+		client = newClient()
 	}
 	u, _ := url.Parse(base)
 	return &OpenAI{
 		ep:                    endpoint{name: name, url: base + "/chat/completions", apiKey: cfg.APIKey, headers: headers, client: client},
 		completionTokensField: u != nil && strings.EqualFold(u.Hostname(), "api.openai.com"),
+		allowMissingDone:      cfg.AllowMissingDone,
 	}
 }
 
@@ -212,8 +219,8 @@ func (p *OpenAI) request(req Request, stream bool) (oaRequest, error) {
 
 func (p *OpenAI) decode(body io.Reader) (Response, error) {
 	var resp oaResponse
-	if err := json.NewDecoder(body).Decode(&resp); err != nil {
-		return Response{}, fmt.Errorf("%s: decode response: %w", p.ep.name, err)
+	if err := p.ep.decodeJSON(body, &resp); err != nil {
+		return Response{}, err
 	}
 	if len(resp.Error) > 0 && string(resp.Error) != "null" {
 		return Response{}, &APIError{Provider: p.ep.name, Status: 200, Message: p.ep.errorMessage([]byte(`{"error":` + string(resp.Error) + `}`))}
@@ -288,8 +295,8 @@ func (p *OpenAI) stream(body io.Reader, onEvent func(Event)) (Response, error) {
 	if err != nil && err != errStopSSE {
 		return Response{}, streamErr(p.ep.name, err)
 	}
-	if !done && !finished {
-		return Response{}, fmt.Errorf("%s: stream ended before completion: %w", p.ep.name, io.ErrUnexpectedEOF)
+	if !done && !(finished && p.allowMissingDone) {
+		return Response{}, fmt.Errorf("%s: stream ended before [DONE]: %w", p.ep.name, io.ErrUnexpectedEOF)
 	}
 	out.Message.Content = text.String()
 	for i, acc := range calls {
