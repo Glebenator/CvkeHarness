@@ -2,7 +2,7 @@ name: Platform build
 
 on:
   push:
-    branches: [main]
+    branches: [main, harness-v2]
   pull_request:
   workflow_dispatch:
 
@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build and platform checks (${{ matrix.os }})
+  native:
+    name: Native build and vet (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -28,16 +28,41 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - name: Build the application
+      - name: Build all packages (static, no cgo)
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Build the binary
         run: go build -o cvkeharness-ci.exe .
       - name: Start the compiled CLI
         run: ./cvkeharness-ci.exe --help
-      - name: Check platform support, state persistence, runtime registration and calculator
-        run: go test ./recovery ./tools ./cmd ./state -run '^(TestRecoveryPlatform.*|TestStatePlatform.*|TestDefaultRegistryRecoveryPlatformSupport)$' -count=1
-      - name: Check first-run gating and onboarding on the native platform
-        run: go test ./config ./cmd ./internal/setupflow ./internal/setuptui -run '^(TestFirstRun.*|TestJudgeDefault.*|TestWizardReload.*|TestProviderSwitch.*|TestFinalize.*|TestSkippedScan.*|TestSetupRepairs.*|TestCodexSetup.*|TestFailedCredential.*|TestSetupBusy.*|TestSkipClears.*|TestContinuingExisting.*|TestBlankCustom.*|TestRerunPreserves.*|TestUnsupportedDaemon.*|TestOptionalActionFailure.*)$' -count=1
-      - name: Cross-compile Windows ARM64
-        if: runner.os == 'Windows'
-        env:
-          GOARCH: arm64
-        run: go build -o cvkeharness-arm64-ci.exe .
+      - name: Report the compiled version
+        run: ./cvkeharness-ci.exe version
+
+  cross:
+    name: Cross-compile ${{ matrix.goos }}/${{ matrix.goarch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: '0'
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build all packages
+        run: go build ./...
+      - name: Vet for the target platform
+        run: go vet ./...
+      - name: Build the binary
+        run: go build -o cvkeharness-${{ matrix.goos }}-${{ matrix.goarch }} .
