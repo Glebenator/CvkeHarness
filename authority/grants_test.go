@@ -34,7 +34,7 @@ func testStore(t *testing.T) *state.Store {
 
 func testPolicy(t *testing.T, profile securitypolicy.Profile) securitypolicy.EffectivePolicy {
 	t.Helper()
-	policy, err := securitypolicy.Resolve(&securitypolicy.Selection{Profile: profile})
+	policy, err := securitypolicy.Resolve(&securitypolicy.Selection{Version: securitypolicy.SchemaVersion, Profile: profile})
 	if err != nil {
 		t.Fatal(err)
 	}

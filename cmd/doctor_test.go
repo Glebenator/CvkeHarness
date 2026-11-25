@@ -176,8 +176,8 @@ models:
     connection: openai
     model: gpt-5
 security:
-  version: 1
-  profile: llm_judge
+  version: 2
+  profile: llm_advisor
 sandbox: required
 `, 0o755, 0o600)
 
@@ -221,8 +221,8 @@ sandbox: required
 	}
 
 	pol, err := securitypolicy.Resolve(&securitypolicy.Selection{
-		Version: 1,
-		Profile: securitypolicy.ProfileLLMJudge,
+		Version: securitypolicy.SchemaVersion,
+		Profile: securitypolicy.ProfileLLMAdvisor,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -251,15 +251,8 @@ sandbox: required
 		"                                     Next: chmod 600 <CFG_DIR>/hmac.key",
 		"",
 		"Security Policy",
-		"  [OK]   Effective policy            llm advisor + 3 overrides (policy_hash: " + pol.Hash + ")",
-		"  [WARN] Deprecation                 security.profile (llm_judge -> llm_advisor): the llm_judge profile is deprecated; it now loads as llm_advisor, where the advisor model only explains and a human always decides",
-		"                                     Next: Update security.profile in config.yaml to llm_advisor.",
-		"  [WARN] Deprecation                 security.filesystem.create (llm_review -> ask): filesystem.create was gated under llm_judge; pinned to ask so the migration does not loosen it",
-		"                                     Next: Update security.filesystem.create in config.yaml to ask.",
-		"  [WARN] Deprecation                 security.filesystem.append (llm_review -> ask): filesystem.append was gated under llm_judge; pinned to ask so the migration does not loosen it",
-		"                                     Next: Update security.filesystem.append in config.yaml to ask.",
-		"  [WARN] Deprecation                 security.remote.read (allow -> ask): remote.read is new in v2; v1 gated SSH reads through network.outbound and remote.mutations, so it is pinned to ask to keep that behaviour",
-		"                                     Next: Update security.remote.read in config.yaml to ask.",
+		"  [OK]   Effective policy            llm advisor (policy_hash: " + pol.Hash + ")",
+		"  [OK]   Deprecations                no deprecated security settings",
 		"",
 		"Secrets",
 		"  [FAIL] connections.openai.api_key  env://MISSING_OPENAI_KEY failed to resolve: environment variable MISSING_OPENAI_KEY is not set",
@@ -269,7 +262,7 @@ sandbox: required
 		"  [FAIL] Core binaries               missing core binaries: grep (found: sh=/usr/bin/sh, cat=/usr/bin/cat, ls=/usr/bin/ls, find=/usr/bin/find, git=/usr/bin/git)",
 		"                                     Next: Install grep into a trusted PATH directory (/usr/bin:/bin).",
 		"",
-		"Summary: 3 ok, 5 warnings, 6 problems",
+		"Summary: 4 ok, 1 warning, 6 problems",
 		"",
 	}, "\n")
 	if normalized != want {
@@ -285,7 +278,7 @@ sandbox: required
 	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
 		t.Fatalf("json.Unmarshal: %v", err)
 	}
-	if decoded.Summary != (DoctorSummary{OK: 3, Warnings: 5, Problems: 6}) {
+	if decoded.Summary != (DoctorSummary{OK: 4, Warnings: 1, Problems: 6}) {
 		t.Fatalf("JSON summary = %+v, want 3/5/6", decoded.Summary)
 	}
 	for _, c := range decoded.Checks {
