@@ -46,6 +46,8 @@ type helperSpec struct {
 	Env    []string `json:"env"`
 	Grants []grant  `json:"grants"`
 	Local  bool     `json:"local"`
+	// MaxABI caps the ABI used (tests only; it never raises it).
+	MaxABI int `json:"max_abi,omitempty"`
 }
 
 // HelperMain runs ExecHelper and, if it returns, reports the error on stderr
@@ -71,6 +73,9 @@ func ExecHelper() error {
 	abi, err := landlockABI()
 	if err != nil {
 		return err
+	}
+	if spec.MaxABI > 0 && spec.MaxABI < abi {
+		abi = spec.MaxABI
 	}
 	// no_new_privs first: landlock_restrict_self and an unprivileged seccomp
 	// filter require it, and it makes setuid/file-capability binaries (ping

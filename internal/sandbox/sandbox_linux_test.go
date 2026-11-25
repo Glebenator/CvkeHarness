@@ -60,6 +60,11 @@ func probe(args []string) int {
 		}
 		_ = c.Close()
 		fmt.Print("connected")
+	case "truncate": // truncate PATH: truncate(2) by path, no open
+		if err := syscall.Truncate(args[1], 0); err != nil {
+			fmt.Print("truncate: ", err)
+			return 1
+		}
 	case "caps":
 		data, _ := os.ReadFile("/proc/self/status")
 		for _, l := range strings.Split(string(data), "\n") {
@@ -211,15 +216,34 @@ func TestTierAProtectedThroughSymlinkedRoot(t *testing.T) {
 	wantDenied(t, "key via symlink to .ssh", runA(t, spec("/bin/cat", sshLink+"/id_ed25519")), "PRIVATE-KEY")
 }
 
+// TestTierAWritesOnlyTmpdir runs on the kernel's ABI and again capped to
+// ABI 1, 2 and 3, so the masks, the v1 struct size and the truncate(2)
+// seccomp fallback are exercised on a real kernel too.
 func TestTierAWritesOnlyTmpdir(t *testing.T) {
-	requireLandlock(t)
+	st := requireLandlock(t)
+	for _, abi := range []int{0, 1, 2, 3} {
+		if abi >= atoi(st.Version) {
+			continue
+		}
+		t.Run(fmt.Sprintf("abi=%d", abi), func(t *testing.T) {
+			testMaxABI = abi
+			defer func() { testMaxABI = 0 }()
+			writesOnlyTmpdir(t)
+		})
+	}
+}
+
+func writesOnlyTmpdir(t *testing.T) {
 	home := fakeHome(t)
 	proj := filepath.Join(home, "proj")
-	before, err := os.Stat(filepath.Join(home, "notes.txt"))
+	notes := filepath.Join(home, "notes.txt")
+	before, err := os.Stat(notes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantOK(t, "write TMPDIR", sh(t, proj, `echo tmpdata > "$TMPDIR/f" && cat "$TMPDIR/f" && mkdir "$TMPDIR/d" && mv "$TMPDIR/f" "$TMPDIR/d/g" && ls "$TMPDIR/d"`), "g")
+	wantOK(t, "read notes", runA(t, Spec{Argv: []string{"/bin/cat", notes}, Dir: home}), "hello notes")
+	wantDenied(t, "home not granted from proj", runA(t, Spec{Argv: []string{"/bin/cat", notes}, Dir: proj}), "hello notes")
 	outside := filepath.Join(realTemp(t), "outside") // under /tmp, not ours to write
 	for what, script := range map[string]string{
 		"write cwd":         `echo x > ./w`,
@@ -233,15 +257,17 @@ func TestTierAWritesOnlyTmpdir(t *testing.T) {
 		"exec from TMPDIR":  `cp /bin/cat "$TMPDIR/c" && "$TMPDIR/c" /etc/passwd`,
 		"symlink in TMPDIR": `ln -s "$HOME/.ssh/id_ed25519" "$TMPDIR/k" && cat "$TMPDIR/k"`,
 		"hardlink key":      `ln "$HOME/.ssh/id_ed25519" "$TMPDIR/k" && cat "$TMPDIR/k"`,
+		"rename into home":  `echo x > "$TMPDIR/m" && mv "$TMPDIR/m" "$HOME/m"`,
 	} {
 		wantDenied(t, what, sh(t, proj, script), "PRIVATE-KEY")
 	}
-	for _, p := range []string{filepath.Join(proj, "w"), outside, filepath.Join(home, "w")} {
+	wantDenied(t, "truncate(2) notes", runA(t, Spec{Argv: []string{self(t), probeArg, "truncate", notes}, Dir: proj}), "")
+	for _, p := range []string{filepath.Join(proj, "w"), outside, filepath.Join(home, "w"), filepath.Join(home, "m")} {
 		if _, err := os.Lstat(p); err == nil {
 			t.Errorf("%s was created", p)
 		}
 	}
-	if fi, err := os.Stat(filepath.Join(home, "notes.txt")); err != nil || fi.Size() != int64(len("hello notes")) || fi.Mode() != before.Mode() {
+	if fi, err := os.Stat(notes); err != nil || fi.Size() != int64(len("hello notes")) || fi.Mode() != before.Mode() {
 		t.Errorf("notes.txt modified: %v %v", fi, err)
 	}
 }

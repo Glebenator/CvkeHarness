@@ -73,6 +73,10 @@ var (
 
 const selfExe = "/proc/self/exe"
 
+// testMaxABI, when set by tests, caps the Landlock ABI the helper uses so
+// the ABI 1-5 code paths run on a newer kernel.
+var testMaxABI int
+
 type platformRunner struct{}
 
 var probeStatus = sync.OnceValue(func() Status {
@@ -190,7 +194,7 @@ func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, erro
 		return nil, err
 	}
 	env := withTempDir(spec.Env, tmp)
-	payload, err := json.Marshal(helperSpec{Argv: spec.Argv, Env: env, Grants: grants, Local: spec.Local})
+	payload, err := json.Marshal(helperSpec{Argv: spec.Argv, Env: env, Grants: grants, Local: spec.Local, MaxABI: testMaxABI})
 	if err != nil {
 		removeTmp()
 		return nil, err

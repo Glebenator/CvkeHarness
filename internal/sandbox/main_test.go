@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"os"
+	"syscall"
 	"testing"
 )
 
@@ -17,7 +18,8 @@ func TestMain(m *testing.M) {
 		case HelperArg:
 			HelperMain()
 		case probeArg:
-			os.Exit(probeMain(os.Args[2:]))
+			// syscall.Exit skips the race detector's 1s exit sleep.
+			syscall.Exit(probeMain(os.Args[2:]))
 		}
 	}
 	os.Exit(m.Run())
