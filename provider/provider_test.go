@@ -1,0 +1,392 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/glebenator/cvkeharness/internal/httputil"
+)
+
+const testKey = "sk-test-SECRET-0123456789"
+
+func noRetry() *httputil.Client {
+	return httputil.New(httputil.Options{Retry: httputil.RetryPolicy{MaxAttempts: 1}})
+}
+
+// recorder is a fake endpoint that captures the last request.
+type recorder struct {
+	mu      sync.Mutex
+	header  http.Header
+	body    map[string]any
+	handler func(w http.ResponseWriter)
+}
+
+func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	rc.mu.Lock()
+	rc.header = r.Header.Clone()
+	rc.body = nil
+	_ = json.Unmarshal(raw, &rc.body)
+	rc.mu.Unlock()
+	rc.handler(w)
+}
+
+func (rc *recorder) last() (http.Header, map[string]any) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return rc.header, rc.body
+}
+
+func serveFile(t *testing.T, path string) func(w http.ResponseWriter) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write(data)
+	}
+}
+
+func serveString(status int, body string) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+func newServer(t *testing.T, h func(w http.ResponseWriter)) (*httptest.Server, *recorder) {
+	rc := &recorder{handler: h}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+	return srv, rc
+}
+
+func collect() (*[]Event, func(Event)) {
+	var evs []Event
+	return &evs, func(e Event) { evs = append(evs, e) }
+}
+
+func toolReq() Request {
+	return Request{
+		Model: "m",
+		Messages: []Message{
+			{Role: RoleSystem, Content: "be careful"},
+			{Role: RoleUser, Content: "check the box"},
+			{Role: RoleAssistant, ToolCalls: []ToolCall{
+				{ID: "c1", Name: "shell", Arguments: json.RawMessage(`{"command":"df"}`)},
+				{ID: "c2", Name: "shell", Arguments: json.RawMessage(`{"command":"uptime"}`)},
+			}},
+			{Role: RoleTool, ToolCallID: "c1", Content: "/ 40%"},
+			{Role: RoleTool, ToolCallID: "c2", Content: "up 3 days"},
+		},
+		Tools: []ToolSpec{{Name: "shell", Description: "run", Parameters: json.RawMessage(`{"type":"object"}`)}},
+	}
+}
+
+func TestOpenAIStreamToolCallAssembly(t *testing.T) {
+	srv, rc := newServer(t, serveFile(t, "testdata/openai_tool_calls.sse"))
+	p := NewOpenAI(OpenAIConfig{BaseURL: srv.URL, APIKey: testKey, Client: noRetry()})
+	evs, on := collect()
+	resp, err := p.Chat(context.Background(), toolReq(), on)
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+
+	wantCalls := []ToolCall{
+		{ID: "call_disk", Name: "shell", Arguments: json.RawMessage(`{"command":"df -h"}`)},
+		{ID: "call_up", Name: "shell", Arguments: json.RawMessage(`{"command":"uptime"}`)},
+	}
+	if !reflect.DeepEqual(resp.Message.ToolCalls, wantCalls) {
+		t.Fatalf("tool calls = %+v", resp.Message.ToolCalls)
+	}
+	if resp.Message.Content != "Let me check." || resp.FinishReason != "tool_calls" || resp.Model != "gpt-test-2026" {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if want := (Usage{InputTokens: 120, OutputTokens: 34, CachedInputTokens: 64}); resp.Usage != want {
+		t.Fatalf("usage = %+v, want %+v", resp.Usage, want)
+	}
+	var kinds []EventKind
+	for _, e := range *evs {
+		kinds = append(kinds, e.Kind)
+	}
+	wantKinds := []EventKind{EventReasoning, EventText, EventText, EventToolCall, EventToolCall}
+	if !reflect.DeepEqual(kinds, wantKinds) {
+		t.Fatalf("event kinds = %v, want %v", kinds, wantKinds)
+	}
+	if (*evs)[4].ToolCall.ID != "call_up" {
+		t.Fatalf("last event = %+v", (*evs)[4].ToolCall)
+	}
+
+	hdr, body := rc.last()
+	if hdr.Get("Authorization") != "Bearer "+testKey {
+		t.Fatalf("Authorization header = %q", hdr.Get("Authorization"))
+	}
+	if body["stream"] != true || body["stream_options"] == nil {
+		t.Fatalf("stream flags missing: %v", body)
+	}
+	msgs := body["messages"].([]any)
+	asst := msgs[2].(map[string]any)
+	if asst["content"] != nil {
+		t.Fatalf("assistant tool-call message content = %v, want null", asst["content"])
+	}
+	call := asst["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if call["arguments"] != `{"command":"df"}` {
+		t.Fatalf("arguments must be sent as a JSON string, got %#v", call["arguments"])
+	}
+	if tool := msgs[3].(map[string]any); tool["role"] != "tool" || tool["tool_call_id"] != "c1" {
+		t.Fatalf("tool message = %v", tool)
+	}
+}
+
+func TestOpenAIStreamQuirks(t *testing.T) {
+	cases := []struct {
+		name    string
+		stream  string
+		want    []ToolCall
+		wantErr bool
+	}{
+		{
+			name: "missing ids and index, bad json kept as string",
+			stream: "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"a\",\"arguments\":\"{\\\"x\\\":\"}}]}}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"1\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+			want: []ToolCall{{ID: "call_0", Name: "a", Arguments: json.RawMessage(`"{\"x\":1"`)}},
+		},
+		{
+			name: "new id at reused index starts a new call",
+			stream: "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"A\",\"function\":{\"name\":\"a\",\"arguments\":\"{}\"}}]}}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"B\",\"function\":{\"name\":\"b\"}}]}}]}\n\n" +
+				"data: [DONE]\n\n",
+			want: []ToolCall{{ID: "A", Name: "a", Arguments: json.RawMessage(`{}`)}, {ID: "B", Name: "b", Arguments: json.RawMessage(`{}`)}},
+		},
+		{
+			name:    "truncated stream",
+			stream:  "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+			wantErr: true,
+		},
+		{
+			name:    "error event",
+			stream:  "data: {\"error\":{\"message\":\"overloaded\"}}\n\n",
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newServer(t, serveString(200, tc.stream))
+			p := NewOpenAI(OpenAIConfig{BaseURL: srv.URL, Client: noRetry()})
+			resp, err := p.Chat(context.Background(), Request{Model: "m"}, func(Event) {})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(resp.Message.ToolCalls, tc.want) {
+				t.Fatalf("calls = %s", mustJSON(resp.Message.ToolCalls))
+			}
+		})
+	}
+}
+
+func TestOpenAINonStreaming(t *testing.T) {
+	srv, rc := newServer(t, serveString(200, `{"model":"m1","choices":[{"message":{"role":"assistant","content":"done","tool_calls":[{"id":"x","type":"function","function":{"name":"f","arguments":"{\"a\":1}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`))
+	p := NewOpenAI(OpenAIConfig{BaseURL: srv.URL, Client: noRetry()})
+	resp, err := p.Chat(context.Background(), Request{Model: "m", MaxTokens: 10}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Message.Content != "done" || len(resp.Message.ToolCalls) != 1 || string(resp.Message.ToolCalls[0].Arguments) != `{"a":1}` || resp.Usage.InputTokens != 3 {
+		t.Fatalf("resp = %+v", resp)
+	}
+	hdr, body := rc.last()
+	if hdr.Get("Authorization") != "" {
+		t.Fatal("empty API key must not send Authorization")
+	}
+	if _, ok := body["stream"]; ok || body["max_tokens"] != float64(10) {
+		t.Fatalf("body = %v", body)
+	}
+}
+
+func TestAnthropicStreamToolCallAssembly(t *testing.T) {
+	srv, rc := newServer(t, serveFile(t, "testdata/anthropic_tool_calls.sse"))
+	p := NewAnthropic(AnthropicConfig{BaseURL: srv.URL, APIKey: testKey, Client: noRetry()})
+	evs, on := collect()
+	resp, err := p.Chat(context.Background(), toolReq(), on)
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	wantCalls := []ToolCall{
+		{ID: "toolu_disk", Name: "shell", Arguments: json.RawMessage(`{"command": "df -h"}`)},
+		{ID: "toolu_noargs", Name: "system_info", Arguments: json.RawMessage(`{}`)},
+	}
+	if !reflect.DeepEqual(resp.Message.ToolCalls, wantCalls) {
+		t.Fatalf("tool calls = %s", mustJSON(resp.Message.ToolCalls))
+	}
+	if resp.Message.Content != "Checking the disk." || resp.FinishReason != "tool_calls" || resp.Model != "claude-test-5" {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if want := (Usage{InputTokens: 260, OutputTokens: 42, CachedInputTokens: 200}); resp.Usage != want {
+		t.Fatalf("usage = %+v, want %+v", resp.Usage, want)
+	}
+	var kinds []EventKind
+	for _, e := range *evs {
+		kinds = append(kinds, e.Kind)
+	}
+	if want := []EventKind{EventText, EventText, EventToolCall, EventToolCall}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("event kinds = %v", kinds)
+	}
+
+	hdr, body := rc.last()
+	if hdr.Get("x-api-key") != testKey || hdr.Get("anthropic-version") == "" || hdr.Get("Authorization") != "" {
+		t.Fatalf("headers = %v", hdr)
+	}
+	if body["system"] != "be careful" || body["max_tokens"] != float64(defaultAnthropicMaxTokens) {
+		t.Fatalf("body = %v", body)
+	}
+	msgs := body["messages"].([]any)
+	if len(msgs) != 3 {
+		t.Fatalf("want user/assistant/user, got %s", mustJSON(msgs))
+	}
+	results := msgs[2].(map[string]any)["content"].([]any)
+	if len(results) != 2 || results[1].(map[string]any)["tool_use_id"] != "c2" {
+		t.Fatalf("tool results must merge into one user turn: %s", mustJSON(msgs[2]))
+	}
+	use := msgs[1].(map[string]any)["content"].([]any)[0].(map[string]any)
+	if use["type"] != "tool_use" || use["input"].(map[string]any)["command"] != "df" {
+		t.Fatalf("tool_use block = %v", use)
+	}
+}
+
+func TestAnthropicStreamErrors(t *testing.T) {
+	cases := map[string]string{
+		"error event": "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+		"truncated":   "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"m\"}}\n\n",
+	}
+	for name, stream := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := newServer(t, serveString(200, stream))
+			_, err := NewAnthropic(AnthropicConfig{BaseURL: srv.URL, Client: noRetry()}).Chat(context.Background(), Request{Model: "m"}, func(Event) {})
+			if err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}
+
+func TestAnthropicNonStreaming(t *testing.T) {
+	srv, _ := newServer(t, serveString(200, `{"model":"c","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"t1","name":"f","input":{"a":1}}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":7}}`))
+	resp, err := NewAnthropic(AnthropicConfig{BaseURL: srv.URL, Client: noRetry()}).Chat(context.Background(), Request{Model: "c"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Message.Content != "hi" || resp.FinishReason != "stop" || string(resp.Message.ToolCalls[0].Arguments) != `{"a":1}` || resp.Usage.OutputTokens != 7 {
+		t.Fatalf("resp = %+v", resp)
+	}
+}
+
+func TestAPIErrorRedactsKey(t *testing.T) {
+	body := `{"error":{"type":"authentication_error","message":"invalid x-api-key ` + testKey + `"}}`
+	for name, p := range map[string]func(url string) Provider{
+		"openai": func(u string) Provider {
+			return NewOpenAI(OpenAIConfig{BaseURL: u, APIKey: testKey, Client: noRetry()})
+		},
+		"anthropic": func(u string) Provider {
+			return NewAnthropic(AnthropicConfig{BaseURL: u, APIKey: testKey, Client: noRetry()})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := newServer(t, serveString(401, body))
+			_, err := p(srv.URL).Chat(context.Background(), Request{Model: "m"}, nil)
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != 401 {
+				t.Fatalf("err = %v, want *APIError 401", err)
+			}
+			if strings.Contains(err.Error(), testKey) || !strings.Contains(err.Error(), "invalid x-api-key") {
+				t.Fatalf("error leaks key or lost message: %v", err)
+			}
+		})
+	}
+}
+
+// oversized writes a response that exceeds the provider cap.
+func oversized(prefix, line string) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		_, _ = io.WriteString(w, prefix)
+		chunk := strings.Repeat(line, 4096)
+		for written := 0; written <= httputil.MaxProviderResponseBytes+len(chunk); written += len(chunk) {
+			if _, err := io.WriteString(w, chunk); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func TestProviderResponseCap(t *testing.T) {
+	openaiLine := "data: {\"choices\":[{\"delta\":{\"content\":\"xxxxxxxxxxxxxxxx\"}}]}\n\n"
+	anthropicLine := "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"xxxxxxxx\"}}\n\n"
+	cases := []struct {
+		name   string
+		handle func(w http.ResponseWriter)
+		mk     func(string) Provider
+		stream bool
+	}{
+		{"openai stream", oversized("", openaiLine), func(u string) Provider { return NewOpenAI(OpenAIConfig{BaseURL: u, Client: noRetry()}) }, true},
+		{"openai json", oversized(`{"choices":[{"message":{"content":"`, "aaaaaaaaaaaaaaaa"), func(u string) Provider { return NewOpenAI(OpenAIConfig{BaseURL: u, Client: noRetry()}) }, false},
+		{"anthropic stream", oversized("", anthropicLine), func(u string) Provider { return NewAnthropic(AnthropicConfig{BaseURL: u, Client: noRetry()}) }, true},
+		{"anthropic json", oversized(`{"content":[{"type":"text","text":"`, "aaaaaaaaaaaaaaaa"), func(u string) Provider { return NewAnthropic(AnthropicConfig{BaseURL: u, Client: noRetry()}) }, false},
+		{"error body", func(w http.ResponseWriter) { w.WriteHeader(500); oversized("", "e")(w) }, func(u string) Provider { return NewOpenAI(OpenAIConfig{BaseURL: u, Client: noRetry()}) }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newServer(t, tc.handle)
+			var on func(Event)
+			if tc.stream {
+				on = func(Event) {}
+			}
+			_, err := tc.mk(srv.URL).Chat(context.Background(), Request{Model: "m"}, on)
+			if tc.name == "error body" {
+				var apiErr *APIError
+				if !errors.As(err, &apiErr) || len(apiErr.Message) > maxErrorMessage+8 {
+					t.Fatalf("err = %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, httputil.ErrResponseTooLarge) {
+				t.Fatalf("err = %v, want ErrResponseTooLarge", err)
+			}
+		})
+	}
+}
+
+func TestReadSSE(t *testing.T) {
+	in := ": comment\r\nevent: a\r\ndata: one\r\ndata:two\r\n\r\ndata: tail"
+	var got []string
+	err := readSSE(strings.NewReader(in), func(ev, data string) error {
+		got = append(got, ev+"|"+data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a|one\ntwo", "|tail"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}

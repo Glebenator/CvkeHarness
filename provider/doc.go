@@ -6,6 +6,9 @@
 //
 // Only two bindings exist: Primary runs the agent loop; Fast doubles as the
 // Advisor that explains approvals. There is no planner/curator/judge routing.
-// Concrete providers (OpenAI-compatible, Codex, ...) and their HTTP layer
-// are S1-06; config-side model selection and secret_ref API keys are S1-04.
+// Concrete providers: OpenAI (any chat-completions endpoint, including
+// OpenRouter and local servers, via OpenAIConfig.BaseURL) and Anthropic
+// (Messages API). Both stream over SSE, cap every response read at
+// httputil.MaxProviderResponseBytes, and take already-resolved API keys;
+// config-side model selection and secret_ref resolution are S1-04.
 package provider
