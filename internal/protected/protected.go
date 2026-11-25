@@ -27,6 +27,9 @@ var homeEntries = []string{
 	// credentials here on macOS (plan 2.2 socket denies).
 	".colima", ".orbstack",
 	"Library/Keychains",
+	// Directory-shaped credential stores secrets.IsCredentialTarget knows;
+	// listed here too so allow-list sandboxes split around them.
+	".kube", ".azure", ".config/gcloud",
 }
 
 // systemEntries are absolute Unix entries; patterns use path.Match syntax per
