@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/protected"
@@ -24,7 +26,27 @@ const (
 	// It is never resolved via PATH.
 	seatbeltBinary = "/usr/bin/sandbox-exec"
 	probeTimeout   = 5 * time.Second
+	// probeRetryInterval bounds how often a failed probe is repeated; a
+	// successful probe is cached for the life of the process.
+	probeRetryInterval = 30 * time.Second
+
+	// tierATempPrefix names every private per-invocation TMPDIR.
+	tierATempPrefix = "cvkeharness-tier-a-"
+	// staleTempAge is how old a leftover private TMPDIR (from a crashed or
+	// killed run that never reached Cleanup) must be before Prepare removes it.
+	staleTempAge = 24 * time.Hour
+	// staleSweepInterval limits the sweep to once per parent directory.
+	staleSweepInterval = time.Hour
 )
+
+// darwinTierAWarnings are the known limits of the Tier A profile, reported
+// through Status().Warnings so doctor, the shell tool and the UI can say
+// what confined commands can still do or cannot run.
+var darwinTierAWarnings = []string{
+	"Tier A on macOS can see other processes' command lines: Seatbelt does not mediate sysctl(KERN_PROCARGS2), so a confined program can read the arguments of other processes of the same user (pgrep and pkill are blocked because their sysmond lookup is denied)",
+	"ps, top and lsof are unavailable in Tier A on macOS: setuid binaries cannot be executed and other processes' file and task information is denied",
+	"Tier A on macOS can reach localhost TCP services: outbound TCP is not confined, so a container-engine API on 127.0.0.1:2375/2376 or any other unauthenticated local service is reachable",
+}
 
 // platformRunner implements Tier A confinement on macOS using Seatbelt
 // (/usr/bin/sandbox-exec) and leaves Tier B unconfined for process hardening
@@ -32,15 +54,54 @@ const (
 type platformRunner struct{}
 
 var (
-	darwinProbeOnce   sync.Once
-	darwinProbeStatus Status
+	darwinStatusMu sync.Mutex
+	// darwinStatusOK is the cached successful probe, nil until one succeeds.
+	darwinStatusOK *Status
+	// darwinStatusFailed and darwinFailedAt hold the last failed probe.
+	darwinStatusFailed Status
+	darwinFailedAt     time.Time
+
+	// darwinProbeFunc and darwinNow are replaced by tests.
+	darwinProbeFunc = probeSeatbelt
+	darwinNow       = time.Now
 )
 
+// Status probes Seatbelt once and caches a success for the life of the
+// process. A failure (for example a probe that timed out under load) is
+// cached for at most probeRetryInterval, so a transient problem does not
+// leave Tier A refused until restart.
 func (platformRunner) Status() Status {
-	darwinProbeOnce.Do(func() {
-		darwinProbeStatus = probeSeatbelt()
-	})
-	return darwinProbeStatus
+	darwinStatusMu.Lock()
+	defer darwinStatusMu.Unlock()
+	if darwinStatusOK != nil {
+		return cloneStatus(*darwinStatusOK)
+	}
+	now := darwinNow()
+	if !darwinFailedAt.IsZero() && now.Sub(darwinFailedAt) < probeRetryInterval {
+		return cloneStatus(darwinStatusFailed)
+	}
+	st := darwinProbeFunc()
+	if st.Available {
+		darwinStatusOK = &st
+		darwinFailedAt = time.Time{}
+	} else {
+		darwinStatusFailed = st
+		darwinFailedAt = now
+	}
+	return cloneStatus(st)
+}
+
+func resetDarwinStatusCache() {
+	darwinStatusMu.Lock()
+	defer darwinStatusMu.Unlock()
+	darwinStatusOK = nil
+	darwinStatusFailed = Status{}
+	darwinFailedAt = time.Time{}
+}
+
+func cloneStatus(st Status) Status {
+	st.Warnings = append([]string(nil), st.Warnings...)
+	return st
 }
 
 func probeSeatbelt() Status {
@@ -118,6 +179,7 @@ func probeSeatbelt() Status {
 		Available: true,
 		Mechanism: "seatbelt",
 		Version:   ver,
+		Warnings:  append([]string(nil), darwinTierAWarnings...),
 	}
 }
 
@@ -134,6 +196,9 @@ func darwinKernelVersion() string {
 }
 
 func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, error) {
+	if err := validateArgv(spec.Argv); err != nil {
+		return nil, err
+	}
 	switch spec.Tier {
 	case TierB:
 		return prepareUnconfined(ctx, spec)
@@ -144,15 +209,28 @@ func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, erro
 	}
 }
 
-func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared, error) {
-	if len(spec.Argv) == 0 || spec.Argv[0] == "" {
-		return nil, errors.New("sandbox: empty argv")
+// validateArgv enforces the Spec contract: Argv[0] is an absolute path
+// already resolved against the trusted PATH. A bare or relative name would
+// otherwise be looked up through the child's PATH, which may contain ".".
+func validateArgv(argv []string) error {
+	if len(argv) == 0 || argv[0] == "" {
+		return errors.New("sandbox: empty argv")
 	}
+	if !filepath.IsAbs(argv[0]) {
+		return fmt.Errorf("sandbox: argv[0] %q is not an absolute path", argv[0])
+	}
+	return nil
+}
+
+func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared, error) {
 	if !r.Status().Available {
 		return nil, ErrUnavailable
 	}
 
-	rawTmp, err := os.MkdirTemp("", "cvkeharness-tier-a-")
+	hostTmp := filepath.Clean(os.TempDir())
+	sweepStaleTierATempDirs(hostTmp)
+
+	rawTmp, err := os.MkdirTemp(hostTmp, tierATempPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: create private TMPDIR: %w", err)
 	}
@@ -171,11 +249,21 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 		return nil, err
 	}
 
+	// Podman machine publishes its API socket under the operator's TMPDIR,
+	// which the child no longer sees, so collect it before replacing it.
+	hostTemps := []string{hostTmp}
+	for _, kv := range spec.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == "TMPDIR" && filepath.IsAbs(v) {
+			hostTemps = append(hostTemps, filepath.Clean(v))
+		}
+	}
+
 	homes := collectHomes(childEnv)
 	sbArgs, _, err := buildSeatbeltArgs(seatbeltProfileConfig{
 		TempDir:        realTmp,
 		TempDirLexical: rawTmp,
 		Homes:          homes,
+		HostTempDirs:   hostTemps,
 		ReadRoots:      spec.ReadRoots,
 	})
 	if err != nil {
@@ -199,6 +287,47 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 		TempDir: realTmp,
 		Cleanup: cleanup,
 	}, nil
+}
+
+var (
+	sweepMu   sync.Mutex
+	lastSweep = map[string]time.Time{}
+)
+
+// sweepStaleTierATempDirs removes private TMPDIRs left behind by runs that
+// never reached Cleanup. It only touches real directories (never symlinks)
+// named with tierATempPrefix, owned by this user and untouched for
+// staleTempAge; os.RemoveAll unlinks symlinks inside them without following.
+func sweepStaleTierATempDirs(parent string) {
+	now := time.Now()
+	sweepMu.Lock()
+	if last, ok := lastSweep[parent]; ok && now.Sub(last) < staleSweepInterval {
+		sweepMu.Unlock()
+		return
+	}
+	lastSweep[parent] = now
+	sweepMu.Unlock()
+
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	uid := os.Getuid()
+	cutoff := now.Add(-staleTempAge)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), tierATempPrefix) {
+			continue
+		}
+		p := filepath.Join(parent, e.Name())
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.IsDir() || fi.ModTime().After(cutoff) {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != uid {
+			continue
+		}
+		_ = os.RemoveAll(p)
+	}
 }
 
 // buildTierAEnv ensures cmd.Env is always explicit and non-nil (required by
@@ -260,13 +389,24 @@ type seatbeltProfileConfig struct {
 	TempDir        string
 	TempDirLexical string
 	Homes          []string
-	ReadRoots      []string
+	// HostTempDirs are the operator's TMPDIR spellings (not the child's
+	// private one); Podman machine keeps its API socket in <TMPDIR>/podman.
+	HostTempDirs []string
+	ReadRoots    []string
 }
 
 // darwinExtraHomeSocketDirs are additional macOS-specific container runtime
 // socket locations beyond the shared internal/protected home entries.
 var darwinExtraHomeSocketDirs = []string{
 	".rd",
+	"Library/Containers/com.docker.docker/Data",
+}
+
+// darwinHomeSocketDirs are the home-relative directories whose Unix sockets
+// are denied for connect (network-outbound), not just for file-read.
+var darwinHomeSocketDirs = []string{
+	".docker", ".colima", ".orbstack", ".lima", ".rd",
+	".local/share/containers/podman/machine",
 	"Library/Containers/com.docker.docker/Data",
 }
 
@@ -277,6 +417,58 @@ var darwinExtraSystemSockets = []string{
 	"/private/var/run/podman/podman.sock",
 }
 
+// darwinUserTempPodman matches <per-user TMPDIR>/podman for every user, so
+// Podman machine sockets stay denied even when the harness itself runs with
+// a different TMPDIR (for example under launchd).
+const darwinUserTempPodman = `^(/private)?/var/folders/[^/]+/[^/]+/T/podman(/|$)`
+
+// credentialReadDenyRegexes mirror secrets.IsCredentialTarget (directory
+// components and file names anywhere in the path; matched case-insensitively
+// as on APFS). They deny file-read-data only, so `ls -la`, `find` and
+// `git status` still stat these files; their contents stay unreadable.
+// TestDarwinTierACredentialParityWithSecretsMatcher keeps the two in step.
+var credentialReadDenyRegexes = []string{
+	sbplFold(`/\.(ssh|aws|azure|kube|gnupg|codex|cvkeharness|docker)(/|$)`),
+	sbplFold(`/\.config/gcloud(/|$)`),
+	sbplFold(`/(\.netrc|\.pgpass|\.npmrc|\.env|\.git-credentials|\.vault-token|id_rsa|id_ed25519|id_ecdsa|\.bash_history|\.zsh_history)$`),
+	sbplFold(`/\.env\.[^/]*$`),
+	sbplFold(`\.(pem|key|p12|pfx)$`),
+}
+
+// credentialReadAllowRegexes are the exceptions secrets.IsCredentialTarget
+// also makes: .env templates. They are emitted before the protected-path
+// denies, so they never reopen a file inside ~/.ssh, ~/.cvkeharness, ...
+var credentialReadAllowRegexes = []string{
+	sbplFold(`/\.env\.([^/]*\.)?(example|sample|template)$`),
+}
+
+// trustStoreAllow keeps public CA bundles readable despite the *.pem deny:
+// the macOS bundle, Homebrew's ca-certificates / openssl cert.pem, and
+// Python certifi bundles. This is the one deliberate divergence from
+// secrets.IsCredentialTarget, which flags these by extension.
+var trustStoreAllow = []string{
+	`  (literal "/private/etc/ssl/cert.pem")`,
+	`  (literal "/etc/ssl/cert.pem")`,
+	`  (subpath "/private/etc/ssl/certs")`,
+	`  (regex #"^/(opt/homebrew|usr/local)/etc/(ca-certificates|openssl(@[0-9.]+)?)/cert\.pem$")`,
+	`  (regex #"^/(opt/homebrew|usr/local)/Cellar/ca-certificates/[^/]+/share/ca-certificates/cacert\.pem$")`,
+	`  (regex #"/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")`,
+}
+
+// sbplFold makes the ASCII letters of a regex case-insensitive ([aA]); SBPL
+// regexes have no (?i) flag.
+func sbplFold(rx string) string {
+	var b strings.Builder
+	for _, c := range rx {
+		if lc := unicode.ToLower(c); c < 0x80 && unicode.IsLetter(c) {
+			b.WriteString("[" + string(lc) + string(unicode.ToUpper(c)) + "]")
+			continue
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
+}
+
 // buildSeatbeltArgs constructs the /usr/bin/sandbox-exec argument list:
 //
 //	-D KEY=VALUE ... -p <profile> --
@@ -284,7 +476,8 @@ var darwinExtraSystemSockets = []string{
 // All dynamic paths (TMPDIR, home-derived protected paths, container socket
 // paths) are passed exclusively via -D parameters and referenced as
 // (param "KEY") in SBPL so untrusted path characters (quotes, parens,
-// newlines, semicolons) can never alter the profile syntax.
+// newlines, semicolons) can never alter the profile syntax. The static
+// regexes in the profile are compile-time constants.
 func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	if cfg.TempDir == "" {
 		return nil, "", errors.New("sandbox: empty TempDir")
@@ -340,6 +533,32 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 		}
 		return nil
 	}
+	// addSocketDir denies reads and connects under p, in both its lexical
+	// and resolved spelling: network-outbound matches the resolved path only.
+	addSocketDir := func(p string) error {
+		for _, candidate := range []string{p, resolveSymlinkAlias(p)} {
+			if candidate == "" {
+				continue
+			}
+			if err := addReadPath(candidate); err != nil {
+				return err
+			}
+			if err := addSocketPath(candidate); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	addRegex := func(rx string, socket bool) {
+		if !regexReadSeen[rx] {
+			regexReadSeen[rx] = true
+			readDenyRegexes = append(readDenyRegexes, rx)
+		}
+		if socket && !regexSockSeen[rx] {
+			regexSockSeen[rx] = true
+			socketDenyRegexes = append(socketDenyRegexes, rx)
+		}
+	}
 
 	// 1. Static system protected entries from internal/protected.
 	sysSet := protected.New("")
@@ -351,14 +570,7 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 			if err != nil {
 				return nil, "", err
 			}
-			if !regexReadSeen[rx] {
-				regexReadSeen[rx] = true
-				readDenyRegexes = append(readDenyRegexes, rx)
-			}
-			if strings.HasSuffix(e, ".sock") && !regexSockSeen[rx] {
-				regexSockSeen[rx] = true
-				socketDenyRegexes = append(socketDenyRegexes, rx)
-			}
+			addRegex(rx, strings.HasSuffix(e, ".sock"))
 			continue
 		}
 		if err := addReadPath(e); err != nil {
@@ -375,6 +587,15 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 			return nil, "", err
 		}
 		if err := addSocketPath(s); err != nil {
+			return nil, "", err
+		}
+	}
+	addRegex(darwinUserTempPodman, true)
+	for _, t := range cfg.HostTempDirs {
+		if t == "" || !filepath.IsAbs(t) {
+			continue
+		}
+		if err := addSocketDir(filepath.Join(filepath.Clean(t), "podman")); err != nil {
 			return nil, "", err
 		}
 	}
@@ -398,17 +619,8 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 			}
 		}
 		for _, rel := range darwinExtraHomeSocketDirs {
-			lex := filepath.Join(home, filepath.FromSlash(rel))
-			for _, candidate := range []string{lex, resolveSymlinkAlias(lex)} {
-				if candidate == "" {
-					continue
-				}
-				if err := addReadPath(candidate); err != nil {
-					return nil, "", err
-				}
-				if err := addSocketPath(candidate); err != nil {
-					return nil, "", err
-				}
+			if err := addSocketDir(filepath.Join(home, filepath.FromSlash(rel))); err != nil {
+				return nil, "", err
 			}
 		}
 	}
@@ -442,21 +654,38 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	sb.WriteString("  (literal \"/dev/tty\")\n")
 	sb.WriteString("  (literal \"/dev/dtracehelper\"))\n")
 
-	// macOS escape-vector denies (plan 2.2) plus same-UID cross-process
-	// signal and process-info isolation.
+	// Writes the file-write deny cannot see: cfprefsd persists `defaults
+	// write` on the client's behalf, and POSIX shared memory lives outside
+	// the filesystem. Preference reads stay allowed.
+	sb.WriteString("(deny user-preference-write)\n")
+	sb.WriteString("(deny ipc-posix-shm-write-create)\n")
+
+	// macOS escape-vector denies (plan 2.2).
 	sb.WriteString("(deny lsopen)\n")
 	sb.WriteString("(deny appleevent-send)\n")
 	sb.WriteString("(deny job-creation)\n")
 	sb.WriteString("(deny system-fsctl)\n")
 	sb.WriteString("(deny file-mount)\n")
+
+	// Same-UID cross-process isolation: signals and proc_info (pid lists,
+	// fds, task info) are limited to the process itself and its children.
+	// This does NOT hide other processes' command lines: Darwin 25 does not
+	// route sysctl(KERN_PROCARGS2) through a Seatbelt operation (neither
+	// process-info* nor sysctl-read filters stop it), so a confined program
+	// can still read them; Status().Warnings says so. pgrep/pkill, which get
+	// argv from the root sysmond daemon, are cut off by the mach-lookup deny
+	// below.
 	sb.WriteString("(deny process-info*)\n")
 	sb.WriteString("(allow process-info* (target self))\n")
+	sb.WriteString("(allow process-info* (target children))\n")
 	sb.WriteString("(deny signal)\n")
 	sb.WriteString("(allow signal (target self))\n")
 	sb.WriteString("(allow signal (target children))\n")
 
-	// Mach service lookup denies blocking LaunchServices, AppleEvents, and
-	// Keychain/SecurityServer IPC.
+	// Mach service lookup denies: LaunchServices, AppleEvents,
+	// Keychain/SecurityServer IPC, the pasteboard server (reads were already
+	// refused; this also stops pbcopy replacing the clipboard) and sysmond
+	// (process listings with full argv, served by a root daemon).
 	sb.WriteString("(deny mach-lookup\n")
 	sb.WriteString("  (global-name \"com.apple.lsd.open\")\n")
 	sb.WriteString("  (global-name \"com.apple.lsd.mapdb\")\n")
@@ -464,7 +693,26 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	sb.WriteString("  (global-name \"com.apple.coreservices.appleevents\")\n")
 	sb.WriteString("  (global-name \"com.apple.secd\")\n")
 	sb.WriteString("  (global-name \"com.apple.securityd.xpc\")\n")
+	sb.WriteString("  (global-name \"com.apple.pasteboard.1\")\n")
+	sb.WriteString("  (global-name \"com.apple.sysmond\")\n")
 	sb.WriteString("  (global-name-prefix \"com.apple.SecurityServer\"))\n")
+
+	// Credential files by name anywhere (secrets.IsCredentialTarget), then
+	// the template and trust-store exceptions. Later rules win in SBPL, so
+	// the protected-path denies below override both exceptions.
+	sb.WriteString("(deny file-read-data\n")
+	for _, rx := range credentialReadDenyRegexes {
+		sb.WriteString("  (regex #\"" + rx + "\")\n")
+	}
+	sb.WriteString(")\n")
+	sb.WriteString("(allow file-read-data\n")
+	for _, rx := range credentialReadAllowRegexes {
+		sb.WriteString("  (regex #\"" + rx + "\")\n")
+	}
+	for _, line := range trustStoreAllow {
+		sb.WriteString(line + "\n")
+	}
+	sb.WriteString(")\n")
 
 	// Credential, state, and socket file-read* denies.
 	if len(readDenyPaths) > 0 || len(readDenyRegexes) > 0 {
@@ -518,13 +766,16 @@ func hasGlobMeta(p string) bool {
 	return strings.ContainsAny(p, "*?[")
 }
 
+// isHomeSocketSubtree reports whether the protected home entry p (in either
+// spelling) is a container-engine socket directory or a socket itself.
 func isHomeSocketSubtree(p string) bool {
-	base := strings.ToLower(filepath.Base(p))
-	switch base {
-	case ".docker", ".colima", ".orbstack", ".rd":
-		return true
+	slashed := filepath.ToSlash(p)
+	for _, rel := range darwinHomeSocketDirs {
+		if strings.HasSuffix(slashed, "/"+rel) {
+			return true
+		}
 	}
-	return strings.HasSuffix(base, ".sock")
+	return strings.HasSuffix(strings.ToLower(slashed), ".sock")
 }
 
 // globPathToSBPLRegex converts a static system glob entry from internal/protected

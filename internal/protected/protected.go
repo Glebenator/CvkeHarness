@@ -26,6 +26,8 @@ var homeEntries = []string{
 	// Colima and OrbStack keep their Docker-compatible sockets and VM
 	// credentials here on macOS (plan 2.2 socket denies).
 	".colima", ".orbstack",
+	// Lima and Podman machine VM sockets and SSH keys on macOS.
+	".lima", ".local/share/containers/podman/machine",
 	"Library/Keychains",
 	// Directory-shaped credential stores secrets.IsCredentialTarget knows;
 	// listed here too so allow-list sandboxes split around them.

@@ -46,6 +46,11 @@ func runTierA(t *testing.T, dir string, env []string, timeout time.Duration, arg
 	if err != nil {
 		t.Fatalf("proc.Run(%v) failed: %v", argv, err)
 	}
+	// sandbox-exec exits 65 when the profile does not compile; a denial
+	// test must never pass because the profile itself is broken.
+	if res.ExitCode() == 65 && strings.Contains(string(res.Stderr), "sandbox-exec") {
+		t.Fatalf("Seatbelt profile rejected for %v: %s", argv, res.Stderr)
+	}
 	return res, prep.TempDir
 }
 
