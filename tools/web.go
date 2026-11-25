@@ -414,15 +414,20 @@ var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"),
 }
 
+var (
+	nat64Prefix     = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFourPrefix = netip.MustParsePrefix("2002::/16")
+)
+
 func nonPublicAddr(a netip.Addr) bool {
 	a = a.Unmap()
 	if a.Is6() {
 		// NAT64 and 6to4 embed an IPv4 address.
 		b := a.As16()
-		if netip.MustParsePrefix("64:ff9b::/96").Contains(a) {
+		if nat64Prefix.Contains(a) {
 			return nonPublicAddr(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
 		}
-		if netip.MustParsePrefix("2002::/16").Contains(a) {
+		if sixToFourPrefix.Contains(a) {
 			return nonPublicAddr(netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}))
 		}
 	}

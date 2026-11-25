@@ -390,3 +390,15 @@ func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestOpenAIReasoningNotDuplicated(t *testing.T) {
+	stream := "data: {\"choices\":[{\"delta\":{\"reasoning\":\"think\",\"reasoning_content\":\"think\"}}]}\n\ndata: [DONE]\n\n"
+	srv, _ := newServer(t, serveString(200, stream))
+	evs, on := collect()
+	if _, err := NewOpenAI(OpenAIConfig{BaseURL: srv.URL, Client: noRetry()}).Chat(context.Background(), Request{Model: "m"}, on); err != nil {
+		t.Fatal(err)
+	}
+	if len(*evs) != 1 || (*evs)[0].Text != "think" {
+		t.Fatalf("events = %+v", *evs)
+	}
+}

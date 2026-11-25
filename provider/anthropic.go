@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -99,11 +100,10 @@ func (a *anUsage) merge(u *anUsage) {
 	if u == nil {
 		return
 	}
-	for dst, src := range map[*int]int{&a.InputTokens: u.InputTokens, &a.OutputTokens: u.OutputTokens, &a.CacheCreationInputTokens: u.CacheCreationInputTokens, &a.CacheReadInputTokens: u.CacheReadInputTokens} {
-		if src != 0 {
-			*dst = src
-		}
-	}
+	a.InputTokens = cmp.Or(u.InputTokens, a.InputTokens)
+	a.OutputTokens = cmp.Or(u.OutputTokens, a.OutputTokens)
+	a.CacheCreationInputTokens = cmp.Or(u.CacheCreationInputTokens, a.CacheCreationInputTokens)
+	a.CacheReadInputTokens = cmp.Or(u.CacheReadInputTokens, a.CacheReadInputTokens)
 }
 
 // usage reports total input (uncached + cache writes + cache reads), so

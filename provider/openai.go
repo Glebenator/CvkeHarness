@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -262,7 +263,8 @@ func (p *OpenAI) stream(body io.Reader, onEvent func(Event)) (Response, error) {
 		}
 		for _, c := range chunk.Choices {
 			d := c.Delta
-			if r := d.ReasoningContent + d.Reasoning; r != "" {
+			// Servers use one of two field names; some send both copies.
+			if r := cmp.Or(d.ReasoningContent, d.Reasoning); r != "" {
 				onEvent(Event{Kind: EventReasoning, Text: r})
 			}
 			if d.Content != "" {

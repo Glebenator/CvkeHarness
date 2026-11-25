@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -265,5 +266,21 @@ func TestWebToolErrorsAndReview(t *testing.T) {
 	}
 	if _, err := NewWebTools(WebConfig{}); err == nil {
 		t.Fatal("missing API key must be an error")
+	}
+}
+
+func TestNonPublicAddrEmbedded(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"64:ff9b::a00:1":       true,  // NAT64 of 10.0.0.1
+		"64:ff9b::808:808":     false, // NAT64 of 8.8.8.8
+		"2002:7f00:1::1":       true,  // 6to4 of 127.0.0.1
+		"2606:4700:4700::1111": false,
+		"0.1.2.3":              true,
+		"198.18.0.1":           true,
+		"1.1.1.1":              false,
+	} {
+		if got := nonPublicAddr(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("nonPublicAddr(%s) = %v, want %v", addr, got, want)
+		}
 	}
 }
