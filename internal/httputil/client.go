@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -54,14 +56,53 @@ type Options struct {
 	Retry RetryPolicy
 	// Transport overrides the default transport (tests, proxies).
 	Transport http.RoundTripper
+	// Redirects decides which redirects are followed; the zero value
+	// RedirectNone refuses all of them, so credentials and request bodies
+	// never leave the configured endpoint.
+	Redirects RedirectPolicy
+	// ReplaySafe marks every request sent by this client as safe to send
+	// twice: after an ambiguous failure (the request may have been
+	// processed but no response arrived) or a 5xx other than 503 the
+	// request is retried. Leave it false unless a duplicate is harmless;
+	// WithReplaySafe overrides it per request.
+	ReplaySafe bool
 }
 
-// Client is an http.Client wrapper that retries 429, 5xx and transient
-// network failures with context-aware backoff. It never logs requests, so
-// credentials in headers cannot leak through it.
+// RedirectPolicy selects which HTTP redirects a Client follows.
+type RedirectPolicy int
+
+const (
+	// RedirectNone refuses every redirect with ErrRedirectRefused.
+	RedirectNone RedirectPolicy = iota
+	// RedirectSameOrigin follows redirects whose scheme, host and port
+	// match the original request (at most 10) and refuses the rest.
+	RedirectSameOrigin
+)
+
+// ErrRedirectRefused is returned by Do when a response redirects somewhere
+// the client's RedirectPolicy does not allow. The error names only the
+// refused location's origin, never its path or query.
+var ErrRedirectRefused = errors.New("redirect refused")
+
+type replaySafeKey struct{}
+
+// WithReplaySafe returns a context that marks requests made with it as
+// replay-safe (or, with false, not replay-safe), overriding
+// Options.ReplaySafe. See Options.ReplaySafe for what that permits.
+func WithReplaySafe(ctx context.Context, safe bool) context.Context {
+	return context.WithValue(ctx, replaySafeKey{}, safe)
+}
+
+// Client is an http.Client wrapper that retries explicit rejections (429,
+// 503) and failed connection attempts with context-aware backoff; failures
+// after which the server may already have processed the request are only
+// retried for replay-safe requests (Options.ReplaySafe). It refuses
+// redirects by default and never logs requests, so credentials in headers
+// cannot leak through it.
 type Client struct {
-	http  *http.Client
-	retry RetryPolicy
+	http       *http.Client
+	retry      RetryPolicy
+	replaySafe bool
 }
 
 // New returns a Client configured by opts.
@@ -83,18 +124,78 @@ func New(opts Options) *Client {
 	if retry.MaxAttempts < 1 {
 		retry.MaxAttempts = 1
 	}
-	return &Client{http: &http.Client{Timeout: opts.Timeout, Transport: transport}, retry: retry}
+	hc := &http.Client{Timeout: opts.Timeout, Transport: transport, CheckRedirect: checkRedirect(opts.Redirects)}
+	return &Client{http: hc, retry: retry, replaySafe: opts.ReplaySafe}
+}
+
+// redirectError is the CheckRedirect failure; Do unwraps it from the
+// *url.Error net/http builds, which would otherwise carry the full
+// attacker-chosen Location.
+type redirectError struct{ origin string }
+
+func (e *redirectError) Error() string {
+	return fmt.Sprintf("%s: location %s is outside the allowed origin", ErrRedirectRefused, e.origin)
+}
+
+func (e *redirectError) Unwrap() error { return ErrRedirectRefused }
+
+func checkRedirect(policy RedirectPolicy) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		target := origin(req.URL)
+		if policy != RedirectSameOrigin || len(via) == 0 || target != origin(via[0].URL) {
+			return &redirectError{origin: target}
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("%w: stopped after 10 redirects", ErrRedirectRefused)
+		}
+		return nil
+	}
+}
+
+// origin renders scheme://host[:port] with the default port omitted.
+func origin(u *url.URL) string {
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if p := u.Port(); p != "" && !(scheme == "http" && p == "80") && !(scheme == "https" && p == "443") {
+		host += ":" + p
+	}
+	return scheme + "://" + host
+}
+
+func (c *Client) isReplaySafe(req *http.Request) bool {
+	if v, ok := req.Context().Value(replaySafeKey{}).(bool); ok {
+		return v
+	}
+	switch req.Method {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true // safe methods (RFC 9110 9.2.1) have no side effects to duplicate
+	}
+	return c.replaySafe
 }
 
 // Do sends req, retrying retryable failures. A request with a body is only
 // retried when req.GetBody is set (http.NewRequest sets it for bytes,
 // strings and bytes.Buffer readers); each retry sends a fresh copy so the
-// full payload is re-sent. When retries are exhausted on a retryable status
-// the last response is returned unread so the caller can surface its error
-// body. Backoff waits end early with ctx.Err() when req's context is done.
+// full payload is re-sent.
+//
+// Every request is retried after a failed connection attempt and on 429 or
+// 503, where the server did not process it. Other 5xx statuses and
+// failures after the request was written (reset, EOF, timeouts) are
+// ambiguous: the work may already be done, so they are retried only when
+// the request is replay-safe — a GET/HEAD/OPTIONS/TRACE, a client with
+// Options.ReplaySafe, or a context from WithReplaySafe.
+//
+// When retries are exhausted on a retryable status the last response is
+// returned unread so the caller can surface its error body. Backoff waits
+// end early with ctx.Err() when req's context is done. A refused redirect
+// fails with an error wrapping ErrRedirectRefused.
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	rewindable := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
+	replaySafe := c.isReplaySafe(req)
 	for attempt := 1; ; attempt++ {
 		attemptReq := req
 		if attempt > 1 && req.GetBody != nil {
@@ -114,11 +215,15 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if last || !transient(err) {
+			var redirErr *redirectError
+			if errors.As(err, &redirErr) {
+				return nil, redirErr
+			}
+			if last || !retryableError(err, replaySafe) {
 				return nil, err
 			}
 			delay = c.backoff(attempt)
-		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+		case retryableStatus(resp.StatusCode, replaySafe):
 			if last {
 				return resp, nil
 			}
@@ -165,18 +270,36 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// transient reports whether a transport error is worth retrying: dropped or
-// refused connections and timeouts, but not TLS, DNS-not-found or URL errors.
-func transient(err error) bool {
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+// retryableStatus: 429 and 503 are explicit "not processed, try later"
+// rejections; any other 5xx may follow partial or complete processing.
+func retryableStatus(status int, replaySafe bool) bool {
+	switch {
+	case status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable:
 		return true
+	case status >= 500:
+		return replaySafe
 	}
+	return false
+}
+
+// retryableError reports whether a transport error is worth retrying.
+// Failed connection attempts (refused, dial timeout, temporary DNS failure)
+// never reached the server and are always retryable. Dropped connections
+// and timeouts after the request was written are ambiguous and retried only
+// when replaySafe. TLS, DNS-not-found and URL errors are never retried.
+func retryableError(err error, replaySafe bool) bool {
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		return !dnsErr.IsNotFound
 	}
 	var opErr *net.OpError
-	if errors.As(err, &opErr) {
+	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
+		return true
+	}
+	if !replaySafe {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &opErr) {
 		return true
 	}
 	var netErr net.Error
@@ -184,15 +307,17 @@ func transient(err error) bool {
 }
 
 // parseRetryAfter parses delay-seconds or an HTTP date. Dates in the past
-// yield 0.
+// yield 0. A delay too large for time.Duration saturates to the maximum so
+// it is always over any cap rather than wrapping around.
 func parseRetryAfter(v string, now time.Time) (time.Duration, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0, false
 	}
-	if secs, err := strconv.Atoi(v); err == nil {
-		if secs < 0 {
-			return 0, false
+	if strings.Trim(v, "0123456789") == "" {
+		secs, err := strconv.ParseUint(v, 10, 64)
+		if err != nil || secs > uint64(math.MaxInt64/int64(time.Second)) {
+			return time.Duration(math.MaxInt64), true
 		}
 		return time.Duration(secs) * time.Second, true
 	}

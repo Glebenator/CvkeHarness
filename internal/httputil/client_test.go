@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -84,7 +86,7 @@ func TestRetryStatusHandling(t *testing.T) {
 				_, _ = io.WriteString(w, "body")
 			}))
 			defer srv.Close()
-			c := New(Options{Retry: fastRetry(tc.attempts)})
+			c := New(Options{Retry: fastRetry(tc.attempts), ReplaySafe: true})
 			req, _ := http.NewRequest(http.MethodPost, srv.URL, bytes.NewReader([]byte("x")))
 			resp, err := c.Do(req)
 			if err != nil {
@@ -202,7 +204,7 @@ func TestTransientNetworkErrorRetried(t *testing.T) {
 	}))
 	defer srv.Close()
 	req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader("payload"))
-	resp, err := New(Options{Retry: fastRetry(3)}).Do(req)
+	resp, err := New(Options{Retry: fastRetry(3), ReplaySafe: true}).Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)
 	}
@@ -261,5 +263,244 @@ func TestProviderCapOnEndlessStream(t *testing.T) {
 	}
 	if k, err := r.Read(make([]byte, 8)); k != 0 || !errors.Is(err, ErrResponseTooLarge) {
 		t.Fatalf("read after overflow = %d, %v; want 0, ErrResponseTooLarge", k, err)
+	}
+}
+
+func TestRedirectsRefusedByDefault(t *testing.T) {
+	var leaked atomic.Int32
+	var gotKey atomic.Value
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked.Add(1)
+		gotKey.Store(r.Header.Get("X-Api-Key"))
+		_, _ = io.WriteString(w, "stolen")
+	}))
+	defer other.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/collect/path?token=attacker-chosen", http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	for name, opts := range map[string]Options{
+		"default":     {Retry: fastRetry(1)},
+		"same-origin": {Retry: fastRetry(1), Redirects: RedirectSameOrigin},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, origin.URL, strings.NewReader(`{"query":"secret search"}`))
+			req.Header.Set("X-Api-Key", "sk-test-key")
+			resp, err := New(opts).Do(req)
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if !errors.Is(err, ErrRedirectRefused) {
+				t.Fatalf("err = %v, want ErrRedirectRefused", err)
+			}
+			if leaked.Load() != 0 {
+				t.Fatalf("redirect target received %d request(s) with X-Api-Key=%v", leaked.Load(), gotKey.Load())
+			}
+			if !strings.Contains(err.Error(), other.URL) || strings.Contains(err.Error(), "/collect") || strings.Contains(err.Error(), "attacker-chosen") {
+				t.Fatalf("error must name only the refused origin %s: %v", other.URL, err)
+			}
+		})
+	}
+}
+
+func TestRedirectSameOriginAllowed(t *testing.T) {
+	var bodies []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, r.URL.Path+":"+string(b))
+		mu.Unlock()
+		if r.URL.Path == "/old" {
+			http.Redirect(w, r, "/new", http.StatusTemporaryRedirect)
+			return
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/old", strings.NewReader("payload"))
+	resp, err := New(Options{Retry: fastRetry(1), Redirects: RedirectSameOrigin}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"/old:payload", "/new:payload"}; strings.Join(bodies, ",") != strings.Join(want, ",") {
+		t.Fatalf("requests = %q, want %q", bodies, want)
+	}
+}
+
+// processThenDrop fully reads and "processes" the request, then closes the
+// connection before any response header: the client cannot tell whether
+// the work happened.
+func processThenDrop(calls *atomic.Int32, failFirst int32) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		if calls.Add(1) <= failFirst {
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
+}
+
+func TestAmbiguousPostFailureNotReplayedByDefault(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(processThenDrop(&calls, 1))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader("charge card"))
+	resp, err := New(Options{Retry: fastRetry(3)}).Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("want the ambiguous transport error surfaced")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("server processed the POST %d times, want 1", calls.Load())
+	}
+}
+
+func TestReplaySafeOptIn(t *testing.T) {
+	cases := map[string]func(*http.Request) (*Client, *http.Request){
+		"per client": func(r *http.Request) (*Client, *http.Request) {
+			return New(Options{Retry: fastRetry(3), ReplaySafe: true}), r
+		},
+		"per request": func(r *http.Request) (*Client, *http.Request) {
+			return New(Options{Retry: fastRetry(3)}), r.WithContext(WithReplaySafe(r.Context(), true))
+		},
+	}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(processThenDrop(&calls, 1))
+			defer srv.Close()
+			req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader("read-only query"))
+			c, req := mk(req)
+			resp, err := c.Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			resp.Body.Close()
+			if calls.Load() != 2 {
+				t.Fatalf("calls = %d, want 2", calls.Load())
+			}
+		})
+	}
+	// A per-request false overrides a replay-safe client.
+	var calls atomic.Int32
+	srv := httptest.NewServer(processThenDrop(&calls, 1))
+	defer srv.Close()
+	req, _ := http.NewRequestWithContext(WithReplaySafe(context.Background(), false), http.MethodPost, srv.URL, strings.NewReader("x"))
+	if resp, err := New(Options{Retry: fastRetry(3), ReplaySafe: true}).Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("per-request opt-out ignored")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+}
+
+// flakyDial fails the first n round trips with a dial error (the request
+// never left the client) and then delegates.
+type flakyDial struct {
+	n     atomic.Int32
+	fails int32
+}
+
+func (f *flakyDial) RoundTrip(r *http.Request) (*http.Response, error) {
+	if f.n.Add(1) <= f.fails {
+		if r.Body != nil {
+			r.Body.Close()
+		}
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestDialFailureRetriedWithoutReplaySafe(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(processThenDrop(&calls, 0))
+	defer srv.Close()
+	tr := &flakyDial{fails: 1}
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader("x"))
+	resp, err := New(Options{Retry: fastRetry(3), Transport: tr}).Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	resp.Body.Close()
+	if tr.n.Load() != 2 || calls.Load() != 1 {
+		t.Fatalf("round trips=%d processed=%d, want 2/1", tr.n.Load(), calls.Load())
+	}
+}
+
+func TestStatusRetryNeedsReplaySafeUnlessRejected(t *testing.T) {
+	cases := []struct {
+		name       string
+		method     string
+		replaySafe bool
+		status     int
+		wantCalls  int32
+	}{
+		{"post 429 retried", http.MethodPost, false, 429, 2},
+		{"post 503 retried", http.MethodPost, false, 503, 2},
+		{"post 502 not retried", http.MethodPost, false, 502, 1},
+		{"post 500 not retried", http.MethodPost, false, 500, 1},
+		{"replay-safe post 502 retried", http.MethodPost, true, 502, 2},
+		{"get 502 retried", http.MethodGet, false, 502, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					w.WriteHeader(tc.status)
+					return
+				}
+				_, _ = io.WriteString(w, "ok")
+			}))
+			defer srv.Close()
+			var body io.Reader
+			if tc.method == http.MethodPost {
+				body = strings.NewReader("x")
+			}
+			req, _ := http.NewRequest(tc.method, srv.URL, body)
+			resp, err := New(Options{Retry: fastRetry(3), ReplaySafe: tc.replaySafe}).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if calls.Load() != tc.wantCalls {
+				t.Fatalf("calls = %d, want %d", calls.Load(), tc.wantCalls)
+			}
+		})
+	}
+}
+
+func TestRetryAfterOverflowIsOverCap(t *testing.T) {
+	for _, v := range []string{"18446744074", "9223372037", "99999999999999999999999999"} {
+		d, ok := parseRetryAfter(v, time.Now())
+		if !ok || d < time.Hour {
+			t.Errorf("parseRetryAfter(%q) = %v,%v; want a huge over-cap delay", v, d, ok)
+		}
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "18446744074")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	resp, err := New(Options{Retry: fastRetry(3)}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d; an overflowing Retry-After must count as over the cap", calls.Load())
 	}
 }
