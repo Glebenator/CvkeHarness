@@ -314,7 +314,11 @@ func (r *Resolver) Resolve(ctx context.Context, ref SecretRef) (string, error) {
 // masker in a single call site so signature changes in internal/secrets are
 // isolated here.
 func registerResolvedSecret(value string) error {
-	secrets.RegisterLiteral(value)
+	// RegisterLiteral refuses values too short to mask without corrupting
+	// unrelated output. A secret we cannot mask must not be used at all.
+	if !secrets.RegisterLiteral(value) {
+		return errors.New("the resolved value is too short to be masked safely (minimum 6 bytes); use a longer secret")
+	}
 	return nil
 }
 
