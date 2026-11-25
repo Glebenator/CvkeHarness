@@ -785,14 +785,11 @@ func secretNextStep(ref config.SecretRef) string {
 	}
 	switch kind {
 	case config.SecretRefEnv:
-		if v, ok := ref.EnvVar(); ok {
-			return fmt.Sprintf("Export %s in the environment or switch to file:// or keychain://.", v)
+		if v := strings.TrimPrefix(string(ref), "env://"); v != "" && v != string(ref) {
+			return fmt.Sprintf("Export %s in the environment or switch to file:// or keychain://.", termui.SanitizeLine(v))
 		}
 		return "Export the referenced environment variable or switch to file://."
 	case config.SecretRefFile:
-		if p, ok := ref.FilePath(); ok {
-			return fmt.Sprintf("Ensure %s exists, is non-empty, and has mode 0600 or 0400 (chmod 600 %s).", p, p)
-		}
 		return "Ensure the secret file exists, is non-empty, and has mode 0600 or 0400."
 	case config.SecretRefExec:
 		return "Verify the exec:// helper binary exists, is executable, and prints the secret within 5s."

@@ -89,14 +89,14 @@ func openTrustedDir(dir string) (*trustedDir, error) {
 
 	// Resolve symlinks strictly above dir. Whatever this finds is re-walked
 	// below with symlinks refused, so a swap in between fails closed.
-	resolver, err := safefs.New(safefs.Options{}).OpenDir(parent)
+	resolver, err := safefsUnguarded(false).OpenDir(parent)
 	if err != nil {
 		return nil, err
 	}
 	realParent := resolver.RealPath()
 	_ = resolver.Close()
 
-	fsys := safefs.New(safefs.Options{RefuseSymlinks: true})
+	fsys := safefsUnguarded(true)
 	root := filepath.VolumeName(realParent) + string(filepath.Separator)
 	if ownershipChecks && !coveredByTrustedRoot(root) {
 		fi, err := os.Lstat(root)

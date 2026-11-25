@@ -60,12 +60,7 @@ sandbox: preferred
 
 	const secretVal = "sk-or-v1-doctor-all-ok-secret-0123456789"
 	resolver := config.NewResolver()
-	resolver.LookupEnv = func(k string) (string, bool) {
-		if k == "OPENROUTER_API_KEY" {
-			return secretVal, true
-		}
-		return "", false
-	}
+	t.Setenv("OPENROUTER_API_KEY", secretVal)
 
 	report := RunDoctor(context.Background(), DoctorOptions{
 		ConfigDir: cfgDir,
@@ -192,7 +187,8 @@ sandbox: required
 	}
 
 	resolver := config.NewResolver()
-	resolver.LookupEnv = func(string) (string, bool) { return "", false }
+	t.Setenv("OPENROUTER_API_KEY", "")
+	os.Unsetenv("OPENROUTER_API_KEY")
 
 	report := RunDoctor(context.Background(), DoctorOptions{
 		ConfigDir: cfgDir,
