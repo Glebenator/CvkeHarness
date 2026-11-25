@@ -1,0 +1,79 @@
+package authority
+
+import (
+	"context"
+	"time"
+
+	"github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+// Authority is the trust seam every privileged decision goes through.
+// Implementations must be safe for concurrent use.
+type Authority interface {
+	// Policy returns the immutable effective policy for this process. Its
+	// Hash is the config-scoped policy_hash (S1-02) that grants and jobs pin.
+	Policy() securitypolicy.EffectivePolicy
+
+	// MintGrant records a single-use grant for exactly scope after a human
+	// approval. The implementation binds the current policy hash itself;
+	// callers cannot supply it.
+	MintGrant(ctx context.Context, scope GrantScope, ttl time.Duration) (Grant, error)
+
+	// ConsumeGrant atomically consumes an unexpired grant whose binding
+	// matches scope exactly and the current policy hash, reporting whether
+	// one existed. Rows failing HMAC verification are never consumed.
+	ConsumeGrant(ctx context.Context, scope GrantScope) (bool, error)
+
+	// ResolveSecret resolves a secret_ref (env://, file://, exec://,
+	// keychain://; syntax owned by S1-04). The value must never be logged,
+	// persisted or rendered.
+	ResolveSecret(ctx context.Context, ref string) (string, error)
+
+	// Audit emits a security audit event to the durable audit sink.
+	Audit(ctx context.Context, event AuditEvent) error
+}
+
+// GrantScope is everything an approval is bound to (plan 2.3). Two scopes
+// match only if every field is byte-identical.
+type GrantScope struct {
+	// AnalyzerVersion is the version of the classifier that produced the
+	// effects, so a classifier change invalidates outstanding grants.
+	AnalyzerVersion string
+	// ActionKind is the tool name (or "shell").
+	ActionKind string
+	// Host and Principal identify where and as whom the action runs.
+	Host      string
+	Principal string
+	// Cwd is the working directory the action resolves relative paths from.
+	Cwd string
+	// EffectDigest is a digest of the declared effects.
+	EffectDigest string
+	// Payload is the exact action payload (tool arguments or command).
+	Payload []byte
+}
+
+// Grant is a minted approval.
+type Grant struct {
+	ID string
+	// Digest is the HMAC binding of scope + policy hash; shown on approval
+	// cards as the exact thing being approved.
+	Digest    string
+	IssuedAt  time.Time
+	ExpiresAt time.Time
+}
+
+// AuditEvent is one security-relevant event. All string fields are masked
+// by the implementation before they reach any sink.
+type AuditEvent struct {
+	Time time.Time
+	// Kind is a dotted event name such as "grant.minted", "grant.consumed",
+	// "approval.decided", "policy.loaded" or "tool.denied"; the catalog is
+	// owned by S1-05.
+	Kind       string
+	ActionKind string
+	Target     string
+	// Decision is the policy or approval outcome, when applicable.
+	Decision string
+	Reason   string
+	GrantID  string
+}

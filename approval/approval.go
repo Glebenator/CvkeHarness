@@ -1,0 +1,181 @@
+package approval
+
+import (
+	"context"
+	"time"
+
+	"github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+// Tier is the confirmation strength an action requires (plan 2.7).
+type Tier int
+
+const (
+	// Tier0 covers confined reads and prepare/dry-run steps: no prompt.
+	Tier0 Tier = 0
+	// Tier1 covers reversible, untainted mutations: a single-key "approve
+	// once" bound to the exact grant digest (15 minute TTL).
+	Tier1 Tier = 1
+	// Tier2 covers PROD targets, destructive deletes, stateful compose
+	// updates and tainted declassification: a high-contrast card and the
+	// operator must re-type EffectCard.SalientTarget.
+	Tier2 Tier = 2
+)
+
+// String returns "tier0", "tier1" or "tier2".
+func (t Tier) String() string {
+	switch t {
+	case Tier0:
+		return "tier0"
+	case Tier1:
+		return "tier1"
+	case Tier2:
+		return "tier2"
+	default:
+		return "tier?"
+	}
+}
+
+// Reversibility states how a change can be undone.
+type Reversibility string
+
+const (
+	// Reversible changes can be undone by an inverse operation with no data
+	// loss (for example re-enabling a unit).
+	Reversible Reversibility = "reversible"
+	// Recoverable changes are journaled by recovery/ (prepare -> apply ->
+	// verify -> recover) or snapshotted before apply.
+	Recoverable Reversibility = "recoverable"
+	// Irreversible changes lose data or state that cannot be restored.
+	Irreversible Reversibility = "irreversible"
+	// ReversibilityUnknown must be treated like Irreversible.
+	ReversibilityUnknown Reversibility = ""
+)
+
+// Target identifies where an action takes effect.
+type Target struct {
+	// Host is the machine the action runs against ("localhost" for local).
+	Host string `json:"host"`
+	// Environment is the operator-assigned environment label (prod, staging,
+	// lab, ...); empty means unknown.
+	Environment string `json:"environment,omitempty"`
+	// Verified is true only when Host/Environment came from operator-pinned
+	// configuration or target memory, never from model text.
+	Verified bool `json:"verified"`
+}
+
+// TaintSource names untrusted content that influenced the current session
+// (plan 2.6 TaintTracker; displayed as [TAINTED BY: <Label>]).
+type TaintSource struct {
+	// Label is a short provenance label such as "web_fetch:example.com" or
+	// "log_inspect:/var/log/nginx/error.log".
+	Label string `json:"label"`
+	// At is when the taint was first observed.
+	At time.Time `json:"at,omitzero"`
+}
+
+// ChangeKind classifies the object a Change touches.
+type ChangeKind string
+
+const (
+	ChangeFile      ChangeKind = "file"
+	ChangeContainer ChangeKind = "container"
+	ChangePackage   ChangeKind = "package"
+	ChangeService   ChangeKind = "service"
+	ChangeSchedule  ChangeKind = "schedule"
+	ChangeRemote    ChangeKind = "remote"
+	ChangeOther     ChangeKind = "other"
+)
+
+// Change is one concrete, previewable modification.
+type Change struct {
+	Kind ChangeKind `json:"kind"`
+	// Subject is the object changed: a path, container/service name,
+	// package name, unit, cron line id, ...
+	Subject string `json:"subject"`
+	// Action is the verb: create, modify, delete, restart, upgrade, ...
+	Action string `json:"action"`
+	// Before and After are short state summaries (versions, digests,
+	// active state) when a full diff does not apply.
+	Before string `json:"before,omitempty"`
+	After  string `json:"after,omitempty"`
+	// Diff is a unified diff for file-like changes, already masked.
+	Diff string `json:"diff,omitempty"`
+	// Stateful marks changes touching writable named volumes, bind mounts or
+	// databases (forces Tier2, plan 2.5).
+	Stateful bool `json:"stateful,omitempty"`
+}
+
+// EffectCard is the structured, broker-verified description of an action
+// shown to the operator before approval. Tools build it via tools.Reviewer;
+// the agent fills Target and Taint from verified session state.
+type EffectCard struct {
+	// Action is the tool name (or "shell") that would run.
+	Action string `json:"action"`
+	// Summary is a one-line description of the action.
+	Summary string `json:"summary"`
+	// Command is the exact command line or argument payload, masked.
+	Command       string                  `json:"command,omitempty"`
+	Target        Target                  `json:"target"`
+	Taint         []TaintSource           `json:"taint,omitempty"`
+	Changes       []Change                `json:"changes,omitempty"`
+	Effects       []securitypolicy.Effect `json:"effects,omitempty"`
+	Reversibility Reversibility           `json:"reversibility"`
+	// Tier is the tier proposed by the card's producer; the broker applies
+	// the plan 2.7 floor and may only raise it.
+	Tier Tier `json:"tier"`
+	// SalientTarget is the text a Tier2 approval must be re-typed against
+	// (typically the host or the most destructive Subject).
+	SalientTarget string `json:"salient_target,omitempty"`
+}
+
+// Tainted reports whether any untrusted source influenced this action.
+func (c EffectCard) Tainted() bool { return len(c.Taint) > 0 }
+
+// Request asks a Broker to decide one action.
+type Request struct {
+	// ID is a stable identifier so a deferred request can be resumed.
+	ID   string     `json:"id"`
+	Card EffectCard `json:"card"`
+	// Reason explains which policy decision required approval.
+	Reason string `json:"reason,omitempty"`
+	// GrantDigest identifies the exact authority grant an approval would
+	// mint; shown so the operator can see approvals are single-use.
+	GrantDigest string `json:"grant_digest,omitempty"`
+	// Advice is optional plain-language guidance from the Fast/Advisor
+	// model. It is untrusted and never changes the decision.
+	Advice string `json:"advice,omitempty"`
+	// ExpiresAt bounds how long an approval for this request stays valid.
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+}
+
+// Outcome is the result of a broker decision.
+type Outcome string
+
+const (
+	// Approved means the operator approved this exact request once.
+	Approved Outcome = "approved"
+	// Rejected means the operator declined.
+	Rejected Outcome = "rejected"
+	// Deferred means no operator is present; the headless queue persisted the
+	// request as waiting_approval and the caller must stop and resume later.
+	Deferred Outcome = "deferred"
+)
+
+// Decision is a Broker's answer.
+type Decision struct {
+	Outcome Outcome `json:"outcome"`
+	// Tier is the tier the decision was made at (after the broker floor).
+	Tier Tier `json:"tier"`
+	// Channel names the broker that decided: "cli", "tui" or "queue".
+	Channel string `json:"channel"`
+	// Note is an optional operator comment, untrusted.
+	Note string `json:"note,omitempty"`
+}
+
+// Broker obtains a human decision for one action. Implementations must honour
+// ctx cancellation, must not lower req.Card.Tier, and must never auto-approve
+// Tier1 or Tier2 requests.
+type Broker interface {
+	Decide(ctx context.Context, req Request) (Decision, error)
+}

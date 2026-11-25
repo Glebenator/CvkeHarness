@@ -1,0 +1,46 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+// Tool is an action the model can request.
+type Tool interface {
+	// Name is the stable function name exposed to the model; it must match
+	// ^[a-z][a-z0-9_]{0,63}$.
+	Name() string
+	// Description tells the model when and how to use the tool.
+	Description() string
+	// Schema is the JSON Schema (an object schema) for the arguments.
+	Schema() json.RawMessage
+	// Effects classifies what Run would do with these exact arguments.
+	// Invalid or unclassifiable arguments must return an error (fail closed)
+	// rather than an empty or optimistic effect list.
+	Effects(args json.RawMessage) ([]securitypolicy.Effect, error)
+	// Run executes the tool. It is only called after authorization.
+	Run(ctx context.Context, args json.RawMessage) (Result, error)
+}
+
+// Reviewer is implemented by mutating tools to preview an action as a
+// structured Effect Card before approval. Review must not change any state.
+type Reviewer interface {
+	Review(ctx context.Context, args json.RawMessage) (approval.EffectCard, error)
+}
+
+// Result is a tool's output.
+type Result struct {
+	// Output is the model-facing text. Tools bound it themselves (policy
+	// limits.output_bytes); secret masking is applied centrally at the
+	// persistence, prompt and UI boundaries.
+	Output string `json:"output"`
+	// Truncated reports that Output was cut to its byte cap.
+	Truncated bool `json:"truncated,omitempty"`
+	// Taint is non-empty when Output carries untrusted external content
+	// (web pages, logs, remote telemetry); it is the provenance label fed to
+	// the TaintTracker (S3-06), e.g. "web_fetch:example.com".
+	Taint string `json:"taint,omitempty"`
+}
