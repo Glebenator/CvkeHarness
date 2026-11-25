@@ -3,8 +3,13 @@
 package proc
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
 	"runtime"
 	"syscall"
 )
@@ -29,13 +34,32 @@ func (platform) attach(*os.Process) error { return nil }
 
 func (platform) release() {}
 
-// kill signals the child's whole group. ESRCH (already gone) is ignored.
-func (platform) kill(p *os.Process) {
-	if p == nil || p.Pid <= 0 {
-		return
+// kill sends SIGKILL to the child's whole group. ESRCH (every member
+// already gone) is success; any other failure is returned.
+func (platform) kill(p *os.Process) error {
+	if p == nil {
+		return nil
 	}
-	_ = syscall.Kill(-p.Pid, syscall.SIGKILL)
+	return killGroup(p.Pid, syscall.SIGKILL)
 }
+
+func killGroup(pgid int, sig syscall.Signal) error {
+	if pgid <= 1 {
+		// kill(-1) would signal every process we may signal; kill(0) our
+		// own group. Neither is ever a child's group.
+		return fmt.Errorf("proc: refusing to signal process group %d", pgid)
+	}
+	err := syscall.Kill(-pgid, sig)
+	switch {
+	case err == nil, errors.Is(err, syscall.ESRCH):
+		return nil
+	case errors.Is(err, syscall.EPERM) && groupOnlyZombies(pgid):
+		return nil
+	}
+	return fmt.Errorf("proc: kill process group %d: %w", pgid, err)
+}
+
+func checkEnvPlatform([]string) error { return nil }
 
 var (
 	unixSystemPath = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin", "/usr/local/sbin", "/usr/local/bin"}
@@ -50,17 +74,117 @@ func trustedPath() []string {
 }
 
 // tempVars receive the private temp dir; inheritVars are copied from the
-// parent when set.
+// parent when set. HOME and USER come from the launch identity instead.
 var (
 	tempVars    = []string{"TMPDIR"}
-	inheritVars = []string{"HOME", "USER", "LANG", "LC_ALL", "TERM", "TZ"}
+	inheritVars = []string{"LANG", "LC_ALL", "TERM", "TZ"}
+	// fixedNames are set by the harness on every platform-specific path
+	// (none on Unix beyond PATH, temp and identity vars).
+	fixedNames    []string
+	identityNames = []string{"HOME", "USER"}
 )
 
+// Unix variable names are case-sensitive.
 func envKey(name string) string { return name }
+
+const envNameExtra = ""
+
+func fixedVars() ([][2]string, error) { return nil, nil }
+
+// identityVars describes the user the child runs as (the harness's own
+// uid), from the user database rather than the parent environment.
+func identityVars() [][2]string {
+	u, err := user.Current()
+	if err != nil {
+		return nil
+	}
+	var out [][2]string
+	if u.HomeDir != "" {
+		out = append(out, [2]string{"HOME", u.HomeDir})
+	}
+	if u.Username != "" {
+		out = append(out, [2]string{"USER", u.Username})
+	}
+	return out
+}
 
 func candidates(path string) []string { return []string{path} }
 
 func isExecutable(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
+}
+
+// systemOwned reports whether real (a symlink-free absolute path) and every
+// directory above it are owned by root and writable by nobody else.
+func systemOwned(real string) bool {
+	fi, err := os.Lstat(real)
+	if err != nil || !fi.Mode().IsRegular() || !rootOnly(fi) {
+		return false
+	}
+	for dir := filepath.Dir(real); ; dir = filepath.Dir(dir) {
+		fi, err := os.Lstat(dir)
+		if err != nil || !fi.IsDir() || !rootOnly(fi) {
+			return false
+		}
+		if dir == filepath.Dir(dir) {
+			return true
+		}
+	}
+}
+
+func rootOnly(fi fs.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == 0 && fi.Mode().Perm()&0o022 == 0
+}
+
+func ownerUID(fi fs.FileInfo) (int, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(st.Uid), true
+}
+
+// checkCallerTempDir requires a caller-supplied TMPDIR to be a real
+// directory (not a symlink), owned by the current uid, mode 0700.
+func checkCallerTempDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return errors.New("not a directory (symlinks are refused)")
+	}
+	if uid, ok := ownerUID(fi); !ok || uid != os.Getuid() {
+		return fmt.Errorf("owned by uid %d, not %d", uid, os.Getuid())
+	}
+	if fi.Mode().Perm() != 0o700 {
+		return fmt.Errorf("mode %v, want 0700", fi.Mode())
+	}
+	return nil
+}
+
+// checkTempRoot requires the parent of a created TMPDIR to be a directory
+// that nobody else can rename entries in: owned by the current uid and not
+// group/other-writable, or sticky and owned by root or us (like /tmp).
+func checkTempRoot(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return errors.New("not a directory")
+	}
+	uid, ok := ownerUID(fi)
+	// A sticky directory stops other users renaming our entry, but not its
+	// owner, so the owner must be root or us.
+	if ok && fi.Mode()&fs.ModeSticky != 0 && (uid == 0 || uid == os.Getuid()) {
+		return nil
+	}
+	if !ok || uid != os.Getuid() || fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("owned by uid %d with mode %v: must be owned by uid %d and not group/other-writable, or sticky",
+			uid, fi.Mode(), os.Getuid())
+	}
+	return nil
 }

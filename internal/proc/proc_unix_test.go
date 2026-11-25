@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,19 +19,46 @@ import (
 	"time"
 )
 
-// waitGone polls until pid no longer exists (zombies are reaped by init
-// after their parent dies, so this can take a moment).
-func waitGone(t *testing.T, pid int) {
+// waitDead polls until pid is gone or a zombie (an orphaned grandchild is
+// a zombie until init reaps it, which never happens in a container without
+// an init). It never signals the pid.
+func waitDead(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		if exists, zombie := procState(pid); !exists || zombie {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	t.Fatalf("grandchild %d still alive", pid)
+	t.Fatalf("process %d still running", pid)
+}
+
+// assertReaped checks that our own child pid is fully gone: not running and
+// not left as an unreaped zombie.
+func assertReaped(t *testing.T, pid int) {
+	t.Helper()
+	if exists, zombie := procState(pid); exists {
+		t.Fatalf("child %d not reaped (zombie=%v)", pid, zombie)
+	}
+}
+
+func openFDs(t *testing.T) int {
+	t.Helper()
+	dir := "/dev/fd"
+	if runtime.GOOS == "linux" {
+		dir = "/proc/self/fd"
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(-1) // no lstat: ReadDir fails on /dev/fd
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(names)
 }
 
 func grandchildPID(t *testing.T, out []byte) int {
@@ -45,7 +73,7 @@ func grandchildPID(t *testing.T, out []byte) int {
 func TestHardenSetsidOnly(t *testing.T) {
 	c := exec.CommandContext(context.Background(), "/bin/true")
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: 1}
-	Harden(c)
+	Harden(TierA, c)
 	a := c.SysProcAttr
 	if !a.Setsid || a.Setpgid || a.Pgid != 0 || c.WaitDelay != WaitDelay || c.Cancel == nil {
 		t.Fatalf("attr = %+v waitDelay=%v", a, c.WaitDelay)
@@ -54,7 +82,7 @@ func TestHardenSetsidOnly(t *testing.T) {
 
 func TestSetsidNoEPERM(t *testing.T) {
 	// Direct child of the test binary.
-	p := Harden(helperCmd(context.Background(), t, "emit", "x", "0"))
+	p := Harden(TierA, helperCmd(context.Background(), t, "emit", "x", "0"))
 	if err := p.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -63,7 +91,7 @@ func TestSetsidNoEPERM(t *testing.T) {
 	}
 	// The helper below is itself a session leader (Setsid) and hardens its
 	// own child: setsid from a session leader's child must still work.
-	res, err := Run(context.Background(), Options{Timeout: 10 * time.Second},
+	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: 10 * time.Second},
 		helperCmd(context.Background(), t, "nested"))
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +101,7 @@ func TestSetsidNoEPERM(t *testing.T) {
 	}
 	// The child really is a session leader.
 	c := helperCmd(context.Background(), t, "sleep")
-	p = Harden(c)
+	p = Harden(TierA, c)
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +129,7 @@ func TestGrandchildKilledOnCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := Harden(c)
+	p := Harden(TierA, c)
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -116,12 +144,12 @@ func TestGrandchildKilledOnCancel(t *testing.T) {
 	if d := time.Since(start); d > WaitDelay+time.Second {
 		t.Errorf("Wait took %v", d)
 	}
-	waitGone(t, gc)
+	waitDead(t, gc)
 }
 
 func TestGrandchildKilledOnTimeout(t *testing.T) {
 	start := time.Now()
-	res, err := Run(context.Background(), Options{Timeout: 300 * time.Millisecond},
+	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: 300 * time.Millisecond},
 		helperCmd(context.Background(), t, "fork"))
 	if err != nil {
 		t.Fatal(err)
@@ -132,25 +160,122 @@ func TestGrandchildKilledOnTimeout(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("Run took %v", d)
 	}
-	waitGone(t, grandchildPID(t, res.Stdout))
+	waitDead(t, grandchildPID(t, res.Stdout))
 }
 
-func TestGrandchildReapedAfterNormalExit(t *testing.T) {
-	res, err := Run(context.Background(), Options{Timeout: 10 * time.Second},
+func TestGroupKilledWhenLeaderExits(t *testing.T) {
+	// The grandchild holds stdout open. Killing the group as soon as the
+	// leader exits (before reaping it) ends the grandchild too, so Wait
+	// does not sit out WaitDelay.
+	start := time.Now()
+	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: 10 * time.Second},
 		helperCmd(context.Background(), t, "fork", "exit"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The grandchild holds stdout, so the I/O wait ends after WaitDelay.
-	if res.TimedOut || res.ExitCode() != 0 || !errors.Is(res.Stages[0].Err, exec.ErrWaitDelay) {
+	if res.TimedOut || res.ExitCode() != 0 {
 		t.Fatalf("res = %+v", res)
 	}
-	waitGone(t, grandchildPID(t, res.Stdout))
+	if preReapKill {
+		if d := time.Since(start); d >= WaitDelay || res.Stages[0].Err != nil {
+			t.Fatalf("group outlived its leader: took %v, stage %+v", d, res.Stages[0])
+		}
+	} else if !errors.Is(res.Stages[0].Err, exec.ErrWaitDelay) {
+		t.Fatalf("stage = %+v", res.Stages[0])
+	}
+	waitDead(t, grandchildPID(t, res.Stdout))
+}
+
+func TestWaitExitDoesNotReap(t *testing.T) {
+	if !preReapKill {
+		t.Skip("no non-reaping exit observation on this platform")
+	}
+	p := Harden(TierA, helperCmd(context.Background(), t, "emit", "x", "0"))
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := p.Cmd.Process.Pid
+	if !p.plat.waitExit(p.Cmd.Process) {
+		t.Fatal("waitExit failed")
+	}
+	if exists, zombie := procState(pid); !exists || !zombie {
+		t.Fatalf("after waitExit: exists=%v zombie=%v, want an unreaped zombie", exists, zombie)
+	}
+	if err := p.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	assertReaped(t, pid)
+}
+
+func TestKillGroupErrors(t *testing.T) {
+	for _, pg := range []int{-5, 0, 1} {
+		if err := killGroup(pg, 0); err == nil {
+			t.Errorf("killGroup(%d) accepted", pg)
+		}
+	}
+	// A gone group is success.
+	p := Harden(TierA, helperCmd(context.Background(), t, "emit", "x", "0"))
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := p.Cmd.Process.Pid
+	_ = p.Wait()
+	if err := killGroup(pid, 0); err != nil {
+		t.Errorf("gone group: %v", err)
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root may signal any group")
+	}
+	// A root-owned group (signal 0 only) yields EPERM, which is surfaced.
+	for _, pg := range rootGroupLeaders(t) {
+		if err := killGroup(pg, 0); errors.Is(err, syscall.EPERM) {
+			return
+		} else if err != nil {
+			t.Fatalf("killGroup(%d, 0) = %v, want EPERM or nil", pg, err)
+		}
+	}
+	t.Skip("no root-owned process group found")
+}
+
+// rootGroupLeaders lists pids > 1 that lead their own group and run as root.
+func rootGroupLeaders(t *testing.T) []int {
+	var out []int
+	if ents, err := os.ReadDir("/proc"); err == nil && runtime.GOOS == "linux" {
+		for _, e := range ents {
+			pid, err := strconv.Atoi(e.Name())
+			if err != nil || pid <= 1 {
+				continue
+			}
+			b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+			fi, serr := os.Stat("/proc/" + e.Name())
+			if err != nil || serr != nil {
+				continue
+			}
+			i := strings.LastIndexByte(string(b), ')')
+			f := strings.Fields(string(b)[i+1:]) // state ppid pgrp ...
+			if len(f) > 2 && f[2] == e.Name() && fi.Sys().(*syscall.Stat_t).Uid == 0 {
+				out = append(out, pid)
+			}
+		}
+		return out
+	}
+	b, err := exec.Command("/bin/ps", "-A", "-o", "pid=,pgid=,uid=").Output()
+	if err != nil {
+		t.Skipf("ps: %v", err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 3 && f[0] == f[1] && f[2] == "0" && f[0] != "1" {
+			pid, _ := strconv.Atoi(f[0])
+			out = append(out, pid)
+		}
+	}
+	return out
 }
 
 func TestOutputCapNoDeadlock(t *testing.T) {
 	const limit = 64 << 10
-	res, err := Run(context.Background(), Options{Timeout: 20 * time.Second, StdoutCap: limit, StderrCap: limit},
+	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: 20 * time.Second, StdoutCap: limit, StderrCap: limit},
 		helperCmd(context.Background(), t, "spew", strconv.Itoa(10*limit)))
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +293,7 @@ func TestOutputCapNoDeadlock(t *testing.T) {
 
 func TestPipelineStatuses(t *testing.T) {
 	ctx := context.Background()
-	res, err := Run(ctx, Options{Timeout: 10 * time.Second},
+	res, err := Run(ctx, Options{Tier: TierA, Timeout: 10 * time.Second},
 		helperCmd(ctx, t, "emit", "a\nb\nc\n", "3"),
 		helperCmd(ctx, t, "upper", "0"),
 		helperCmd(ctx, t, "count", "5"))
@@ -186,7 +311,7 @@ func TestPipelineStatuses(t *testing.T) {
 
 func TestPipelineStdin(t *testing.T) {
 	ctx := context.Background()
-	res, err := Run(ctx, Options{Stdin: strings.NewReader("hi\n")},
+	res, err := Run(ctx, Options{Tier: TierA, Stdin: strings.NewReader("hi\n")},
 		helperCmd(ctx, t, "upper", "0"), helperCmd(ctx, t, "cat"))
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +327,7 @@ func TestPipelineKilledAsUnit(t *testing.T) {
 	start := time.Now()
 	// fork writes the grandchild pid into the pipe; cat stages never see EOF
 	// because the grandchild holds the write end.
-	res, err := Run(ctx, Options{},
+	res, err := Run(ctx, Options{Tier: TierA},
 		helperCmd(context.Background(), t, "fork"),
 		helperCmd(context.Background(), t, "cat"),
 		helperCmd(context.Background(), t, "cat"))
@@ -220,16 +345,43 @@ func TestPipelineKilledAsUnit(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("Run took %v", d)
 	}
-	waitGone(t, grandchildPID(t, res.Stdout))
+	waitDead(t, grandchildPID(t, res.Stdout))
 }
 
 func TestStartFailureCleansUp(t *testing.T) {
 	ctx := context.Background()
-	_, err := Run(ctx, Options{Timeout: 5 * time.Second},
-		helperCmd(ctx, t, "sleep"),
-		exec.CommandContext(ctx, filepath.Join(t.TempDir(), "missing")))
+	// Warm up so lazily created runtime descriptors (netpoller) exist
+	// before counting.
+	if _, err := Run(ctx, Options{Tier: TierA, Stdin: strings.NewReader("x")},
+		helperCmd(ctx, t, "cat"), helperCmd(ctx, t, "cat")); err != nil {
+		t.Fatal(err)
+	}
+	before := openFDs(t)
+	missing := exec.CommandContext(ctx, filepath.Join(t.TempDir(), "missing"))
+	missing.Env = minimalEnv()
+	first := helperCmd(ctx, t, "sleep")
+	_, err := Run(ctx, Options{Tier: TierA, Timeout: 5 * time.Second, Stdin: strings.NewReader("x")},
+		first, helperCmd(ctx, t, "cat"), missing)
 	if err == nil {
 		t.Fatal("want start error")
+	}
+	if first.Process == nil {
+		t.Fatal("first stage was never started; the test needs it started")
+	}
+	assertReaped(t, first.Process.Pid)
+	if after := openFDs(t); after != before {
+		t.Fatalf("open fds %d -> %d: pipe ends leaked", before, after)
+	}
+}
+
+func TestPipelinePrecheckedBeforeStart(t *testing.T) {
+	ctx := context.Background()
+	first := helperCmd(ctx, t, "sleep")
+	doas := exec.CommandContext(ctx, "/usr/bin/doas", "id")
+	doas.Env = minimalEnv()
+	_, err := Run(ctx, Options{Tier: TierB}, first, doas)
+	if !errors.Is(err, ErrPrivilegeDenied) || first.Process != nil {
+		t.Fatalf("err = %v, first stage started: %v", err, first.Process != nil)
 	}
 }
 
@@ -239,6 +391,7 @@ func TestChildEnvScrubbed(t *testing.T) {
 	t.Setenv("CVKE_TEST_SECRET", "tok")
 	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
 	t.Setenv("CVKE_TEST_PASS", "yes")
+	t.Setenv("HOME", "/nonexistent/parent-home")
 	for _, tier := range []Tier{TierA, TierB} {
 		env, err := Env(tier, EnvOptions{
 			Passthrough: []string{"CVKE_TEST_PASS", "DOCKER_HOST"},
@@ -250,7 +403,7 @@ func TestChildEnvScrubbed(t *testing.T) {
 		}
 		c := helperCmd(context.Background(), t, "env")
 		c.Env = env.Vars
-		res, err := Run(context.Background(), Options{Timeout: 10 * time.Second}, c)
+		res, err := Run(context.Background(), Options{Tier: tier, Timeout: 10 * time.Second}, c)
 		_ = env.Cleanup()
 		if err != nil {
 			t.Fatal(err)
@@ -266,9 +419,118 @@ func TestChildEnvScrubbed(t *testing.T) {
 				t.Errorf("tier %s: %s present=%v", tier, k, ok)
 			}
 		}
+		if m["HOME"] == "/nonexistent/parent-home" {
+			t.Errorf("tier %s: HOME taken from the parent environment", tier)
+		}
 		if m["TMPDIR"] != env.TempDir || m["PATH"] != trustedPathEnv() {
 			t.Errorf("tier %s: TMPDIR %q PATH %q", tier, m["TMPDIR"], m["PATH"])
 		}
+	}
+}
+
+func TestCallerTempDirChecks(t *testing.T) {
+	base := t.TempDir()
+	private := filepath.Join(base, "private")
+	if err := os.Mkdir(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env, err := Env(TierA, EnvOptions{TempDir: private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = env.Cleanup()
+	if _, err := os.Stat(private); err != nil {
+		t.Fatalf("caller-owned TempDir removed: %v", err)
+	}
+	open := filepath.Join(base, "open")
+	if err := os.Mkdir(open, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(private, link); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{open, link, file, filepath.Join(base, "missing")} {
+		if _, err := Env(TierA, EnvOptions{TempDir: bad}); err == nil {
+			t.Errorf("TempDir %s accepted", bad)
+		}
+	}
+}
+
+func TestTempRootChecks(t *testing.T) {
+	base := t.TempDir()
+	shared := filepath.Join(base, "shared")
+	sticky := filepath.Join(base, "sticky")
+	for _, d := range []string{shared, sticky} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sticky, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Env(TierA, EnvOptions{TempRoot: shared}); err == nil {
+		t.Error("world-writable non-sticky TempRoot accepted")
+	}
+	env, err := Env(TierA, EnvOptions{TempRoot: sticky})
+	if err != nil {
+		t.Fatalf("sticky TempRoot: %v", err)
+	}
+	if fi, err := os.Lstat(env.TempDir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("created TempDir %v %v", fi, err)
+	}
+	_ = env.Cleanup()
+}
+
+func TestCleanupDoesNotFollowSymlinks(t *testing.T) {
+	victim := t.TempDir()
+	keep := filepath.Join(victim, "keep")
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+
+	// A child plants a symlink inside its TMPDIR.
+	env, err := Env(TierA, EnvOptions{TempRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(env.TempDir, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("cleanup followed a symlink inside TMPDIR: %v", err)
+	}
+
+	// The TMPDIR itself is replaced by a symlink.
+	env, err = Env(TierA, EnvOptions{TempRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(env.TempDir, env.TempDir+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, env.TempDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("cleanup followed a swapped-in TMPDIR symlink: %v", err)
 	}
 }
 
@@ -309,24 +571,238 @@ func TestTrustedPathAndLookPath(t *testing.T) {
 	}
 }
 
-func TestSudoPasswordIsCleanError(t *testing.T) {
-	// A fake "sudo" that behaves like sudo -n without NOPASSWD.
-	dir := t.TempDir()
-	fake := filepath.Join(dir, "sudo")
-	script := "#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n"
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	argv, err := SudoArgv(TierB, []string{fake, "systemctl", "restart", "nginx"})
+func TestResolveTrust(t *testing.T) {
+	ls, err := Resolve("ls")
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := Run(context.Background(), Options{Timeout: 5 * time.Second},
-		exec.CommandContext(context.Background(), argv[0], argv[1:]...))
+	if !ls.SystemOwned || !filepath.IsAbs(ls.RealPath) {
+		t.Errorf("Resolve(ls) = %+v, want SystemOwned", ls)
+	}
+	// An executable in a user (or /tmp-rooted) directory is found when
+	// named absolutely, but is not system-owned.
+	dir := t.TempDir()
+	planted := filepath.Join(dir, "tool")
+	if err := os.WriteFile(planted, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Resolve(planted); err != nil || r.SystemOwned || r.Path != planted {
+		t.Errorf("Resolve(planted) = %+v, %v", r, err)
+	}
+	// A symlink to a system binary: Path is the link, RealPath the target,
+	// and the verdict is about the target.
+	link := filepath.Join(dir, "ls-link")
+	if err := os.Symlink(ls.RealPath, link); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Resolve(link)
+	if err != nil || r.Path != link || r.RealPath != ls.RealPath || !r.SystemOwned {
+		t.Errorf("Resolve(link) = %+v, %v", r, err)
+	}
+	// A symlink from a system location to a user file is not system-owned.
+	evil := filepath.Join(dir, "evil-link")
+	if err := os.Symlink(planted, evil); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Resolve(evil); err != nil || r.SystemOwned {
+		t.Errorf("Resolve(evil) = %+v, %v", r, err)
+	}
+	// A group/other-writable file is never system-owned, even if found.
+	if err := os.Chmod(planted, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := Resolve(planted); r.SystemOwned {
+		t.Error("writable file judged system-owned")
+	}
+	// Homebrew prefixes are on the PATH but are user-owned.
+	if runtime.GOOS == "darwin" {
+		ents, _ := os.ReadDir("/opt/homebrew/bin")
+		for _, e := range ents {
+			r, err := Resolve(filepath.Join("/opt/homebrew/bin", e.Name()))
+			if err == nil {
+				if r.SystemOwned {
+					t.Errorf("homebrew %s judged system-owned: %+v", e.Name(), r)
+				}
+				break
+			}
+		}
+	}
+}
+
+// fakeSudo writes a stand-in sudo that only accepts exactly
+// "-n WANT" and otherwise reports its argv, and pins it.
+func fakeSudo(t *testing.T, want string) string {
+	t.Helper()
+	fake := filepath.Join(t.TempDir(), "sudo")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$#" -ne 2 ] || [ "$1" != "-n" ] || [ "$2" != %q ]; then
+  echo "fake sudo: unexpected argv: $*" >&2
+  exit 99
+fi
+echo 'sudo: a password is required' >&2
+exit 1
+`, want)
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pinSudo(t, fake)
+	return fake
+}
+
+func pinSudo(t *testing.T, path string) {
+	t.Helper()
+	old := pinnedSudo
+	pinnedSudo = func() (string, error) { return path, nil }
+	t.Cleanup(func() { pinnedSudo = old })
+}
+
+func TestSudoArgv(t *testing.T) {
+	const pin = "/usr/bin/sudo"
+	pinSudo(t, pin)
+	ls, err := LookPath("ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		tier Tier
+		in   []string
+		want []string // nil: denied
+	}{
+		{"not a launcher", TierA, []string{"/bin/ls", "-S"}, []string{"/bin/ls", "-S"}},
+		{"bare sudo, bare command", TierB, []string{"sudo", "ls", "-l"}, []string{pin, "-n", ls, "-l"}},
+		{"already -n", TierB, []string{pin, "-n", "/bin/ls"}, []string{pin, "-n", "/bin/ls"}},
+		{"-nu cluster", TierB, []string{pin, "-nu", "root", "/bin/ls"}, []string{pin, "-nu", "root", "/bin/ls"}},
+		{"user and group", TierB, []string{"sudo", "-u", "www-data", "-g", "#33", "--", "/bin/ls", "-S"},
+			[]string{pin, "-n", "-u", "www-data", "-g", "#33", "--", "/bin/ls", "-S"}},
+		{"long forms", TierB, []string{pin, "--non-interactive", "--user=root", "--group", "wheel", "/bin/ls"},
+			[]string{pin, "--non-interactive", "--user=root", "--group", "wheel", "/bin/ls"}},
+		{"command flags untouched", TierB, []string{"sudo", "--", "/bin/ls", "-S", "-E"}, []string{pin, "-n", "--", "/bin/ls", "-S", "-E"}},
+
+		{"tier A", TierA, []string{pin, "-n", "/bin/ls"}, nil},
+		{"other sudo path", TierB, []string{"/tmp/x/sudo", "-n", "/bin/ls"}, nil},
+		{"upper-case sudo", TierB, []string{"/usr/bin/SUDO", "-n", "/bin/ls"}, nil},
+		{"no command (implied shell)", TierB, []string{"sudo"}, nil},
+		{"only options", TierB, []string{"sudo", "-n", "-u", "root"}, nil},
+		{"only --", TierB, []string{"sudo", "-n", "--"}, nil},
+		{"env assignment", TierB, []string{"sudo", "-n", "FOO=bar", "/bin/ls"}, nil},
+		{"env assignment after --", TierB, []string{"sudo", "-n", "--", "LD_PRELOAD=/x", "/bin/ls"}, nil},
+		{"user value looks like flags", TierB, []string{"sudo", "-u", "-Sx", "/bin/ls"}, nil},
+		{"attached user value", TierB, []string{"sudo", "-uroot", "/bin/ls"}, nil},
+		{"u not last in cluster", TierB, []string{"sudo", "-un", "root", "/bin/ls"}, nil},
+		{"nested sudo", TierB, []string{"sudo", "-n", "/usr/bin/sudo", "/bin/ls"}, nil},
+		{"nested doas", TierB, []string{"sudo", "-n", "/usr/local/bin/doas", "/bin/ls"}, nil},
+		{"nested via env", TierB, []string{"sudo", "-n", "/usr/bin/env", "sudo", "ls"}, nil},
+		{"nested bare su", TierB, []string{"sudo", "-n", "su"}, nil},
+		{"relative command", TierB, []string{"sudo", "-n", "./ls"}, nil},
+		{"unclean command", TierB, []string{"sudo", "-n", "/usr/bin/../bin/ls"}, nil},
+		{"unknown bare command", TierB, []string{"sudo", "-n", "cvke-no-such-tool"}, nil},
+		{"bare -", TierB, []string{"sudo", "-", "/bin/ls"}, nil},
+		{"doas", TierB, []string{"doas", "/bin/ls"}, nil},
+		{"su", TierB, []string{"/bin/su", "-"}, nil},
+		{"pkexec", TierB, []string{"pkexec", "/bin/ls"}, nil},
+		{"run0", TierB, []string{"run0", "/bin/ls"}, nil},
+		{"sudoedit", TierB, []string{"/usr/bin/sudoedit", "/etc/hosts"}, nil},
+	}
+	for _, opt := range []string{"-S", "-A", "-E", "-s", "-i", "-e", "-l", "-v", "-k", "-K", "-b", "-h", "-H", "-P",
+		"-nA", "-nS", "-ns", "--preserve-env", "--preserve-env=PATH", "--login", "--shell", "--stdin", "--askpass",
+		"--edit", "--list", "--validate", "--background", "--bogus", "--non-interactive=yes"} {
+		tests = append(tests, struct {
+			name string
+			tier Tier
+			in   []string
+			want []string
+		}{"option " + opt, TierB, []string{"sudo", opt, "/bin/ls"}, nil})
+	}
+	for _, opt := range [][]string{{"-C", "3"}, {"-p", "pw:"}, {"-T", "5"}, {"-D", "/"}, {"-R", "/"}, {"-r", "x"}, {"-t", "x"}, {"-U", "x"}} {
+		tests = append(tests, struct {
+			name string
+			tier Tier
+			in   []string
+			want []string
+		}{"option " + opt[0], TierB, append([]string{"sudo", opt[0], opt[1]}, "/bin/ls"), nil})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := SudoArgv(tt.tier, tt.in)
+			if tt.want == nil {
+				if !errors.Is(err, ErrPrivilegeDenied) {
+					t.Fatalf("got %q, %v; want ErrPrivilegeDenied", got, err)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got, tt.want) {
+				t.Fatalf("got %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+	// Launchers other than sudo are refused with ErrPrivilegeDenied, not as
+	// a sudo grammar violation.
+	if _, err := SudoArgv(TierB, []string{"doas", "/bin/ls"}); errors.Is(err, ErrSudoDenied) {
+		t.Errorf("doas reported as a sudo grammar error: %v", err)
+	}
+}
+
+func TestLaunchRefusesPrivilegeLaunchers(t *testing.T) {
+	ctx := context.Background()
+	fake := fakeSudo(t, "/bin/ls")
+	link := filepath.Join(t.TempDir(), "innocent")
+	if err := os.Symlink(fake, link); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "doas")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		tier Tier
+		argv []string
+	}{
+		{"raw -E", TierB, []string{fake, "-E", "/bin/ls"}},
+		{"missing -n", TierB, []string{fake, "/bin/ls"}},
+		{"implied shell", TierB, []string{fake, "-n"}},
+		{"tier A", TierA, []string{fake, "-n", "/bin/ls"}},
+		{"symlink to sudo", TierB, []string{link, "-n", "/bin/ls"}},
+		{"doas", TierB, []string{other, "/bin/ls"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := exec.CommandContext(ctx, tc.argv[0], tc.argv[1:]...)
+			c.Env = minimalEnv()
+			if _, err := Run(ctx, Options{Tier: tc.tier}, c); !errors.Is(err, ErrPrivilegeDenied) {
+				t.Fatalf("Run: err = %v", err)
+			}
+			if c.Process != nil {
+				t.Fatal("launcher was started")
+			}
+			c = exec.CommandContext(ctx, tc.argv[0], tc.argv[1:]...)
+			c.Env = minimalEnv()
+			if err := Harden(tc.tier, c).Start(); !errors.Is(err, ErrPrivilegeDenied) || c.Process != nil {
+				t.Fatalf("Start: err = %v", err)
+			}
+		})
+	}
+}
+
+func TestSudoPasswordIsCleanError(t *testing.T) {
+	// A fake pinned sudo that behaves like sudo -n without NOPASSWD, but
+	// only for exactly the argv SudoArgv must produce.
+	ls, err := LookPath("ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeSudo(t, ls)
+	argv, err := SudoArgv(TierB, []string{"sudo", "ls"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.CommandContext(context.Background(), argv[0], argv[1:]...)
+	c.Env = minimalEnv()
+	res, err := Run(context.Background(), Options{Tier: TierB, Timeout: 5 * time.Second}, c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !errors.Is(res.Stages[0].Err, ErrSudoPassword) || res.ExitCode() != 1 {
-		t.Fatalf("stage = %+v", res.Stages[0])
+		t.Fatalf("stage = %+v stderr %q", res.Stages[0], res.Stderr)
 	}
 }

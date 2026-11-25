@@ -33,7 +33,19 @@ func helperCmd(ctx context.Context, t testing.TB, mode string, args ...string) *
 	if err != nil {
 		t.Fatal(err)
 	}
-	return exec.CommandContext(ctx, self, append([]string{helperArg, mode}, args...)...)
+	c := exec.CommandContext(ctx, self, append([]string{helperArg, mode}, args...)...)
+	c.Env = minimalEnv()
+	return c
+}
+
+// minimalEnv is the smallest explicit environment Start accepts.
+func minimalEnv() []string {
+	env := []string{"PATH=" + trustedPathEnv()}
+	fixed, _ := fixedVars()
+	for _, kv := range fixed {
+		env = append(env, kv[0]+"="+kv[1])
+	}
+	return env
 }
 
 func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
@@ -82,7 +94,9 @@ func helper(mode string, args []string) int {
 	case "cat":
 		_, _ = io.Copy(os.Stdout, os.Stdin)
 	case "nested": // run a hardened child from a session leader
-		p := Harden(exec.CommandContext(context.Background(), self, helperArg, "emit", "inner", "0"))
+		inner := exec.CommandContext(context.Background(), self, helperArg, "emit", "inner", "0")
+		inner.Env = minimalEnv()
+		p := Harden(TierA, inner)
 		var out bytes.Buffer
 		p.Cmd.Stdout = &out
 		if err := p.Start(); err != nil {
