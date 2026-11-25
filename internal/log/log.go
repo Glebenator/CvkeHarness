@@ -10,8 +10,8 @@ import (
 
 // New returns a logger that masks each complete JSON record. This includes
 // messages, groups, pre-bound attributes, and structured or error values
-// rendered by slog. As with slog.NewJSONHandler, a write error is handled by
-// the logger.
+// rendered by slog, including registered secrets in base64-encoded bytes.
+// As with slog.NewJSONHandler, a write error is handled by the logger.
 func New(dst io.Writer, opts *slog.HandlerOptions) *slog.Logger {
 	var options slog.HandlerOptions
 	if opts != nil {

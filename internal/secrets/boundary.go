@@ -1,8 +1,11 @@
 package secrets
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -10,8 +13,9 @@ import (
 )
 
 type literalSet struct {
-	values   map[string]struct{}
-	replacer *strings.Replacer
+	originals map[string]struct{}
+	values    map[string]struct{}
+	replacer  *strings.Replacer
 }
 
 func (l *literalSet) contains(s string) bool {
@@ -25,21 +29,34 @@ func (l *literalSet) contains(s string) bool {
 var literals atomic.Pointer[literalSet]
 var registerMu sync.Mutex
 
-// RegisterLiteral adds a nonempty secret to process-wide masking before it
-// is used. Registrations are retained for the life of the process so older
-// values remain masked after rotation. It is safe to call concurrently.
-func RegisterLiteral(value string) {
-	if value == "" || value == redacted {
-		return
+// RegisterLiteral adds a secret and its common encoded forms to process-wide
+// masking. It reports false for values shorter than six bytes or equal to the
+// mask marker. Registrations remain active after rotation. It is safe to call
+// concurrently.
+func RegisterLiteral(value string) bool {
+	if len(value) < 6 || value == redacted {
+		return false
 	}
 	registerMu.Lock()
 	defer registerMu.Unlock()
 	current := literals.Load()
-	if current.contains(value) {
-		return
-	}
-	registered := map[string]struct{}{value: {}}
 	if current != nil {
+		if _, ok := current.originals[value]; ok {
+			return true
+		}
+	}
+	originals := map[string]struct{}{value: {}}
+	encoded, _ := json.Marshal(value)
+	registered := map[string]struct{}{
+		value:                               {},
+		string(encoded[1 : len(encoded)-1]): {},
+		url.QueryEscape(value):              {},
+		url.PathEscape(value):               {},
+		// encoding/json uses standard base64 for nested []byte in log attrs.
+		base64.StdEncoding.EncodeToString([]byte(value)): {},
+	}
+	if current != nil {
+		maps.Copy(originals, current.originals)
 		maps.Copy(registered, current.values)
 	}
 
@@ -54,7 +71,8 @@ func RegisterLiteral(value string) {
 	for _, value := range values {
 		pairs = append(pairs, value, redacted)
 	}
-	literals.Store(&literalSet{values: registered, replacer: strings.NewReplacer(pairs...)})
+	literals.Store(&literalSet{originals: originals, values: registered, replacer: strings.NewReplacer(pairs...)})
+	return true
 }
 
 // WriteMasked masks and writes one complete record, such as a prompt dump.

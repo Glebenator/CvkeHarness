@@ -5,22 +5,28 @@ import (
 	"strings"
 )
 
-// Common credential field names, including namespaced env vars and camelCase.
-const field = `(?:[a-z0-9]+[_-])*(?:password|passwd|passphrase|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|(?:access|auth|refresh|id)[_-]?token|client[_-]?secret)`
+// Common credential field names, including namespaced env vars, dotted
+// configuration keys, and unseparated prefixes such as PGPASSWORD.
+const field = `(?:[a-z0-9]+[._-])*(?:[a-z0-9]*(?:password|passwd|pwd|secret)|passphrase|token|api[_-]?key|access[_-]?key|private[_-]?key|(?:access|auth|refresh|id)[_-]?token|secret[_-]?key(?:[_-]base)?|credentials?)`
 
 var (
-	textField    = regexp.MustCompile(`(?i)(?:\b` + field + `\b|"` + field + `"|'` + field + `')[ \t]*[:=][ \t]*`)
-	jsonField    = regexp.MustCompile(`(?i)^(?:` + field + `|authorization)$`)
+	textField    = regexp.MustCompile(`(?i)(?:(?:--)?\b(?:` + field + `|value)\b|"(?:` + field + `|value)"|'(?:` + field + `|value)')[ \t]*([:=])[ \t]*`)
+	jsonField    = regexp.MustCompile(`(?i)^(?:` + field + `|authorization|set-cookie)$`)
 	doubleQuoted = regexp.MustCompile(`(?s)^"(?:[^"\\]|\\.)*"`)
 	singleQuoted = regexp.MustCompile(`^'(?:[^']|'')*'`)
 	blockHeader  = regexp.MustCompile(`^[|>](?:[+-][1-9]?|[1-9][+-]?)?([ \t]+#[^\r\n]*)?[ \t]*\r?\n`)
 )
 
 func maskAssignments(s string) string {
+	var valueKeys map[int]bool
+	if strings.Contains(s, "\n") {
+		valueKeys = yamlValueKeys(s)
+	}
 	var out replacements
 	flow := false
+	lineStart := 0
 	for offset := 0; offset < len(s); {
-		match := textField.FindStringIndex(s[offset:])
+		match := textField.FindStringSubmatchIndex(s[offset:])
 		if match == nil {
 			break
 		}
@@ -29,34 +35,73 @@ func maskAssignments(s string) string {
 			switch s[i] {
 			case '{', '[':
 				flow = true
-			case '}', ']', '\r', '\n':
+			case '}', ']':
+				flow = false
+			case '\n':
+				flow = false
+				lineStart = i + 1
+			case '\r':
 				flow = false
 			}
 		}
-		// A bare key may not have matched only the suffix of a path or name.
-		if key > 0 && strings.ContainsRune("_-./", rune(s[key-1])) {
-			offset = start
+		separator := offset + match[2]
+		equals := s[separator] == '='
+		offset = start
+		// The matcher can find a credential-looking suffix inside a path.
+		if assignmentInPath(s, key) {
 			continue
 		}
-		assignment := s[key:start]
-		equals := strings.Contains(assignment, "=")
-		if !equals && !flow && start < len(s) && strings.ContainsRune("|>", rune(s[start])) {
+		name := strings.Trim(strings.TrimPrefix(strings.TrimRight(s[key:separator], " \t"), "--"), `"'`)
+		if !valueKeys[key] && strings.EqualFold(name, "value") {
+			continue
+		}
+
+		if !equals && !flow && start < len(s) {
 			if header := blockHeader.FindStringSubmatchIndex(s[start:]); header != nil {
 				comment := ""
 				if header[2] != -1 {
 					comment = s[start+header[2] : start+header[3]]
 				}
-				end := yamlBlockEnd(s, key, start+header[1]-1)
+				end := yamlBlockEnd(s, key-lineStart, start+header[1]-1, false)
 				out.add(s, start, end, redacted+comment)
 				offset = end
+				if last := strings.LastIndexByte(s[start:end], '\n'); last >= 0 {
+					lineStart = start + last + 1
+				}
 				continue
 			}
 		}
+
 		from, end := assignmentValue(s, start, equals, flow)
-		out.add(s, from, end, redacted)
-		offset = end
+		if from != end {
+			out.add(s, from, end, redacted)
+			offset = end
+		} else if !equals && !flow && strings.Trim(s[lineStart:key], " \t-+") == "" {
+			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok {
+				out.add(s, child, end, redacted)
+				offset = end
+			}
+		}
+		if last := strings.LastIndexByte(s[start:offset], '\n'); last >= 0 {
+			lineStart = start + last + 1
+			flow = false
+		}
 	}
 	return out.finish(s)
+}
+
+func assignmentInPath(s string, key int) bool {
+	for i := key - 1; i >= 0; i-- {
+		ch := s[i]
+		if ch == '/' || ch == '\\' {
+			return true
+		}
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' ||
+			strings.ContainsRune("._-~", rune(ch))) {
+			break
+		}
+	}
+	return false
 }
 
 func assignmentValue(s string, start int, equals, flow bool) (int, int) {
@@ -74,7 +119,6 @@ func assignmentValue(s string, start int, equals, flow bool) (int, int) {
 		if match := quoted.FindStringIndex(s[start:]); match != nil {
 			return start + 1, start + match[1] - 1
 		}
-		// Truncated output can end in a partial quoted value.
 		return start + 1, len(s)
 	}
 	end := start
@@ -91,18 +135,50 @@ func assignmentValue(s string, start int, equals, flow bool) (int, int) {
 	return start, start + len(strings.TrimRight(s[start:end], " \t"))
 }
 
-func yamlBlockEnd(s string, key, end int) int {
-	lineStart := strings.LastIndexByte(s[:key], '\n') + 1
-	indent := len(s[lineStart:key]) - len(strings.TrimLeft(s[lineStart:key], " "))
+func yamlChildBlock(s string, start, indent int) (int, int, bool) {
+	first, _, _ := strings.Cut(s[start:], "\n")
+	if trimmed := strings.TrimSpace(first); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+		return 0, 0, false
+	}
+	headerEnd := start + len(first)
+	for lineStart := headerEnd + 1; lineStart < len(s); {
+		line, _, _ := strings.Cut(s[lineStart:], "\n")
+		content := strings.TrimLeft(line, " \t")
+		if strings.TrimSpace(content) == "" || strings.HasPrefix(content, "#") {
+			lineStart += len(line) + 1
+			continue
+		}
+		childIndent := len(line) - len(content)
+		sequence := childIndent == indent && yamlSequenceItem(content)
+		if childIndent <= indent && !sequence {
+			break
+		}
+		child := lineStart + childIndent
+		if sequence {
+			child += len(content) - len(strings.TrimLeft(content[1:], " \t"))
+		}
+		return child, yamlBlockEnd(s, indent, lineStart-1, true), true
+	}
+	return 0, 0, false
+}
+
+func yamlSequenceItem(content string) bool {
+	return len(content) >= 2 && content[0] == '-' && strings.ContainsRune(" \t", rune(content[1]))
+}
+
+func yamlBlockEnd(s string, indent, end int, indentlessSequence bool) int {
 	for end+1 < len(s) {
 		line, _, _ := strings.Cut(s[end+1:], "\n")
-		content := strings.TrimLeft(line, " ")
-		if strings.TrimSpace(content) != "" && len(line)-len(content) <= indent {
-			break
+		content := strings.TrimLeft(line, " \t")
+		if strings.TrimSpace(content) != "" {
+			depth := len(line) - len(content)
+			if depth < indent || depth == indent && !(indentlessSequence && yamlSequenceItem(content)) {
+				break
+			}
 		}
 		end += 1 + len(line)
 	}
-	if s[end-1] == '\r' {
+	if end > 0 && s[end-1] == '\r' {
 		end--
 	}
 	return end

@@ -9,6 +9,38 @@ import (
 
 func TestMask(t *testing.T) {
 	tests := []struct{ name, input, want string }{
+		{"truncated PEM", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n... (output truncated)", "REDACTED\n... (output truncated)"},
+		{"truncated PGP", "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBGKingYBCADfJZodYFq7qYuHm1f6lzFPfm6J\n... (output truncated)", "REDACTED\n... (output truncated)"},
+		{"Spring", "spring.datasource.password=hunter2", "spring.datasource.password=REDACTED"},
+		{"Helm", "helm --set db.password=hunter2", "helm --set db.password=REDACTED"},
+		{"MySQL", "mysql --password=hunter2", "mysql --password=REDACTED"},
+		{"flag", "--db-password=x", "--db-password=REDACTED"},
+		{"dotted YAML key", "config.token: x", "config.token: REDACTED"},
+		{"Postgres", "PGPASSWORD=x", "PGPASSWORD=REDACTED"},
+		{"camel password", "dbPassword=x", "dbPassword=REDACTED"},
+		{"MySQL env", "MYSQL_PWD=x", "MYSQL_PWD=REDACTED"},
+		{"secret key", "secret_key=x", "secret_key=REDACTED"},
+		{"secret key base", "SECRET_KEY_BASE=x", "SECRET_KEY_BASE=REDACTED"},
+		{"camel secret key", "secretKey=x", "secretKey=REDACTED"},
+		{"credentials field", "credentials=x", "credentials=REDACTED"},
+		{"path suffix", "./db/password=fixture", "./db/password=fixture"},
+		{"path with punctuation", "./db/conf..password=fixture", "./db/conf..password=fixture"},
+		{"removed YAML line", "-password: hunter2", "-password: REDACTED"},
+		{"truncated JSON escape", `{"data":"line\nAKIA0123456789ABCDEF\n...`, `{"data":"line\nREDACTED\n...`},
+		{"escaped GitHub", `'x\nghp_1234567890abcdefghij1234567890abcdef'`, `'x\nREDACTED'`},
+		{"URL encoded delimiter", "key%3DAKIA0123456789ABCDEF", "key%3DREDACTED"},
+		{"JSON named value", `[{"name":"DB_PASSWORD","value":"hunter2"}]`, `[{"name":"DB_PASSWORD","value":"REDACTED"}]`},
+		{"JSON named value before key", `{"value":{"nested":[1,2]},"key":"dbPassword"}`, `{"value":"REDACTED","key":"dbPassword"}`},
+		{"YAML named value", "- name: DB_PASSWORD\n  value: hunter2", "- name: DB_PASSWORD\n  value: REDACTED"},
+		{"YAML named value before key", "- value: hunter2 # keep\n  key: 'dbPassword'\n- name: port\n  value: 42", "- value: REDACTED # keep\n  key: 'dbPassword'\n- name: port\n  value: 42"},
+		{"empty assignment", "password=", "password="},
+		{"nested credential block", "credentials:\n  token:\n    value: hunter2", "credentials:\n  REDACTED"},
+		{"tab-indented block", "\tpassword: |\n\t\thunter2\n\tnext: intact", "\tpassword: REDACTED\n\tnext: intact"},
+		{"indentless YAML sequence", "password:\n- hunter2\nnext: intact", "password:\n- REDACTED\nnext: intact"},
+		{"unescaped URI at sign", "mongodb+srv://u:p@ss@host/", "mongodb+srv://REDACTED@host/"},
+		{"GitHub auth header", "Authorization: token X", "Authorization: token REDACTED"},
+		{"auth assignment", "authorization=Bearer X", "authorization=Bearer REDACTED"},
+		{"set cookie", "Set-Cookie: session=X", "Set-Cookie: REDACTED"},
 		{"JSON escapes", `{"password":"a\"b\\c", "api_key" : "words here","next":"intact"}`, `{"password":"REDACTED", "api_key" : "REDACTED","next":"intact"}`},
 		{"JSON scalars", `{"token":123456,"next":42}`, `{"token":"REDACTED","next":42}`},
 		{"JSON escaped key", `{"pass\u0077ord":"private text"}`, `{"pass\u0077ord":"REDACTED"}`},
@@ -19,7 +51,7 @@ func TestMask(t *testing.T) {
 		{"YAML plain", "token: words here # keep\nnext: intact", "token: REDACTED # keep\nnext: intact"},
 		{"YAML URLs", "api_key: https://quiet.example/keys?part=second\nnext: intact", "api_key: REDACTED\nnext: intact"},
 		{"YAML flow", "{password: words here, next: intact}", "{password: REDACTED, next: intact}"},
-		{"YAML block", "credentials:\n  password: |- # keep\n    words here\n    more private words\n  next: intact\n", "credentials:\n  password: REDACTED # keep\n  next: intact\n"},
+		{"YAML block", "settings:\n  password: |- # keep\n    words here\n    more private words\n  next: intact\n", "settings:\n  password: REDACTED # keep\n  next: intact\n"},
 		{"diff key values", "diff --git a/app.yaml b/app.yaml\n+password: words here\n+status: ready\n", "diff --git a/app.yaml b/app.yaml\n+password: REDACTED\n+status: ready\n"},
 		{"query", "https://example.test/?api_key=words&format=json", "https://example.test/?api_key=REDACTED&format=json"},
 		{"URI", "postgres://db-user:p%40ss@db.example:5432/app", "postgres://REDACTED@db.example:5432/app"},
@@ -47,6 +79,14 @@ func TestPolicyTrigger(t *testing.T) {
 		name, input string
 		want        bool
 	}{
+		{"documented AWS key", "AKIAIOSFODNN7EXAMPLE", false},
+		{"example before real key", "AKIAIOSFODNN7EXAMPLE AKIA0123456789ABCDEF", true},
+		{"short truncated PEM", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n... (output truncated)", false},
+		{"long truncated PEM", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIB\n... (output truncated)", true},
+		{"truncated PGP", "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBGKingYBCADfJZodYFq7qYuHm1f6lzFPfm6J\n... (output truncated)", true},
+		{"truncated JSON escape", `{"data":"line\nAKIA0123456789ABCDEF\n...`, true},
+		{"escaped GitHub", `'x\nghp_1234567890abcdefghij1234567890abcdef'`, true},
+		{"URL encoded delimiter", "key%3DAKIA0123456789ABCDEF", true},
 		{"AWS access key", "key: AKIA0123456789ABCDEF", true},
 		{"AWS session key", "ASIA0123456789ABCDEF", true},
 		{"GitHub token", "ghp_1234567890abcdefghij1234567890abcdef", true},
@@ -90,7 +130,14 @@ func TestIsCredentialTarget(t *testing.T) {
 		{"token-bucket.go", false}, {"secretary.txt", false}, {"my.ssh/config", false},
 		{".ssh/../README.md", false}, {"~/.aws/../notes.txt", false}, {"shadow", false},
 		{"/tmp/etc/shadow", false}, {"/etc/shadow.example", false}, {".env.example", false},
-		{"/proc/self/task/123/environ", false}, {"", false}, {"key.backup", false},
+		{"/proc/self/task/123/environ", true}, {"/proc/1/task/1/environ", true}, {"/proc/self/task/1/environ", true},
+		{"/Users/me/.SSH/id_rsa", true}, {"/Users/me/.Aws/credentials", true}, {"server.KEY", true},
+		{".env.production", true}, {".env.local", true}, {".env.sample", false}, {".env.production.template", false},
+		{"user@host:.ssh/id_rsa", true}, {"host:.env", true}, {"[::1]:.env", true},
+		{"id_rsa", true}, {"keys/id_ed25519", true}, {"keys/id_ecdsa", true}, {"/etc/gshadow", true},
+		{".git-credentials", true}, {".vault-token", true}, {"~/.config/gcloud/credentials.db", true},
+		{"key.p12", true}, {"key.pfx", true}, {".bash_history", true}, {".zsh_history", true},
+		{"", false}, {"key.backup", false},
 	}
 	for _, test := range tests {
 		t.Run(test.path, func(t *testing.T) {
@@ -126,6 +173,29 @@ func TestRegisterLiteralConcurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestRegisteredLiteralRepresentations(t *testing.T) {
+	if RegisterLiteral("1") {
+		t.Error("registered a one-byte literal")
+	}
+	for _, test := range []struct{ literal, input, want string }{
+		{"p@ss word/x", "?q=p%40ss+word%2Fx", "?q=REDACTED"},
+		{"p@ss word/x", "/p@ss%20word%2Fx", "/REDACTED"},
+		{`q"uote\back`, `echo '{"m":"q\"uote\\back"}'`, `echo '{"m":"REDACTED"}'`},
+		{"s3cr3t-value-with\nnewline", `s3cr3t-value-with\nnewline`, "REDACTED"},
+		{"tail-AKIA0123456789ABCDEF-end", "tail-AKIA0123456789ABCDEF-end", "REDACTED"},
+		{"tail-AKIA0123456789ABCDEF-end", "found tail-AKIA0123456789ABCDEF-end in output", "found REDACTED in output"},
+		{"tail-AKIA0123456789ABCDEF-end", `{"msg":"tail-AKIA0123456789ABCDEF-end","n":1}`, `{"msg":"REDACTED","n":1}`},
+	} {
+		if !RegisterLiteral(test.literal) {
+			t.Fatalf("registration failed for %q", test.literal)
+		}
+		got := Mask(test.input)
+		if got != test.want || Mask(got) != got {
+			t.Errorf("Mask(%q) = %q, want stable %q", test.input, got, test.want)
+		}
+	}
 }
 
 func largeInput() string {
