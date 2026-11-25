@@ -1,0 +1,240 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/glebenator/cvkeharness/internal/safefs"
+	"github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+// readFixture is a fake home with protected state next to an ordinary tree.
+type readFixture struct {
+	home, work string
+	cfg        ReadConfig
+}
+
+func newReadFixture(t *testing.T) readFixture {
+	t.Helper()
+	base := t.TempDir()
+	f := readFixture{home: filepath.Join(base, "home"), work: filepath.Join(base, "work")}
+	writeFile(t, filepath.Join(f.home, ".ssh", "id_ed25519"), "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n")
+	writeFile(t, filepath.Join(f.home, ".cvkeharness", "hmac.key"), "STATE KEY\n")
+	writeFile(t, filepath.Join(f.work, "app.conf"), "listen 80\nserver_name example\n")
+	f.cfg = ReadConfig{Home: f.home, WorkDir: f.work, OutputBytes: 4096}
+	return f
+}
+
+func writeFile(t *testing.T, p, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func args(t *testing.T, v map[string]any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func settings(effects []securitypolicy.Effect) []string {
+	var out []string
+	for _, e := range effects {
+		out = append(out, e.Setting)
+	}
+	return out
+}
+
+func TestFileReadEffects(t *testing.T) {
+	f := newReadFixture(t)
+	tool := NewFileRead(f.cfg)
+	cases := []struct {
+		name string
+		args string
+		want []string
+	}{
+		{"plain", `{"path":"app.conf"}`, []string{securitypolicy.SettingReadCommands}},
+		{"home ssh", `{"path":"~/.ssh/id_ed25519"}`, []string{securitypolicy.SettingReadCommands, securitypolicy.SettingCredentialAccess}},
+		{"state dir", `{"path":"~/.cvkeharness/hmac.key"}`, []string{securitypolicy.SettingReadCommands, securitypolicy.SettingCredentialAccess}},
+		{"dot-dot to ssh", `{"path":"../home/.ssh/id_ed25519"}`, []string{securitypolicy.SettingReadCommands, securitypolicy.SettingCredentialAccess}},
+		{"env file", `{"path":"deploy/.env"}`, []string{securitypolicy.SettingReadCommands, securitypolicy.SettingCredentialAccess}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			effects, err := tool.Effects(json.RawMessage(tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := settings(effects); fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("settings = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFileReadMalformedArgsFailClosed(t *testing.T) {
+	f := newReadFixture(t)
+	tool := NewFileRead(f.cfg)
+	for _, raw := range []string{
+		``, `null`, `[]`, `"x"`, `{}`, `{"path":""}`,
+		`{"path":"a","unknown":1}`,
+		`{"path":"a"} {"path":"b"}`,
+		`{"path":"a","tail_lines":5,"start_line":1}`,
+		`{"path":"a","start_line":5,"end_line":2}`,
+		`{"path":"a","start_line":-1}`,
+		`{"path":"a","tail_lines":999999}`,
+		`{"path":"~root/.ssh/id_rsa"}`,
+		`{"path":"a\nb"}`,
+		`{"path":"a\u0000b"}`,
+	} {
+		if effects, err := tool.Effects(json.RawMessage(raw)); err == nil {
+			t.Errorf("Effects(%s) = %v, want error", raw, effects)
+		}
+		if _, err := tool.Run(context.Background(), json.RawMessage(raw)); err == nil {
+			t.Errorf("Run(%s) succeeded", raw)
+		}
+	}
+}
+
+func TestFileReadModes(t *testing.T) {
+	f := newReadFixture(t)
+	var lines []string
+	for i := 1; i <= 50; i++ {
+		lines = append(lines, fmt.Sprintf("line %02d", i))
+	}
+	writeFile(t, filepath.Join(f.work, "fifty.txt"), strings.Join(lines, "\n")+"\n")
+	tool := NewFileRead(f.cfg)
+	cases := []struct {
+		name          string
+		args          map[string]any
+		has, hasNot   []string
+		wantTruncated bool
+	}{
+		{"whole", map[string]any{"path": "fifty.txt"}, []string{"line 01", "line 50", "lines 1-50"}, nil, false},
+		{"range", map[string]any{"path": "fifty.txt", "start_line": 10, "end_line": 12}, []string{"line 10", "line 12", "lines 10-12"}, []string{"line 09", "line 13"}, false},
+		{"open range", map[string]any{"path": "fifty.txt", "start_line": 49}, []string{"line 49", "line 50"}, []string{"line 48"}, false},
+		{"past end", map[string]any{"path": "fifty.txt", "start_line": 99}, []string{"no lines at or after line 99"}, nil, false},
+		{"tail", map[string]any{"path": "fifty.txt", "tail_lines": 3}, []string{"line 48", "line 50", "last 3 lines"}, []string{"line 47"}, false},
+		{"byte cap", map[string]any{"path": "fifty.txt", "max_bytes": 120}, []string{"line 01", "[output truncated]"}, []string{"line 50"}, true},
+		{"tail byte cap keeps newest", map[string]any{"path": "fifty.txt", "tail_lines": 50, "max_bytes": 120}, []string{"line 50"}, []string{"line 01"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := tool.Run(context.Background(), args(t, tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range tc.has {
+				if !strings.Contains(res.Output, s) {
+					t.Errorf("output lacks %q:\n%s", s, res.Output)
+				}
+			}
+			for _, s := range tc.hasNot {
+				if strings.Contains(res.Output, s) {
+					t.Errorf("output has %q:\n%s", s, res.Output)
+				}
+			}
+			if res.Truncated != tc.wantTruncated {
+				t.Errorf("Truncated = %v, want %v", res.Truncated, tc.wantTruncated)
+			}
+			if max, ok := tc.args["max_bytes"].(int); ok {
+				_, body, _ := strings.Cut(res.Output, "\n")
+				if body = strings.TrimSuffix(body, truncationNote); len(body) > max {
+					t.Errorf("content %d bytes exceeds max_bytes %d", len(body), max)
+				}
+			}
+		})
+	}
+}
+
+func TestFileReadOutputCapAndMasking(t *testing.T) {
+	f := newReadFixture(t)
+	f.cfg.OutputBytes = 1024
+	key := "AKIAABCDEFGHIJKLMNOP"
+	// Place the key so it straddles the output cap.
+	writeFile(t, filepath.Join(f.work, "big.log"), strings.Repeat("x", 950)+key+strings.Repeat("y", 5000))
+	writeFile(t, filepath.Join(f.work, "small.env.txt"), "aws_key="+key+"\n")
+	tool := NewFileRead(f.cfg)
+	res, err := tool.Run(context.Background(), args(t, map[string]any{"path": "big.log"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Output) > 1024 || !res.Truncated {
+		t.Errorf("len %d truncated %v, want <=1024 and truncated", len(res.Output), res.Truncated)
+	}
+	if strings.Contains(res.Output, key[:10]) {
+		t.Errorf("partial secret survived the cap:\n%s", res.Output)
+	}
+	res, err = tool.Run(context.Background(), args(t, map[string]any{"path": "small.env.txt"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Output, key) || res.Truncated {
+		t.Errorf("unmasked or wrongly truncated: %+v", res)
+	}
+}
+
+func TestFileReadBinary(t *testing.T) {
+	f := newReadFixture(t)
+	writeFile(t, filepath.Join(f.work, "blob.bin"), "ELF\x00\x01\x02binary")
+	res, err := NewFileRead(f.cfg).Run(context.Background(), args(t, map[string]any{"path": "blob.bin"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Output, "binary file") || strings.Contains(res.Output, "ELF") {
+		t.Errorf("binary output %q", res.Output)
+	}
+}
+
+func TestFileReadRefusals(t *testing.T) {
+	f := newReadFixture(t)
+	tool := NewFileRead(f.cfg)
+	cases := map[string]string{
+		"protected direct":  "~/.ssh/id_ed25519",
+		"protected state":   "~/.cvkeharness/hmac.key",
+		"dot-dot traversal": "../home/.ssh/id_ed25519",
+	}
+	want := map[string]error{"protected direct": safefs.ErrProtected, "protected state": safefs.ErrProtected, "dot-dot traversal": safefs.ErrProtected}
+	if runtime.GOOS != "windows" {
+		for name, target := range map[string]string{"final symlink": filepath.Join(f.home, ".ssh", "id_ed25519"), "dir symlink": filepath.Join(f.home, ".ssh"), "state symlink": filepath.Join(f.home, ".cvkeharness")} {
+			if err := os.Symlink(target, filepath.Join(f.work, strings.ReplaceAll(name, " ", "-"))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cases["final symlink"] = "final-symlink"
+		cases["dir symlink"] = "dir-symlink/id_ed25519"
+		cases["state symlink"] = "state-symlink/hmac.key"
+		cases["device"] = "/dev/null"
+		for _, k := range []string{"final symlink", "dir symlink", "state symlink"} {
+			want[k] = safefs.ErrProtected
+		}
+		want["device"] = safefs.ErrNotRegular
+	}
+	cases["directory"] = "."
+	want["directory"] = safefs.ErrNotRegular
+	for name, p := range cases {
+		t.Run(name, func(t *testing.T) {
+			res, err := tool.Run(context.Background(), args(t, map[string]any{"path": p}))
+			if !errors.Is(err, want[name]) {
+				t.Fatalf("err = %v, want %v (output %q)", err, want[name], res.Output)
+			}
+			if strings.Contains(res.Output, "secret") || strings.Contains(res.Output, "STATE KEY") {
+				t.Fatal("protected content in output")
+			}
+		})
+	}
+}
