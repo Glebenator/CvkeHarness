@@ -638,8 +638,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S1-04" data-status="in-progress" data-note="wave 2">
-        <input type="checkbox" aria-label="S1-04" />
+      <li class="task" id="S1-04" data-status="done" data-note="Gemini 4 Neon · reviewed by Sol (2 critical, 7 important), fixed by Opus · v1 migration to be removed (no backward compatibility)">
+        <input type="checkbox" checked aria-label="S1-04" />
         <div>
           <div class="task-head"><span class="task-id">S1-04</span><span class="task-title">Build <code>config/</code> with <code>secret_ref</code> &amp; simplified model bindings</span></div>
           <div class="task-desc">Implement <code>secret_ref</code> (<code>env://</code>, <code>file://</code>, fixed-argv <code>exec://</code> with 5s timeout &amp; 64 KiB cap, optional <code>keychain://</code>) covering provider keys, <code>connections[*].api_key</code>, and <code>auth_file</code>; enforce owner-owned <code>0600</code> config &amp; <code>0700</code> dir; auto-scrub <code>env://</code> vars from child envs/passthrough; ship <code>cvkeharness config migrate-secrets</code>.</div>
