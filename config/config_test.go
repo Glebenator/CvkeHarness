@@ -217,7 +217,7 @@ func TestStrictUnknownFieldsRejected(t *testing.T) {
 			wantSubstrings: []string{"mystery_option"},
 		},
 		{
-			name: "nested unknown model role (v1)",
+			name: "nested unknown model role",
 			yaml: `version: 2
 connections:
   openrouter:
@@ -234,15 +234,18 @@ security:
   version: 2
   profile: reasonable
 `,
-			wantSubstrings: []string{"safety_judge", "migrate-secrets"},
+			wantSubstrings: []string{"safety_judge"},
 		},
 		{
-			name: "v1 top-level api_keys hints migration",
-			yaml: `provider: openrouter
+			name: "unknown top-level fields with v1 keys",
+			yaml: `first: do-not-print-plain-text
+second: true
+third: false
+fourth: hidden
 api_keys:
-  openrouter: sk-test-1234567890
+  openrouter: hidden
 `,
-			wantSubstrings: []string{"migrate-secrets"},
+			wantSubstrings: []string{`5 unknown top-level fields ("first", "second", "third")`, v1ConfigHint},
 		},
 		{
 			name: "nested unknown connection field",
@@ -268,12 +271,24 @@ models:
 			if err == nil {
 				t.Fatal("expected unknown-field error, got nil")
 			}
+			for _, forbidden := range []string{"do-not-print-plain-text", "hidden", "fourth"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Errorf("error %q includes %q", err, forbidden)
+				}
+			}
 			for _, sub := range tc.wantSubstrings {
 				if !strings.Contains(err.Error(), sub) {
 					t.Errorf("error %q missing %q", err.Error(), sub)
 				}
 			}
 		})
+	}
+}
+
+func TestDecodeErrorOmitsScalarValue(t *testing.T) {
+	_, err := DecodeStrict([]byte("version: opaque\n"), "test.yaml")
+	if err == nil || !strings.Contains(err.Error(), "line 1: invalid YAML value type") || strings.Contains(err.Error(), "opaque") {
+		t.Fatalf("DecodeStrict = %v, want a line number and no scalar value", err)
 	}
 }
 
@@ -338,33 +353,6 @@ tools:
 				t.Errorf("error %q missing %q", err.Error(), tc.sub)
 			}
 		})
-	}
-}
-
-func TestSecurityDeprecationsSurfaced(t *testing.T) {
-	y := `version: 2
-connections:
-  openrouter:
-    provider: openrouter
-    api_key: env://OPENROUTER_API_KEY
-models:
-  primary:
-    connection: openrouter
-    model: anthropic/claude-sonnet-4.6
-security:
-  version: 1
-  profile: llm_judge
-`
-	dir := writeSecureConfig(t, y)
-	cfg, err := LoadFromDir(dir)
-	if err != nil {
-		t.Fatalf("LoadFromDir error: %v", err)
-	}
-	if mustPolicy(t, cfg).Profile != securitypolicy.ProfileLLMAdvisor {
-		t.Fatalf("Policy().Profile = %q, want llm_advisor", mustPolicy(t, cfg).Profile)
-	}
-	if len(mustPolicy(t, cfg).Deprecations()) == 0 {
-		t.Fatal("expected security deprecations for llm_judge, got none")
 	}
 }
 
@@ -462,9 +450,9 @@ func TestSaveToDirRoundTripAndRejectsPlaintext(t *testing.T) {
 	bad := cfg.Clone()
 	bad.Connections["openrouter"] = Connection{
 		Provider: "openrouter",
-		APIKey:   "sk-or-v1-rawplaintextmustbesavednever",
+		APIKey:   "sk-or-rawplaintextmustbesavednever",
 	}
-	if err := bad.SaveToDir(dir); err == nil || !strings.Contains(err.Error(), "migrate-secrets") {
+	if err := bad.SaveToDir(dir); err == nil || !strings.Contains(err.Error(), "file:///abs/path") {
 		t.Fatalf("expected plaintext rejection on SaveToDir, got: %v", err)
 	}
 

@@ -58,7 +58,7 @@ func TestEvaluateZeroPolicyDeniesEverything(t *testing.T) {
 }
 
 func TestEvaluateReasons(t *testing.T) {
-	policy := mustResolve(t, &Selection{Profile: ProfileReasonable, Overrides: map[string]string{SettingFileDelete: "deny"}})
+	policy := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileReasonable, Overrides: map[string]string{SettingFileDelete: "deny"}})
 	verdict := policy.Evaluate([]Effect{
 		{Setting: SettingFileDelete, Detail: "rm -rf", Target: "/srv/x\x1b[2J"},
 		{Setting: SettingFileOverwrite},
@@ -86,8 +86,8 @@ func TestEvaluateReasons(t *testing.T) {
 // without the advisor would ask or deny.
 func TestAdvisorCannotUpgradeToAllow(t *testing.T) {
 	overrides := map[string]string{SettingFileDelete: "deny", SettingNetworkAccess: "allow"}
-	advisor := mustResolve(t, &Selection{Profile: ProfileLLMAdvisor, Overrides: overrides})
-	plain := mustResolve(t, &Selection{Profile: ProfileReasonable, Overrides: overrides})
+	advisor := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileLLMAdvisor, Overrides: overrides})
+	plain := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileReasonable, Overrides: overrides})
 	for _, setting := range decisionSettings() {
 		effects := []Effect{{Setting: setting.ID}}
 		if a, p := advisor.Evaluate(effects).Decision, plain.Evaluate(effects).Decision; a != p {

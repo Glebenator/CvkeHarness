@@ -165,7 +165,7 @@ func TestQueryRejectsWrites(t *testing.T) {
 		t.Errorf("read after rejected writes = %d, %v", count, err)
 	}
 	var version int
-	if err := store.QueryRow(ctx, "PRAGMA main.user_version").Scan(&version); err != nil || version != 0 {
+	if err := store.QueryRow(ctx, "PRAGMA main.user_version").Scan(&version); err != nil || version != 2 {
 		t.Errorf("user_version after rejected writes = %d, %v", version, err)
 	}
 	var literal string

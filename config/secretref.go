@@ -102,6 +102,8 @@ func (r SecretRef) SafeDisplay() string {
 	return display
 }
 
+var errPlaintextSecret = errors.New("inline plaintext secret is not allowed; put the value in a 0600 file and reference it as file:///abs/path, or use env://VAR")
+
 // Kind parses the scheme of r and validates its syntax.
 func (r SecretRef) Kind() (SecretRefKind, error) {
 	s := strings.TrimSpace(string(r))
@@ -110,7 +112,7 @@ func (r SecretRef) Kind() (SecretRefKind, error) {
 	}
 	scheme, _, hasScheme := strings.Cut(s, "://")
 	if !hasScheme {
-		return "", errors.New(`inline plaintext secret is not allowed; use a secret_ref (env://, file://, exec://, or keychain://) or run "cvkeharness config migrate-secrets"`)
+		return "", errPlaintextSecret
 	}
 	switch scheme {
 	case "env":
@@ -136,9 +138,9 @@ func (r SecretRef) Kind() (SecretRefKind, error) {
 	default:
 		// Do not echo the rest of the string in case it contains credentials.
 		if !isSafeSchemeToken(scheme) || len(scheme) > 32 {
-			return "", errors.New(`inline plaintext secret is not allowed; use a secret_ref (env://, file://, exec://, or keychain://) or run "cvkeharness config migrate-secrets"`)
+			return "", errPlaintextSecret
 		}
-		return "", fmt.Errorf("unsupported secret_ref scheme %q; supported schemes are env://, file://, exec://, and keychain://", scheme)
+		return "", errors.New("unsupported secret_ref scheme; use env://VAR, a 0600 file referenced as file:///abs/path, exec://, or keychain://")
 	}
 }
 
@@ -155,14 +157,6 @@ func (r SecretRef) envVar() (string, bool) {
 		return "", false
 	}
 	return v, true
-}
-
-// formatEnvRef constructs an env:// SecretRef for varName.
-func formatEnvRef(varName string) (SecretRef, error) {
-	if !isValidEnvVarName(varName) {
-		return "", errors.New("invalid env:// variable name; it must match [A-Za-z_][A-Za-z0-9_]*")
-	}
-	return SecretRef("env://" + varName), nil
 }
 
 // formatFileRef constructs a file:///abs/path SecretRef from an absolute path.

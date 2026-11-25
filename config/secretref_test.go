@@ -113,14 +113,15 @@ func TestSecretRefValidation(t *testing.T) {
 			name:           "plaintext api key rejected without leaking value",
 			ref:            "sk-or-v1-supersecretplaintext1234567890",
 			wantErr:        true,
-			wantSubstrings: []string{"plaintext", "cvkeharness config migrate-secrets"},
+			wantSubstrings: []string{"plaintext", "0600", "file:///abs/path", "env://VAR"},
 			forbidSubstr:   "supersecretplaintext",
 		},
 		{
 			name:           "unsupported scheme",
 			ref:            "vault://secret/data/openrouter",
 			wantErr:        true,
-			wantSubstrings: []string{"unsupported", "vault"},
+			wantSubstrings: []string{"unsupported secret_ref scheme"},
+			forbidSubstr:   "vault",
 		},
 	}
 

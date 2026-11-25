@@ -30,7 +30,7 @@ func TestEveryBundleDefinesExactlyTheCatalog(t *testing.T) {
 		if len(bundle.Values) != len(Catalog()) {
 			t.Errorf("%s defines %d values, catalog has %d", bundle.ID, len(bundle.Values), len(Catalog()))
 		}
-		policy := mustResolve(t, &Selection{Profile: bundle.ID})
+		policy := mustResolve(t, &Selection{Version: SchemaVersion, Profile: bundle.ID})
 		for _, setting := range Catalog() {
 			if err := validateValue(setting, policy.Value(setting.ID)); err != nil {
 				t.Errorf("%s has invalid %s=%q: %v", bundle.ID, setting.ID, policy.Value(setting.ID), err)
@@ -51,19 +51,14 @@ func TestProfilesAreTheV2Set(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("Profiles() = %v, want %v", got, want)
 	}
-	for _, removed := range []Profile{ProfileLLMJudge, legacyProfileYOLO} {
-		if _, ok := BundleFor(removed); ok {
-			t.Errorf("BundleFor(%s) must not exist in v2", removed)
-		}
-	}
 }
 
 func TestProfileStrictnessIsMonotonic(t *testing.T) {
 	order := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLessStrict, ProfileMinimal}
 	for _, setting := range decisionSettings() {
 		for i := 1; i < len(order); i++ {
-			stricter := mustResolve(t, &Selection{Profile: order[i-1]}).Decision(setting.ID)
-			looser := mustResolve(t, &Selection{Profile: order[i]}).Decision(setting.ID)
+			stricter := mustResolve(t, &Selection{Version: SchemaVersion, Profile: order[i-1]}).Decision(setting.ID)
+			looser := mustResolve(t, &Selection{Version: SchemaVersion, Profile: order[i]}).Decision(setting.ID)
 			if stricter.rank() < looser.rank() {
 				t.Errorf("%s: %s=%s is looser than %s=%s", setting.ID, order[i-1], stricter, order[i], looser)
 			}
@@ -80,13 +75,13 @@ func TestProfilePrecedence(t *testing.T) {
 		origin    Origin
 	}{
 		{"default is reasonable", nil, SettingFileDelete, DecisionAsk, OriginProfile},
-		{"extra strict denies delete", &Selection{Profile: ProfileExtraStrict}, SettingFileDelete, DecisionDeny, OriginProfile},
-		{"less strict asks delete", &Selection{Profile: ProfileLessStrict}, SettingFileDelete, DecisionAsk, OriginProfile},
-		{"minimal allows delete", &Selection{Profile: ProfileMinimal}, SettingFileDelete, DecisionAllow, OriginProfile},
+		{"extra strict denies delete", &Selection{Version: SchemaVersion, Profile: ProfileExtraStrict}, SettingFileDelete, DecisionDeny, OriginProfile},
+		{"less strict asks delete", &Selection{Version: SchemaVersion, Profile: ProfileLessStrict}, SettingFileDelete, DecisionAsk, OriginProfile},
+		{"minimal allows delete", &Selection{Version: SchemaVersion, Profile: ProfileMinimal}, SettingFileDelete, DecisionAllow, OriginProfile},
 		{"credentials stay denied under reasonable", nil, SettingCredentialAccess, DecisionDeny, OriginProfile},
-		{"override tightens profile", &Selection{Profile: ProfileMinimal, Overrides: map[string]string{SettingFileDelete: "deny"}}, SettingFileDelete, DecisionDeny, OriginOverride},
-		{"override loosens profile", &Selection{Profile: ProfileExtraStrict, Overrides: map[string]string{SettingFileDelete: " Allow "}}, SettingFileDelete, DecisionAllow, OriginOverride},
-		{"override is isolated", &Selection{Profile: ProfileReasonable, Overrides: map[string]string{SettingFileDelete: "deny"}}, SettingFileOverwrite, DecisionAsk, OriginProfile},
+		{"override tightens profile", &Selection{Version: SchemaVersion, Profile: ProfileMinimal, Overrides: map[string]string{SettingFileDelete: "deny"}}, SettingFileDelete, DecisionDeny, OriginOverride},
+		{"override loosens profile", &Selection{Version: SchemaVersion, Profile: ProfileExtraStrict, Overrides: map[string]string{SettingFileDelete: " Allow "}}, SettingFileDelete, DecisionAllow, OriginOverride},
+		{"override is isolated", &Selection{Version: SchemaVersion, Profile: ProfileReasonable, Overrides: map[string]string{SettingFileDelete: "deny"}}, SettingFileOverwrite, DecisionAsk, OriginProfile},
 		{"unknown setting fails closed", nil, "nope.unknown", DecisionDeny, ""},
 		{"non-decision setting fails closed", nil, SettingProtectCritical, DecisionDeny, OriginProfile},
 	}
@@ -120,8 +115,8 @@ func TestRemoteReadDefaults(t *testing.T) {
 }
 
 func TestAdvisorIsReasonablePlusAdviceOnly(t *testing.T) {
-	advisor := mustResolve(t, &Selection{Profile: ProfileLLMAdvisor})
-	reasonable := mustResolve(t, &Selection{Profile: ProfileReasonable})
+	advisor := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileLLMAdvisor})
+	reasonable := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileReasonable})
 	if !advisor.Advisor() || reasonable.Advisor() {
 		t.Fatalf("Advisor(): advisor=%v reasonable=%v", advisor.Advisor(), reasonable.Advisor())
 	}
@@ -139,30 +134,35 @@ func TestAdvisorIsReasonablePlusAdviceOnly(t *testing.T) {
 }
 
 func TestInvalidSelectionFailsClosed(t *testing.T) {
-	cases := map[string]*Selection{
-		"unknown profile":  {Profile: "mystery"},
-		"unknown setting":  {Overrides: map[string]string{"unknown.setting": "allow"}},
-		"bad decision":     {Overrides: map[string]string{SettingFileDelete: "maybe"}},
-		"bad bool":         {Overrides: map[string]string{SettingProtectCritical: "yes"}},
-		"int out of range": {Overrides: map[string]string{SettingMaxSegments: "65"}},
-		"future version":   {Version: SchemaVersion + 1},
-		"unknown list":     {Lists: map[string][]string{"hosts.allow": {"a"}}},
-		"control char":     {Lists: map[string][]string{ListServiceAllow: {"nginx\n.service"}}},
-		"oversized entry":  {Lists: map[string][]string{ListServiceAllow: {strings.Repeat("a", maxListEntryByte+1)}}},
-	}
-	for name, selection := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, err := Resolve(selection); err == nil {
-				t.Fatalf("expected %#v to fail", selection)
+	for _, tc := range []struct {
+		name  string
+		input Selection
+		field string
+	}{
+		{"missing version", Selection{}, "version"},
+		{"old version", Selection{Version: 1}, "version"},
+		{"future version", Selection{Version: SchemaVersion + 1}, "version"},
+		{"unknown profile", Selection{Version: SchemaVersion, Profile: "mystery"}, "profile"},
+		{"unknown setting", Selection{Version: SchemaVersion, Overrides: map[string]string{"unknown.setting": "allow"}}, "unknown.setting"},
+		{"bad decision", Selection{Version: SchemaVersion, Overrides: map[string]string{SettingFileDelete: "maybe"}}, SettingFileDelete},
+		{"bad bool", Selection{Version: SchemaVersion, Overrides: map[string]string{SettingProtectCritical: "yes"}}, SettingProtectCritical},
+		{"int out of range", Selection{Version: SchemaVersion, Overrides: map[string]string{SettingMaxSegments: "65"}}, SettingMaxSegments},
+		{"unknown list", Selection{Version: SchemaVersion, Lists: map[string][]string{"hosts.allow": {"a"}}}, "hosts.allow"},
+		{"control char", Selection{Version: SchemaVersion, Lists: map[string][]string{ListServiceAllow: {"nginx\n.service"}}}, ListServiceAllow},
+		{"oversized entry", Selection{Version: SchemaVersion, Lists: map[string][]string{ListServiceAllow: {strings.Repeat("a", maxListEntryByte+1)}}}, ListServiceAllow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Resolve(&tc.input); err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("Resolve() = %v, want error naming %s", err, tc.field)
 			}
 		})
 	}
 }
 
 func TestResolveDoesNotMutateInputAndPolicyIsIsolated(t *testing.T) {
-	selection := &Selection{Version: 1, Profile: ProfileLLMJudge, Lists: map[string][]string{ListServiceDeny: {"b", "a"}}}
+	selection := &Selection{Version: SchemaVersion, Profile: " Reasonable ", Lists: map[string][]string{ListServiceDeny: {"b", "a"}}}
 	policy := mustResolve(t, selection)
-	if selection.Profile != ProfileLLMJudge || selection.Version != 1 || selection.Overrides != nil || selection.Lists[ListServiceDeny][0] != "b" {
+	if selection.Profile != " Reasonable " || selection.Version != SchemaVersion || selection.Overrides != nil || selection.Lists[ListServiceDeny][0] != "b" {
 		t.Fatalf("Resolve mutated its input: %#v", selection)
 	}
 	list := policy.List(ListServiceDeny)
@@ -184,8 +184,8 @@ func TestApplyProfileClearsOverridesKeepsLists(t *testing.T) {
 	if selection.Profile != ProfileMinimal || len(selection.Overrides) != 0 || len(selection.Lists[ListServiceAllow]) != 1 {
 		t.Fatalf("unexpected selection after apply: %#v", selection)
 	}
-	if err := selection.ApplyProfile(ProfileLLMJudge); err == nil {
-		t.Fatal("ApplyProfile must reject the deprecated judge profile")
+	if err := selection.ApplyProfile("mystery"); err == nil {
+		t.Fatal("ApplyProfile must reject unknown profiles")
 	}
 }
 

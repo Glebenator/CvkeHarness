@@ -82,9 +82,7 @@ func TestPolicyHashIgnoresInsignificantForm(t *testing.T) {
 
 func TestPolicyHashChangesOnAnyPolicyChange(t *testing.T) {
 	cases := map[string]func(*Selection){
-		"profile": func(s *Selection) { s.Profile = ProfileLessStrict },
-		// Legacy selections get migration pins (see Migrate).
-		"legacy version":            func(s *Selection) { s.Version = 1 },
+		"profile":                   func(s *Selection) { s.Profile = ProfileLessStrict },
 		"override value":            func(s *Selection) { s.Overrides[SettingFileDelete] = "ask" },
 		"override int":              func(s *Selection) { s.Overrides[SettingMaxSegments] = "9" },
 		"override added":            func(s *Selection) { s.Overrides[SettingRemoteRead] = "deny" },

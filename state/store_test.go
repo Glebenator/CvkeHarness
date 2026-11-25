@@ -1,10 +1,12 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,6 +37,72 @@ func TestOpenSecuresDatabaseFiles(t *testing.T) {
 		if got := info.Mode().Perm(); got != want {
 			t.Errorf("%s mode = %o, want %o", path, got, want)
 		}
+	}
+}
+
+func TestOpenMarksDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	for range 2 {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]int{"application_id": stateApplicationID, "user_version": stateUserVersion} {
+			var got int
+			if err := s.db.QueryRow("PRAGMA " + name).Scan(&got); err != nil || got != want {
+				t.Errorf("%s = %d, %v, want %d", name, got, err, want)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOpenRefusesForeignDatabase(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sql  string
+	}{
+		{"SQLite with tables", "CREATE TABLE conversations (id INTEGER PRIMARY KEY)"},
+		{"SQLite without tables", "VACUUM"},
+		{"wrong schema version", fmt.Sprintf("PRAGMA application_id = %d; PRAGMA user_version = 1", stateApplicationID)},
+		{"not SQLite", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.db")
+			if tc.sql != "" {
+				db, err := sql.Open("sqlite", dsn(path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, execErr := db.Exec(tc.sql)
+				if err := errors.Join(execErr, db.Close()); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, []byte("this is a plain text file"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := Open(path)
+			if s != nil {
+				_ = s.Close()
+			}
+			if !errors.Is(err, errForeignDatabase) {
+				t.Fatalf("Open = %v, want %v", err, errForeignDatabase)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatal("Open changed the rejected file")
+			}
+		})
 	}
 }
 

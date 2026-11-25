@@ -1,4 +1,4 @@
-// Package config loads, validates, and migrates the operator configuration in
+// Package config loads and validates the operator configuration in
 // ~/.cvkeharness/config.yaml: the security selection, the two model bindings
 // (Primary and Fast/Advisor, with Fast falling back to Primary when unset),
 // connections, sandbox mode, env_passthrough hygiene, and secret_ref values

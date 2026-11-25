@@ -86,7 +86,7 @@ type ToolsConfig struct {
 // Config is the v2 operator configuration loaded strictly from
 // ~/.cvkeharness/config.yaml.
 type Config struct {
-	Version        int                       `yaml:"version,omitempty"`
+	Version        int                       `yaml:"version"`
 	Connections    map[string]Connection     `yaml:"connections,omitempty"`
 	Models         ModelsConfig              `yaml:"models,omitempty"`
 	Security       *securitypolicy.Selection `yaml:"security,omitempty"`
@@ -160,7 +160,7 @@ func LoadFromDir(dir string) (*Config, error) {
 }
 
 // openConfigDir opens dir after the ancestor walk, without judging dir's own
-// mode (callers do: Load requires 0700, Save and migration tighten it).
+// mode (Load requires 0700, and the save path tightens it).
 func openConfigDir(dir string) (*trustedDir, error) {
 	td, err := openTrustedDir(dir)
 	if err == nil {
@@ -168,7 +168,7 @@ func openConfigDir(dir string) (*trustedDir, error) {
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil, fmt.Errorf("config directory %s does not exist; create it with mode 0700 or run setup: %w", dir, err)
+		return nil, fmt.Errorf("config directory %s does not exist; run \"cvkeharness config init\": %w", dir, err)
 	case errors.Is(err, safefs.ErrSymlink):
 		return nil, fmt.Errorf("config directory %s must be a real directory, not a symlink; replace it with a real directory owned by you (mode 0700): %w", dir, err)
 	default:
@@ -184,7 +184,7 @@ func openConfigFile(td *trustedDir) (*safefs.File, fs.FileInfo, error) {
 	if err != nil {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return nil, nil, fmt.Errorf("config file %s not found; create %s (mode 0600) or migrate a v1 config with \"cvkeharness config migrate-secrets\"", path, path)
+			return nil, nil, fmt.Errorf("config file %s not found; run \"cvkeharness config init\"", path)
 		case errors.Is(err, safefs.ErrSymlink):
 			return nil, nil, fmt.Errorf("config file %s must be a regular file, not a symlink; replace it with a real file owned by you (mode 0600)", path)
 		default:
@@ -216,7 +216,11 @@ func DecodeStrict(data []byte, sourcePath string) (*Config, error) {
 	if sourcePath == "" {
 		sourcePath = FileName
 	}
-	if _, err := parseConfigDocument(data, sourcePath); err != nil {
+	doc, err := parseConfigDocument(data, sourcePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkTopLevelFields(doc, sourcePath); err != nil {
 		return nil, err
 	}
 	var cfg Config
@@ -259,52 +263,56 @@ func (c *Config) SaveToDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	td, _, err := prepareConfigDir(dir, true)
+	path, err := saveConfigFile(dir, data, false)
 	if err != nil {
 		return err
-	}
-	defer td.Close()
-	path := filepath.Join(td.path, FileName)
-	switch fi, err := td.Lstat(FileName); {
-	case err == nil && fi.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("config file %s is a symlink; remove it and save again so the config is a real file you own", path)
-	case err == nil && !fi.Mode().IsRegular():
-		return fmt.Errorf("config file %s is not a regular file; move it aside and save again", path)
-	case err == nil:
-		if err := checkOwner("config file", path, fi); err != nil {
-			return err
-		}
-	case !errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("inspect config file %s: %w", path, err)
-	}
-	if err := writeFileAtomic(path, data, 0o600); err != nil {
-		return fmt.Errorf("write config %s: %w", path, err)
 	}
 	c.sourcePath = path
 	return nil
 }
 
-// prepareConfigDir opens dir for writing: ancestors verified, dir not a
-// symlink and owned by the current uid, created with 0700 if create is set
-// and it is missing, and tightened to 0700 if looser. It returns a note for
-// each permission it fixed.
-func prepareConfigDir(dir string, create bool) (*trustedDir, []string, error) {
+func saveConfigFile(dir string, data []byte, createOnly bool) (string, error) {
 	td, err := openConfigDir(dir)
-	if err != nil && create && errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) {
 		if err := createPrivateDir(dir); err != nil {
-			return nil, nil, err
+			return "", err
 		}
 		td, err = openConfigDir(dir)
 	}
 	if err != nil {
-		return nil, nil, err
+		return "", err
 	}
-	fixed, err := tightenDir("config directory", td)
-	if err != nil {
-		_ = td.Close()
-		return nil, nil, err
+	defer td.Close()
+	if err := checkOwner("config directory", td.path, td.info); err != nil {
+		return "", err
 	}
-	return td, fixed, nil
+	path := filepath.Join(td.path, FileName)
+	switch fi, err := td.Lstat(FileName); {
+	case err == nil && createOnly:
+		return "", fmt.Errorf("config file %s already exists", path)
+	case err == nil && fi.Mode()&fs.ModeSymlink != 0:
+		return "", fmt.Errorf("config file %s is a symlink; remove it and save again so the config is a real file you own", path)
+	case err == nil && !fi.Mode().IsRegular():
+		return "", fmt.Errorf("config file %s is not a regular file; move it aside and save again", path)
+	case err == nil:
+		if err := checkOwner("config file", path, fi); err != nil {
+			return "", err
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", fmt.Errorf("inspect config file %s: %w", path, err)
+	}
+	if ownershipChecks && td.info.Mode().Perm() != 0o700 {
+		if err := chmodVerifiedDir(td.path, td.info, 0o700); err != nil {
+			return "", fmt.Errorf("secure config directory %s: %w", td.path, err)
+		}
+	}
+	if err := writeFileAtomic(path, data, createOnly); err != nil {
+		if createOnly && errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("config file %s already exists", path)
+		}
+		return "", fmt.Errorf("write config %s: %w", path, err)
+	}
+	return path, nil
 }
 
 // createPrivateDir creates dir with mode 0700 inside its verified parent.
@@ -326,25 +334,6 @@ func createPrivateDir(dir string) error {
 	return nil
 }
 
-// tightenDir requires td to be owned by the current uid and sets 0700 if its
-// mode is looser, through a no-follow descriptor checked against td.
-func tightenDir(kind string, td *trustedDir) ([]string, error) {
-	if !ownershipChecks {
-		return nil, nil
-	}
-	if err := checkOwner(kind, td.path, td.info); err != nil {
-		return nil, err
-	}
-	perm := td.info.Mode().Perm()
-	if perm == 0o700 {
-		return nil, nil
-	}
-	if err := chmodVerifiedDir(td.path, td.info, 0o700); err != nil {
-		return nil, fmt.Errorf("tighten permissions on %s to 0700: %w", td.path, err)
-	}
-	return []string{fmt.Sprintf("%s (%04o -> 0700)", td.path, perm)}, nil
-}
-
 // SourcePath returns the path this Config was loaded from or saved to, if any.
 func (c *Config) SourcePath() string {
 	if c == nil {
@@ -358,9 +347,6 @@ func (c *Config) SourcePath() string {
 func (c *Config) Normalize() {
 	if c == nil {
 		return
-	}
-	if c.Version == 0 {
-		c.Version = SchemaVersion
 	}
 	c.Sandbox = SandboxMode(strings.ToLower(strings.TrimSpace(string(c.Sandbox))))
 	for id, conn := range c.Connections {
@@ -404,8 +390,8 @@ func (c *Config) Validate() error {
 	}
 	loc := c.errorLoc()
 
-	if c.Version != 0 && c.Version != SchemaVersion {
-		return fmt.Errorf("%s: version: unsupported config schema version %d (expected %d); run \"cvkeharness config migrate-secrets\" to upgrade a v1 config", loc, c.Version, SchemaVersion)
+	if c.Version != SchemaVersion {
+		return fmt.Errorf("%s: version: unsupported config schema version %d (expected %d)", loc, c.Version, SchemaVersion)
 	}
 
 	switch c.Sandbox {
@@ -414,7 +400,6 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("%s: sandbox: invalid value %q; must be \"required\" or \"preferred\"", loc, c.Sandbox)
 	}
 
-	// Validate security selection via securitypolicy.Resolve (handles v1->v2 migration notices).
 	if _, err := securitypolicy.Resolve(c.Security); err != nil {
 		return fmt.Errorf("%s: security: %w", loc, err)
 	}
@@ -493,8 +478,7 @@ func (c *Config) EnvPassthroughWarnings() []string {
 
 // EffectiveSecurity resolves the current Security selection into the
 // immutable policy. It is the one accessor: it re-resolves on every call, so
-// it always reflects c.Security as it is now, and its Deprecations() carry
-// the migration notices to surface to the operator.
+// it always reflects the current c.Security selection.
 func (c *Config) EffectiveSecurity() (securitypolicy.EffectivePolicy, error) {
 	if c == nil {
 		return securitypolicy.EffectivePolicy{}, errors.New("configuration is required")
@@ -736,47 +720,16 @@ func validateConnection(loc, id string, conn Connection) error {
 	return nil
 }
 
-// v1FieldHints are fields that existed in v1 config.yaml and were removed or
-// restructured in v2; mentioning them triggers an actionable migration hint.
-var v1FieldHints = []string{
-	"api_keys", "safety_mode", "safety_model", "default_model", "planning_model",
-	"execution_model", "curation_model", "allowed_commands", "safety_judge",
-	"safety_advisor", "classifier", "verifier", "planning", "execution", "curation",
-	"capability_policy", "routing_enabled", "routing_mode", "memory_capture",
-	"approved_models", "favorite_models", "provider", "base_url",
-}
-
-func formatDecodeError(sourcePath string, err error) error {
-	var typeErr *yaml.TypeError
-	if errors.As(err, &typeErr) {
-		msg := secrets.Mask(strings.Join(typeErr.Errors, "; "))
-		hint := "remove unknown fields or check the field spelling"
-		for _, f := range v1FieldHints {
-			if strings.Contains(msg, "field "+f+" not found") {
-				hint = `this looks like a v1 configuration; run "cvkeharness config migrate-secrets" to migrate it to v2`
-				break
-			}
-		}
-		return fmt.Errorf("%s: invalid YAML fields (%s); %s", sourcePath, msg, hint)
-	}
-	return fmt.Errorf("%s: parse YAML: %s", sourcePath, secrets.Mask(err.Error()))
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+func writeFileAtomic(path string, data []byte, createOnly bool) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return err
 	}
 	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	defer os.Remove(tmpPath)
 
-	if err := tmp.Chmod(perm); err != nil {
+	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -791,10 +744,18 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if createOnly {
+		// Publish the completed file without replacing an entry created by
+		// another writer after the existence check.
+		if err := os.Link(tmpPath, path); err != nil {
+			return err
+		}
+		if err := os.Remove(tmpPath); err != nil {
+			return err
+		}
+	} else if err := os.Rename(tmpPath, path); err != nil {
 		return err
 	}
-	cleanup = false
 	if handle, err := os.Open(dir); err == nil {
 		_ = handle.Sync()
 		_ = handle.Close()

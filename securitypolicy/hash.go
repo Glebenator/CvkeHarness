@@ -11,7 +11,7 @@ import (
 
 const policyHashDomain = "cvkeharness/policy_hash/v1"
 
-// policyHash computes the config-scoped policy_hash of a migrated, normalized
+// policyHash computes the config-scoped policy_hash of a normalized
 // and validated selection. It covers exactly the operator's configuration:
 // profile (with its bundle revision), every override and every list entry.
 //
@@ -19,7 +19,6 @@ const policyHashDomain = "cvkeharness/policy_hash/v1"
 // text and any iteration order, so a binary upgrade that leaves the
 // operator's config and the shipped profile defaults unchanged keeps the
 // hash (pinned jobs and grants survive), while any operator edit changes it.
-// A legacy selection hashes the same as its migrated equivalent.
 //
 // Encoding: SHA-256 over a domain tag followed by length-prefixed fields,
 // with overrides and lists in sorted order. Output is lowercase hex.

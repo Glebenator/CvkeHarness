@@ -14,7 +14,8 @@ import (
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
 
-	_ "modernc.org/sqlite" // pure-Go driver, keeps CGO_ENABLED=0 builds
+	"modernc.org/sqlite" // pure-Go driver, keeps CGO_ENABLED=0 builds
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // maskText is the masking function applied by maskArg. It is a variable
@@ -28,7 +29,7 @@ type Store struct {
 }
 
 // Open creates or opens the state database at path.
-func Open(path string) (*Store, error) {
+func Open(path string) (_ *Store, err error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("state: database path is empty")
 	}
@@ -40,41 +41,115 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("state: create directory: %w", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("state: secure directory: %w", err)
-	}
 	f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("state: create database: %w", err)
+		return nil, fmt.Errorf("state: open database file: %w", err)
 	}
-	if err := errors.Join(f.Chmod(0o600), f.Close()); err != nil {
-		return nil, fmt.Errorf("state: secure database: %w", err)
+	info, statErr := f.Stat()
+	if err := errors.Join(statErr, f.Close()); err != nil {
+		return nil, fmt.Errorf("state: inspect database file: %w", err)
+	}
+
+	emptyFile := info.Size() == 0
+	if emptyFile {
+		if err := secureStateFiles(dir, abs); err != nil {
+			return nil, err
+		}
 	}
 
 	db, err := sql.Open("sqlite", dsn(abs))
 	if err != nil {
 		return nil, fmt.Errorf("state: open database: %w", err)
 	}
+	defer func() {
+		if err != nil {
+			_ = db.Close()
+		}
+	}()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode=WAL`); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("state: enable WAL: %w", err)
+	if err := verifyDatabase(ctx, db, emptyFile); err != nil {
+		var sqliteErr *sqlite.Error
+		if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_NOTADB {
+			return nil, errForeignDatabase
+		}
+		return nil, err
 	}
-	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		domain  TEXT PRIMARY KEY,
-		version INTEGER NOT NULL
-	)`); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("state: create schema_migrations: %w", err)
+
+	if !emptyFile {
+		if err := secureStateFiles(dir, abs); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode=WAL`); err != nil {
+		return nil, fmt.Errorf("state: enable WAL: %w", err)
 	}
 	for _, sidecar := range []string{abs + "-wal", abs + "-shm"} {
 		if err := os.Chmod(sidecar, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
-			_ = db.Close()
 			return nil, fmt.Errorf("state: secure %s: %w", filepath.Base(sidecar), err)
 		}
 	}
 	return &Store{db: db, path: abs}, nil
+}
+
+func secureStateFiles(dir, path string) error {
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("state: secure directory: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("state: secure database: %w", err)
+	}
+	return nil
+}
+
+const (
+	stateApplicationID = 0x43564B45 // CVKE
+	stateUserVersion   = 2
+)
+
+var errForeignDatabase = errors.New("state: this database was not created by CvkeHarness v2; move it aside")
+
+func verifyDatabase(ctx context.Context, db *sql.DB, emptyFile bool) error {
+	// BEGIN IMMEDIATE serializes first opens. Mark the database and create
+	// its migration table in the same transaction.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("state: inspect database: %w", err)
+	}
+	defer tx.Rollback()
+
+	var applicationID, userVersion int
+	if err := tx.QueryRowContext(ctx, `PRAGMA application_id`).Scan(&applicationID); err != nil {
+		return fmt.Errorf("state: read application_id: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&userVersion); err != nil {
+		return fmt.Errorf("state: read user_version: %w", err)
+	}
+	if applicationID == stateApplicationID && userVersion == stateUserVersion {
+		return nil
+	}
+	if !emptyFile || applicationID != 0 || userVersion != 0 {
+		return errForeignDatabase
+	}
+	var hasSchema bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_schema)`).Scan(&hasSchema); err != nil {
+		return fmt.Errorf("state: inspect database schema: %w", err)
+	}
+	if hasSchema {
+		return errForeignDatabase
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
+		PRAGMA application_id = %d;
+		PRAGMA user_version = %d;
+		CREATE TABLE schema_migrations (domain TEXT PRIMARY KEY, version INTEGER NOT NULL);
+	`, stateApplicationID, stateUserVersion)); err != nil {
+		return fmt.Errorf("state: initialize database: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("state: commit database initialization: %w", err)
+	}
+	return nil
 }
 
 // dsn builds a file: URI whose pragmas apply to every pooled connection.

@@ -2,9 +2,7 @@
 // overrides and allow/deny lists into one immutable EffectivePolicy, and
 // evaluates classified effects against it with the lattice deny > ask > allow.
 //
-// The package is pure: it performs no I/O and never prints. Legacy v1
-// selections are migrated in memory and the migration is reported to the
-// caller as Deprecation notices.
+// The package is pure: it performs no I/O and never prints.
 package securitypolicy
 
 import (
@@ -15,8 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-// SchemaVersion is the current Selection schema. Version 1 (and 0, unset) is
-// the v1 schema and is migrated on load; see Migrate.
+// SchemaVersion is the supported Selection schema version.
 const SchemaVersion = 2
 
 // Profile names a shipped bundle of setting values.
@@ -31,12 +28,6 @@ const (
 	ProfileLLMAdvisor Profile = "llm_advisor"
 	ProfileLessStrict Profile = "less_strict"
 	ProfileMinimal    Profile = "minimal"
-
-	// ProfileLLMJudge is the v1 judge profile.
-	//
-	// Deprecated: selections naming it migrate to ProfileLLMAdvisor (see
-	// Migrate). It is not a valid profile for Resolve's output.
-	ProfileLLMJudge Profile = "llm_judge"
 )
 
 // Decision is the lattice value of a decision setting.
@@ -232,11 +223,12 @@ func BundleFor(profile Profile) (Bundle, bool) {
 	return Bundle{ID: profile, Label: labels[0], Description: labels[1], Values: values}, true
 }
 
-// Selection is the durable operator choice. Overrides contain only values
+// Selection is the durable operator choice. Version must be SchemaVersion.
+// Overrides contain only values
 // that differ from (or intentionally restate, to pin against future default
 // changes) the selected profile.
 type Selection struct {
-	Version   int                 `yaml:"version,omitempty" json:"version"`
+	Version   int                 `yaml:"version" json:"version"`
 	Profile   Profile             `yaml:"profile" json:"profile"`
 	Overrides map[string]string   `yaml:"overrides,omitempty" json:"overrides,omitempty"`
 	Lists     map[string][]string `yaml:"lists,omitempty" json:"lists,omitempty"`
@@ -267,12 +259,12 @@ func (s *Selection) Clone() *Selection {
 
 // Normalize canonicalises s in place: default profile, lower-cased trimmed
 // override values, and trimmed, de-duplicated, sorted list entries with
-// empty lists dropped. It does not migrate legacy values; see Migrate.
+// empty lists dropped.
 func (s *Selection) Normalize() {
 	if s.Profile == "" {
 		s.Profile = ProfileReasonable
 	}
-	s.Profile = normalizeProfile(s.Profile)
+	s.Profile = Profile(strings.ToLower(strings.TrimSpace(string(s.Profile))))
 	for key, value := range s.Overrides {
 		s.Overrides[key] = strings.ToLower(strings.TrimSpace(value))
 	}
@@ -300,7 +292,7 @@ func (s *Selection) Validate() error {
 		return fmt.Errorf("security selection is required")
 	}
 	if s.Version != SchemaVersion {
-		return fmt.Errorf("unsupported security schema version %d", s.Version)
+		return fmt.Errorf("unsupported security schema version %d (expected %d)", s.Version, SchemaVersion)
 	}
 	if _, ok := BundleFor(s.Profile); !ok {
 		return fmt.Errorf("unknown security profile %q", s.Profile)
@@ -356,7 +348,6 @@ func (s *Selection) ApplyProfile(profile Profile) error {
 	if _, ok := BundleFor(profile); !ok {
 		return fmt.Errorf("unknown security profile %q", profile)
 	}
-	s.Version = SchemaVersion
 	s.Profile = profile
 	s.Overrides = nil
 	return nil
@@ -375,28 +366,25 @@ const (
 // use the accessors. The zero value resolves nothing and every evaluation
 // against it fails closed (deny).
 type EffectivePolicy struct {
-	// Profile is the (migrated) profile.
+	// Profile is the selected profile.
 	Profile Profile
 	// Hash is the config-scoped policy_hash (64 hex chars) that grants and
 	// pinned jobs bind to. It changes on any operator policy change and is
 	// independent of classifier code and catalogue order; see policyHash.
 	Hash string
 
-	values       map[string]string
-	origins      map[string]Origin
-	lists        map[string][]string
-	deprecations []Deprecation
+	values  map[string]string
+	origins map[string]Origin
+	lists   map[string][]string
 }
 
-// Resolve migrates, normalizes and validates selection (nil means
-// DefaultSelection) and returns the effective policy. Migration notices are
-// available from EffectivePolicy.Deprecations; selection is not modified.
+// Resolve normalizes and validates a selection and returns the effective
+// policy without modifying the input. Nil selects the default policy.
 func Resolve(selection *Selection) (EffectivePolicy, error) {
 	if selection == nil {
 		selection = DefaultSelection()
 	}
 	selection = selection.Clone()
-	notices := selection.Migrate()
 	// Check list shape before Normalize, which drops blank entries and empty
 	// lists: a typo'd list ID or blank entry must fail, not vanish.
 	if err := validateRawLists(selection.Lists); err != nil {
@@ -408,11 +396,10 @@ func Resolve(selection *Selection) (EffectivePolicy, error) {
 	}
 	bundle, _ := BundleFor(selection.Profile)
 	effective := EffectivePolicy{
-		Profile:      selection.Profile,
-		values:       bundle.Values,
-		origins:      make(map[string]Origin, len(bundle.Values)),
-		lists:        selection.Lists,
-		deprecations: notices,
+		Profile: selection.Profile,
+		values:  bundle.Values,
+		origins: make(map[string]Origin, len(bundle.Values)),
+		lists:   selection.Lists,
 	}
 	for key := range bundle.Values {
 		effective.origins[key] = OriginProfile
@@ -463,9 +450,17 @@ func (p EffectivePolicy) List(id string) []string { return slices.Clone(p.lists[
 // ask decisions. Advice is display-only: Evaluate never consults it.
 func (p EffectivePolicy) Advisor() bool { return p.Profile == ProfileLLMAdvisor }
 
-// Deprecations returns the notices produced while migrating the selection
-// this policy was resolved from. Callers surface them to the operator.
-func (p EffectivePolicy) Deprecations() []Deprecation { return slices.Clone(p.deprecations) }
+// Deprecation is retained for doctor.
+type Deprecation struct {
+	Field   string `json:"field"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Message string `json:"message"`
+}
+
+// Deprecations returns an empty slice.
+// TODO(coordinator): remove with doctor's deprecation check
+func (p EffectivePolicy) Deprecations() []Deprecation { return nil }
 
 // OverrideCount returns how many settings come from overrides.
 func (p EffectivePolicy) OverrideCount() int {

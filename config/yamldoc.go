@@ -31,13 +31,13 @@ func parseConfigDocument(data []byte, sourcePath string) (*yaml.Node, error) {
 		if errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("%s: config file is empty; define version, connections, models, and security", sourcePath)
 		}
-		return nil, fmt.Errorf("%s: parse YAML: %s", sourcePath, secrets.Mask(err.Error()))
+		return nil, yamlSyntaxError(sourcePath, err)
 	}
 	var extra yaml.Node
 	switch err := dec.Decode(&extra); {
 	case errors.Is(err, io.EOF):
 	case err != nil:
-		return nil, fmt.Errorf("%s: parse YAML: %s", sourcePath, secrets.Mask(err.Error()))
+		return nil, yamlSyntaxError(sourcePath, err)
 	default:
 		return nil, fmt.Errorf("%s: multiple YAML documents are not allowed (found another document at line %d); keep a single configuration document", sourcePath, extra.Line)
 	}
@@ -45,6 +45,14 @@ func parseConfigDocument(data []byte, sourcePath string) (*yaml.Node, error) {
 		return nil, err
 	}
 	return &doc, nil
+}
+
+func yamlSyntaxError(sourcePath string, err error) error {
+	line, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "yaml: line "), ":")
+	if n, err := strconv.Atoi(line); err == nil {
+		return fmt.Errorf("%s: line %d: invalid YAML syntax", sourcePath, n)
+	}
+	return fmt.Errorf("%s: invalid YAML syntax", sourcePath)
 }
 
 func checkNode(n *yaml.Node, sourcePath string) error {
@@ -80,36 +88,62 @@ func displayKey(k string) string {
 	return strconv.Quote(k)
 }
 
-// topLevelKeys maps the root mapping's scalar keys to their value nodes.
-func topLevelKeys(doc *yaml.Node) map[string]*yaml.Node {
-	out := map[string]*yaml.Node{}
-	if doc == nil || doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
-		return out
-	}
+const v1ConfigHint = "CvkeHarness v2 does not read v1 configuration; move this file aside and create a v2 config"
+
+func checkTopLevelFields(doc *yaml.Node, sourcePath string) error {
 	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode {
-		return out
+		return fmt.Errorf("%s: expected a YAML mapping", sourcePath)
 	}
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		if k := root.Content[i]; k.Kind == yaml.ScalarNode {
-			out[k.Value] = root.Content[i+1]
+	var examples []string
+	count, mentionsV1 := 0, false
+	for i := 0; i < len(root.Content); i += 2 {
+		key := root.Content[i]
+		if key.Kind != yaml.ScalarNode {
+			return fmt.Errorf("%s: line %d: expected a top-level field name", sourcePath, key.Line)
+		}
+		switch key.Value {
+		case "version", "connections", "models", "security", "sandbox", "env_passthrough", "tools":
+			continue
+		case "api_keys", "safety_mode", "safety_model", "max_tokens", "routing_mode",
+			"routing_enabled", "provider", "default_model", "planning_model", "execution_model",
+			"curation_model", "allowed_commands", "capability_policy", "base_url",
+			"memory_capture", "approved_models", "favorite_models":
+			mentionsV1 = true
+		}
+		count++
+		if len(examples) < 3 {
+			examples = append(examples, displayKey(key.Value))
 		}
 	}
-	return out
+	if count == 0 {
+		return nil
+	}
+	label := "fields"
+	if count == 1 {
+		label = "field"
+	}
+	message := fmt.Sprintf("%s: %d unknown top-level %s (%s)", sourcePath, count, label, strings.Join(examples, ", "))
+	if mentionsV1 {
+		message += ". " + v1ConfigHint
+	}
+	return errors.New(message)
 }
 
-// documentVersion returns the top-level version (0 when absent).
-func documentVersion(doc *yaml.Node, sourcePath string) (int, error) {
-	n, ok := topLevelKeys(doc)["version"]
-	if !ok {
-		return 0, nil
+func formatDecodeError(sourcePath string, err error) error {
+	// yaml.TypeError may include the unrecognized scalar verbatim. Keep the
+	// line number, plus the field name only when KnownFields rejected it.
+	var typeErr *yaml.TypeError
+	if errors.As(err, &typeErr) && len(typeErr.Errors) > 0 {
+		line, detail, _ := strings.Cut(typeErr.Errors[0], ": ")
+		if n, err := strconv.Atoi(strings.TrimPrefix(line, "line ")); err == nil {
+			if field, ok := strings.CutPrefix(detail, "field "); ok {
+				if name, _, ok := strings.Cut(field, " not found in type "); ok {
+					return fmt.Errorf("%s: line %d: unknown YAML field %s", sourcePath, n, displayKey(name))
+				}
+			}
+			return fmt.Errorf("%s: line %d: invalid YAML value type", sourcePath, n)
+		}
 	}
-	if n.Kind != yaml.ScalarNode {
-		return 0, fmt.Errorf("%s: line %d: version must be a number", sourcePath, n.Line)
-	}
-	v, err := strconv.Atoi(strings.TrimSpace(n.Value))
-	if err != nil {
-		return 0, fmt.Errorf("%s: line %d: version must be a whole number, such as 2", sourcePath, n.Line)
-	}
-	return v, nil
+	return fmt.Errorf("%s: invalid YAML fields", sourcePath)
 }

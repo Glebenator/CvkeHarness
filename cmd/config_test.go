@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -86,15 +87,16 @@ models:
     connection: openrouter
     model: anthropic/claude-sonnet-4.6
 security:
-  version: 1
-  profile: llm_judge
+  version: 2
+  profile: llm_advisor
 sandbox: preferred
+env_passthrough: [DOCKER_HOST]
 `
 	if err := os.WriteFile(config.PathIn(cfgDir), []byte(rawYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// Even if the env var is set, config show must never resolve or print its secret value.
-	t.Setenv("OPENROUTER_API_KEY", "sk-or-v1-mustneverappearincmdshow0001")
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-mustneverappearincmdshow0001")
 
 	code, out, errOut := runRootCmd(t, "config", "show")
 	if code != 0 {
@@ -106,112 +108,50 @@ sandbox: preferred
 	if !strings.Contains(out, "env://OPENROUTER_API_KEY") {
 		t.Fatalf("config show output missing secret_ref:\n%s", out)
 	}
-	if !strings.Contains(errOut, "llm_judge") {
-		t.Fatalf("expected security deprecation warning on stderr, got:\n%s", errOut)
+	if !strings.Contains(errOut, "Warning: env_passthrough DOCKER_HOST") {
+		t.Fatalf("expected env_passthrough warning on stderr, got:\n%s", errOut)
 	}
 }
 
-func TestConfigMigrateSecretsCommand(t *testing.T) {
+func TestConfigInitCommand(t *testing.T) {
 	_, cfgDir := setupCmdHome(t)
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
+	path := config.PathIn(cfgDir)
+	code, out, errOut := runRootCmd(t, "config", "init")
+	if code != 0 || strings.TrimSpace(out) != path {
+		t.Fatalf("config init exited %d, stdout: %s, stderr: %s", code, out, errOut)
 	}
-	v1YAML := `provider: openrouter
-default_model: anthropic/claude-sonnet-4.6
-api_keys:
-  openrouter: sk-or-v1-climigratesecret999999999
-  tavily: tvly-climigratetavily999999999
-security:
-  version: 1
-  profile: llm_judge
-`
-	if err := os.WriteFile(config.PathIn(cfgDir), []byte(v1YAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	code, out, errOut := runRootCmd(t, "config", "migrate-secrets")
-	if code != 0 {
-		t.Fatalf("config migrate-secrets exited %d, stderr: %s", code, errOut)
-	}
-	if strings.Contains(out, "climigratesecret") || strings.Contains(out, "climigratetavily") {
-		t.Fatalf("migrate-secrets leaked secret value in stdout:\n%s", out)
-	}
-	if !strings.Contains(out, "file://") || !strings.Contains(out, "Backup:") {
-		t.Fatalf("migrate-secrets stdout missing expected summary:\n%s", out)
-	}
-
-	// Second run is idempotent.
-	code2, out2, errOut2 := runRootCmd(t, "config", "migrate-secrets")
-	if code2 != 0 {
-		t.Fatalf("second migrate-secrets exited %d, stderr: %s", code2, errOut2)
-	}
-	if !strings.Contains(strings.ToLower(out2), "already migrated") {
-		t.Fatalf("expected idempotent message on second run, got:\n%s", out2)
-	}
-}
-
-func TestConfigMigrateSecretsEnvFlagCommand(t *testing.T) {
-	_, cfgDir := setupCmdHome(t)
-	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	v1YAML := `provider: openai
-default_model: gpt-5
-api_keys:
-  openai: sk-proj-clienvflagsecret999999999
-`
-	if err := os.WriteFile(config.PathIn(cfgDir), []byte(v1YAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	code, out, errOut := runRootCmd(t, "config", "migrate-secrets", "--env")
-	t.Cleanup(func() {
-		if cfgCmd, _, err := rootCmd.Find([]string{"config", "migrate-secrets"}); err == nil && cfgCmd != nil {
-			_ = cfgCmd.Flags().Set("env", "false")
+	if runtime.GOOS != "windows" {
+		for name, want := range map[string]os.FileMode{path: 0o600, cfgDir: 0o700} {
+			fi, err := os.Stat(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fi.Mode().Perm(); got != want {
+				t.Errorf("%s mode = %o, want %o", name, got, want)
+			}
 		}
-	})
-	if code != 0 {
-		t.Fatalf("config migrate-secrets --env exited %d, stderr: %s", code, errOut)
 	}
-	if strings.Contains(out, "clienvflagsecret") {
-		t.Fatalf("migrate-secrets --env leaked secret:\n%s", out)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load after init: %v", err)
 	}
-	if !strings.Contains(out, "env://OPENAI_API_KEY") {
-		t.Fatalf("migrate-secrets --env output missing env:// ref:\n%s", out)
+	if cfg.Version != config.SchemaVersion || cfg.EffectiveSandboxMode(true) != config.SandboxRequired {
+		t.Fatalf("unexpected starter config: %+v", cfg)
 	}
-}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-func TestConfigShowHidesExecArgumentsAndWarnsOnPassthrough(t *testing.T) {
-	_, cfgDir := setupCmdHome(t)
-	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+	code, _, errOut = runRootCmd(t, "config", "init")
+	if code == 0 || !strings.Contains(errOut, "already exists") {
+		t.Fatalf("second config init exited %d, stderr: %s", code, errOut)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	rawYAML := `version: 2
-connections:
-  vault:
-    provider: openai
-    api_key: exec:///usr/local/bin/vault-helper?arg=read&arg=opaque-cmdshow-token-0123456789
-models:
-  primary:
-    connection: vault
-    model: gpt-5
-env_passthrough:
-  - DOCKER_HOST
-`
-	if err := os.WriteFile(config.PathIn(cfgDir), []byte(rawYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runRootCmd(t, "config", "show")
-	if code != 0 {
-		t.Fatalf("config show exited %d, stderr: %s", code, errOut)
-	}
-	if strings.Contains(out+errOut, "opaque-cmdshow-token") {
-		t.Fatalf("config show printed an exec argument:\n%s", out)
-	}
-	if !strings.Contains(out, "vault-helper") {
-		t.Fatalf("config show should still name the helper:\n%s", out)
-	}
-	if !strings.Contains(errOut, "DOCKER_HOST") {
-		t.Fatalf("config show should warn about DOCKER_HOST passthrough, stderr:\n%s", errOut)
+	if !bytes.Equal(before, after) {
+		t.Fatal("config init changed the existing file")
 	}
 }

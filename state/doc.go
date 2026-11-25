@@ -6,7 +6,8 @@
 //
 // Contracts:
 //   - Open creates the database 0600 inside a 0700 directory, in WAL mode
-//     with an immediate-lock transaction default.
+//     with an immediate-lock transaction default. Existing databases must
+//     carry the CvkeHarness application ID and supported schema version.
 //   - Each owning package declares its tables as a Migration with its own
 //     Domain and calls Store.Migrate after Open. Domains are versioned
 //     independently in schema_migrations, so parallel tasks never edit a
