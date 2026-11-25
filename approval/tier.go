@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
-	"github.com/glebenator/cvkeharness/internal/termui"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -12,14 +11,21 @@ import (
 // metadata alone, independent of card.Tier.
 //
 // Rules (plan 2.7):
-//   - Tier 2: PROD target environment, destructive delete (effect or change),
-//     stateful change, any taint provenance, or irreversible / unknown
-//     reversibility on non-read actions.
-//   - Tier 0: confined reads / dry-runs only (no Changes, at least one Effect,
-//     all Effects are commands.read, not PROD, untainted, not irreversible).
+//   - Tier 2: PROD target environment (after normalization), a suspicious
+//     environment label (one that contains anything but printable ASCII, or
+//     that normalization would change), destructive delete (effect or
+//     change), stateful change, any taint provenance, or irreversible /
+//     unknown reversibility on anything that is not Tier 0.
+//   - Tier 0: verified read-only execution only. The card must carry caller
+//     verified evidence (Confined or DryRun), at least one Effect, and only
+//     read-class Effects (commands.read). Confined cards must have no
+//     Changes; DryRun cards may list the Changes they preview. Never PROD,
+//     tainted or irreversible.
 //   - Tier 1: reversible or recoverable untainted mutations.
+//
+// Zero values of every field select the strict interpretation.
 func MinimumTier(card EffectCard) Tier {
-	if isProdEnvironment(card.Target.Environment) {
+	if environmentRequiresTier2(card.Target.Environment) {
 		return Tier2
 	}
 	if card.Tainted() {
@@ -31,7 +37,7 @@ func MinimumTier(card EffectCard) Tier {
 	if hasStatefulChange(card) {
 		return Tier2
 	}
-	if isConfinedRead(card) {
+	if isVerifiedReadOnly(card) {
 		return Tier0
 	}
 	if card.Reversibility != Reversible && card.Reversibility != Recoverable {
@@ -57,49 +63,117 @@ func EffectiveTier(card EffectCard) Tier {
 	return floor
 }
 
-// SalientTarget returns the single-line, secret-masked, terminal-sanitized
-// target string an operator must re-type to confirm a Tier 2 action.
+const (
+	// minSalientVisible is the minimum number of visible (non-space)
+	// characters a Tier 2 confirmation string must have.
+	minSalientVisible = 3
+	// maxSalientBytes bounds how much an operator is asked to re-type.
+	maxSalientBytes = 64
+)
+
+// reservedConfirmations are tokens an operator might type out of habit at
+// any prompt. A confirmation string equal to one of them (case-insensitive)
+// would turn Tier 2 back into a single-word approval.
+var reservedConfirmations = map[string]bool{
+	"a": true, "y": true, "n": true, "q": true, "ok": true, "no": true,
+	"yes": true, "yep": true, "yeah": true, "yup": true, "sure": true,
+	"okay": true, "approve": true, "approved": true, "accept": true,
+	"allow": true, "confirm": true, "confirmed": true, "continue": true,
+	"proceed": true, "go": true, "run": true, "do": true, "true": true,
+	"false": true, "reject": true, "deny": true, "cancel": true,
+	"abort": true, "quit": true, "exit": true, "stop": true, "none": true,
+	"null": true, "nil": true, "redacted": true,
+}
+
+// SalientTarget returns the string an operator must re-type to confirm a
+// Tier 2 action, or "" when no acceptable string exists. An empty return
+// means the request cannot be approved from an interactive prompt at all.
 //
-// If card.SalientTarget is empty (or empty after sanitization), it falls back
-// deterministically to the first destructive/stateful Change subject, then any
-// Change subject, then an Effect target, then Target.Host, then Action. An
-// empty return means no safe confirmation token exists and the broker must
-// refuse approval.
+// Candidates, in order: card.SalientTarget (only when it equals one of the
+// resource identifiers below, so it is always derived from the actual host
+// or resource), destructive or stateful Change subjects, other Change
+// subjects, Effect targets, then Target.Host. The tool/action name is never
+// used. A candidate (after trimming surrounding spaces) is accepted only if:
+//   - it is printable ASCII (no controls, escapes, invisible or format
+//     characters, combining marks or non-ASCII confusables), with no '"' or
+//     '\' and no run of two or more spaces, so it reads unambiguously;
+//   - it has at least 3 visible characters and at most 64 bytes;
+//   - secret masking leaves it unchanged (it contains no secret);
+//   - it is not a reserved shortcut token (a, y, yes, n, no, approve, ...).
 func SalientTarget(card EffectCard) string {
-	if s := sanitizeSingleLine(card.SalientTarget); s != "" {
-		return s
-	}
+	var resources []string
 	for _, ch := range card.Changes {
 		if ch.Stateful || isDestructiveChangeAction(ch.Action) {
-			if s := sanitizeSingleLine(ch.Subject); s != "" {
-				return s
-			}
+			resources = append(resources, ch.Subject)
 		}
 	}
 	for _, ch := range card.Changes {
-		if s := sanitizeSingleLine(ch.Subject); s != "" {
-			return s
+		if !ch.Stateful && !isDestructiveChangeAction(ch.Action) {
+			resources = append(resources, ch.Subject)
 		}
 	}
 	for _, eff := range card.Effects {
-		if s := sanitizeSingleLine(eff.Target); s != "" {
+		resources = append(resources, eff.Target)
+	}
+	resources = append(resources, card.Target.Host)
+
+	if preferred := strings.TrimSpace(card.SalientTarget); preferred != "" {
+		for _, r := range resources {
+			if strings.TrimSpace(r) == preferred {
+				if acceptableSalient(preferred) {
+					return preferred
+				}
+				break
+			}
+		}
+	}
+	for _, r := range resources {
+		if s := strings.TrimSpace(r); acceptableSalient(s) {
 			return s
 		}
 	}
-	if s := sanitizeSingleLine(card.Target.Host); s != "" {
-		return s
-	}
-	if s := sanitizeSingleLine(card.Action); s != "" {
-		return s
-	}
 	return ""
+}
+
+func acceptableSalient(s string) bool {
+	if len(s) > maxSalientBytes {
+		return false
+	}
+	visible := 0
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == ' ':
+			if prevSpace {
+				return false
+			}
+			prevSpace = true
+			continue
+		case c < 0x21 || c > 0x7E, c == '"', c == '\\':
+			return false
+		}
+		prevSpace = false
+		visible++
+	}
+	if visible < minSalientVisible {
+		return false
+	}
+	if reservedConfirmations[strings.ToLower(s)] {
+		return false
+	}
+	return secrets.Mask(s) == s
 }
 
 // tier2Reasons explains in plain words why card requires Tier 2 confirmation.
 func tier2Reasons(card EffectCard) []string {
 	var reasons []string
-	if isProdEnvironment(card.Target.Environment) {
+	prod, suspicious := classifyEnvironment(card.Target.Environment)
+	if prod {
 		reasons = append(reasons, "PROD target")
+	}
+	if suspicious {
+		reasons = append(reasons, "suspicious environment label")
 	}
 	if card.Tainted() {
 		reasons = append(reasons, "tainted session")
@@ -110,19 +184,14 @@ func tier2Reasons(card EffectCard) []string {
 	if hasStatefulChange(card) {
 		reasons = append(reasons, "stateful change")
 	}
-	if !isConfinedRead(card) {
+	if !isVerifiedReadOnly(card) {
 		switch card.Reversibility {
+		case Reversible, Recoverable:
 		case Irreversible:
 			reasons = append(reasons, "irreversible action")
-		case ReversibilityUnknown:
-			reasons = append(reasons, "unknown reversibility")
 		default:
-			if card.Reversibility != Reversible && card.Reversibility != Recoverable {
-				reasons = append(reasons, "unknown reversibility")
-			}
+			reasons = append(reasons, "unknown reversibility")
 		}
-	} else if card.Reversibility == Irreversible {
-		reasons = append(reasons, "irreversible action")
 	}
 	if len(reasons) == 0 && card.Tier >= Tier2 {
 		reasons = append(reasons, "escalated by policy")
@@ -130,21 +199,72 @@ func tier2Reasons(card EffectCard) []string {
 	return reasons
 }
 
-func isProdEnvironment(env string) bool {
-	e := strings.ToLower(strings.TrimSpace(termui.SanitizeLine(env)))
-	if e == "" {
-		return false
+// environmentRequiresTier2 reports whether env is a PROD label or a label
+// that cannot be classified safely.
+func environmentRequiresTier2(env string) bool {
+	prod, suspicious := classifyEnvironment(env)
+	return prod || suspicious
+}
+
+// classifyEnvironment normalizes env and reports whether it names a
+// production environment and whether it is suspicious.
+//
+// An environment label is operator configuration, so anything other than
+// printable ASCII with single interior spaces is suspicious: escapes,
+// controls, zero-width / format characters and non-ASCII confusables could
+// make "pr​od" or a fullwidth "ｐｒｏｄ" display like PROD while not
+// matching it. The PROD check runs on the label with every non-ASCII and
+// non-printable rune removed, so hidden characters cannot split the word.
+func classifyEnvironment(env string) (prod, suspicious bool) {
+	trimmed := strings.TrimSpace(env)
+	if trimmed == "" {
+		return false, false
 	}
-	if e == "prod" || e == "production" {
-		return true
+	var visible strings.Builder
+	prevSpace := false
+	for _, r := range trimmed {
+		switch {
+		case r == ' ':
+			if prevSpace {
+				suspicious = true
+			}
+			prevSpace = true
+			visible.WriteRune(r)
+			continue
+		case r < 0x21 || r > 0x7E:
+			suspicious = true
+			prevSpace = false
+			continue
+		}
+		prevSpace = false
+		visible.WriteRune(r)
 	}
-	if strings.HasPrefix(e, "prod-") || strings.HasPrefix(e, "prod_") || strings.HasPrefix(e, "prod/") || strings.HasPrefix(e, "prod.") {
-		return true
+	return isProdLabel(strings.ToLower(visible.String())), suspicious
+}
+
+// isProdLabel matches prod, production, prd and live as words (optionally
+// followed by digits, as in prod2), and words ending in prod/production
+// (euprod), except negations such as non-prod, nonprod, pre-prod, preprod
+// and pre-production.
+func isProdLabel(lower string) bool {
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	for i, tok := range tokens {
+		base := strings.TrimRight(tok, "0123456789")
+		negated := i > 0 && (tokens[i-1] == "non" || tokens[i-1] == "pre")
+		switch {
+		case base == "prod" || base == "production" || base == "prd" || base == "live":
+			if !negated {
+				return true
+			}
+		case strings.HasSuffix(base, "prod") || strings.HasSuffix(base, "production"):
+			if !negated && !strings.HasPrefix(base, "non") && !strings.HasPrefix(base, "pre") {
+				return true
+			}
+		}
 	}
-	if strings.HasPrefix(e, "non") || strings.HasPrefix(e, "pre") {
-		return false
-	}
-	return strings.HasSuffix(e, "-prod") || strings.HasSuffix(e, "_prod") || strings.HasSuffix(e, "/prod") || strings.HasSuffix(e, ".prod")
+	return false
 }
 
 func hasDestructiveDelete(card EffectCard) bool {
@@ -182,14 +302,21 @@ func hasStatefulChange(card EffectCard) bool {
 	return false
 }
 
-func isConfinedRead(card EffectCard) bool {
-	if len(card.Changes) > 0 || len(card.Effects) == 0 {
+// isVerifiedReadOnly reports whether card qualifies for Tier 0: verified
+// confinement or dry-run evidence and only read-class effects.
+func isVerifiedReadOnly(card EffectCard) bool {
+	if !card.Confined && !card.DryRun {
 		return false
 	}
-	if card.Reversibility == Irreversible {
+	if len(card.Effects) == 0 {
 		return false
 	}
-	if card.Reversibility != ReversibilityUnknown && card.Reversibility != Reversible && card.Reversibility != Recoverable {
+	if len(card.Changes) > 0 && !card.DryRun {
+		return false
+	}
+	switch card.Reversibility {
+	case ReversibilityUnknown, Reversible, Recoverable:
+	default:
 		return false
 	}
 	for _, eff := range card.Effects {
@@ -198,16 +325,4 @@ func isConfinedRead(card EffectCard) bool {
 		}
 	}
 	return true
-}
-
-// sanitizeText applies terminal sanitization and secret masking while
-// preserving newlines/tabs for multiline fields (commands, diffs, advice).
-func sanitizeText(s string) string {
-	return termui.Sanitize(secrets.Mask(termui.Sanitize(s)))
-}
-
-// sanitizeSingleLine masks secrets (including multiline PEM blocks smuggled
-// into a single-line field) and collapses the result into one terminal-safe line.
-func sanitizeSingleLine(s string) string {
-	return strings.TrimSpace(termui.SanitizeLine(secrets.Mask(termui.Sanitize(s))))
 }

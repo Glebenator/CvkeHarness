@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/glebenator/cvkeharness/securitypolicy"
@@ -20,9 +21,10 @@ func TestMinimumTier(t *testing.T) {
 		{
 			name: "confined read on local host is Tier0",
 			card: EffectCard{
-				Action:  "file_read",
-				Target:  Target{Host: "localhost", Environment: "dev", Verified: true},
-				Effects: []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
+				Action:   "file_read",
+				Confined: true,
+				Target:   Target{Host: "localhost", Environment: "dev", Verified: true},
+				Effects:  []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
 			},
 			want: Tier0,
 		},
@@ -30,6 +32,7 @@ func TestMinimumTier(t *testing.T) {
 			name: "confined read with Reversible is Tier0",
 			card: EffectCard{
 				Action:        "service_inspect",
+				Confined:      true,
 				Target:        Target{Host: "staging-1", Environment: "staging", Verified: true},
 				Effects:       []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
 				Reversibility: Reversible,
@@ -177,6 +180,86 @@ func TestMinimumTier(t *testing.T) {
 			want: Tier2,
 		},
 		{
+			name: "unconfined read with unknown reversibility is Tier2",
+			card: EffectCard{
+				Action:  "file_read",
+				Target:  Target{Host: "localhost", Environment: "dev"},
+				Effects: []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
+			},
+			want: Tier2,
+		},
+		{
+			name: "unconfined reversible read is Tier1, not Tier0",
+			card: EffectCard{
+				Action:        "file_read",
+				Target:        Target{Host: "localhost", Environment: "dev"},
+				Effects:       []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
+				Reversibility: Reversible,
+			},
+			want: Tier1,
+		},
+		{
+			name: "verified dry-run prepare with read-only effects is Tier0",
+			card: EffectCard{
+				Action:        "package_manage",
+				Summary:       "prepare: apt-get install --dry-run nginx",
+				DryRun:        true,
+				Target:        Target{Host: "staging-1", Environment: "staging", Verified: true},
+				Changes:       []Change{{Kind: ChangePackage, Subject: "nginx", Action: "install"}},
+				Effects:       []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
+				Reversibility: Reversible,
+			},
+			want: Tier0,
+		},
+		{
+			name: "dry-run flag does not lower a card with mutating effects",
+			card: EffectCard{
+				Action:        "package_manage",
+				DryRun:        true,
+				Target:        Target{Host: "staging-1", Environment: "staging"},
+				Effects:       []securitypolicy.Effect{{Setting: securitypolicy.SettingPackageChanges}},
+				Reversibility: Reversible,
+			},
+			want: Tier1,
+		},
+		{
+			name: "confined flag does not cover changes",
+			card: EffectCard{
+				Action:        "file_write",
+				Confined:      true,
+				Target:        Target{Host: "localhost", Environment: "dev"},
+				Changes:       []Change{{Kind: ChangeFile, Subject: "/tmp/x", Action: "modify"}},
+				Effects:       []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
+				Reversibility: Reversible,
+			},
+			want: Tier1,
+		},
+		{
+			name: "confined flag without effects is not Tier0",
+			card: EffectCard{Action: "file_read", Confined: true, Reversibility: Reversible},
+			want: Tier1,
+		},
+		{
+			name: "confined remote read is not a local read",
+			card: EffectCard{
+				Action:   "ssh_read",
+				Confined: true,
+				Target:   Target{Host: "web-01", Environment: "staging"},
+				Effects:  []securitypolicy.Effect{{Setting: securitypolicy.SettingRemoteRead}},
+			},
+			want: Tier2,
+		},
+		{
+			name: "confined read on PROD is Tier2",
+			card: EffectCard{
+				Action:   "file_read",
+				Confined: true,
+				Target:   Target{Host: "web-01", Environment: "prod"},
+				Effects:  []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
+			},
+			want: Tier2,
+		},
+		{
 			name: "read with explicit Irreversible fails closed to Tier2",
 			card: EffectCard{
 				Action:        "file_read",
@@ -199,10 +282,11 @@ func TestMinimumTier(t *testing.T) {
 
 func TestEffectiveTierNeverLowers(t *testing.T) {
 	readCard := EffectCard{
-		Action:  "file_read",
-		Target:  Target{Host: "localhost", Environment: "dev"},
-		Effects: []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
-		Tier:    Tier1,
+		Action:   "file_read",
+		Confined: true,
+		Target:   Target{Host: "localhost", Environment: "dev"},
+		Effects:  []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
+		Tier:     Tier1,
 	}
 	if got := EffectiveTier(readCard); got != Tier1 {
 		t.Errorf("EffectiveTier lowered Tier1 read to %v", got)
@@ -241,9 +325,26 @@ func TestSalientTarget(t *testing.T) {
 		want string
 	}{
 		{
-			name: "explicit SalientTarget sanitized",
+			name: "explicit SalientTarget naming a resource is used",
+			card: EffectCard{
+				SalientTarget: "db-01",
+				Changes:       []Change{{Kind: ChangeContainer, Subject: "postgres", Action: "upgrade", Stateful: true}},
+				Target:        Target{Host: "db-01"},
+			},
+			want: "db-01",
+		},
+		{
+			name: "explicit SalientTarget altered by sanitization is refused",
 			card: EffectCard{SalientTarget: "\x1b[31mprod-db-01\x1b[0m\nfake"},
-			want: "prod-db-01 fake",
+			want: "",
+		},
+		{
+			name: "explicit SalientTarget not naming any resource is ignored",
+			card: EffectCard{
+				SalientTarget: "harmless-thing",
+				Changes:       []Change{{Kind: ChangeContainer, Subject: "postgres", Action: "upgrade", Stateful: true}},
+			},
+			want: "postgres",
 		},
 		{
 			name: "prefers destructive or stateful change subject",
@@ -278,9 +379,63 @@ func TestSalientTarget(t *testing.T) {
 			want: "prod-web-01",
 		},
 		{
-			name: "falls back to action",
+			name: "never falls back to the action name",
 			card: EffectCard{Action: "compose_manage"},
-			want: "compose_manage",
+			want: "",
+		},
+		{
+			name: "whitespace target with only an action is refused",
+			card: EffectCard{SalientTarget: "   ", Action: "service_manage"},
+			want: "",
+		},
+		{
+			name: "single-letter shortcut targets are refused",
+			card: EffectCard{SalientTarget: "a", Changes: []Change{{Subject: "a"}, {Subject: "y"}}, Target: Target{Host: "n"}},
+			want: "",
+		},
+		{
+			name: "reserved words are refused",
+			card: EffectCard{Changes: []Change{{Subject: "yes"}, {Subject: "APPROVE"}, {Subject: "ok"}}, Target: Target{Host: "confirm"}},
+			want: "",
+		},
+		{
+			name: "zero-width-only target is refused",
+			card: EffectCard{SalientTarget: "\u200b", Changes: []Change{{Subject: "\u200b"}}},
+			want: "",
+		},
+		{
+			name: "invisible and format characters are refused",
+			card: EffectCard{Changes: []Change{
+				{Subject: "post\u200cgres"}, {Subject: "post\u200dgres"}, {Subject: "post\u2060gres"},
+				{Subject: "\ufeffpostgres"}, {Subject: "post\u00adgres"}, {Subject: "postgres\ufe0f"},
+				{Subject: "\u0301\u0301\u0301"}, {Subject: "p\u0301\u0301"},
+			}},
+			want: "",
+		},
+		{
+			name: "non-ASCII confusable falls back to a safe ASCII target",
+			card: EffectCard{Changes: []Change{{Subject: "p\u043estgres"}}, Target: Target{Host: "db-01"}},
+			want: "db-01",
+		},
+		{
+			name: "too short after trimming is refused",
+			card: EffectCard{Changes: []Change{{Subject: " db "}}},
+			want: "",
+		},
+		{
+			name: "quote or doubled space would make the prompt ambiguous",
+			card: EffectCard{Changes: []Change{{Subject: `my"db`}, {Subject: "my  db"}}, Target: Target{Host: "db-01"}},
+			want: "db-01",
+		},
+		{
+			name: "target containing a secret is refused",
+			card: EffectCard{Changes: []Change{{Subject: "password=hunter2"}}, Target: Target{Host: "db-01"}},
+			want: "db-01",
+		},
+		{
+			name: "overlong target is refused",
+			card: EffectCard{Changes: []Change{{Subject: strings.Repeat("x", 65)}}, Target: Target{Host: "db-01"}},
+			want: "db-01",
 		},
 		{
 			name: "empty when all fields empty or pure escapes",
@@ -293,6 +448,56 @@ func TestSalientTarget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := SalientTarget(tc.card); got != tc.want {
 				t.Errorf("SalientTarget() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnvironmentNormalization(t *testing.T) {
+	mutation := func(env string) EffectCard {
+		return EffectCard{
+			Action:        "service_manage",
+			Target:        Target{Host: "web-01", Environment: env, Verified: true},
+			Changes:       []Change{{Kind: ChangeService, Subject: "nginx.service", Action: "restart"}},
+			Effects:       []securitypolicy.Effect{{Setting: securitypolicy.SettingServiceChanges}},
+			Reversibility: Reversible,
+		}
+	}
+	tests := []struct {
+		env  string
+		want Tier
+	}{
+		{"staging", Tier1},
+		{"Staging", Tier1},
+		{" staging ", Tier1},
+		{"lab", Tier1},
+		{"dev", Tier1},
+		{"non-prod", Tier1},
+		{"nonprod", Tier1},
+		{"preprod", Tier1},
+		{"pre-production", Tier1},
+		{"prod", Tier2},
+		{"Prod", Tier2},
+		{"PRODUCTION", Tier2},
+		{"prd", Tier2},
+		{"prod2", Tier2},
+		{"prod-us-east", Tier2},
+		{"us-east-1.prod", Tier2},
+		{"euprod", Tier2},
+		{"live", Tier2},
+		{"pr\u200bod", Tier2},               // zero-width space
+		{"pro\u00add", Tier2},               // soft hyphen
+		{"\ufeffstaging", Tier2},            // BOM: changes under normalization
+		{"stag\u0131ng", Tier2},             // dotless i: non-ASCII confusable
+		{"\uff50\uff52\uff4f\uff44", Tier2}, // fullwidth "prod"
+		{"\u0440rod", Tier2},                // Cyrillic er
+		{"stag\x1b[0ming", Tier2},           // escape sequence
+		{"stag\ting", Tier2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.env, func(t *testing.T) {
+			if got := MinimumTier(mutation(tc.env)); got != tc.want {
+				t.Errorf("MinimumTier(env %q) = %v, want %v", tc.env, got, tc.want)
 			}
 		})
 	}

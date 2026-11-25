@@ -28,122 +28,118 @@ type FormatOptions struct {
 	// Now is the reference time used to format relative Request.ExpiresAt
 	// durations. When zero, time.Now() is used.
 	Now time.Time
+	// Width is the terminal width in columns. Every physical line of the
+	// card fits in it, so the terminal never wraps a line and untrusted text
+	// can never start at column one. Zero means 80; values below 32 are
+	// raised to 32.
+	Width int
 }
 
 // FormatCard renders req's Effect Card as readable terminal text (excluding
 // the interactive prompt line). Every untrusted string from req and req.Card
-// passes through secret masking and terminal sanitization before display.
+// is secret-masked, terminal-sanitized, stripped of hidden characters
+// (shown as <U+XXXX>), capped with an explicit "… (N more characters)"
+// marker, and hard-wrapped below an indent or gutter.
 func FormatCard(req Request, opts FormatOptions) string {
 	tier := EffectiveTier(req.Card)
 	style := cardStyler{color: opts.Color}
-
-	var b strings.Builder
+	w := newCardWriter(opts.Width)
+	ruleLen := min(ruleWidth, w.width)
 
 	if tier == Tier2 {
-		rule := strings.Repeat("=", ruleWidth)
-		b.WriteString(style.redBold(rule))
-		b.WriteByte('\n')
-		b.WriteString(style.tier2Banner("!! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!"))
-		b.WriteByte('\n')
-		b.WriteString(style.redBold(rule))
-		b.WriteByte('\n')
+		rule := strings.Repeat("=", ruleLen)
+		w.line("", "", style.redBold(rule))
+		w.line("", "   ", style.tier2Banner("!! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!"))
+		w.line("", "", style.redBold(rule))
 	} else {
-		rule := strings.Repeat("-", ruleWidth)
-		b.WriteString(style.dim(rule))
-		b.WriteByte('\n')
-		b.WriteString(style.cyanBold("APPROVAL REQUIRED  [Tier 1 · Single-use]"))
-		b.WriteByte('\n')
-		b.WriteString(style.dim(rule))
-		b.WriteByte('\n')
+		rule := strings.Repeat("-", ruleLen)
+		w.line("", "", style.dim(rule))
+		w.line("", "  ", style.cyanBold("APPROVAL REQUIRED  [Tier 1 · Single-use]"))
+		w.line("", "", style.dim(rule))
 	}
 
 	if req.Card.Tainted() {
-		b.WriteString(style.yellowBold(formatTaintLine(req.Card.Taint)))
-		b.WriteByte('\n')
+		w.line("", "  ", style.yellowBold(formatTaintLine(req.Card.Taint)))
 	}
 
-	writeKV(&b, style, "Target:", formatTarget(req.Card.Target, style))
-	writeKV(&b, style, "Reversibility:", formatReversibility(req.Card.Reversibility, style))
+	writeKV(w, style, "Target:", formatTarget(req.Card.Target, style))
+	writeKV(w, style, "Reversibility:", formatReversibility(req.Card.Reversibility, style))
 
 	if tier == Tier2 {
 		if reasons := tier2Reasons(req.Card); len(reasons) > 0 {
-			writeKV(&b, style, "Why Tier 2:", style.redBold(strings.Join(reasons, ", ")))
+			writeKV(w, style, "Why Tier 2:", style.redBold(strings.Join(reasons, ", ")))
 		}
 	}
 
 	if actionLine := formatActionSummary(req.Card); actionLine != "" {
-		writeKV(&b, style, "Action:", actionLine)
+		writeKV(w, style, "Action:", actionLine)
 	}
 
-	if reason := sanitizeSingleLine(req.Reason); reason != "" {
-		writeKV(&b, style, "Reason:", reason)
+	if reason := displayLine(req.Reason); reason != "" {
+		writeKV(w, style, "Reason:", reason)
 	}
 
-	if cmd := strings.TrimRight(sanitizeText(req.Card.Command), "\n"); strings.TrimSpace(cmd) != "" {
-		b.WriteByte('\n')
-		b.WriteString(style.bold("Command:"))
-		b.WriteByte('\n')
-		writeIndentedBlock(&b, cmd, "  ")
+	if cmd := displayBlock(req.Card.Command, maxCommandField); cmd != "" {
+		w.blank()
+		w.line("", "", style.bold("Command:"))
+		w.block("  ", cmd)
 	}
 
 	if len(req.Card.Changes) > 0 {
-		b.WriteByte('\n')
-		b.WriteString(style.bold("Changes:"))
-		b.WriteByte('\n')
+		w.blank()
+		w.line("", "", style.bold("Changes:"))
 		for _, ch := range req.Card.Changes {
-			writeChange(&b, ch, style)
+			writeChange(w, ch, style)
 		}
 	}
 
 	if len(req.Card.Effects) > 0 {
-		b.WriteByte('\n')
-		b.WriteString(style.bold("Effects:"))
-		b.WriteByte('\n')
+		w.blank()
+		w.line("", "", style.bold("Effects:"))
 		for _, eff := range req.Card.Effects {
-			writeEffect(&b, eff)
+			writeEffect(w, eff)
 		}
 	}
 
-	if advice := strings.TrimRight(sanitizeText(req.Advice), "\n"); strings.TrimSpace(advice) != "" {
-		b.WriteByte('\n')
-		b.WriteString(style.dim("Advisor note (untrusted):"))
-		b.WriteByte('\n')
-		writeIndentedBlock(&b, advice, "  ")
+	if advice := displayBlock(req.Advice, maxAdviceField); advice != "" {
+		w.blank()
+		w.line("", "", style.dim("Advisor note (untrusted):"))
+		w.block("  ", advice)
 	}
 
-	b.WriteByte('\n')
-	writeKV(&b, style, "Scope:", formatScope(req, opts.Now))
+	w.blank()
+	writeKV(w, style, "Scope:", formatScope(req, opts.Now))
 
 	if tier == Tier2 {
-		b.WriteString(style.redBold(strings.Repeat("=", ruleWidth)))
-		b.WriteByte('\n')
+		w.line("", "", style.redBold(strings.Repeat("=", ruleLen)))
 	} else {
-		b.WriteString(style.dim(strings.Repeat("-", ruleWidth)))
-		b.WriteByte('\n')
+		w.line("", "", style.dim(strings.Repeat("-", ruleLen)))
 	}
 
-	return b.String()
+	return w.b.String()
 }
 
-func writeKV(b *strings.Builder, style cardStyler, label, value string) {
-	padded := fmt.Sprintf("%-14s ", label)
-	b.WriteString(style.bold(padded))
-	b.WriteString(value)
-	b.WriteByte('\n')
-}
-
-func writeIndentedBlock(b *strings.Builder, text, indent string) {
-	for _, line := range strings.Split(text, "\n") {
-		b.WriteString(indent)
-		b.WriteString(line)
-		b.WriteByte('\n')
+// displayBlock is cleanText with trailing newlines removed and the result
+// capped to max runes; it returns "" for blank text.
+func displayBlock(s string, max int) string {
+	text := strings.TrimRight(cleanText(s), "\n")
+	if strings.TrimSpace(text) == "" {
+		return ""
 	}
+	return capRunes(text, max)
+}
+
+const kvLabelWidth = 15
+
+func writeKV(w *cardWriter, style cardStyler, label, value string) {
+	padded := fmt.Sprintf("%-*s", kvLabelWidth, label)
+	w.line(style.bold(padded), strings.Repeat(" ", kvLabelWidth), value)
 }
 
 func formatTaintLine(sources []TaintSource) string {
 	labels := make([]string, 0, len(sources))
 	for _, src := range sources {
-		label := sanitizeSingleLine(src.Label)
+		label := displayIdent(src.Label)
 		if label == "" {
 			label = "untrusted input"
 		}
@@ -153,16 +149,20 @@ func formatTaintLine(sources []TaintSource) string {
 }
 
 func formatTarget(t Target, style cardStyler) string {
-	host := sanitizeSingleLine(t.Host)
+	host := displayIdent(t.Host)
 	if host == "" {
 		host = "unknown host"
 	}
-	env := sanitizeSingleLine(t.Environment)
+	env := displayIdent(t.Environment)
 	var envPart string
 	if env != "" {
-		if isProdEnvironment(env) {
+		prod, suspicious := classifyEnvironment(t.Environment)
+		switch {
+		case prod:
 			envPart = style.redBold(strings.ToUpper(env))
-		} else {
+		case suspicious:
+			envPart = style.redBold(env)
+		default:
 			envPart = env
 		}
 	} else {
@@ -190,8 +190,8 @@ func formatReversibility(r Reversibility, style cardStyler) string {
 }
 
 func formatActionSummary(card EffectCard) string {
-	action := sanitizeSingleLine(card.Action)
-	summary := sanitizeSingleLine(card.Summary)
+	action := displayLine(card.Action)
+	summary := displayLine(card.Summary)
 	switch {
 	case action != "" && summary != "":
 		return action + " — " + summary
@@ -202,66 +202,58 @@ func formatActionSummary(card EffectCard) string {
 	}
 }
 
-func writeChange(b *strings.Builder, ch Change, style cardStyler) {
-	kind := sanitizeSingleLine(string(ch.Kind))
-	action := sanitizeSingleLine(ch.Action)
-	subject := sanitizeSingleLine(ch.Subject)
+func writeChange(w *cardWriter, ch Change, style cardStyler) {
+	kind := displayLine(string(ch.Kind))
+	action := displayLine(ch.Action)
+	subject := displayLine(ch.Subject)
 
-	b.WriteString("  - ")
+	var head strings.Builder
 	if kind != "" {
-		b.WriteByte('[')
-		b.WriteString(kind)
-		b.WriteString("] ")
+		head.WriteByte('[')
+		head.WriteString(kind)
+		head.WriteString("] ")
 	}
 	switch {
 	case action != "" && subject != "":
-		b.WriteString(action)
-		b.WriteByte(' ')
-		b.WriteString(subject)
+		head.WriteString(action)
+		head.WriteByte(' ')
+		head.WriteString(subject)
 	case action != "":
-		b.WriteString(action)
+		head.WriteString(action)
 	case subject != "":
-		b.WriteString(subject)
+		head.WriteString(subject)
 	default:
-		b.WriteString("change")
+		head.WriteString("change")
 	}
 	if ch.Stateful {
-		b.WriteByte(' ')
-		b.WriteString(style.redBold("(STATEFUL)"))
+		head.WriteByte(' ')
+		head.WriteString(style.redBold("(STATEFUL)"))
 	}
-	b.WriteByte('\n')
+	w.line("  - ", "    ", head.String())
 
-	before := sanitizeSingleLine(ch.Before)
-	after := sanitizeSingleLine(ch.After)
+	before := displayLine(ch.Before)
+	after := displayLine(ch.After)
 	switch {
 	case before != "" && after != "":
-		b.WriteString("    ")
-		b.WriteString(before)
-		b.WriteString(" -> ")
-		b.WriteString(after)
-		b.WriteByte('\n')
+		w.line("    ", "      ", before+" -> "+after)
 	case before != "":
-		b.WriteString("    before: ")
-		b.WriteString(before)
-		b.WriteByte('\n')
+		w.line("    ", "      ", "before: "+before)
 	case after != "":
-		b.WriteString("    after: ")
-		b.WriteString(after)
-		b.WriteByte('\n')
+		w.line("    ", "      ", "after: "+after)
 	}
 
-	if diff := strings.TrimRight(sanitizeText(ch.Diff), "\n"); strings.TrimSpace(diff) != "" {
-		b.WriteString("    diff:\n")
-		writeIndentedBlock(b, diff, "      ")
+	if diff := displayBlock(ch.Diff, maxDiffField); diff != "" {
+		w.line("    ", "      ", "diff:")
+		w.block("      ", diff)
 	}
 }
 
-func writeEffect(b *strings.Builder, eff securitypolicy.Effect) {
-	setting := sanitizeSingleLine(eff.Setting)
-	detail := sanitizeSingleLine(eff.Detail)
-	target := sanitizeSingleLine(eff.Target)
+func writeEffect(w *cardWriter, eff securitypolicy.Effect) {
+	setting := displayLine(eff.Setting)
+	detail := displayLine(eff.Detail)
+	target := displayLine(eff.Target)
 
-	b.WriteString("  - ")
+	var b strings.Builder
 	if setting != "" {
 		b.WriteString(setting)
 	} else {
@@ -276,16 +268,13 @@ func writeEffect(b *strings.Builder, eff securitypolicy.Effect) {
 		b.WriteString(target)
 		b.WriteByte(')')
 	}
-	b.WriteByte('\n')
+	w.line("  - ", "    ", b.String())
 }
 
 func formatScope(req Request, now time.Time) string {
 	parts := []string{"Single-use exact match"}
-	if digest := sanitizeSingleLine(req.GrantDigest); digest != "" {
-		if len(digest) > 32 {
-			digest = digest[:16] + "..."
-		}
-		parts = append(parts, "grant "+digest)
+	if digest := strings.TrimSpace(req.GrantDigest); digest != "" {
+		parts = append(parts, "grant "+formatDigest(digest))
 	}
 	if !req.ExpiresAt.IsZero() {
 		if now.IsZero() {
@@ -299,6 +288,31 @@ func formatScope(req Request, now time.Time) string {
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// formatDigest shortens a hex grant digest longer than 32 digits to its first
+// 12 digits (enough to tell grants apart on screen; the full digest is bound
+// to the approval, not typed). A digest
+// that is not plain hex is flagged and shown as a short escaped prefix, cut
+// on rune boundaries.
+func formatDigest(digest string) string {
+	if isHex(digest) {
+		if len(digest) > 32 {
+			return digest[:12] + "..."
+		}
+		return digest
+	}
+	return "(not hex) " + capRunes(displayIdent(digest), 16)
+}
+
+func isHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return s != ""
 }
 
 func formatDuration(d time.Duration) string {

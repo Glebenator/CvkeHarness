@@ -23,15 +23,6 @@ func WithColor(enabled bool) CLIOption {
 	}
 }
 
-// WithInteractive overrides automatic terminal detection on the input reader.
-// Production callers should not pass this option so piped or redirected input
-// is always rejected; tests pass WithInteractive(true) with an injected reader.
-func WithInteractive(interactive bool) CLIOption {
-	return func(b *CLIBroker) {
-		b.interactiveOverride = &interactive
-	}
-}
-
 // WithClock overrides the clock used for expiry checks and formatting.
 func WithClock(now func() time.Time) CLIOption {
 	return func(b *CLIBroker) {
@@ -39,25 +30,81 @@ func WithClock(now func() time.Time) CLIOption {
 	}
 }
 
+// WithWidth sets the terminal width the card is wrapped to. Without it the
+// broker asks the output terminal for its size and falls back to 80.
+func WithWidth(columns int) CLIOption {
+	return func(b *CLIBroker) {
+		b.width = columns
+	}
+}
+
+// withInteractive overrides terminal detection on the input reader. It is
+// unexported on purpose: production code cannot make a pipe, file or other
+// non-terminal reader count as an operator, so non-interactive input never
+// approves anything. Tests use it with in-memory readers.
+func withInteractive(interactive bool) CLIOption {
+	return func(b *CLIBroker) {
+		b.interactiveOverride = &interactive
+	}
+}
+
+// withInputFlush replaces the platform flush of pending terminal input
+// (tcflush / FlushConsoleInputBuffer). Test hook.
+func withInputFlush(flush func() error) CLIOption {
+	return func(b *CLIBroker) {
+		b.flushOverride = flush
+	}
+}
+
+// withPromptActiveHook is called once a prompt accepts input, after pending
+// input was discarded. Test hook.
+func withPromptActiveHook(f func()) CLIOption {
+	return func(b *CLIBroker) {
+		b.promptActive = f
+	}
+}
+
 // CLIBroker implements Broker for interactive terminal sessions using an
 // injected io.Reader and io.Writer. It never references os.Stdin or os.Stdout;
 // cmd/ constructs it with the process streams.
+//
+// Input safety:
+//   - Only one prompt is on screen at a time; concurrent Decide calls queue
+//     (honouring their contexts) so cards and keystrokes never interleave.
+//   - Input typed before a prompt is active is discarded: once the prompt is
+//     written, pending terminal input is flushed (tcflush TCIFLUSH on Linux,
+//     TIOCFLUSH on macOS, FlushConsoleInputBuffer on Windows). If the flush
+//     fails the request is rejected.
+//   - A prompt that is cancelled leaves no read pending that could consume
+//     the next prompt's keystrokes: on Linux and macOS terminal reads only
+//     happen once select(2) reports input, so nothing is in flight after a
+//     cancel; elsewhere a read still in flight from an earlier prompt is
+//     discarded when it completes.
+//   - Approval re-checks ctx and ExpiresAt immediately before it is returned.
 type CLIBroker struct {
 	in                  io.Reader
 	out                 io.Writer
 	colorOverride       *bool
 	interactiveOverride *bool
 	clock               func() time.Time
+	width               int
+	flushOverride       func() error
+	promptActive        func()
+
+	// turn serializes prompts; holding it guards port.
+	turn chan struct{}
+	port inputPort
 }
 
 // NewCLIBroker constructs a CLI approval broker reading from in and writing to
-// out. If in is not an interactive terminal (unless overridden for tests) or
-// is closed, Tier 1 and Tier 2 requests are always rejected.
+// out. If in is not an interactive terminal or is closed, Tier 1 and Tier 2
+// requests are always rejected.
 func NewCLIBroker(in io.Reader, out io.Writer, opts ...CLIOption) *CLIBroker {
 	b := &CLIBroker{
 		in:    in,
 		out:   out,
 		clock: time.Now,
+		turn:  make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -68,80 +115,236 @@ func NewCLIBroker(in io.Reader, out io.Writer, opts ...CLIOption) *CLIBroker {
 }
 
 // Decide evaluates req under plan 2.7 tier rules and prompts the operator when
-// required. Tier 0 returns Approved without prompting. Tier 1 requires a
-// single-key 'a'. Tier 2 requires exact re-typing of SalientTarget(req.Card).
+// required. Tier 0 returns Approved without prompting. Tier 1 requires the
+// single key 'a' on a terminal (a complete "a" line elsewhere). Tier 2
+// requires re-typing SalientTarget(req.Card) followed by Enter; when no
+// acceptable target exists the request is rejected without reading input.
 func (b *CLIBroker) Decide(ctx context.Context, req Request) (Decision, error) {
 	tier := EffectiveTier(req.Card)
-
-	if err := ctx.Err(); err != nil {
-		return Decision{Outcome: Rejected, Tier: tier, Channel: "cli"}, err
+	reject := func(note string) Decision {
+		return Decision{Outcome: Rejected, Tier: tier, Channel: "cli", Note: note}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return reject(""), err
+	}
 	if tier == Tier0 {
 		return Decision{Outcome: Approved, Tier: Tier0, Channel: "cli"}, nil
 	}
-
 	if b.out == nil {
-		return Decision{Outcome: Rejected, Tier: tier, Channel: "cli", Note: "no output writer"}, nil
+		return reject("no output writer"), nil
 	}
 	if b.in == nil || !b.isInputInteractive() {
-		return Decision{Outcome: Rejected, Tier: tier, Channel: "cli", Note: "input is not a terminal"}, nil
+		return reject("input is not a terminal"), nil
 	}
 
-	now := b.now()
-	if !req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt) {
-		return Decision{Outcome: Rejected, Tier: tier, Channel: "cli", Note: "request expired"}, nil
+	select {
+	case b.turn <- struct{}{}:
+	case <-ctx.Done():
+		return reject(""), ctx.Err()
+	}
+	defer func() { <-b.turn }()
+
+	if b.expired(req) {
+		return reject("request expired"), nil
 	}
 
 	useColor := b.useColor()
-	cardText := FormatCard(req, FormatOptions{Color: useColor, Now: now})
+	style := cardStyler{color: useColor}
+	cardText := FormatCard(req, FormatOptions{Color: useColor, Now: b.now(), Width: b.outputWidth()})
 	if _, err := io.WriteString(b.out, cardText); err != nil {
-		return Decision{Outcome: Rejected, Tier: tier, Channel: "cli"}, err
+		return reject(""), err
 	}
 
-	style := cardStyler{color: useColor}
-
-	switch tier {
-	case Tier1:
-		prompt := style.cyanBold("Press [a] to approve once, or any other key to reject: ")
-		if _, err := io.WriteString(b.out, prompt); err != nil {
-			return Decision{Outcome: Rejected, Tier: Tier1, Channel: "cli"}, err
-		}
-		approved, err := b.readTier1Key(ctx)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				_, _ = io.WriteString(b.out, "Rejected.\n")
-				return Decision{Outcome: Rejected, Tier: Tier1, Channel: "cli"}, nil
-			}
-			return Decision{Outcome: Rejected, Tier: Tier1, Channel: "cli"}, err
-		}
-		if approved {
-			_, _ = io.WriteString(b.out, "Approved.\n")
-			return Decision{Outcome: Approved, Tier: Tier1, Channel: "cli"}, nil
-		}
-		_, _ = io.WriteString(b.out, "Rejected.\n")
-		return Decision{Outcome: Rejected, Tier: Tier1, Channel: "cli"}, nil
-
-	default: // Tier2
+	var approved bool
+	var err error
+	if tier == Tier1 {
+		approved, err = b.promptTier1(ctx, style)
+	} else {
 		target := SalientTarget(req.Card)
 		if target == "" {
-			_, _ = io.WriteString(b.out, "Approval disabled: no salient target available to confirm.\n")
-			return Decision{Outcome: Rejected, Tier: Tier2, Channel: "cli", Note: "missing salient target"}, nil
+			_, _ = io.WriteString(b.out, style.redBold("Approval disabled: no unambiguous host or resource name (3 or more visible ASCII characters) is available to re-type, so this request cannot be approved from this prompt.")+"\n")
+			return reject("no acceptable salient target"), nil
 		}
-		prompt := style.redBold(fmt.Sprintf("Type \"%s\" to approve once (anything else rejects): ", target))
-		if _, err := io.WriteString(b.out, prompt); err != nil {
-			return Decision{Outcome: Rejected, Tier: Tier2, Channel: "cli"}, err
+		approved, err = b.promptTier2(ctx, style, target)
+	}
+	if err != nil {
+		if errors.Is(err, errFlush) {
+			return reject("cannot discard pending terminal input"), nil
 		}
-		line, tooLong, err := b.readLine(ctx)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return Decision{Outcome: Rejected, Tier: Tier2, Channel: "cli"}, err
+		if errors.Is(err, io.EOF) {
+			_, _ = io.WriteString(b.out, "Rejected.\n")
+			return reject("input closed"), nil
 		}
-		if !tooLong && line == target {
-			_, _ = io.WriteString(b.out, "Approved.\n")
-			return Decision{Outcome: Approved, Tier: Tier2, Channel: "cli"}, nil
+		if ctx.Err() != nil {
+			_, _ = io.WriteString(b.out, "\nRejected (cancelled).\n")
+			return reject(""), ctx.Err()
 		}
 		_, _ = io.WriteString(b.out, "Rejected.\n")
-		return Decision{Outcome: Rejected, Tier: Tier2, Channel: "cli"}, nil
+		return reject(""), err
+	}
+	if !approved {
+		_, _ = io.WriteString(b.out, "Rejected.\n")
+		return reject(""), nil
+	}
+
+	// The operator's answer may arrive after the context ended or the
+	// request expired; neither may turn into an approval.
+	if err := ctx.Err(); err != nil {
+		_, _ = io.WriteString(b.out, "Rejected (cancelled).\n")
+		return reject(""), err
+	}
+	if b.expired(req) {
+		_, _ = io.WriteString(b.out, "Rejected: request expired while waiting for input.\n")
+		return reject("request expired"), nil
+	}
+	_, _ = io.WriteString(b.out, "Approved.\n")
+	return Decision{Outcome: Approved, Tier: tier, Channel: "cli"}, nil
+}
+
+func (b *CLIBroker) promptTier1(ctx context.Context, style cardStyler) (bool, error) {
+	prompt := style.cyanBold("Press [a] to approve once, or any other key to reject: ")
+
+	if f, ok := b.terminalInput(); ok {
+		fd := int(f.Fd())
+		if oldState, err := term.MakeRaw(fd); err == nil {
+			defer func() { _ = term.Restore(fd, oldState) }()
+			if _, err := io.WriteString(b.out, prompt); err != nil {
+				return false, err
+			}
+			if err := b.activate(); err != nil {
+				return false, err
+			}
+			// One keypress is one read in raw mode; a paste or an escape
+			// sequence arrives as several bytes and rejects.
+			var buf [8]byte
+			n, err := b.input().read(ctx, buf[:])
+			if err != nil {
+				return false, err
+			}
+			_, _ = io.WriteString(b.out, "\r\n")
+			return n == 1 && buf[0] == 'a', nil
+		}
+	}
+
+	if _, err := io.WriteString(b.out, prompt); err != nil {
+		return false, err
+	}
+	if err := b.activate(); err != nil {
+		return false, err
+	}
+	line, complete, err := b.readLine(ctx)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	if !complete {
+		return false, io.EOF
+	}
+	return line == "a", nil
+}
+
+func (b *CLIBroker) promptTier2(ctx context.Context, style cardStyler, target string) (bool, error) {
+	w := newCardWriter(b.outputWidth())
+	w.line("", "  ", style.redBold("Type this name exactly and press Enter to approve once (anything else rejects):"))
+	w.line("    ", "    ", style.bold(target))
+	if _, err := io.WriteString(b.out, w.b.String()+"> "); err != nil {
+		return false, err
+	}
+	if err := b.activate(); err != nil {
+		return false, err
+	}
+	line, complete, err := b.readLine(ctx)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	if !complete {
+		// EOF before Enter: never approve a partial line.
+		return false, io.EOF
+	}
+	return line == target, nil
+}
+
+// activate makes the prompt live: earlier reads are disowned and pending
+// terminal input is discarded, so only keys typed from now on count.
+func (b *CLIBroker) activate() error {
+	b.input().begin()
+	if err := b.flushInput(); err != nil {
+		_, _ = io.WriteString(b.out, "\nCannot discard pending terminal input ("+err.Error()+").\n")
+		return errFlush
+	}
+	if b.promptActive != nil {
+		b.promptActive()
+	}
+	return nil
+}
+
+var errFlush = errors.New("approval: cannot discard pending terminal input")
+
+func (b *CLIBroker) flushInput() error {
+	if b.flushOverride != nil {
+		return b.flushOverride()
+	}
+	if f, ok := b.terminalInput(); ok {
+		if err := flushTerminalInput(f); err != nil {
+			return fmt.Errorf("flush: %w", err)
+		}
+	}
+	return nil
+}
+
+// input returns the broker's input port, created on first use. Callers hold
+// b.turn.
+func (b *CLIBroker) input() inputPort {
+	if b.port == nil {
+		if f, ok := b.terminalInput(); ok {
+			b.port = newTerminalPort(f)
+		}
+		if b.port == nil {
+			b.port = &asyncPort{r: b.in}
+		}
+	}
+	return b.port
+}
+
+// terminalInput returns in as an *os.File when it is a real terminal.
+func (b *CLIBroker) terminalInput() (*os.File, bool) {
+	f, ok := b.in.(*os.File)
+	if !ok || f == nil || !term.IsTerminal(int(f.Fd())) {
+		return nil, false
+	}
+	return f, true
+}
+
+// readLine reads one line byte by byte. complete is false when input ended
+// before a newline. Overlong lines are consumed and returned as "" so they
+// can never match.
+func (b *CLIBroker) readLine(ctx context.Context) (line string, complete bool, err error) {
+	var buf []byte
+	var one [1]byte
+	tooLong := false
+	port := b.input()
+	for {
+		n, err := port.read(ctx, one[:])
+		if n > 0 {
+			c := one[0]
+			if c == '\n' {
+				if len(buf) > 0 && buf[len(buf)-1] == '\r' {
+					buf = buf[:len(buf)-1]
+				}
+				if tooLong {
+					return "", true, nil
+				}
+				return string(buf), true, nil
+			}
+			if len(buf) < maxInputLineBytes {
+				buf = append(buf, c)
+			} else {
+				tooLong = true
+			}
+		}
+		if err != nil {
+			return "", false, err
+		}
 	}
 }
 
@@ -152,11 +355,28 @@ func (b *CLIBroker) now() time.Time {
 	return time.Now()
 }
 
+func (b *CLIBroker) expired(req Request) bool {
+	return !req.ExpiresAt.IsZero() && !b.now().Before(req.ExpiresAt)
+}
+
 func (b *CLIBroker) isInputInteractive() bool {
 	if b.interactiveOverride != nil {
 		return *b.interactiveOverride
 	}
-	return isTerminalReader(b.in)
+	_, ok := b.terminalInput()
+	return ok
+}
+
+func (b *CLIBroker) outputWidth() int {
+	if b.width > 0 {
+		return b.width
+	}
+	if f, ok := b.out.(*os.File); ok && f != nil {
+		if w, _, err := term.GetSize(int(f.Fd())); err == nil && w > 0 {
+			return w
+		}
+	}
+	return defaultWidth
 }
 
 func (b *CLIBroker) useColor() bool {
@@ -175,134 +395,10 @@ func (b *CLIBroker) useColor() bool {
 	return true
 }
 
-func isTerminalReader(r io.Reader) bool {
-	f, ok := r.(*os.File)
-	if !ok || f == nil {
-		return false
-	}
-	return term.IsTerminal(int(f.Fd()))
-}
-
 func isTerminalWriter(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok || f == nil {
 		return false
 	}
 	return term.IsTerminal(int(f.Fd()))
-}
-
-func (b *CLIBroker) readTier1Key(ctx context.Context) (bool, error) {
-	if f, ok := b.in.(*os.File); ok && f != nil && term.IsTerminal(int(f.Fd())) {
-		fd := int(f.Fd())
-		oldState, err := term.MakeRaw(fd)
-		if err == nil {
-			defer func() { _ = term.Restore(fd, oldState) }()
-			return readRawKeyA(ctx, f)
-		}
-	}
-
-	line, tooLong, err := b.readLine(ctx)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
-	}
-	if errors.Is(err, io.EOF) && line == "" {
-		return false, io.EOF
-	}
-	return !tooLong && line == "a", nil
-}
-
-func readRawKeyA(ctx context.Context, f *os.File) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	type rawResult struct {
-		n   int
-		b0  byte
-		err error
-	}
-	ch := make(chan rawResult, 1)
-	go func() {
-		var buf [8]byte
-		n, err := f.Read(buf[:])
-		var b0 byte
-		if n > 0 {
-			b0 = buf[0]
-		}
-		ch <- rawResult{n: n, b0: b0, err: err}
-	}()
-
-	select {
-	case <-ctx.Done():
-		_ = f.SetReadDeadline(time.Now())
-		return false, ctx.Err()
-	case res := <-ch:
-		if res.err != nil {
-			return false, res.err
-		}
-		return res.n == 1 && res.b0 == 'a', nil
-	}
-}
-
-type deadlineSetter interface {
-	SetReadDeadline(time.Time) error
-}
-
-func (b *CLIBroker) readLine(ctx context.Context) (string, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return "", false, err
-	}
-	type lineResult struct {
-		line    string
-		tooLong bool
-		err     error
-	}
-	ch := make(chan lineResult, 1)
-	go func() {
-		line, tooLong, err := readBoundedLine(b.in, maxInputLineBytes)
-		ch <- lineResult{line: line, tooLong: tooLong, err: err}
-	}()
-
-	select {
-	case <-ctx.Done():
-		if ds, ok := b.in.(deadlineSetter); ok {
-			_ = ds.SetReadDeadline(time.Now())
-		}
-		return "", false, ctx.Err()
-	case res := <-ch:
-		return res.line, res.tooLong, res.err
-	}
-}
-
-// readBoundedLine reads one line from r byte-by-byte without over-buffering so
-// consecutive prompts sharing one io.Reader do not lose buffered bytes.
-func readBoundedLine(r io.Reader, limit int) (string, bool, error) {
-	var buf []byte
-	var one [1]byte
-	tooLong := false
-
-	for {
-		n, err := r.Read(one[:])
-		if n > 0 {
-			c := one[0]
-			if c == '\n' {
-				break
-			}
-			if len(buf) < limit {
-				buf = append(buf, c)
-			} else {
-				tooLong = true
-			}
-		}
-		if err != nil {
-			if len(buf) > 0 && buf[len(buf)-1] == '\r' {
-				buf = buf[:len(buf)-1]
-			}
-			return string(buf), tooLong, err
-		}
-	}
-
-	if len(buf) > 0 && buf[len(buf)-1] == '\r' {
-		buf = buf[:len(buf)-1]
-	}
-	return string(buf), tooLong, nil
 }

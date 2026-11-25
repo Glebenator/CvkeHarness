@@ -125,8 +125,20 @@ type EffectCard struct {
 	// the plan 2.7 floor and may only raise it.
 	Tier Tier `json:"tier"`
 	// SalientTarget is the text a Tier2 approval must be re-typed against
-	// (typically the host or the most destructive Subject).
+	// (typically the host or the most destructive Subject). It is honoured
+	// only when it equals Target.Host, a Change.Subject or an Effect.Target;
+	// see SalientTarget for the full acceptance rule.
 	SalientTarget string `json:"salient_target,omitempty"`
+	// Confined is true only when the caller has verified that the action
+	// actually runs under Tier A OS confinement (Landlock/Seatbelt sandbox),
+	// never because a tool or the model claims so. It is one of the two
+	// pieces of evidence that allow Tier 0; false is the strict default.
+	Confined bool `json:"confined,omitempty"`
+	// DryRun is true only when the caller has verified that the action runs
+	// in a mode that cannot change state (a prepare / --dry-run / plan step).
+	// It is the other piece of evidence that allows Tier 0; false is the
+	// strict default.
+	DryRun bool `json:"dry_run,omitempty"`
 }
 
 // Tainted reports whether any untrusted source influenced this action.

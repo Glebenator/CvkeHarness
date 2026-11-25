@@ -18,6 +18,32 @@
 //     through termui.Sanitize and secrets.Mask before display; the card itself
 //     carries raw (but already masked-at-source) values.
 //   - A Broker may raise the Tier of a request, never lower it.
+//   - Zero values are always the strict interpretation: an EffectCard field
+//     left unset can only keep or raise the Tier.
+//
+// Tier 0 evidence (EffectCard.Confined, EffectCard.DryRun): Tier 0 requires
+// caller-verified evidence that the action cannot change state, plus only
+// read-class Effects (commands.read). Set Confined only when the action
+// really runs under verified Tier A confinement (Landlock/Seatbelt), and
+// DryRun only when it really runs in a no-change mode (prepare, --dry-run,
+// plan). Never derive either from tool arguments or model text. A Confined
+// card must list no Changes; a DryRun card may list the Changes it
+// previews. Without either flag a read is Tier 1 (Reversible/Recoverable)
+// or Tier 2 (unknown reversibility).
+//
+// Environment labels are normalized before the PROD check (case-folded,
+// hidden characters removed, prod/production/prd/live words and *prod
+// suffixes matched, non-/pre- negations excluded). A label containing
+// anything but printable ASCII is suspicious and forces Tier 2, so
+// "pr\u200bod" or a fullwidth "ｐｒｏｄ" cannot pass as staging.
+//
+// Tier 2 confirmation (SalientTarget): the operator re-types a host or
+// resource name taken from the card (Target.Host, a Change.Subject or an
+// Effect.Target; EffectCard.SalientTarget only selects among them). It must
+// be printable ASCII with at least 3 visible characters, at most 64 bytes,
+// contain no secret and not be a shortcut word such as "yes" or "approve".
+// If no such name exists the request cannot be approved interactively;
+// the tool or action name is never used as a fallback.
 //
 // Ownership: S1-07 implements the CLI Broker and the broker-side tier floor
 // (plan 2.7 rules); S3-08 the TUI Broker; S3-01/S3-04 the headless queue;
