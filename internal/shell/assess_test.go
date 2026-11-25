@@ -1,0 +1,311 @@
+package shell
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/glebenator/cvkeharness/internal/protected"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+func policyFor(t testing.TB, profile sp.Profile) sp.EffectivePolicy {
+	t.Helper()
+	s := sp.DefaultSelection()
+	if err := s.ApplyProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	p, err := sp.Resolve(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func assessmentOptions(t testing.TB) Options {
+	t.Helper()
+	dir := t.TempDir()
+	return Options{Dir: dir, Home: dir, Protected: protected.New(dir)}
+}
+
+func effectsHave(a Assessment, setting string) bool {
+	return slices.ContainsFunc(a.Effects, func(e sp.Effect) bool { return e.Setting == setting })
+}
+
+func targetHas(a Assessment, setting, suffix string) bool {
+	return slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
+		return e.Setting == setting && strings.HasSuffix(filepath.ToSlash(e.Target), suffix)
+	})
+}
+
+func TestSubsetAcrossProfiles(t *testing.T) {
+	opts := assessmentOptions(t)
+	ok := []string{
+		"ls -la", "cat './a b' | wc -l", "grep -in -e needle -- ./file", "ps aux",
+		"uname --kernel-release", "date -u '+%F'", "find . -name '*.go' -print",
+		"printf '%s' \"a'b\"", "head -n 5 ~/file", "cat ./*.none", "ls >/dev/null 2>&1",
+		"ls |\n wc -l", "printf '%s' 'a\nb'",
+	}
+	escalated := []string{
+		"ls && pwd", "ls || pwd", "ls; pwd", "ls;", "ls\npwd", "cd /tmp && ls",
+		"ls > out", "ls >> out", "ls >&out", "ls 2>/dev/null", "cat < in", "cat <<EOF\na\nEOF", "cat <<< input",
+		"(ls)", "echo $(ls)", "echo `ls`", "cat <(ls)", "cat >(ls)", "cat \"$HOME/file\"",
+		"cat $1", "cat ${HOME}", "printf '%s' $((1 + 2))", "cat ${1:-out}", "cat a{b,c}",
+		"cat a{1..3}", "ls # comment", "# comment\nls", "ls &", "FOO=bar ls", "FOO=bar",
+		"f() { ls; }; f", "if ls; then pwd; fi", "while ls; do pwd; done", "for x in y; do ls; done",
+		"case x in x) ls;; esac", "! ls", "coproc ls", "cat @(a|b)", "printf '%s' $'abc'",
+		"printf '%s' $\"format\"", "ls |& wc", "l\\\ns", "ls | (wc -l)",
+	}
+	for _, bundle := range sp.Profiles() {
+		t.Run(string(bundle.ID), func(t *testing.T) {
+			p := policyFor(t, bundle.ID)
+			for _, command := range ok {
+				a := AssessShellCommand(command, p, opts)
+				if a.Plan == nil || a.Decision != sp.DecisionAllow || a.Plan.Mode != LocalRead {
+					t.Errorf("%q did not qualify as a local read: %+v", command, a)
+				}
+			}
+			for _, command := range escalated {
+				a := AssessShellCommand(command, p, opts)
+				if a.Plan != nil || a.Decision == sp.DecisionAllow || len(a.Effects) == 0 {
+					t.Errorf("%q did not escalate: %+v", command, a)
+				}
+			}
+		})
+	}
+}
+
+func TestFlagAllowlistFailsClosed(t *testing.T) {
+	p := policyFor(t, sp.ProfileReasonable)
+	opts := assessmentOptions(t)
+	for _, command := range []string{
+		"ls -laZ", "ls --almost", "ls --all=true", "head -n", "head --lines=bad",
+		"head readme -n 5", "tail -f /tmp/a", "ps eww", "ps -eww", "ps -E", "ps --env",
+		"ps -o environ", "sort -o out in", "uniq in out", "date 20261022", "hostname new",
+		"grep --file=/tmp/pat", "rg --pre /tmp/script needle", "rg --hidden needle",
+		"find . -follow", "file -z ./archive", "cat --number-non",
+		"set -- cat", "sed -n 1p ./x", "sqlite3 /tmp/foo", "psql -c 'SELECT 1'", "mysql",
+		"env ls", "xargs ls", "awk 'BEGIN { system(\"true\") }'", "less ./test", "more ./x",
+		"man ls", "vi ./test", "tar -tf a.tar", "curl https://example.test", "wget https://example.test",
+		"git -c core.fsmonitor=/tmp/prog log", "git --exec-path=/tmp log",
+		"git status", "git diff", "git diff --no-index a b", "git diff --cached --ext-diff",
+		"git diff --cached --textconv", "git diff --cached --output=/tmp/path",
+		"git branch -D obsolete", "git remote add origin example.test", "git log --show-signature",
+		"git log --max-coun=1", "git ls-files --recurse-submodules",
+	} {
+		t.Run(command, func(t *testing.T) {
+			a := AssessShellCommand(command, p, opts)
+			if a.Plan != nil || a.Decision == sp.DecisionAllow {
+				t.Fatal(a)
+			}
+		})
+	}
+}
+
+func TestGlobChecksFinalArgsAndPreservesLiterals(t *testing.T) {
+	opts := assessmentOptions(t)
+	p := policyFor(t, sp.ProfileReasonable)
+	var patterns []string
+	opts.Glob = func(_, pattern string) ([]string, error) {
+		patterns = append(patterns, pattern)
+		if pattern == "data*" {
+			return []string{"z", "-n", "a b"}, nil
+		}
+		return []string{filepath.Join(opts.Home, ".codex", "state")}, nil
+	}
+	a := AssessShellCommand("cat data* '*literal*' \\*.txt", p, opts)
+	want := []string{"cat", "./-n", "a b", "z", "*literal*", "*.txt"}
+	if a.Plan == nil || !slices.Equal(a.Plan.Stages[0].Argv, want) || !slices.Equal(patterns, []string{"data*"}) {
+		t.Fatalf("argv or glob patterns: %+v %q", a, patterns)
+	}
+	for _, command := range []string{"cat ~/.codex/state", "cat ~/*state", "cat ./*state"} {
+		a = AssessShellCommand(command, p, opts)
+		if a.Plan != nil || a.Decision != sp.DecisionDeny || !effectsHave(a, sp.SettingCredentialAccess) {
+			t.Fatalf("%q did not reject protected expansion: %+v", command, a)
+		}
+	}
+}
+
+func TestDefaultGlobOmitsHiddenAndNonDirectories(t *testing.T) {
+	opts := assessmentOptions(t)
+	for _, file := range []string{"file", "-file", ".hidden"} {
+		if err := os.WriteFile(filepath.Join(opts.Dir, file), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(opts.Dir, "dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opts.Dir, "dir", "nested"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := policyFor(t, sp.ProfileReasonable)
+	a := AssessShellCommand("ls * */n*", p, opts)
+	want := []string{"ls", "./-file", "dir", "file", "dir/nested"}
+	if a.Plan == nil || !slices.Equal(a.Plan.Stages[0].Argv, want) {
+		t.Fatalf("glob results: %+v", a)
+	}
+}
+
+func TestSSHOptionAritiesAndReadEffects(t *testing.T) {
+	opts := assessmentOptions(t)
+	opts.Glob = func(_, _ string) ([]string, error) {
+		t.Fatal("SSH classified remote glob using the local filesystem")
+		return nil, errors.New("unexpected")
+	}
+	p := policyFor(t, sp.ProfileReasonable)
+	for _, flags := range []string{"", "-4 -p 2222", "-6p2222 -l deploy", "-o ConnectTimeout=5", "-o 'BatchMode yes' --"} {
+		cmd := "ssh " + flags + " edge.test 'head -n 3 /srv/remote-only'"
+		a := AssessShellCommand(cmd, p, opts)
+		if a.Plan == nil || a.Plan.Mode != RemoteRead || a.Host != "edge.test" ||
+			len(a.Effects) != 1 || a.Effects[0].Setting != sp.SettingRemoteRead || a.Decision != sp.DecisionAllow {
+			t.Fatalf("%q did not classify only remote.read: %+v", cmd, a)
+		}
+	}
+	strict := AssessShellCommand("ssh edge.test uname", policyFor(t, sp.ProfileExtraStrict), opts)
+	if strict.Plan == nil || strict.Decision != sp.DecisionAsk {
+		t.Fatal(strict)
+	}
+	for _, flag := range []byte(sshValueOptions) {
+		if flag == 'p' || flag == 'l' || flag == 'o' {
+			continue
+		}
+		for _, sep := range []string{"", " "} {
+			cmd := "ssh -" + string(flag) + sep + "operand edge.test uname"
+			a := AssessShellCommand(cmd, p, opts)
+			if a.Plan != nil || a.Host != "edge.test" || !effectsHave(a, sp.SettingRemoteMutation) {
+				t.Fatalf("%q did not consume the option argument: %+v", cmd, a)
+			}
+		}
+	}
+	for _, cmd := range []string{
+		"ssh -A edge.test uname", "ssh -X edge.test uname", "ssh -Y edge.test uname",
+		"ssh -o 'ProxyCommand=printf ok' edge.test uname",
+		"ssh -o 'LocalCommand=printf ok' edge.test uname", "ssh -o PermitLocalCommand=yes edge.test uname",
+		"ssh edge.test 'ls *.log'", "ssh edge.test 'ls | wc'", "ssh edge.test 'ls && rm a'",
+		"ssh edge.test 'git log'", "ssh edge.test cat /srv/path", "ssh edge.test",
+	} {
+		a := AssessShellCommand(cmd, p, opts)
+		if a.Plan != nil || !effectsHave(a, sp.SettingRemoteMutation) || effectsHave(a, sp.SettingRemoteRead) {
+			t.Fatalf("%q passed the SSH boundary: %+v", cmd, a)
+		}
+	}
+}
+
+func TestAuditBypassesA1ThroughA9(t *testing.T) {
+	opts := assessmentOptions(t)
+	p := policyFor(t, sp.ProfileReasonable)
+	// The v2 plan does not enumerate A1–A9 separately. These names match
+	// the nine reported defect families and point at their v1 code paths.
+	cases := []struct{ name, command, setting, target string }{
+		// v1 tools/shell.go ParseShellCommand and shell_test.go parser regressions.
+		{"A1_ParserDesynchronization", "cat\x00 /tmp/test", sp.SettingUnknownCommands, ""},
+		// v1 tools/shell_policy.go classifyShellEffects admitted "set" as a read.
+		{"A2_SetPositionalParameters", "set -- ls", sp.SettingUnknownCommands, ""},
+		// v1 tools/shell_policy.go classifyShellEffects shadowed later predicates.
+		{"A3_FindPredicateShadowing", "find / -name x -delete -exec touch /tmp/marker \\; -fprint /tmp/list", sp.SettingFileOverwrite, "/tmp/list"},
+		// v1 tools/shell_policy.go nestedAfterWrapper dropped command-only xargs.
+		{"A4_XargsTargetWithZeroArguments", "xargs -0 -n 1 rm", sp.SettingFileDelete, ""},
+		// v1 tools/shell.go shell_test.go descriptor and ampersand parsing.
+		{"A5_RedirectionToFile", "printf '%s' ok >& /tmp/target", sp.SettingFileOverwrite, "/tmp/target"},
+		// v1 tools/shell_policy.go counted nonFlagArgs rather than SSH option arity.
+		{"A6_SSHOptionArity", "ssh -p 2222 -o 'ProxyCommand=printf ok' edge.test uname", sp.SettingRemoteMutation, "edge.test"},
+		// v1 tools/shell_policy.go resolvePolicyTarget and isRawDeviceTarget.
+		{"A7_RawDeviceGlob", "cat /dev/../dev/*", sp.SettingRawDeviceAccess, "/dev/*"},
+		// v1 tools/shell_policy.go isCriticalPath and v1 docs/security-controls.md.
+		{"A8_ProtectedStartupDotfiles", "touch ~/.zshenv /tmp/last", sp.SettingCredentialAccess, "/.zshenv"},
+		// v1 tools/shell_policy.go dropped effects after executableNeedsReview.
+		{"A9_HomebrewEffectsRetained", "/opt/homebrew/bin/sort -o /tmp/target /tmp/input", sp.SettingFileOverwrite, "/tmp/target"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := AssessShellCommand(tc.command, p, opts)
+			if a.Plan != nil || a.Decision == sp.DecisionAllow || !targetHas(a, tc.setting, tc.target) {
+				t.Fatal(a)
+			}
+		})
+	}
+}
+
+func TestDefenseRegressions(t *testing.T) {
+	p := policyFor(t, sp.ProfileReasonable)
+	opts := assessmentOptions(t)
+	for _, cmd := range []string{"ls\r", "ls\x1b", "ls \xff", "ls\u202e", "ls\x7f"} {
+		a := AssessShellCommand(cmd, p, opts)
+		if !a.Blocked || a.Decision != sp.DecisionDeny || !effectsHave(a, sp.SettingUnknownCommands) {
+			t.Errorf("invalid display allowed: %+v", a)
+		}
+	}
+	for _, name := range []string{".cvkeharness/state", ".codex/config", ".bashrc", ".zshrc", ".profile", ".zshenv",
+		".config/systemd/user/test.service", ".local/bin/helper", "project/.git/config"} {
+		a := AssessShellCommand("cat ~/"+name+" other", p, opts)
+		if a.Decision != sp.DecisionDeny || !targetHas(a, sp.SettingCredentialAccess, name) {
+			t.Errorf("forgot protected target %s: %+v", name, a)
+		}
+	}
+	find := AssessShellCommand("find / -name x -delete -exec sh -c 'touch /tmp/generated' \\; -fprint /tmp/list", p, opts)
+	for _, effect := range []string{sp.SettingReadCommands, sp.SettingFileDelete, sp.SettingScriptExecution, sp.SettingFileOverwrite, sp.SettingUnknownCommands} {
+		if !effectsHave(find, effect) {
+			t.Errorf("find lost %s: %+v", effect, find)
+		}
+	}
+	for _, cmd := range []string{"busybox su -c 'rm /tmp/deleteme'", "toybox sudo -u root rm /tmp/deleteme", "sudo -u root rm /tmp/deleteme"} {
+		a := AssessShellCommand(cmd, p, opts)
+		if a.Plan != nil || !effectsHave(a, sp.SettingPrivilegeEscalation) || !targetHas(a, sp.SettingFileDelete, "/tmp/deleteme") {
+			t.Errorf("did not classify inner privilege command: %+v", a)
+		}
+	}
+	for _, cmd := range []string{"cat /devices/../dev/disk999", "tee /dev/./disk999", "dd of=/dev/../dev/disk999"} {
+		a := AssessShellCommand(cmd, p, opts)
+		if a.Plan != nil || !targetHas(a, sp.SettingRawDeviceAccess, "/dev/disk999") {
+			t.Errorf("missed clean raw device: %+v", a)
+		}
+	}
+	for _, prefix := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
+		a := AssessShellCommand(prefix+"/rg needle ./doc", p, opts)
+		if a.Plan == nil || !targetHas(a, sp.SettingReadCommands, "/doc") {
+			t.Errorf("non-system install lost its candidate read effects: %+v", a)
+		}
+	}
+	minimal := policyFor(t, sp.ProfileMinimal)
+	for _, command := range []string{"cat /dev/../dev/*", "dd of=/dev/*"} {
+		a := AssessShellCommand(command, minimal, opts)
+		if !a.Blocked || a.Decision != sp.DecisionDeny {
+			t.Fatalf("unstable raw device allowed by minimal: %+v", a)
+		}
+	}
+}
+
+func FuzzAssessShellCommand(f *testing.F) {
+	p := policyFor(f, sp.ProfileReasonable)
+	opts := assessmentOptions(f)
+	opts.Glob = func(_, _ string) ([]string, error) { return []string{"-flag", "ordinary"}, nil }
+	for _, s := range []string{"ls -la", "cat x | wc", "ps -eww", "git diff --cached",
+		"ssh -p 2222 edge.test 'head -n 3 log'", "find . -delete -exec rm x \\;", "printf '%s' 'a\nb'",
+		"echo $(ls)", "cat /dev/../dev/*", "cat\x00 a", "cat '$HOME'"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		a := AssessShellCommand(s, p, opts)
+		if a.Plan == nil {
+			return
+		}
+		for _, stage := range a.Plan.Stages {
+			if len(stage.Argv) == 0 {
+				t.Fatal("empty direct-exec argv")
+			}
+			name := filepath.Base(stage.Argv[0])
+			if _, ok := readRules[name]; !ok && name != "find" && name != "git" && name != "ssh" {
+				t.Fatalf("unknown direct-exec command: %q", stage.Argv)
+			}
+		}
+		for _, e := range a.Effects {
+			if e.Setting != sp.SettingReadCommands && e.Setting != sp.SettingRemoteRead {
+				t.Fatalf("direct-exec action has non-read effect: %+v", a)
+			}
+		}
+	})
+}
