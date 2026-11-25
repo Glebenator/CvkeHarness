@@ -40,14 +40,75 @@ const (
 	closeRangeCloexec = 1 << 2
 )
 
-// helperSpec is the plan Prepare sends over the pipe.
+// helperSpec is the plan Prepare sends over the pipe. Argv, env and paths
+// are byte strings ([]byte, base64 in JSON): a JSON string would replace
+// invalid UTF-8 with U+FFFD, changing argv after policy evaluation and
+// making a grant for "sub-\x80" name a different directory.
 type helperSpec struct {
-	Argv   []string `json:"argv"`
-	Env    []string `json:"env"`
-	Grants []grant  `json:"grants"`
-	Local  bool     `json:"local"`
+	Argv   [][]byte    `json:"argv"`
+	Env    [][]byte    `json:"env"`
+	Grants []wireGrant `json:"grants"`
+	Local  bool        `json:"local"`
 	// MaxABI caps the ABI used (tests only; it never raises it).
 	MaxABI int `json:"max_abi,omitempty"`
+}
+
+type wireGrant struct {
+	Path   []byte `json:"path"`
+	Access access `json:"access"`
+}
+
+// helperPlan is a decoded helperSpec.
+type helperPlan struct {
+	argv, env []string
+	grants    []grant
+	local     bool
+	maxABI    int
+}
+
+func toBytes(ss []string) [][]byte {
+	out := make([][]byte, len(ss))
+	for i, s := range ss {
+		out[i] = []byte(s)
+	}
+	return out
+}
+
+func toStrings(bs [][]byte) []string {
+	if bs == nil {
+		return nil
+	}
+	out := make([]string, len(bs))
+	for i, b := range bs {
+		out[i] = string(b)
+	}
+	return out
+}
+
+func encodeHelperSpec(argv, env []string, grants []grant, local bool, maxABI int) ([]byte, error) {
+	spec := helperSpec{Argv: toBytes(argv), Env: toBytes(env), Local: local, MaxABI: maxABI}
+	for _, g := range grants {
+		spec.Grants = append(spec.Grants, wireGrant{Path: []byte(g.Path), Access: g.Access})
+	}
+	return json.Marshal(spec)
+}
+
+func decodeHelperSpec(data []byte) (*helperPlan, error) {
+	var spec helperSpec
+	if err := json.Unmarshal(data, &spec); err != nil {
+		return nil, fmt.Errorf("decode sandbox spec: %w", err)
+	}
+	plan := &helperPlan{argv: toStrings(spec.Argv), env: toStrings(spec.Env), local: spec.Local, maxABI: spec.MaxABI}
+	for _, g := range spec.Grants {
+		plan.grants = append(plan.grants, grant{Path: string(g.Path), Access: g.Access})
+	}
+	if len(plan.argv) == 0 || !filepath.IsAbs(plan.argv[0]) {
+		return nil, errors.New("sandbox spec: argv[0] must be an absolute path")
+	}
+	if plan.env == nil {
+		return nil, errors.New("sandbox spec: no environment")
+	}
+	return plan, nil
 }
 
 // HelperMain runs ExecHelper and, if it returns, reports the error on stderr
@@ -74,8 +135,8 @@ func ExecHelper() error {
 	if err != nil {
 		return err
 	}
-	if spec.MaxABI > 0 && spec.MaxABI < abi {
-		abi = spec.MaxABI
+	if spec.maxABI > 0 && spec.maxABI < abi {
+		abi = spec.maxABI
 	}
 	// no_new_privs first: landlock_restrict_self and an unprivileged seccomp
 	// filter require it, and it makes setuid/file-capability binaries (ping
@@ -86,22 +147,31 @@ func ExecHelper() error {
 	if err := dropCapabilities(); err != nil {
 		return err
 	}
-	if err := restrictSelf(abi, spec.Grants, spec.Local); err != nil {
+	if err := restrictSelf(abi, spec.grants, spec.local); err != nil {
 		return err
 	}
-	if err := installSeccomp(abi, spec.Local); err != nil {
+	if err := installSeccomp(abi, spec.local); err != nil {
 		return err
 	}
-	if err := syscall.Exec(spec.Argv[0], spec.Argv, spec.Env); err != nil {
-		return fmt.Errorf("exec %s: %w", spec.Argv[0], err)
+	if err := syscall.Exec(spec.argv[0], spec.argv, spec.env); err != nil {
+		return fmt.Errorf("exec %s: %w", spec.argv[0], err)
 	}
 	return errors.New("exec returned")
 }
 
-func readSpec() (*helperSpec, error) {
+// errNotPlanPipe is what a hand-run "cvkeharness __sandbox-exec" gets.
+var errNotPlanPipe = errors.New(HelperArg + " is an internal command started by cvkeharness for Tier A sandboxing; it is not meant to be run by hand (fd 3 is not its plan pipe)")
+
+func readSpec() (*helperPlan, error) {
+	// Only a pipe is read: run by hand, fd 3 is whatever the shell left
+	// there (a file, a socket, a terminal).
+	var st unix.Stat_t
+	if err := unix.Fstat(specFD, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFIFO {
+		return nil, errNotPlanPipe
+	}
 	f := os.NewFile(specFD, "sandbox-spec")
 	if f == nil {
-		return nil, errors.New("no sandbox spec on fd 3")
+		return nil, errNotPlanPipe
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxSpecBytes+1))
 	_ = f.Close()
@@ -111,17 +181,7 @@ func readSpec() (*helperSpec, error) {
 	if len(data) > maxSpecBytes {
 		return nil, errors.New("sandbox spec too large")
 	}
-	var spec helperSpec
-	if err := json.Unmarshal(data, &spec); err != nil {
-		return nil, fmt.Errorf("decode sandbox spec: %w", err)
-	}
-	if len(spec.Argv) == 0 || !filepath.IsAbs(spec.Argv[0]) {
-		return nil, errors.New("sandbox spec: argv[0] must be an absolute path")
-	}
-	if spec.Env == nil {
-		return nil, errors.New("sandbox spec: no environment")
-	}
-	return &spec, nil
+	return decodeHelperSpec(data)
 }
 
 // cloexecInheritedFDs makes every fd >= 3 close-on-exec, so nothing the
@@ -153,31 +213,54 @@ func cloexecInheritedFDs() error {
 	return nil
 }
 
-// dropCapabilities clears ambient and inheritable capabilities and, for
-// root, empties the capability bounding set except CAP_DAC_OVERRIDE. After
-// execve root's capabilities are its bounding set, so a root Tier A command
-// keeps the ability to read any file Landlock grants but loses everything
-// that could step around Landlock: loading modules from TMPDIR (CAP_SYS_MODULE),
+// dropCapabilities leaves the target at most CAP_DAC_OVERRIDE (euid 0) or
+// no capabilities at all (anyone else). After execve root's capabilities
+// would be its bounding set, but no_new_privs (already set) clamps the new
+// permitted set to the helper's permitted set, so the capset below is what
+// binds: Inheritable, Ambient and everything else in Permitted and
+// Effective are cleared. A root Tier A command keeps the ability to read
+// any file Landlock grants but loses everything that could step around
+// Landlock: loading modules from TMPDIR (CAP_SYS_MODULE),
 // open_by_handle_at (CAP_DAC_READ_SEARCH), raw I/O, ptrace, BPF, chown and
-// so on. Root fails closed if a capability cannot be dropped.
+// so on.
+//
+// The bounding set is also emptied (except CAP_DAC_OVERRIDE for root) when
+// CAP_SETPCAP is effective, as defence in depth; without CAP_SETPCAP
+// (docker run --cap-drop=SETPCAP) PR_CAPBSET_DROP fails with EPERM and is
+// skipped, which the clamp above makes harmless.
 func dropCapabilities() error {
 	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil && err != unix.EINVAL {
 		return fmt.Errorf("clear ambient capabilities: %w", err)
 	}
-	// Root's post-exec permitted set is bounding | inheritable, so the
-	// inheritable set must be empty too.
 	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var data [2]unix.CapUserData
 	if err := unix.Capget(&hdr, &data[0]); err != nil {
 		return fmt.Errorf("capget: %w", err)
 	}
-	data[0].Inheritable, data[1].Inheritable = 0, 0
-	if err := unix.Capset(&hdr, &data[0]); err != nil {
-		return fmt.Errorf("clear inheritable capabilities: %w", err)
+	var keep uint32
+	if unix.Geteuid() == 0 {
+		keep = 1 << unix.CAP_DAC_OVERRIDE
 	}
-	root := unix.Geteuid() == 0 || unix.Getuid() == 0
+	if data[0].Effective&(1<<unix.CAP_SETPCAP) != 0 {
+		if err := dropBoundingSet(keep); err != nil {
+			return err
+		}
+	}
+	data[0].Inheritable, data[1].Inheritable = 0, 0
+	data[0].Permitted &= keep
+	data[0].Effective &= keep
+	data[1].Permitted, data[1].Effective = 0, 0
+	if err := unix.Capset(&hdr, &data[0]); err != nil {
+		return fmt.Errorf("capset: %w", err)
+	}
+	return nil
+}
+
+// dropBoundingSet removes every capability not in keep (a mask of the low
+// 32 capabilities) from the bounding set. EPERM is ignored.
+func dropBoundingSet(keep uint32) error {
 	for c := 0; ; c++ {
-		if c == unix.CAP_DAC_OVERRIDE {
+		if c < 32 && keep&(1<<c) != 0 {
 			continue
 		}
 		in, err := unix.PrctlRetInt(unix.PR_CAPBSET_READ, uintptr(c), 0, 0, 0)
@@ -190,10 +273,7 @@ func dropCapabilities() error {
 		if in != 1 {
 			continue
 		}
-		if err := unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(c), 0, 0, 0); err != nil {
-			if !root {
-				return nil // an unprivileged user has no capabilities to lose
-			}
+		if err := unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(c), 0, 0, 0); err != nil && err != unix.EPERM {
 			return fmt.Errorf("drop capability %d: %w", c, err)
 		}
 	}

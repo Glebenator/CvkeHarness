@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/glebenator/cvkeharness/internal/protected"
+	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
 // realTemp returns a symlink-free temp dir (macOS t.TempDir is under the
@@ -47,7 +49,16 @@ func grantPaths(gs []grant) []string {
 
 func plan(t *testing.T, prot []string, home string, roots ...string) []grant {
 	t.Helper()
-	p := newPlanner(prot, home, nil)
+	return planDenied(t, prot, home, nil, roots...)
+}
+
+func planDenied(t *testing.T, prot []string, home string, denied func(string) bool, roots ...string) []grant {
+	t.Helper()
+	var homes []string
+	if home != "" {
+		homes = []string{home}
+	}
+	p := newPlanner(prot, homes, denied)
 	for _, r := range roots {
 		p.add(r, accRead)
 	}
@@ -102,7 +113,7 @@ func TestPlannerDropsProtectedAndDeniedRoots(t *testing.T) {
 	mkfile(t, filepath.Join(root, "s/app.pem"))
 	mkfile(t, filepath.Join(root, "s/ok"))
 	prot := []string{filepath.Join(root, "s/.ssh")}
-	p := newPlanner(prot, "", func(s string) bool { return strings.HasSuffix(s, ".pem") })
+	p := newPlanner(prot, nil, func(s string) bool { return strings.HasSuffix(s, ".pem") })
 	p.add(filepath.Join(root, "s/.ssh/k"), accRead) // inside protected
 	p.add(filepath.Join(root, "s"), accRead)        // split; .pem denied
 	p.add("relative/path", accRead)                 // ignored
@@ -135,7 +146,7 @@ func TestPlannerGrantLimit(t *testing.T) {
 	for i := 0; i <= maxGrants; i++ {
 		mkfile(t, filepath.Join(big, fmt.Sprintf("f%05d", i)))
 	}
-	p := newPlanner([]string{filepath.Join(big, ".ssh")}, "", nil)
+	p := newPlanner([]string{filepath.Join(big, ".ssh")}, nil, nil)
 	p.add(big, accRead)
 	if _, err := p.result(); err != errTooManyGrants {
 		t.Fatalf("err = %v, want errTooManyGrants", err)
@@ -183,7 +194,7 @@ func coverageTrial(t *testing.T, seed uint64) {
 	rng := rand.New(rand.NewPCG(seed, 0x5eed))
 	root := realTemp(t)
 	home := filepath.Join(root, "home", "u")
-	names := []string{"a", "b", "etc", "ssh", ".ssh", ".x", "proj", "srv", "data", "keys"}
+	names := []string{"a", "b", "etc", "ssh", ".ssh", ".x", "proj", "srv", "data", "keys", ".env", "tls.pem", ".kube", "[x]"}
 	var dirs []string
 	var grow func(dir string, depth int)
 	grow = func(dir string, depth int) {
@@ -211,16 +222,16 @@ func coverageTrial(t *testing.T, seed uint64) {
 	grow(home, 2)
 
 	// Random extra protected entries, some as glob patterns.
-	prot := protected.New(home).Entries()
+	prot := protectedPatterns([]string{home})
 	for i := rng.IntN(4); i > 0; i-- {
 		d := dirs[rng.IntN(len(dirs))]
 		if d == root {
 			continue
 		}
 		if rng.IntN(3) == 0 {
-			prot = append(prot, filepath.Join(filepath.Dir(d), filepath.Base(d)[:1]+"*"))
+			prot = append(prot, filepath.Join(escapeGlob(filepath.Dir(d)), escapeGlob(filepath.Base(d)[:1])+"*"))
 		} else {
-			prot = append(prot, d)
+			prot = append(prot, escapeGlob(d))
 		}
 	}
 	// Symlinks: to protected dirs, to ancestors, and dangling.
@@ -239,11 +250,17 @@ func coverageTrial(t *testing.T, seed uint64) {
 		roots = append(roots, r)
 	}
 
-	gs := plan(t, prot, home, roots...)
+	gs := planDenied(t, prot, home, secrets.IsCredentialTarget, roots...)
+	realRoots := map[string]bool{} // a root naming a dotfile itself is granted
+	for _, r := range roots {
+		if real, err := filepath.EvalSymlinks(r); err == nil {
+			realRoots[real] = true
+		}
+	}
 
 	// Real locations of everything protected: walk the tree and collect
 	// every path whose real path the protected patterns cover.
-	checker := newPlanner(prot, "", nil)
+	checker := newPlanner(prot, nil, nil)
 	var protectedReal []string
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.Type()&fs.ModeSymlink != 0 {
@@ -267,7 +284,21 @@ func coverageTrial(t *testing.T, seed uint64) {
 				t.Fatalf("seed %d: grant %s overlaps protected %s", seed, g.Path, pr)
 			}
 		}
-		if filepath.Dir(g.Path) == home && strings.HasPrefix(filepath.Base(g.Path), ".") {
+		if g.Access != accList && secrets.IsCredentialTarget(g.Path) {
+			t.Fatalf("seed %d: credential path granted: %s", seed, g.Path)
+		}
+		if entries, err := os.ReadDir(g.Path); err == nil {
+			for _, e := range entries {
+				child := filepath.Join(g.Path, e.Name())
+				if !secrets.IsCredentialTarget(child) || e.Type()&fs.ModeSymlink != 0 {
+					continue
+				}
+				if g.Access != accList || e.IsDir() {
+					t.Fatalf("seed %d: grant %s (access %d) covers credential child %s", seed, g.Path, g.Access, child)
+				}
+			}
+		}
+		if filepath.Dir(g.Path) == home && strings.HasPrefix(filepath.Base(g.Path), ".") && !realRoots[g.Path] {
 			t.Fatalf("seed %d: home dotfile granted: %s", seed, g.Path)
 		}
 		if within(home, g.Path) {
@@ -280,4 +311,134 @@ func coverageTrial(t *testing.T, seed uint64) {
 func within(p, base string) bool {
 	rel, err := filepath.Rel(base, p)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+func TestEscapeGlob(t *testing.T) {
+	for _, lit := range []string{"plain", "backup[2026]", "a*b", "q?", `back\slash`, "[", "]", "x[!a]"} {
+		if ok, err := path.Match(escapeGlob(lit), lit); err != nil || !ok {
+			t.Errorf("escapeGlob(%q) = %q does not match itself (%v)", lit, escapeGlob(lit), err)
+		}
+	}
+	for lit, other := range map[string]string{"backup[2026]": "backup2", "a*b": "axxb", "q?": "qz"} {
+		if ok, _ := path.Match(escapeGlob(lit), other); ok {
+			t.Errorf("escapeGlob(%q) matches %q", lit, other)
+		}
+	}
+}
+
+// TestPlannerHomeWithGlobChars: a home path is literal; "[2026]" in it must
+// not turn its protected entries into patterns that fail to match it.
+func TestPlannerHomeWithGlobChars(t *testing.T) {
+	root := realTemp(t)
+	home := filepath.Join(root, "backup[2026]", "u*")
+	for _, f := range []string{".ssh/id_ed25519", "Library/Keychains/login.keychain-db", "Library/Prefs/p", "notes.txt"} {
+		mkfile(t, filepath.Join(home, f))
+	}
+	prot := protectedPatterns([]string{home})
+	for _, r := range []string{filepath.Join(home, "Library"), filepath.Join(home, ".ssh"), root} {
+		for _, g := range plan(t, prot, home, r) {
+			if strings.Contains(g.Path, "Keychains") || strings.Contains(g.Path, ".ssh") || within(home, g.Path) {
+				t.Errorf("root %s: grant %s exposes a protected entry", r, g.Path)
+			}
+		}
+	}
+	if got, want := grantPaths(plan(t, prot, home, filepath.Join(home, "Library"))), []string{filepath.Join(home, "Library", "Prefs")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("grants %v, want %v", got, want)
+	}
+}
+
+// TestProtectedPatternsCoverRealHome: entries are protected under the
+// home's real spelling even when the symlinked component has glob chars.
+func TestProtectedPatternsCoverRealHome(t *testing.T) {
+	root := realTemp(t)
+	real := filepath.Join(root, "real[1]")
+	mkfile(t, filepath.Join(real, ".ssh", "k"))
+	link := filepath.Join(root, "link[1]")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	checker := newPlanner(protectedPatterns([]string{link}), nil, nil)
+	for _, p := range []string{filepath.Join(real, ".ssh", "k"), filepath.Join(link, ".ssh"), filepath.Join(real, ".kube"), filepath.Join(real, ".config", "gcloud")} {
+		if !checker.isProtected(splitPath(p)) {
+			t.Errorf("%s not protected", p)
+		}
+	}
+	if checker.isProtected(splitPath(filepath.Join(real, "notes"))) {
+		t.Error("ordinary file protected")
+	}
+}
+
+func TestBindAliasesEscapeMountPaths(t *testing.T) {
+	root := realTemp(t)
+	home := filepath.Join(root, "home", "u")
+	point := filepath.Join(root, "srv", "backup[2026]")
+	mounts := []mountEntry{
+		{Dev: "8:1", Root: "/", Point: "/"},
+		{Dev: "8:2", Root: "/u", Point: home},
+		{Dev: "8:2", Root: "/u", Point: point},       // $HOME again, glob chars in the point
+		{Dev: "8:2", Root: "/x[1]", Point: "/mnt/x"}, // glob chars in the root: unrelated
+	}
+	prot := []string{escapeGlob(home) + "/.ssh"}
+	aliases := bindAliases(prot, mounts)
+	if want := escapeGlob(point) + "/.ssh"; !reflect.DeepEqual(aliases, []string{want}) {
+		t.Fatalf("aliases %q, want [%q]", aliases, want)
+	}
+	// The planner sees the bind as an ordinary directory tree.
+	mkfile(t, filepath.Join(point, ".ssh", "id_ed25519"))
+	mkfile(t, filepath.Join(point, "notes"))
+	got := grantPaths(plan(t, append(prot, aliases...), "", filepath.Join(root, "srv")))
+	if want := []string{filepath.Join(point, "notes")}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("grants %v, want %v", got, want)
+	}
+	// A root with glob chars is matched literally.
+	if got := bindAliases([]string{"/x[1]/s/.ssh"}, []mountEntry{{Dev: "1:1", Root: "/", Point: "/"}, {Dev: "1:1", Root: "/x[1]", Point: "/m"}}); len(got) != 0 {
+		t.Errorf("pattern [1] matched mount root x[1] literally: %q", got)
+	}
+	if got := bindAliases([]string{escapeGlob("/x[1]") + "/s/.ssh"}, []mountEntry{{Dev: "1:1", Root: "/", Point: "/"}, {Dev: "1:1", Root: "/x[1]", Point: "/m"}}); !reflect.DeepEqual(got, []string{"/m/s/.ssh"}) {
+		t.Errorf("escaped entry under mount root x[1]: %q", got)
+	}
+}
+
+// TestPlannerWithholdsCredentialChildren documents the per-directory rule:
+// credential-named direct children of a granted directory are withheld and
+// the directory stays listable, unless a withheld entry is a directory.
+func TestPlannerWithholdsCredentialChildren(t *testing.T) {
+	root := realTemp(t)
+	for _, f := range []string{"proj/.env", "proj/tls.key", "proj/main.go", "proj/sub/x", "proj/sub/deep/.env",
+		"ops/.kube/config", "ops/run.sh", "clean/a", "clean/b/c"} {
+		mkfile(t, filepath.Join(root, f))
+	}
+	got := map[string]access{}
+	for _, g := range planDenied(t, nil, "", secrets.IsCredentialTarget,
+		filepath.Join(root, "proj"), filepath.Join(root, "ops"), filepath.Join(root, "clean")) {
+		got[strings.TrimPrefix(g.Path, root+"/")] = g.Access
+	}
+	want := map[string]access{
+		"proj":         accList, // listable, .env and tls.key withheld
+		"proj/main.go": accRead,
+		"proj/sub":     accRead, // whole: no credential direct child (sub/deep/.env stays readable)
+		"ops/run.sh":   accRead, // ops not listable: .kube is a directory
+		"clean":        accRead,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("grants %v, want %v", got, want)
+	}
+}
+
+func TestPlannerDevicesIgnoreProtectedSet(t *testing.T) {
+	fi, err := os.Lstat("/dev/null")
+	if err != nil || fi.Mode()&fs.ModeCharDevice == 0 {
+		t.Skip("no /dev/null character device")
+	}
+	p := newPlanner([]string{"/dev"}, nil, nil)
+	p.addDevice("/dev/null", accRead|accDev)
+	p.add("/dev", accRead)
+	p.addDevice("/etc/passwd", accRead) // not a device
+	gs, err := p.result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []grant{{Path: "/dev/null", Access: accRead | accDev}}; !reflect.DeepEqual(gs, want) {
+		t.Fatalf("grants %v, want %v", gs, want)
+	}
 }

@@ -95,6 +95,9 @@ func landlockAccess(a access, isDir bool, handled uint64) uint64 {
 	if a&accRead != 0 {
 		m |= unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_READ_DIR
 	}
+	if a&accList != 0 {
+		m |= unix.LANDLOCK_ACCESS_FS_READ_DIR
+	}
 	if a&accExec != 0 {
 		m |= unix.LANDLOCK_ACCESS_FS_EXECUTE
 	}

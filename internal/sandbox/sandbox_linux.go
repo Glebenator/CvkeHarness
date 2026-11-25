@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,10 +13,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/glebenator/cvkeharness/internal/protected"
+	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
 // Linux Tier A: pure-Go Landlock through the __sandbox-exec self re-exec
@@ -25,17 +26,30 @@ import (
 //
 // Prepare plans the grants in the parent ("grant root minus protected set",
 // grants.go) and returns an unstarted "/proc/self/exe __sandbox-exec" whose
-// fd 3 is a pipe carrying the plan as JSON. /proc/self/exe is resolved by
-// the kernel at execve time to the running binary, so the helper is the
-// same binary even if the file on disk was replaced or deleted (upgrade).
+// fd 3 is a pipe carrying the plan as JSON (byte strings base64-encoded, so
+// argv, env and paths reach the helper byte for byte). /proc/self/exe is
+// resolved by the kernel at execve time to the running binary, so the
+// helper is the same binary even if the file on disk was replaced or
+// deleted (upgrade).
 //
 // Baseline grants:
 //
 //	read+exec  /usr /bin /sbin /lib /lib64 and argv[0] itself
 //	read       /etc (minus protected) /var/log /run/systemd/resolve /proc
 //	           /sys /opt /srv, Spec.ReadRoots, the working directory
-//	read+write the private per-invocation TMPDIR (0700, created here)
+//	read+write the private per-invocation TMPDIR (0700, see tierATempDir)
 //	devices    /dev/null and /dev/tty read+write, /dev/zero /dev/urandom read
+//	           (fixed table, granted although /dev itself is denied)
+//
+// Protected homes: the home-relative protected entries and the dotfile split
+// apply to every home the command could see: os.UserHomeDir, the user
+// database entry (proc.Env sets the child's HOME from it) and every HOME=
+// in Spec.Env. With none of them absolute Prepare fails with ErrUnavailable
+// rather than run without ~/.ssh and ~/.cvkeharness confinement.
+//
+// Credential-named files (.env, *.pem, *.key, id_rsa, .netrc, ...) directly
+// inside a granted directory are withheld when the plan is made; deeper or
+// later ones are not (Landlock has no name patterns; see planner).
 //
 // /proc is granted whole so ps, free, uptime and df work. That does not
 // expose other processes' secrets: /proc/<pid>/environ, mem, maps, fd/,
@@ -49,9 +63,10 @@ import (
 // (seccomp_linux.go) covers what Landlock does not mediate. TCP is not
 // handled (Tier A may do network reads) except for Spec.Local commands.
 //
-// Root (euid 0): the same rules apply (Landlock binds root), /root's
-// protected entries come from $HOME, and the helper empties the capability
-// bounding set except CAP_DAC_OVERRIDE.
+// Root (euid 0): the same rules apply (Landlock binds root), /sys's kernel
+// interfaces that expose secrets or memory (securityfs, debugfs, tracefs,
+// firmware tables, pstore) are denied too, and the helper reduces the
+// capability sets to CAP_DAC_OVERRIDE (helper_linux.go).
 //
 // no_new_privs is always set, so setuid and file-capability helpers (ping
 // on some distributions, sudo, su) run without their privileges or fail.
@@ -69,6 +84,10 @@ var (
 	// (cwd == / must not grant /dev/sda) and TLS private key stores root
 	// can read.
 	sandboxDeny = []string{"/dev", "/etc/ssl/private", "/etc/pki/tls/private"}
+	// rootSysDeny extends sandboxDeny under euid 0, where DAC no longer
+	// keeps these readable-by-root interfaces private.
+	rootSysDeny = []string{"/sys/kernel/security", "/sys/kernel/debug", "/sys/kernel/tracing",
+		"/sys/firmware", "/sys/fs/pstore"}
 )
 
 const selfExe = "/proc/self/exe"
@@ -110,7 +129,7 @@ func statusWarnings(abi int) []string {
 	if nativeArch == nil {
 		msg := "no seccomp filter on " + runtime.GOARCH + ": chmod, chown, utimes and xattr changes outside TMPDIR are not confined"
 		if abi < 3 {
-			msg += ", nor truncate(2) (Landlock ABI < 3)"
+			msg += ", nor truncate(2) and open(O_RDONLY|O_TRUNC) (Landlock ABI < 3)"
 		}
 		w = append(w, msg)
 	}
@@ -183,18 +202,17 @@ func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, erro
 		return nil, fmt.Errorf("sandbox: working directory %q must be absolute", dir)
 	}
 
-	tmp, err := privateTempDir()
+	tmp, removeTmp, err := tierATempDir(spec.Env)
 	if err != nil {
 		return nil, err
 	}
-	removeTmp := func() { _ = os.RemoveAll(tmp) }
 	grants, err := planLinux(spec, argv0, dir, tmp)
 	if err != nil {
 		removeTmp()
 		return nil, err
 	}
 	env := withTempDir(spec.Env, tmp)
-	payload, err := json.Marshal(helperSpec{Argv: spec.Argv, Env: env, Grants: grants, Local: spec.Local, MaxABI: testMaxABI})
+	payload, err := encodeHelperSpec(spec.Argv, env, grants, spec.Local, testMaxABI)
 	if err != nil {
 		removeTmp()
 		return nil, err
@@ -228,23 +246,24 @@ func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, erro
 
 // planLinux computes the grants for one Tier A invocation.
 func planLinux(spec Spec, argv0, dir, tmp string) ([]grant, error) {
-	set := protected.Host()
+	homes, err := tierAHomes(spec.Env)
+	if err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: read mountinfo: %w", err)
 	}
+	set := protectedPatterns(homes)
 	// sandboxDeny is not alias-expanded: it names directories, not the
 	// filesystems behind them (Docker masks /proc/kcore with a bind of the
 	// /dev tmpfs's null node, which must not split /proc).
-	prot := append(set.Entries(), bindAliases(set.Entries(), parseMountinfo(string(data)))...)
+	prot := append(set, bindAliases(set, parseMountinfo(string(data)))...)
 	prot = append(prot, sandboxDeny...)
-	home := ""
-	if h, err := os.UserHomeDir(); err == nil {
-		if real, err := filepath.EvalSymlinks(h); err == nil {
-			home = real
-		}
+	if os.Geteuid() == 0 {
+		prot = append(prot, rootSysDeny...)
 	}
-	p := newPlanner(prot, home, func(path string) bool { _, denied := set.Denied(path); return denied })
+	p := newPlanner(prot, realHomes(homes), secrets.IsCredentialTarget)
 	for _, root := range execRoots {
 		p.add(root, accRead|accExec)
 	}
@@ -267,26 +286,100 @@ func planLinux(spec Spec, argv0, dir, tmp string) ([]grant, error) {
 	if err := mustBeGranted(grants, tmp, accRead|accWrite); err != nil {
 		return nil, err
 	}
+	// Without /dev/null nearly every shell pipeline and git fails; a plan
+	// that lost it is a bug, not a degraded mode.
+	if err := mustBeGranted(grants, "/dev/null", accRead|accDev); err != nil {
+		return nil, err
+	}
 	return grants, nil
 }
 
-// privateTempDir creates the per-invocation TMPDIR: 0700, owned by us, and
-// a realpath so the grant names exactly it.
-func privateTempDir() (string, error) {
-	dir, err := os.MkdirTemp("", "cvkeharness-sbx-")
+// homeSources are where a Tier A plan looks for the operator's home besides
+// the child's HOME (tests replace them).
+var homeSources = []func() (string, error){
+	os.UserHomeDir,
+	func() (string, error) {
+		u, err := user.Current()
+		if err != nil {
+			return "", err
+		}
+		return u.HomeDir, nil
+	},
+}
+
+// tierAHomes collects every absolute home the command could treat as its
+// own: the parent's $HOME may be unset (systemd, cron) or another user's
+// (sudo keeping HOME) while proc.Env gives the child the user database's.
+func tierAHomes(env []string) ([]string, error) {
+	var homes []string
+	add := func(h string) {
+		if h == "" || !filepath.IsAbs(h) {
+			return
+		}
+		if h = filepath.Clean(h); !slices.Contains(homes, h) {
+			homes = append(homes, h)
+		}
+	}
+	for _, src := range homeSources {
+		if h, err := src(); err == nil {
+			add(h)
+		}
+	}
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+			add(v)
+		}
+	}
+	if len(homes) == 0 {
+		return nil, fmt.Errorf("%w: no absolute home directory to protect (HOME unset and no user database entry)", ErrUnavailable)
+	}
+	return homes, nil
+}
+
+// tierATempDir returns the private TMPDIR for one command and its cleanup.
+// A TMPDIR in env that proc.Env created for this command is reused (the
+// caller owns and removes it): a real directory "cvkeharness-*" directly in
+// the real os.TempDir(), owned by us, mode 0700. Otherwise proc.Env creates
+// one, with its temp-root checks and a cleanup that never follows symlinks.
+// Either way it is a realpath, so the grant names exactly it.
+func tierATempDir(env []string) (string, func(), error) {
+	for i := len(env) - 1; i >= 0; i-- {
+		if v, ok := strings.CutPrefix(env[i], "TMPDIR="); ok {
+			if reusableTempDir(v) {
+				return v, func() {}, nil
+			}
+			break
+		}
+	}
+	e, err := proc.Env(proc.TierA, proc.EnvOptions{})
 	if err != nil {
-		return "", fmt.Errorf("sandbox: private TMPDIR: %w", err)
+		return "", nil, fmt.Errorf("sandbox: private TMPDIR: %w", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("sandbox: private TMPDIR: %w", err)
+	cleanup := func() { _ = e.Cleanup() }
+	if real, err := filepath.EvalSymlinks(e.TempDir); err != nil || real != e.TempDir {
+		cleanup()
+		return "", nil, fmt.Errorf("sandbox: private TMPDIR %s is not a real path (%s, %v)", e.TempDir, real, err)
 	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("sandbox: private TMPDIR: %w", err)
+	return e.TempDir, cleanup, nil
+}
+
+func reusableTempDir(dir string) bool {
+	if !filepath.IsAbs(dir) || !strings.HasPrefix(filepath.Base(dir), "cvkeharness-") {
+		return false
 	}
-	return real, nil
+	root, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil || filepath.Dir(dir) != root {
+		return false
+	}
+	if real, err := filepath.EvalSymlinks(dir); err != nil || real != dir {
+		return false
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid()
 }
 
 // withTempDir returns env with TMPDIR pointing at the sandbox's private

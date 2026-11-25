@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/glebenator/cvkeharness/internal/protected"
 )
 
 // This file holds the OS-neutral half of an allow-list sandbox: turning
@@ -30,13 +32,18 @@ const (
 	accWrite
 	// accDev writes, truncates and ioctls a device file (/dev/null, /dev/tty).
 	accDev
+	// accList lists a directory (and, as Landlock rules cover a subtree,
+	// every directory beneath it) without reading any file. It is given to
+	// a directory split only to withhold credential-named files.
+	accList
 )
 
 // grant is one allow rule: Access applies to Path and, for a directory,
-// everything beneath it. Path is always a real (symlink-free) path.
+// everything beneath it. Path is always a real (symlink-free) path; it may
+// hold any bytes, including invalid UTF-8.
 type grant struct {
-	Path   string `json:"path"`
-	Access access `json:"access"`
+	Path   string
+	Access access
 }
 
 // maxGrants bounds a plan. A sibling walk over a huge directory would
@@ -63,20 +70,42 @@ var errTooManyGrants = errors.New("sandbox: too many grants (a read root split i
 //   - A split directory is not itself readable as a directory (ls of $HOME
 //     or /etc fails) because READ_DIR on it would cover the protected child.
 //   - Entries created after the walk are simply not granted.
-//   - Top-level $HOME dotfiles are never granted (.bashrc, .kube, .netrc...).
+//   - Top-level dotfiles of every home are never granted (.bashrc, .kube,
+//     .netrc...).
+//
+// Credential-named entries (the canonical secrets.IsCredentialTarget
+// matcher, passed as denied: .env, *.pem, *.key, id_rsa, .netrc,
+// .git-credentials, .kube, ...) are handled per directory: a directory is
+// granted whole only if none of its direct children is a credential target
+// when the plan is made. Otherwise it is split like a protected ancestor,
+// the matching children are withheld, and the directory itself gets accList
+// (names listable, ls and git keep working) unless something withheld
+// beneath it is a directory, whose listing accList would expose. Landlock
+// cannot express name patterns, so what stays readable is: credential-named
+// files created after planning, and credential-named entries nested deeper
+// than a direct child of a directory that was granted whole (proj/.env is
+// withheld; proj/sub/.env is not unless proj/sub itself had to be split).
+//
+// Protected entries are path.Match patterns per component; literal paths
+// (homes, mount points) must be passed through escapeGlob first.
 type planner struct {
 	protected [][]string // component patterns (path.Match per component)
-	home      string     // real $HOME, "" if none
+	homes     [][]string // real home directories, literal components
 	denied    func(string) bool
 	grants    map[string]access
 	err       error
 }
 
-func newPlanner(protectedPaths []string, home string, denied func(string) bool) *planner {
-	p := &planner{home: home, denied: denied, grants: map[string]access{}}
-	for _, e := range protectedPaths {
+func newPlanner(protectedPatterns, homes []string, denied func(string) bool) *planner {
+	p := &planner{denied: denied, grants: map[string]access{}}
+	for _, e := range protectedPatterns {
 		if filepath.IsAbs(e) {
 			p.protected = append(p.protected, splitPath(e))
+		}
+	}
+	for _, h := range homes {
+		if filepath.IsAbs(h) {
+			p.homes = append(p.homes, splitPath(h))
 		}
 	}
 	if p.denied == nil {
@@ -99,38 +128,68 @@ func (p *planner) add(root string, acc access) {
 	p.walk(real, acc)
 }
 
-// addDevice grants acc on a character device given by its real path.
+// addDevice grants acc on a character device given by its real path. The
+// baseline device table is fixed and never consults the protected set: /dev
+// is protected as a whole (raw disks), and the devices are what makes
+// "> /dev/null" and git work.
 func (p *planner) addDevice(dev string, acc access) {
 	fi, err := os.Lstat(dev)
-	if err != nil || fi.Mode()&fs.ModeCharDevice == 0 || p.isProtected(splitPath(dev)) {
+	if err != nil || fi.Mode()&fs.ModeCharDevice == 0 {
 		return
 	}
 	p.put(filepath.Clean(dev), acc)
 }
 
-func (p *planner) walk(real string, acc access) {
+// walk grants acc on real (a symlink-free path) minus what must be withheld
+// and reports whether a directory was withheld at or beneath real.
+func (p *planner) walk(real string, acc access) (withheldDir bool) {
 	parts := splitPath(real)
-	if p.isProtected(parts) || p.denied(real) {
-		return
+	fi, err := os.Lstat(real)
+	if err != nil || fi.Mode()&fs.ModeSymlink != 0 {
+		return false
 	}
-	if !p.mustSplit(parts) {
+	if p.isProtected(parts) || p.denied(real) {
+		return fi.IsDir()
+	}
+	if !fi.IsDir() {
 		p.put(real, acc)
-		return
+		return false
 	}
 	entries, err := os.ReadDir(real)
 	if err != nil {
-		return
+		return false // unlistable: cannot check what it holds, grant nothing
 	}
+	split := p.mustSplit(parts)
+	if !split {
+		for _, e := range entries {
+			if p.denied(filepath.Join(real, e.Name())) {
+				split = true
+				break
+			}
+		}
+		if !split {
+			p.put(real, acc)
+			return false
+		}
+	}
+	home := p.isHome(parts)
 	for _, e := range entries {
 		name := e.Name()
-		if real == p.home && strings.HasPrefix(name, ".") {
+		if home && strings.HasPrefix(name, ".") {
+			withheldDir = withheldDir || e.IsDir()
 			continue
 		}
 		if e.Type()&fs.ModeSymlink != 0 {
 			continue
 		}
-		p.walk(filepath.Join(real, name), acc)
+		if p.walk(filepath.Join(real, name), acc) {
+			withheldDir = true
+		}
 	}
+	if !p.mustSplit(parts) && !withheldDir {
+		p.put(real, accList)
+	}
+	return withheldDir
 }
 
 func (p *planner) put(real string, acc access) {
@@ -165,18 +224,54 @@ func (p *planner) isProtected(parts []string) bool {
 }
 
 // mustSplit reports whether granting parts whole would cover a protected
-// path (parts is a proper ancestor of one) or $HOME's dotfiles.
+// path (parts is a proper ancestor of one) or a home's dotfiles.
 func (p *planner) mustSplit(parts []string) bool {
 	for _, pat := range p.protected {
 		if len(parts) < len(pat) && matchComponents(pat[:len(parts)], parts) {
 			return true
 		}
 	}
-	if p.home != "" {
-		home := splitPath(p.home)
-		return len(parts) <= len(home) && equalComponents(home[:len(parts)], parts)
+	for _, home := range p.homes {
+		if len(parts) <= len(home) && equalComponents(home[:len(parts)], parts) {
+			return true
+		}
 	}
 	return false
+}
+
+func (p *planner) isHome(parts []string) bool {
+	for _, home := range p.homes {
+		if len(parts) == len(home) && equalComponents(home, parts) {
+			return true
+		}
+	}
+	return false
+}
+
+// escapeGlob quotes the path.Match metacharacters of a literal path so it
+// can sit in the protected pattern list: a home or mount point named
+// "backup[2026]" must match itself, not the class [2026].
+func escapeGlob(s string) string {
+	if !strings.ContainsAny(s, `*?[\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '*', '?', '[', '\\':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func escapeParts(parts []string) []string {
+	out := make([]string, len(parts))
+	for i, c := range parts {
+		out[i] = escapeGlob(c)
+	}
+	return out
 }
 
 func matchComponents(pattern, names []string) bool {
@@ -205,6 +300,65 @@ func splitPath(p string) []string {
 		return nil
 	}
 	return strings.Split(p, "/")
+}
+
+// protectedPatterns returns the protected set for homes as planner
+// patterns: the system entries as they are (intentional globs such as
+// /etc/ssh/ssh_host_*) plus every home-relative entry under the lexical and
+// the real spelling of each home and of the entry itself, escaped, since a
+// home path is literal ("/srv/backup[2026]/u").
+func protectedPatterns(homes []string) []string {
+	sys := protected.New("").Entries()
+	out := append([]string(nil), sys...)
+	seen, isSys := map[string]bool{}, map[string]bool{}
+	for _, e := range sys {
+		seen[e], isSys[e] = true, true
+	}
+	add := func(literal string) {
+		if pat := escapeGlob(filepath.Clean(literal)); !seen[pat] {
+			seen[pat] = true
+			out = append(out, pat)
+		}
+	}
+	for _, h := range homes {
+		h = filepath.Clean(h)
+		spellings := []string{h}
+		if real, err := filepath.EvalSymlinks(h); err == nil && real != h {
+			spellings = append(spellings, real)
+		}
+		for _, e := range protected.New(h).Entries() {
+			if isSys[e] {
+				continue
+			}
+			add(e)
+			rel, err := filepath.Rel(h, e)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+				continue // a resolved alias outside the home
+			}
+			for _, sp := range spellings {
+				lex := filepath.Join(sp, rel)
+				add(lex)
+				if real, err := filepath.EvalSymlinks(lex); err == nil {
+					add(real)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// realHomes returns each home's real spelling (or the cleaned lexical one
+// when it cannot be resolved), for the planner's dotfile split.
+func realHomes(homes []string) []string {
+	var out []string
+	for _, h := range homes {
+		h = filepath.Clean(h)
+		out = append(out, h)
+		if real, err := filepath.EvalSymlinks(h); err == nil && real != h {
+			out = append(out, real)
+		}
+	}
+	return out
 }
 
 // mountEntry is one line of /proc/self/mountinfo: the filesystem (Dev,
@@ -259,7 +413,8 @@ func isOctal(s string) bool {
 }
 
 // bindAliases returns the other spellings under which mounts expose the
-// protected entries. A bind mount is not a symlink, so realpath cannot see
+// protected entries (patterns in, patterns out; mountinfo paths are
+// literal and escaped). A bind mount is not a symlink, so realpath cannot see
 // it: if /home/u is bind-mounted at /srv/u, granting /srv grants
 // /srv/u/.ssh. Every mount whose point could contain an entry gives the
 // entry's path inside that filesystem; every other mount of the same
@@ -278,7 +433,7 @@ func bindAliases(protectedPaths []string, mounts []mountEntry) []string {
 			if len(hp) > len(pat) || !matchComponents(pat[:len(hp)], hp) {
 				continue
 			}
-			fsPat := append(splitPath(h.Root), pat[len(hp):]...)
+			fsPat := append(escapeParts(splitPath(h.Root)), pat[len(hp):]...)
 			for _, m := range mounts {
 				if m.Dev != h.Dev || m == h {
 					continue
@@ -287,9 +442,9 @@ func bindAliases(protectedPaths []string, mounts []mountEntry) []string {
 				var alias string
 				switch {
 				case len(root) <= len(fsPat) && matchComponents(fsPat[:len(root)], root):
-					alias = joinParts(append(splitPath(m.Point), fsPat[len(root):]...))
+					alias = joinParts(append(escapeParts(splitPath(m.Point)), fsPat[len(root):]...))
 				case len(root) > len(fsPat) && matchComponents(fsPat, root[:len(fsPat)]):
-					alias = joinParts(splitPath(m.Point))
+					alias = joinParts(escapeParts(splitPath(m.Point)))
 				default:
 					continue
 				}
