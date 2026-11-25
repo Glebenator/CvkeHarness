@@ -7,8 +7,8 @@ package securitypolicy
 //
 // Effect is the shared vocabulary between tools/, the shell classifier
 // (S1-09), approval Effect Cards and authority grants (whose effect digest is
-// computed over the declared effects). Evaluation helpers over a set of
-// effects belong to S1-02.
+// computed over the declared effects). EffectivePolicy.Evaluate turns a set
+// of effects into a Verdict.
 type Effect struct {
 	// Setting is a policy setting ID from Catalog(), never free text.
 	Setting string `json:"setting"`
