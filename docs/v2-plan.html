@@ -656,8 +656,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S1-06" data-status="in-progress" data-note="wave 1">
-        <input type="checkbox" aria-label="S1-06" />
+      <li class="task" id="S1-06" data-status="done" data-note="Opus 5.5 · reviewed by Sol (6 important), all fixed · not run against live APIs">
+        <input type="checkbox" checked aria-label="S1-06" />
         <div>
           <div class="task-head"><span class="task-id">S1-06</span><span class="task-title">Build hardened <code>internal/httputil/</code>, <code>provider/</code> &amp; <code>tools/web.go</code></span></div>
           <div class="task-desc">POST retry body rewind via <code>req.GetBody()</code> + <code>ctx.Done()</code> backoff; 16 MiB <code>io.LimitReader</code> on provider responses; fix <code>web_search</code>/<code>web_fetch</code> bare IPv4/IPv6, CGNAT, hex/octal IP, and internal TLD blocking.</div>
