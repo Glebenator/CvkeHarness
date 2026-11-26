@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/safefs"
+	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/state"
 )
 
@@ -179,6 +182,27 @@ func (e *Engine) locked() (func(), error) {
 	return func() { unlock(); d.Close() }, nil
 }
 
+// recoveryProtected is the system part of the project-wide protected set
+// (internal/protected): /etc/shadow, /etc/gshadow, /etc/sudoers,
+// /etc/sudoers.d, /etc/ssh/ssh_host_*, /etc/letsencrypt, /etc/wireguard and
+// the Docker/Podman sockets, with their resolved aliases. Recovery is not
+// guarded by that set as a whole (its home entries name the executor's own
+// ~/.cvkeharness, which holds the recovery assets), but none of these
+// private keys, privilege files or engine sockets is ever a reviewed target.
+var recoveryProtected = protected.New("")
+
+// identityFiles are refused in addition: account databases recovery could
+// otherwise rewrite (macOS keeps password hashes in /etc/master.passwd).
+var identityFiles = []string{"/etc/passwd", "/etc/group", "/etc/master.passwd"}
+
+// credentialComponents are directory names refused anywhere in a path, in
+// every user's home: credential stores, VM/engine sockets and keychains.
+var credentialComponents = [][]string{
+	{".git"}, {".ssh"}, {".gnupg"}, {".aws"}, {".azure"}, {".codex"}, {".cvkeharness"}, {".kube"}, {".docker"},
+	{".colima"}, {".orbstack"}, {".lima"}, {".config", "gcloud"}, {"library", "keychains"},
+	{".local", "share", "containers", "podman", "machine"},
+}
+
 func (e *Engine) checkPath(path string) (string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\n\r") {
 		return "", fmt.Errorf("path must be clean, absolute and contain no control separators")
@@ -186,24 +210,41 @@ func (e *Engine) checkPath(path string) (string, error) {
 	if path == e.executable {
 		return "", fmt.Errorf("running recovery executable is protected")
 	}
+	// Compare folded keys with the macOS /private and /System/Volumes/Data
+	// aliases removed: a case-insensitive volume or firmlink opens
+	// /PRIVATE/ETC/Sudoers.d as /etc/sudoers.d. Unclean spellings (trailing
+	// slash, "." or "..") are refused above; symlinked parents by the
+	// descriptor walk.
+	key := secrets.PathKey(path)
 	for _, protected := range []string{filepath.Dir(e.assets), "/proc", "/sys", "/dev", "/boot"} {
-		if within(path, protected) {
+		if within(key, secrets.PathKey(protected)) {
 			return "", fmt.Errorf("path is protected: %s", path)
 		}
 	}
-	for _, part := range strings.Split(path, "/") {
-		switch part {
-		case ".git", ".ssh", ".gnupg", ".aws", ".azure", ".codex", ".cvkeharness", ".kube", ".docker":
-			return "", fmt.Errorf("credential/repository/recovery path is protected: %s", path)
+	parts := strings.Split(key, "/")
+	for i, part := range parts {
+		for _, c := range credentialComponents {
+			if i+len(c) <= len(parts) && slices.Equal(parts[i:i+len(c)], c) {
+				return "", fmt.Errorf("credential/repository/recovery path is protected: %s", path)
+			}
 		}
 		if strings.HasPrefix(part, ".cvkeharness-") {
 			return "", fmt.Errorf("recovery artifact path is protected")
 		}
 	}
-	for _, p := range []string{"/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow", "/etc/sudoers"} {
-		if within(path, p) {
+	for _, p := range identityFiles {
+		if within(key, p) {
 			return "", fmt.Errorf("identity configuration is protected: %s", path)
 		}
+	}
+	if entry, ok := recoveryProtected.Contains(path); ok {
+		return "", fmt.Errorf("privilege, private key or engine socket path is protected (%s): %s", entry, path)
+	}
+	// Private keys and credential files by name (id_*, *.key, *.pem, .netrc,
+	// .env, shell history). Recovery references certificates in service
+	// configuration; it never writes key material.
+	if secrets.IsCredentialTarget(path) {
+		return "", fmt.Errorf("credential or private key file is protected: %s", path)
 	}
 	for _, root := range e.roots {
 		if path != root && within(path, root) {
