@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
@@ -40,8 +41,10 @@ type TaintLock interface {
 	Gate(ctx context.Context, call TaintCall, decision sp.Decision) (sp.Decision, string)
 }
 
-// taintRecord is the session's taint provenance.
+// taintRecord is the session's taint provenance. It has its own lock so an
+// Observer may read it from inside an event callback.
 type taintRecord struct {
+	mu      sync.Mutex
 	sources []approval.TaintSource
 }
 
@@ -50,6 +53,8 @@ func (r *taintRecord) add(label string, now time.Time) {
 	if label == "" {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, s := range r.sources {
 		if s.Label == label {
 			return
@@ -64,6 +69,8 @@ func (r *taintRecord) add(label string, now time.Time) {
 }
 
 func (r *taintRecord) snapshot() []approval.TaintSource {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if len(r.sources) == 0 {
 		return nil
 	}

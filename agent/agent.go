@@ -213,12 +213,9 @@ func (a *Agent) Close() error {
 	return err
 }
 
-// Taint returns the session's taint record (oldest first).
-func (a *Agent) Taint() []approval.TaintSource {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.taint.snapshot()
-}
+// Taint returns the session's taint record (oldest first). It is safe to
+// call at any time, including from an Observer callback.
+func (a *Agent) Taint() []approval.TaintSource { return a.taint.snapshot() }
 
 func (a *Agent) emit(e Event) { a.opts.Observer.OnEvent(e) }
 

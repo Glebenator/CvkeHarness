@@ -401,8 +401,21 @@ func TestTaintedSessionCardsAreTier2(t *testing.T) {
 	telemetry, restart := newTools()
 	f.register(t, telemetry)
 	f.register(t, reviewedTool{restart})
-	a := f.agent(t)
+	// An observer may read the taint record from inside a callback.
+	var seen []approval.TaintSource
+	var a *Agent
+	inner := f.opts.Observer
+	f.opts.Observer = ObserverFunc(func(e Event) {
+		inner.OnEvent(e)
+		if e.Kind == EventApprovalRequested {
+			seen = a.Taint()
+		}
+	})
+	a = f.agent(t)
 	f.run(t, a, "go")
+	if len(seen) != 1 {
+		t.Fatalf("taint seen by observer: %+v", seen)
+	}
 	reqs := f.broker.requests()
 	if len(reqs) != 1 || reqs[0].Card.Tier != approval.Tier2 || len(reqs[0].Card.Taint) != 1 ||
 		reqs[0].Card.Taint[0].Label != "web_fetch:evil.example" {
