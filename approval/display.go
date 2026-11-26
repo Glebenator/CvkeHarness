@@ -26,37 +26,42 @@ const (
 	tabSpaces = "    "
 )
 
-// cleanLine turns an untrusted single-line field into its display form:
+// CleanLine turns an untrusted single-line field into its display form:
 // mask -> sanitize -> mask -> collapse to one line -> mask -> reveal hidden
 // characters -> mask. Masking runs on the raw value (secrets containing
 // escape sequences), after sanitization (secrets split by escapes) and on
 // the final single-line form (assignments joined by newline collapsing,
 // such as "password\n=value").
-func cleanLine(s string) string {
+func CleanLine(s string) string {
 	m := secrets.Mask(s)
 	m = secrets.Mask(termui.Sanitize(m))
 	m = secrets.Mask(strings.TrimSpace(termui.SanitizeLine(m)))
 	return secrets.Mask(revealHidden(m))
 }
 
-// cleanText is cleanLine for multiline fields (commands, diffs, advice):
+// CleanText is CleanLine for multiline fields (commands, diffs, advice):
 // newlines survive, tabs become spaces so display width stays predictable.
-func cleanText(s string) string {
+func CleanText(s string) string {
 	m := secrets.Mask(s)
 	m = secrets.Mask(termui.Sanitize(m))
 	m = strings.ReplaceAll(m, "\t", tabSpaces)
 	return secrets.Mask(revealHidden(m))
 }
 
-// displayLine is cleanLine capped to maxLineField runes.
-func displayLine(s string) string { return capRunes(cleanLine(s), maxLineField) }
+// displayLine is CleanLine capped to maxLineField runes.
+func displayLine(s string) string { return CapRunes(CleanLine(s), maxLineField) }
 
 // displayIdent renders an identifier (host, environment, provenance label)
 // with every non-ASCII rune escaped so confusables cannot pass as ASCII.
-func displayIdent(s string) string { return capRunes(escapeNonASCII(cleanLine(s)), maxLineField) }
+func displayIdent(s string) string { return CapRunes(CleanIdent(s), maxLineField) }
 
-// capRunes truncates s to max runes and appends an explicit marker.
-func capRunes(s string, max int) string {
+// CleanIdent sanitizes a single-line identifier and shows every non-ASCII
+// rune as a code point so visually similar characters stay distinguishable.
+func CleanIdent(s string) string { return escapeNonASCII(CleanLine(s)) }
+
+// CapRunes truncates s to max runes and appends an explicit marker.
+func CapRunes(s string, limit int) string {
+	max := max(0, limit)
 	n := utf8.RuneCountInString(s)
 	if n <= max {
 		return s

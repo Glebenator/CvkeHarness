@@ -73,7 +73,7 @@ func FormatCard(req Request, opts FormatOptions) string {
 	}
 
 	if tier == Tier2 {
-		if reasons := tier2Reasons(req.Card); len(reasons) > 0 {
+		if reasons := Tier2Reasons(req.Card); len(reasons) > 0 {
 			writeKV(w, style, "Why Tier 2:", style.redBold(strings.Join(reasons, ", ")))
 		}
 	}
@@ -148,14 +148,14 @@ func FormatCard(req Request, opts FormatOptions) string {
 	return w.b.String()
 }
 
-// displayBlock is cleanText with trailing newlines removed and the result
+// displayBlock is CleanText with trailing newlines removed and the result
 // capped to max runes; it returns "" for blank text.
 func displayBlock(s string, max int) string {
-	text := strings.TrimRight(cleanText(s), "\n")
+	text := strings.TrimRight(CleanText(s), "\n")
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	return capRunes(text, max)
+	return CapRunes(text, max)
 }
 
 const kvLabelWidth = 15
@@ -185,7 +185,7 @@ func formatTarget(t Target, style cardStyler) string {
 	env := displayIdent(t.Environment)
 	var envPart string
 	if env != "" {
-		prod, suspicious := classifyEnvironment(t.Environment)
+		prod, suspicious := ClassifyEnvironment(t.Environment)
 		switch {
 		case prod:
 			envPart = style.redBold(strings.ToUpper(env))
@@ -206,15 +206,24 @@ func formatTarget(t Target, style cardStyler) string {
 }
 
 func formatReversibility(r Reversibility, style cardStyler) string {
+	description := ReversibilityDescription(r)
+	if r == Reversible || r == Recoverable {
+		return description
+	}
+	return style.redBold(description)
+}
+
+// ReversibilityDescription describes the undo guarantees in plain text.
+func ReversibilityDescription(r Reversibility) string {
 	switch r {
 	case Reversible:
 		return "Reversible (can be undone directly)"
 	case Recoverable:
 		return "Recoverable (snapshotted / journaled for rollback)"
 	case Irreversible:
-		return style.redBold("Irreversible (cannot be undone)")
+		return "Irreversible (cannot be undone)"
 	default:
-		return style.redBold("Cannot be undone automatically")
+		return "Cannot be undone automatically"
 	}
 }
 
@@ -394,7 +403,7 @@ func formatDigest(digest string) string {
 		}
 		return digest
 	}
-	return "(not hex) " + capRunes(displayIdent(digest), 16)
+	return "(not hex) " + CapRunes(displayIdent(digest), 16)
 }
 
 func isHex(s string) bool {

@@ -291,10 +291,10 @@ func acceptableSalient(s string) bool {
 	return secrets.Mask(s) == s
 }
 
-// tier2Reasons explains in plain words why card requires Tier 2 confirmation.
-func tier2Reasons(card EffectCard) []string {
+// Tier2Reasons explains in plain words why card requires Tier 2 confirmation.
+func Tier2Reasons(card EffectCard) []string {
 	var reasons []string
-	prod, suspicious := classifyEnvironment(card.Target.Environment)
+	prod, suspicious := ClassifyEnvironment(card.Target.Environment)
 	if prod {
 		reasons = append(reasons, "PROD target")
 	}
@@ -328,11 +328,11 @@ func tier2Reasons(card EffectCard) []string {
 // environmentRequiresTier2 reports whether env is a PROD label or a label
 // that cannot be classified safely.
 func environmentRequiresTier2(env string) bool {
-	prod, suspicious := classifyEnvironment(env)
+	prod, suspicious := ClassifyEnvironment(env)
 	return prod || suspicious
 }
 
-// classifyEnvironment normalizes env and reports whether it names a
+// ClassifyEnvironment normalizes env and reports whether it names a
 // production environment and whether it is suspicious.
 //
 // An environment label is operator configuration, so anything other than
@@ -341,7 +341,7 @@ func environmentRequiresTier2(env string) bool {
 // make "pr​od" or a fullwidth "ｐｒｏｄ" display like PROD while not
 // matching it. The PROD check runs on the label with every non-ASCII and
 // non-printable rune removed, so hidden characters cannot split the word.
-func classifyEnvironment(env string) (prod, suspicious bool) {
+func ClassifyEnvironment(env string) (prod, suspicious bool) {
 	trimmed := strings.TrimSpace(env)
 	if trimmed == "" {
 		return false, false
