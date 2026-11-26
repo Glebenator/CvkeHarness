@@ -55,6 +55,23 @@ func (r FleetRollout) Describe(hosts int) string {
 	return fmt.Sprintf("apply to %d host(s) serially; %d s soak and health check between hosts (%s); halts on first failure", hosts, r.SoakSeconds, strings.Join(probe, ", "))
 }
 
+// ApplyBudget is the time a caller must allow for an apply of this rollout
+// across hosts, in order: every soak between hosts (none after the last)
+// plus one transport timeout per host, the bound on its dispatch round
+// trip. A caller whose deadline is shorter cannot expect the rollout to
+// finish: its context would end inside a soak, which halts the rollout as
+// uncertain.
+func (r FleetRollout) ApplyBudget(hosts []FleetHost) time.Duration {
+	var d time.Duration
+	for i, h := range hosts {
+		d += time.Duration(h.TimeoutSeconds) * time.Second
+		if i > 0 && r.Gated() {
+			d += time.Duration(r.SoakSeconds) * time.Second
+		}
+	}
+	return d
+}
+
 // Health gate outcomes: the closed set FleetOutcome.Health carries.
 const (
 	HealthPassed    = "passed"
@@ -75,8 +92,10 @@ const (
 )
 
 // annotate derives each host's rollout position and the batch summary.
-// The halt point is a host whose health gate did not pass, or the last
-// dispatched host of a stopped or uncertain rollout that did not commit.
+// The current state decides first: a recovered host is recovered whatever
+// its gate said. Otherwise the halt point is a host whose health gate did
+// not pass, or the last dispatched host of a stopped or uncertain rollout
+// that did not commit. Gate results are history and are listed apart.
 func (b *FleetBatch) annotate() {
 	last := -1
 	for i, o := range b.Outcomes {
@@ -86,17 +105,18 @@ func (b *FleetBatch) annotate() {
 	}
 	stopped := b.Status == FleetStopped || b.Status == Unknown
 	groups := map[string][]string{}
+	var history []string
 	for i := range b.Outcomes {
 		o := &b.Outcomes[i]
 		switch {
 		case !o.Dispatched:
 			o.Rollout = RolloutNotStarted
+		case o.State == Recovered:
+			o.Rollout = RolloutRecovered
 		case o.Health == HealthFailed || o.Health == HealthUncertain, stopped && i == last && o.State != Committed:
 			o.Rollout = RolloutHaltedAt
 		case o.State == Committed:
 			o.Rollout = RolloutApplied
-		case o.State == Recovered:
-			o.Rollout = RolloutRecovered
 		default:
 			o.Rollout = RolloutDispatched
 		}
@@ -108,6 +128,9 @@ func (b *FleetBatch) annotate() {
 				name += " (" + o.State + ")"
 			}
 			groups[o.Rollout] = append(groups[o.Rollout], name)
+			if o.Rollout != RolloutHaltedAt && (o.Health == HealthFailed || o.Health == HealthUncertain) {
+				history = append(history, b.Plan.Entries[i].Host.Config.Name+" "+o.Health)
+			}
 		}
 	}
 	var parts []string
@@ -115,6 +138,9 @@ func (b *FleetBatch) annotate() {
 		if len(groups[k]) > 0 {
 			parts = append(parts, strings.ReplaceAll(k, "_", " ")+": "+strings.Join(groups[k], ", "))
 		}
+	}
+	if len(history) > 0 {
+		parts = append(parts, "health gate history: "+strings.Join(history, ", "))
 	}
 	b.Summary = strings.Join(parts, "; ")
 }

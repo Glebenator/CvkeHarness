@@ -187,3 +187,39 @@ func TestFleetRolloutIsReviewedPlan(t *testing.T) {
 		t.Fatalf("card text %q", b.Plan.Rollout.Describe(2))
 	}
 }
+
+// After reverse-order recovery the old failed probe is history: the host is
+// recovered now, never "halted at".
+func TestFleetRecoveredHostIsNotLabelledHalted(t *testing.T) {
+	g := makeGatedFleet(t, 2)
+	g.unhealthy = "host0"
+	b := g.prepare(t, FleetRollout{SoakSeconds: 60, HealthFiles: true})
+	ctx := context.Background()
+	if _, err := g.controller.ApplyBatch(ctx, b.ID, b.Digest); err == nil {
+		t.Fatal("unhealthy gate passed")
+	}
+	b, err := g.controller.RecoverBatch(ctx, b.ID, b.Digest)
+	if err != nil || b.Status != Recovered {
+		t.Fatalf("recover %s %v", b.Status, err)
+	}
+	if b.Outcomes[0].Rollout != RolloutRecovered || b.Outcomes[0].Health != HealthFailed {
+		t.Fatalf("recovered host position %+v", b.Outcomes[0])
+	}
+	if want := "recovered: host0; not started: host1; health gate history: host0 failed"; b.Summary != want {
+		t.Fatalf("summary %q, want %q", b.Summary, want)
+	}
+}
+
+func TestFleetRolloutApplyBudget(t *testing.T) {
+	hosts := []FleetHost{{TimeoutSeconds: 10}, {TimeoutSeconds: 20}, {TimeoutSeconds: 30}}
+	if got := (FleetRollout{}).ApplyBudget(hosts); got != 60*time.Second {
+		t.Fatalf("ungated budget %s", got)
+	}
+	// Two soaks (none after the last host) plus one transport timeout per host.
+	if got := (FleetRollout{SoakSeconds: 120, HealthFiles: true}).ApplyBudget(hosts); got != 300*time.Second {
+		t.Fatalf("gated budget %s", got)
+	}
+	if got := (FleetRollout{SoakSeconds: 120, HealthFiles: true}).ApplyBudget(hosts[:1]); got != 10*time.Second {
+		t.Fatalf("single host budget %s", got)
+	}
+}

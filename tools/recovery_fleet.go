@@ -30,7 +30,7 @@ func (*RecoveryFleetTool) LocalReadOnly() bool { return false }
 
 func (t *RecoveryFleetTool) Name() string { return RecoveryFleetName }
 func (t *RecoveryFleetTool) Description() string {
-	return "Controller for operator-enrolled remote CvkeHarness executors. hosts lists pinned SSH targets. prepare with requests (per host: exact file changes and an optional operator-defined NGINX service) has each target's own executor validate and prepare its plan under its own roots, protected paths, budgets and service rules, verifies the returned manifest and digest are exactly the reviewed plan, and binds the results into a batch; prepare with operations binds exact host/id/digest references already prepared on the targets. Both enforce aggregate host/file/byte/service limits. prepare's optional rollout (soak_seconds <= 1800, health_unit, health_files) is part of the reviewed batch: after each host applies, apply waits the soak, then requires the unit active and/or the changed files to match their reviewed fingerprints before dispatching the next host. Review the returned batch and exact digest before apply. Hosts run serially; any uncertain or failed outcome, including a failed or uncertain health gate, stops rollout and the batch reports which hosts are applied, where it halted and which never started. Never retry apply on a dispatched batch. reconcile (exact batch id and digest) only inspects remote journals and never resumes. recover restores dispatched operations in reverse order with a durable per-target repair-attempt ceiling; conflicting writers are preserved. inspect/list show saved evidence without contacting targets. diag_service (unit: active/sub state, result, since), diag_logs (unit, lines <= 200: bounded system journal tail) and diag_fingerprint (path inside the target's recovery roots: size, mode, mtime, SHA-256, never content) are typed read-only diagnostics on one host; their output is untrusted remote text. No model/provider is needed for the same recovery fleet CLI. This tool explicitly names enrolled remote hosts and never applies their changes locally. Each target runs only its own executor through a forced fleet-dispatch command that accepts a fixed request grammar; the target re-checks every rule. The operator-configured SSH identity file is used by path for authentication and is never read into output. SSH listener changes and snapshots are currently outside batch coverage."
+	return "Controller for operator-enrolled remote CvkeHarness executors. hosts lists pinned SSH targets. prepare with requests (per host: exact file changes and an optional operator-defined NGINX service) has each target's own executor validate and prepare its plan under its own roots, protected paths, budgets and service rules, verifies the returned manifest and digest are exactly the reviewed plan, and binds the results into a batch; prepare with operations binds exact host/id/digest references already prepared on the targets. Both enforce aggregate host/file/byte/service limits. prepare's optional rollout (soak_seconds <= 1800, health_unit, health_files) is part of the reviewed batch: after each host applies, apply waits the soak, then requires the unit active and/or the changed files to match their reviewed fingerprints before dispatching the next host. A rollout whose soaks plus one transport timeout per host cannot finish inside one tool run is refused before approval; the operator runs such a batch with \"cvkeharness recovery fleet apply\". Review the returned batch and exact digest before apply. Hosts run serially; any uncertain or failed outcome, including a failed or uncertain health gate, stops rollout and the batch reports which hosts are applied, where it halted and which never started. Never retry apply on a dispatched batch. reconcile (exact batch id and digest) only inspects remote journals and never resumes. recover restores dispatched operations in reverse order with a durable per-target repair-attempt ceiling; conflicting writers are preserved. inspect/list show saved evidence without contacting targets. diag_service (unit: active/sub state, result, since), diag_logs (unit, lines <= 200: bounded system journal tail) and diag_fingerprint (path inside the target's recovery roots: size, mode, mtime, SHA-256, never content) are typed read-only diagnostics on one host; their output is untrusted remote text. No model/provider is needed for the same recovery fleet CLI. This tool explicitly names enrolled remote hosts and never applies their changes locally. Each target runs only its own executor through a forced fleet-dispatch command that accepts a fixed request grammar; the target re-checks every rule. The operator-configured SSH identity file is used by path for authentication and is never read into output. SSH listener changes and snapshots are currently outside batch coverage."
 }
 func (t *RecoveryFleetTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["hosts","list","prepare","inspect","apply","recover","reconcile","diag_service","diag_logs","diag_fingerprint"]},"id":{"type":"string","pattern":"^[0-9a-f]{32}$"},"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"operations":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","properties":{"host":{"type":"string"},"id":{"type":"string"},"digest":{"type":"string"}},"required":["host","id","digest"],"additionalProperties":false}},"requests":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","properties":{"host":{"type":"string"},"service":{"type":"string"},"changes":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string","enum":["replace","create","delete"]},"path":{"type":"string"},"content":{"type":"string"},"expected_sha256":{"type":"string"},"mode":{"type":"integer"}},"required":["action","path"],"additionalProperties":false}}},"required":["host","changes"],"additionalProperties":false}},"host":{"type":"string","description":"diag_*: enrolled host name"},"unit":{"type":"string","description":"diag_service/diag_logs: systemd unit"},"lines":{"type":"integer","minimum":1,"maximum":200},"path":{"type":"string","description":"diag_fingerprint: absolute path inside the target's recovery roots"},"rollout":{"type":"object","description":"prepare: inter-host gate covered by the batch digest","properties":{"soak_seconds":{"type":"integer","minimum":0,"maximum":1800},"health_unit":{"type":"string"},"health_files":{"type":"boolean"}},"additionalProperties":false}},"required":["action"],"additionalProperties":false}`)
@@ -134,6 +134,34 @@ func decodeFleet(raw json.RawMessage) (FleetArguments, error) {
 // errFleetHost is the refusal cause for a host that is not enrolled.
 var errFleetHost = errors.New("not an operator-enrolled fleet host")
 
+// errFleetBudget is the refusal cause for a rollout longer than one tool run.
+var errFleetBudget = errors.New("rollout cannot finish inside the tool deadline")
+
+// checkBudget refuses a rollout across hosts that cannot finish inside one
+// tool run. The operator CLI has no such deadline.
+func (t *RecoveryFleetTool) checkBudget(r recovery.FleetRollout, hosts []recovery.FleetHost) error {
+	budget := t.cfg.RunBudget
+	if budget <= 0 {
+		budget = DefaultRecoveryRunBudget
+	}
+	need := r.ApplyBudget(hosts)
+	if need <= budget {
+		return nil
+	}
+	return &RefusalError{Tool: RecoveryFleetName, Cause: errFleetBudget,
+		Reason: fmt.Sprintf("this rollout needs up to %s (soaks between %d host(s) plus one transport timeout per host), longer than the %s tool deadline. Shorten soak_seconds or split the batch, or have the operator run it from a terminal with \"cvkeharness recovery fleet apply <batch-id>\", which has no tool deadline", need, len(hosts), budget)}
+}
+
+// batchHostConfigs are the saved transport configurations of b's hosts, in
+// rollout order.
+func batchHostConfigs(b recovery.FleetBatch) []recovery.FleetHost {
+	var out []recovery.FleetHost
+	for _, en := range b.Plan.Entries {
+		out = append(out, en.Host.Config)
+	}
+	return out
+}
+
 // Precheck refuses malformed arguments, and (as a final refusal no
 // approval could change) a host the operator has not enrolled, before any
 // approval is sought.
@@ -154,6 +182,25 @@ func (t *RecoveryFleetTool) Precheck(raw json.RawMessage) error {
 	for _, h := range a.hosts() {
 		if !enrolled[h] {
 			return &RefusalError{Tool: RecoveryFleetName, Target: h, Cause: errFleetHost, Reason: fmt.Sprintf("%q is not an operator-enrolled fleet host; recovery_fleet reaches only hosts in recovery.fleet.hosts", h)}
+		}
+	}
+	switch a.Action {
+	case "prepare":
+		configs := map[string]recovery.FleetHost{}
+		for _, h := range t.cfg.Engine.FleetHosts() {
+			configs[h.Name] = h
+		}
+		var hosts []recovery.FleetHost
+		for _, name := range a.hosts() {
+			hosts = append(hosts, configs[name])
+		}
+		return t.checkBudget(a.Rollout, hosts)
+	case "apply":
+		// An unreadable batch is refused by Effects and Review.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if b, err := t.batch(ctx, a); err == nil {
+			return t.checkBudget(b.Plan.Rollout, batchHostConfigs(b))
 		}
 	}
 	return nil

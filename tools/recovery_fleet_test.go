@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
+	"github.com/glebenator/cvkeharness/state"
 )
 
 // The fleet mapping no longer declares credential access (which the
@@ -204,5 +208,76 @@ func TestFleetCardStatesRolloutGate(t *testing.T) {
 		if _, err := decodeFleet(json.RawMessage(raw)); err == nil {
 			t.Fatalf("accepted %s", raw)
 		}
+	}
+}
+
+// fleetToolFixture is a controller with enrolled hosts (never contacted).
+func fleetToolFixture(t *testing.T, hosts int, budget time.Duration) *RecoveryFleetTool {
+	t.Helper()
+	if !recovery.Supported() {
+		t.Skip("recovery executor is unsupported on this platform")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(base, "state")
+	s, err := state.Open(filepath.Join(stateDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	var fleet recovery.FleetConfig
+	for i := range hosts {
+		fleet.Hosts = append(fleet.Hosts, recovery.FleetHost{Name: fmt.Sprintf("web%d", i), Address: "192.0.2.1", Port: 22, User: "fleet",
+			ExpectedTarget: strings.Repeat(fmt.Sprint(i+1), 64), SSHBinary: "/usr/bin/ssh", IdentityFile: filepath.Join(stateDir, fmt.Sprintf("id%d", i)),
+			KnownHostsFile: filepath.Join(stateDir, fmt.Sprintf("known%d", i)), TimeoutSeconds: 20})
+	}
+	e, err := recovery.New(context.Background(), s, recovery.Options{Roots: []string{base}, Policy: "policy-hash", Fleet: fleet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := NewRecoveryTools(RecoveryToolsConfig{Engine: e, RunBudget: budget})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list[1].(*RecoveryFleetTool)
+}
+
+// A gated rollout whose soaks alone outlast the tool deadline is refused
+// before approval, with the CLI named as the way to run it.
+func TestFleetRolloutMustFitTheToolDeadline(t *testing.T) {
+	tool := fleetToolFixture(t, 3, 0)
+	req := func(soak int) json.RawMessage {
+		a := FleetArguments{Action: "prepare", Rollout: recovery.FleetRollout{SoakSeconds: soak, HealthFiles: true}}
+		for i := range 3 {
+			a.Requests = append(a.Requests, recovery.FleetPrepareRequest{Host: fmt.Sprintf("web%d", i), Changes: []recovery.Change{{Action: "create", Path: "/srv/app/x", Content: "x"}}})
+		}
+		return mustJSON(t, a)
+	}
+	// 2 soaks of 900 s exceed the default five-minute deadline.
+	err := tool.Precheck(req(900))
+	var refusal *RefusalError
+	if !errors.As(err, &refusal) || !errors.Is(err, ErrNotApprovable) || !strings.Contains(err.Error(), "recovery fleet apply") || !strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("over-budget rollout: %v", err)
+	}
+	if _, err = tool.Review(context.Background(), req(900)); err == nil {
+		t.Fatal("card built for an over-budget rollout")
+	}
+	// 2 soaks of 60 s plus 3 transport timeouts of 20 s fit.
+	if err = tool.Precheck(req(60)); err != nil {
+		t.Fatalf("rollout inside the deadline refused: %v", err)
+	}
+	// A longer caller deadline admits the long soak.
+	if err = fleetToolFixture(t, 3, time.Hour).Precheck(req(900)); err != nil {
+		t.Fatalf("rollout inside a one-hour deadline refused: %v", err)
+	}
+	// The same rule binds apply of a batch prepared elsewhere (the CLI).
+	b := recovery.FleetBatch{Plan: recovery.FleetPlan{Rollout: recovery.FleetRollout{SoakSeconds: 900, HealthUnit: "nginx.service"}}}
+	for _, h := range tool.cfg.Engine.FleetHosts() {
+		b.Plan.Entries = append(b.Plan.Entries, recovery.FleetEntry{Host: recovery.FleetHostPlan{Config: h}})
+	}
+	if err = tool.checkBudget(b.Plan.Rollout, batchHostConfigs(b)); !errors.Is(err, ErrNotApprovable) {
+		t.Fatalf("over-budget batch apply: %v", err)
 	}
 }

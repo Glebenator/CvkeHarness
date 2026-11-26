@@ -54,7 +54,16 @@ type RecoveryToolsConfig struct {
 	Authority authority.Authority
 	// OutputBytes caps the model-facing output; 0 means 256 KiB.
 	OutputBytes int
+	// RunBudget is the deadline the caller puts on one tool run (the agent
+	// loop's tool timeout); 0 means DefaultRecoveryRunBudget. recovery_fleet
+	// refuses, before approval, a rollout whose soaks and transport
+	// timeouts cannot fit inside it.
+	RunBudget time.Duration
 }
+
+// DefaultRecoveryRunBudget is RecoveryToolsConfig.RunBudget's default: the
+// agent loop's default tool timeout.
+const DefaultRecoveryRunBudget = 5 * time.Minute
 
 // NewRecoveryTools returns recovery_manage and recovery_fleet. Both are
 // ordinary tools: the agent loop's dispatcher runs Precheck, evaluates their
@@ -68,6 +77,9 @@ func NewRecoveryTools(cfg RecoveryToolsConfig) ([]Tool, error) {
 	}
 	if cfg.OutputBytes <= 0 {
 		cfg.OutputBytes = 256 << 10
+	}
+	if cfg.RunBudget <= 0 {
+		cfg.RunBudget = DefaultRecoveryRunBudget
 	}
 	return []Tool{&RecoveryManageTool{cfg: cfg}, &RecoveryFleetTool{cfg: cfg}}, nil
 }
