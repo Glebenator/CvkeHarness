@@ -55,6 +55,73 @@ type CloseModalMsg struct{}
 // SwitchViewMsg switches the active workspace tab to ID.
 type SwitchViewMsg struct{ ID ViewID }
 
+// ViewFocusedMsg notifies a view that it just became the active workspace tab.
+type ViewFocusedMsg struct{ ID ViewID }
+
+// OpenOnboardingMsg asks Shell to open the setup wizard (from Config view).
+type OpenOnboardingMsg struct{}
+
+// ConfirmModal is a focused yes/no confirmation dialog rendered over the active view.
+type ConfirmModal struct {
+	title, confirmLabel string
+	lines               []string
+	theme               Theme
+	onConfirm           func() tea.Cmd
+}
+
+// NewConfirmModal builds a yes/no confirmation modal.
+func NewConfirmModal(title string, lines []string, confirmLabel string, theme Theme, onConfirm func() tea.Cmd) *ConfirmModal {
+	if confirmLabel == "" {
+		confirmLabel = "confirm"
+	}
+	return &ConfirmModal{title: title, lines: lines, confirmLabel: confirmLabel, theme: theme, onConfirm: onConfirm}
+}
+
+func (m *ConfirmModal) Title() string { return m.title }
+func (m *ConfirmModal) Hints() []KeyHint {
+	return []KeyHint{{Key: "y/Enter", Label: m.confirmLabel}, {Key: "n/Esc", Label: "cancel"}}
+}
+
+func (m *ConfirmModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return m, false, nil
+	}
+	switch k.String() {
+	case "y", "Y", "enter":
+		var cmd tea.Cmd
+		if m.onConfirm != nil {
+			cmd = m.onConfirm()
+		}
+		return m, true, cmd
+	case "n", "N", "esc", "ctrl+c":
+		return m, true, nil
+	}
+	return m, false, nil
+}
+
+func (m *ConfirmModal) View(maxWidth, maxHeight int) string {
+	if maxWidth <= 0 || maxHeight <= 0 {
+		return ""
+	}
+	innerW := min(max(24, maxWidth-6), 72)
+	rows := []string{m.theme.Accent.Render(clipDisplay(SafeLine(m.title), innerW)), ""}
+	for _, raw := range m.lines {
+		if raw == "" {
+			rows = append(rows, "")
+			continue
+		}
+		for _, wl := range wrapPlain(SafeLine(raw), innerW) {
+			rows = append(rows, m.theme.Body.Render(wl))
+		}
+	}
+	rows = append(rows, "", m.theme.Accent.Render(clipDisplay("Press [y] or Enter to "+SafeLine(m.confirmLabel)+" · [n] or Esc to cancel", innerW)))
+	if maxHeight > 6 && len(rows) > maxHeight-4 {
+		rows = rows[:maxHeight-4]
+	}
+	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, innerW+4)).Render(strings.Join(rows, "\n")), maxWidth)
+}
+
 // PlaceholderView is a one-line placeholder for tabs arriving in S3-08/S3-09.
 type PlaceholderView struct {
 	id             ViewID
@@ -121,6 +188,9 @@ func (h *HelpModal) View(maxWidth, maxHeight int) string {
 		{"Esc / Ctrl+C", "Cancel running turn (2nd Ctrl+C quits)"},
 		{"Tab / Shift+Tab", "Switch views"},
 		{"1–4 / Alt+1–4", "Jump to Chat, Approvals, Jobs, Config"},
+		{"←/→ or s", "Switch section in Jobs view"},
+		{"p / x / i / R", "Jobs: pause, run now, inspect, recover"},
+		{"r / v / p / w", "Config: refresh, verify secrets, profile, wizard"},
 		{"PgUp / PgDn", "Scroll transcript (pauses follow)"},
 		{"End / Ctrl+G", "Jump to bottom and resume follow"},
 		{"[ / ] or Ctrl+P/N", "Select previous / next tool call"},

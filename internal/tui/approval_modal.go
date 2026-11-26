@@ -81,7 +81,7 @@ type ApprovalModal struct {
 	theme                                  Theme
 	nowFn                                  func() time.Time
 	guard                                  time.Duration
-	onResolve                              func(approval.Decision, error)
+	onResolve                              func(approval.Decision, error) tea.Cmd
 	rendered, effectsExpanded, scrollToEnd bool
 	resolved                               bool
 	renderedAt                             time.Time
@@ -91,6 +91,17 @@ type ApprovalModal struct {
 
 // NewApprovalModal constructs an Effect Card modal for pending.
 func NewApprovalModal(pending PendingApproval, seq uint64, theme Theme, now func() time.Time, guard time.Duration, onResolve func(approval.Decision, error)) *ApprovalModal {
+	var wrap func(approval.Decision, error) tea.Cmd
+	if onResolve != nil {
+		wrap = func(d approval.Decision, err error) tea.Cmd {
+			onResolve(d, err)
+			return nil
+		}
+	}
+	return newApprovalModalCmd(pending, seq, theme, now, guard, wrap)
+}
+
+func newApprovalModalCmd(pending PendingApproval, seq uint64, theme Theme, now func() time.Time, guard time.Duration, onResolve func(approval.Decision, error) tea.Cmd) *ApprovalModal {
 	if now == nil {
 		now = time.Now
 	}
@@ -116,6 +127,10 @@ func (m *ApprovalModal) expired() bool {
 	exp := m.pending.Request.ExpiresAt
 	return !exp.IsZero() && !m.nowFn().Before(exp)
 }
+func (m *ApprovalModal) blockedReason() string {
+	return SafeLine(strings.TrimSpace(m.pending.BlockedReason))
+}
+func (m *ApprovalModal) blocked() bool { return m.blockedReason() != "" }
 
 func (m *ApprovalModal) tickCmd() tea.Cmd {
 	if m.pending.Request.ExpiresAt.IsZero() || m.resolved || m.expired() {
@@ -128,7 +143,7 @@ func (m *ApprovalModal) tickCmd() tea.Cmd {
 func (m *ApprovalModal) Hints() []KeyHint {
 	nav := []KeyHint{{Key: "↑↓/PgUp/Dn", Label: "scroll"}, {Key: "Ctrl+E", Label: "effects"}, {Key: "Esc/Ctrl+C", Label: "cancel turn"}}
 	switch {
-	case m.expired():
+	case m.expired() || m.blocked():
 		return []KeyHint{{Key: "r/Enter", Label: "dismiss"}, nav[0], nav[2]}
 	case m.meta.tier == approval.Tier1:
 		return append([]KeyHint{{Key: "a", Label: "approve once"}, {Key: "r/n", Label: "reject"}}, nav...)
@@ -144,12 +159,15 @@ func (m *ApprovalModal) finish(dec approval.Decision, err error) (Modal, bool, t
 		return m, true, nil
 	}
 	m.resolved, dec.Tier, dec.Channel = true, m.meta.tier, "tui"
+	var cmd tea.Cmd
 	if m.onResolve != nil {
-		m.onResolve(dec, err)
+		cmd = m.onResolve(dec, err)
+	} else if m.pending.ResolveCmd != nil {
+		cmd = m.pending.ResolveCmd(dec, err)
 	} else if m.pending.Resolve != nil {
 		m.pending.Resolve(dec, err)
 	}
-	return m, true, nil
+	return m, true, cmd
 }
 
 func (m *ApprovalModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
@@ -197,6 +215,12 @@ func (m *ApprovalModal) handleKey(k tea.KeyMsg) (Modal, bool, tea.Cmd) {
 	if m.expired() {
 		if ks == "a" || ks == "r" || ks == "n" || ks == "enter" || ks == "ctrl+r" || ks == " " {
 			return m.finish(approval.Decision{Outcome: approval.Rejected, Note: "request expired"}, nil)
+		}
+		return m, false, nil
+	}
+	if reason := m.blockedReason(); reason != "" {
+		if ks == "r" || ks == "n" || ks == "enter" || ks == "ctrl+r" || ks == " " {
+			return m.finish(approval.Decision{Outcome: approval.Rejected, Note: reason}, nil)
 		}
 		return m, false, nil
 	}
@@ -484,6 +508,8 @@ func (m *ApprovalModal) renderBottom(w int) []string {
 	switch {
 	case m.expired():
 		return []string{sep, m.theme.ErrBold.Render(clipDisplay("EXPIRED — this request can no longer be approved.", w)), m.theme.Muted.Render(clipDisplay("Press r / n / Enter to dismiss · Esc / Ctrl+C cancels turn", w))}
+	case m.blocked():
+		return []string{sep, m.theme.ErrBold.Render(clipDisplay("CANNOT APPROVE — "+m.blockedReason(), w)), m.theme.Muted.Render(clipDisplay("Press r / n / Enter to reject · Esc closes", w))}
 	case m.meta.tier == approval.Tier1:
 		return []string{sep, m.theme.Accent.Render(clipDisplay("Press [a] to approve once · any other key rejects · Esc/Ctrl+C cancels turn", w))}
 	case m.meta.salient == "":

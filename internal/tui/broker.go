@@ -14,10 +14,12 @@ import (
 // PendingApproval is an approval request awaiting an operator decision, either
 // from the live session or from an external queue (such as the scheduler).
 type PendingApproval struct {
-	ID      string
-	Source  string
-	Request approval.Request
-	Resolve func(approval.Decision, error)
+	ID            string
+	Source        string
+	Request       approval.Request
+	BlockedReason string
+	Resolve       func(approval.Decision, error)
+	ResolveCmd    func(approval.Decision, error) tea.Cmd
 }
 
 // ApprovalSource supplies pending approval requests to ApprovalsView.

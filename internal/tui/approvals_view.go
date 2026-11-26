@@ -133,7 +133,9 @@ func (v *ApprovalsView) View(width, height int) string {
 		if src := cardLine(it.Source, 24); src != "" {
 			line += " (" + src + ")"
 		}
-		if exp := it.Request.ExpiresAt; !exp.IsZero() {
+		if reason := SafeLine(strings.TrimSpace(it.BlockedReason)); reason != "" {
+			line += " [" + reason + "]"
+		} else if exp := it.Request.ExpiresAt; !exp.IsZero() {
 			if d := exp.Sub(v.nowFn()).Round(time.Second); d <= 0 {
 				line += " [EXPIRED]"
 			} else {
