@@ -279,7 +279,7 @@ func (t *serviceManageTool) identify(ctx context.Context, a serviceManageArgs, e
 		return &RefusalError{Tool: serviceManageName, Target: a.Unit, Reason: reason, Cause: errServiceRefused}
 	}
 	switch {
-	case err != nil || p.id == "":
+	case err != nil || !unitPattern.MatchString(p.id) || slices.ContainsFunc(p.names, func(n string) bool { return !unitPattern.MatchString(n) }):
 		return p, refuse("could not resolve the unit's identity with systemctl show; nothing was changed")
 	case p.load == "not-found":
 		return p, refuse(a.Unit + " is not loaded (not-found)")
