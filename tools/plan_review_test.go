@@ -16,7 +16,7 @@ type fakeClock struct {
 	offset atomic.Int64
 }
 
-func (c *fakeClock) now() time.Time         { return c.base.Add(time.Duration(c.offset.Load())) }
+func (c *fakeClock) now() time.Time          { return c.base.Add(time.Duration(c.offset.Load())) }
 func (c *fakeClock) advance(d time.Duration) { c.offset.Add(int64(d)) }
 
 func TestReviewedPlanUsesTheDispatcherClock(t *testing.T) {
