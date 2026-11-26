@@ -67,3 +67,33 @@ func TestProtectedTargetsRefusedInEverySpelling(t *testing.T) {
 	}
 	content(t, filepath.Join(root, "server.key"), "key")
 }
+
+// A shell startup file runs before the forced fleet-dispatch command on the
+// next SSH session (OpenSSH runs command= through the login shell), so no
+// recovery plan may write one, in any home inside the roots.
+func TestShellStartupFilesRefused(t *testing.T) {
+	e, root := fixture(t)
+	for _, rel := range []string{
+		".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshenv", ".zprofile", ".zshrc",
+		".zlogin", ".zlogout", ".kshrc", ".cshrc", ".tcshrc", ".login", ".pam_environment",
+		".config/fish/config.fish", ".config/systemd/user/evil.service", ".config/systemd/evil.conf",
+		".config/autostart/evil.desktop", ".local/bin/cvkeharness", "Library/LaunchAgents/evil.plist", ".ssh/rc",
+		"other/.ZSHENV", "home/alice/.BashRC",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if _, err := e.checkPath(path); err == nil || !strings.Contains(err.Error(), "protected") {
+			t.Errorf("%s: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{"bashrc.example", "docs/profile.md", ".config/app/settings.toml", "local/bin/tool"} {
+		if _, err := e.checkPath(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("ordinary target %s refused: %v", rel, err)
+		}
+	}
+	rc := filepath.Join(root, ".bashrc")
+	put(t, rc, "# rc\n")
+	if _, err := e.Prepare(context.Background(), Request{Changes: []Change{{Action: "replace", Path: rc, Content: "exec /bin/sh\n"}}}); err == nil || !strings.Contains(err.Error(), "startup") {
+		t.Fatalf("prepare of ~/.bashrc: %v", err)
+	}
+	content(t, rc, "# rc\n")
+}

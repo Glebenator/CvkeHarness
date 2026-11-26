@@ -17,6 +17,7 @@ import (
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/shell"
 	"github.com/glebenator/cvkeharness/state"
 )
 
@@ -204,6 +205,22 @@ var credentialComponents = [][]string{
 	{".local", "share", "containers", "podman", "machine"},
 }
 
+// startupComponents are the shell and session startup names refused
+// anywhere in a path in addition to internal/shell's StartupPath (the
+// shell classifier's list, shared rather than copied): a login shell, PAM
+// or the desktop session runs them, and OpenSSH runs an enrolled key's
+// forced command through the account's login shell, so a written startup
+// file would run before fleet-dispatch on the next connection.
+var startupComponents = [][]string{
+	{".bash_logout"}, {".zlogout"}, {".kshrc"}, {".cshrc"}, {".tcshrc"}, {".login"}, {".pam_environment"},
+	{".config", "fish"}, {".config", "systemd"}, {".config", "autostart"}, {"library", "launchagents"},
+}
+
+// startupPath reports a shell or session startup path.
+func startupPath(path string) bool {
+	return shell.StartupPath(path) || hasComponent(path, startupComponents)
+}
+
 func (e *Engine) checkPath(path string) (string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\n\r") {
 		return "", fmt.Errorf("path must be clean, absolute and contain no control separators")
@@ -240,6 +257,9 @@ func (e *Engine) protectedPath(path string) error {
 	if hasCredentialComponent(path) {
 		return fmt.Errorf("credential/repository/recovery path is protected: %s", path)
 	}
+	if startupPath(path) {
+		return fmt.Errorf("shell or session startup path is protected (a login shell would run it before any forced command): %s", path)
+	}
 	for _, part := range strings.Split(key, "/") {
 		if strings.HasPrefix(part, ".cvkeharness-") {
 			return fmt.Errorf("recovery artifact path is protected")
@@ -264,10 +284,14 @@ func (e *Engine) protectedPath(path string) error {
 
 // hasCredentialComponent reports whether path passes through one of the
 // credentialComponents, compared folded.
-func hasCredentialComponent(path string) bool {
+func hasCredentialComponent(path string) bool { return hasComponent(path, credentialComponents) }
+
+// hasComponent reports whether path passes through one of components,
+// compared folded.
+func hasComponent(path string, components [][]string) bool {
 	parts := strings.Split(secrets.PathKey(path), "/")
 	for i := range parts {
-		for _, c := range credentialComponents {
+		for _, c := range components {
 			if i+len(c) <= len(parts) && slices.Equal(parts[i:i+len(c)], c) {
 				return true
 			}
