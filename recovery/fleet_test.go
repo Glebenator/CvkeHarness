@@ -88,7 +88,7 @@ func wire(t *testing.T, r FleetResponse) FleetResponse {
 
 func (f *fleetFixture) prepare(t *testing.T) FleetBatch {
 	t.Helper()
-	b, err := f.controller.PrepareBatch(context.Background(), f.refs)
+	b, err := f.controller.PrepareBatch(context.Background(), f.refs, FleetRollout{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestFleetLostAckStopsLaterHostAndOfflineRecovery(t *testing.T) {
 	if _, err = e.RecoverBatch(ctx, b.ID, b.Digest); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.controller.PrepareBatch(ctx, f.refs); err == nil {
+	if _, err = f.controller.PrepareBatch(ctx, f.refs, FleetRollout{}); err == nil {
 		t.Fatal("claimed target references reused")
 	}
 }
@@ -261,7 +261,7 @@ func TestFleetAggregateBoundsAndTargetClaims(t *testing.T) {
 			case "digest":
 				f.refs[0].Digest = strings.Repeat("0", 64)
 			}
-			if _, err := f.controller.PrepareBatch(context.Background(), f.refs); err == nil {
+			if _, err := f.controller.PrepareBatch(context.Background(), f.refs, FleetRollout{}); err == nil {
 				t.Fatal("invalid batch accepted")
 			}
 			for _, p := range f.paths {
@@ -271,7 +271,7 @@ func TestFleetAggregateBoundsAndTargetClaims(t *testing.T) {
 	}
 	f := makeFleet(t, 1)
 	b := f.prepare(t)
-	if _, err := f.controller.PrepareBatch(context.Background(), f.refs); err == nil || !strings.Contains(err.Error(), "already belongs") {
+	if _, err := f.controller.PrepareBatch(context.Background(), f.refs, FleetRollout{}); err == nil || !strings.Contains(err.Error(), "already belongs") {
 		t.Fatalf("claim not enforced: %v", err)
 	}
 	// A denied duplicate preparation must leave the original batch usable.

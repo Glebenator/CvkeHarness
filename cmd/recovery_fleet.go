@@ -36,14 +36,14 @@ func newRecoveryFleetCommand(r *recoveryCLI, run recoveryRunner) *cobra.Command 
 				var b recovery.FleetBatch
 				var err error
 				if len(req.Requests) > 0 {
-					b, err = e.PrepareRemoteBatch(cmd.Context(), req.Requests)
+					b, err = e.PrepareRemoteBatch(cmd.Context(), req.Requests, req.Rollout)
 				} else {
-					b, err = e.PrepareBatch(cmd.Context(), req.Operations)
+					b, err = e.PrepareBatch(cmd.Context(), req.Operations, req.Rollout)
 				}
 				return printRecovery(cmd, b, err)
 			})(cmd, args)
 		}}
-	prepare.Flags().StringVar(&path, "request", "", `JSON object: {"requests":[{"host":..,"changes":[..],"service":..}]} or {"operations":[{"host":..,"id":..,"digest":..}]}`)
+	prepare.Flags().StringVar(&path, "request", "", `JSON object: {"requests":[{"host":..,"changes":[..],"service":..}]} or {"operations":[{"host":..,"id":..,"digest":..}]}, optionally with "rollout":{"soak_seconds":..,"health_unit":..,"health_files":true}`)
 	root.AddCommand(prepare)
 	diagnose := func(use, short string, verb string, nargs int) *cobra.Command {
 		var lines int
@@ -114,6 +114,7 @@ func newRecoveryFleetCommand(r *recoveryCLI, run recoveryRunner) *cobra.Command 
 type fleetPrepareFile struct {
 	Requests   []recovery.FleetPrepareRequest `json:"requests,omitempty"`
 	Operations []recovery.FleetReference      `json:"operations,omitempty"`
+	Rollout    recovery.FleetRollout          `json:"rollout,omitzero"`
 }
 
 // newFleetEnrollSnippetCommand prints the authorized_keys line enrolling a

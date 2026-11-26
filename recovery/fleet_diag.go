@@ -288,6 +288,12 @@ func (e *Engine) FleetDiagnose(ctx context.Context, host string, c FleetCommand)
 	if err != nil {
 		return out, err
 	}
+	return e.diagnose(ctx, plan, c)
+}
+
+// diagnose runs a validated diagnostic over the pinned transport plan.
+func (e *Engine) diagnose(ctx context.Context, plan FleetHostPlan, c FleetCommand) (FleetDiagnostic, error) {
+	out := FleetDiagnostic{Host: plan.Config.Name, Verb: c.Verb}
 	r, err := e.fleetRequest(ctx, plan, c, nil)
 	if err != nil {
 		return out, err

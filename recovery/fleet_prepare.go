@@ -86,17 +86,20 @@ func matchesFleetRequest(m Manifest, r FleetPrepareRequest) bool {
 }
 
 // PrepareRemoteBatch prepares each reviewed host plan on its target over
-// the pinned transport, then binds the results into a batch exactly as
-// PrepareBatch does. Each target validates its plan with its own engine
+// the pinned transport, then binds the results and the rollout gate into a
+// batch exactly as PrepareBatch does. Each target validates its plan with its own engine
 // rules and answers with the operation it journaled; a host is recorded
 // as prepared only when that manifest's digest verifies and the manifest
 // is exactly the reviewed plan, and PrepareBatch then re-reads it by exact
 // id and digest. A target's refusal is a typed status (its bounded
 // explanation is a display note); earlier hosts' prepared operations are
 // left ready and unbound, and expire with their approval window.
-func (e *Engine) PrepareRemoteBatch(ctx context.Context, reqs []FleetPrepareRequest) (FleetBatch, error) {
+func (e *Engine) PrepareRemoteBatch(ctx context.Context, reqs []FleetPrepareRequest, rollout FleetRollout) (FleetBatch, error) {
 	b := FleetBatch{BatchRecord: BatchRecord{Target: e.target, Policy: e.policy}}
 	if err := CheckFleetPrepare(reqs); err != nil {
+		return b, err
+	}
+	if err := rollout.Validate(); err != nil {
 		return b, err
 	}
 	if len(reqs) > e.fleet.Limits.MaxHosts {
@@ -135,7 +138,7 @@ func (e *Engine) PrepareRemoteBatch(ctx context.Context, reqs []FleetPrepareRequ
 		refs = append(refs, FleetReference{Host: r.Host, ID: op.ID, Digest: op.Digest})
 	}
 	notes := b.Remote
-	b, err := e.PrepareBatch(ctx, refs)
+	b, err := e.PrepareBatch(ctx, refs, rollout)
 	b.Remote = append(notes, b.Remote...)
 	return b, err
 }

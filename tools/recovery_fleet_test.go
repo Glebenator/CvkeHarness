@@ -168,3 +168,40 @@ func TestFleetRemotePrepareAndDiagnosticArguments(t *testing.T) {
 		t.Fatalf("diagnostic ran on an unenrolled host: %+v %v", res, err)
 	}
 }
+
+// The reviewed rollout gate is stated on the apply card, and it can only
+// be set where it enters the digest: at prepare.
+func TestFleetCardStatesRolloutGate(t *testing.T) {
+	b := recovery.FleetBatch{Plan: recovery.FleetPlan{Rollout: recovery.FleetRollout{SoakSeconds: 60, HealthUnit: "nginx.service"}}}
+	for i := 0; i < 3; i++ {
+		b.Plan.Entries = append(b.Plan.Entries, recovery.FleetEntry{Host: recovery.FleetHostPlan{Config: recovery.FleetHost{Name: "web" + string(rune('1'+i))}}})
+		b.Outcomes = append(b.Outcomes, recovery.FleetOutcome{State: recovery.Ready})
+	}
+	b.Digest = strings.Repeat("d", 64)
+	card := FleetCard("apply", b)
+	if !strings.Contains(card.Summary, "apply to 3 host(s) serially; 60 s soak and health check between hosts (nginx.service active); halts on first failure") || card.SalientTarget != "batch-dddddddd" {
+		t.Fatalf("card %q", card.Summary)
+	}
+	if card = FleetCard("recover", b); !strings.Contains(card.Summary, "reverse order") {
+		t.Fatalf("recover card %q", card.Summary)
+	}
+	b.Plan.Rollout = recovery.FleetRollout{}
+	if card = FleetCard("apply", b); !strings.Contains(card.Summary, "no soak or health check between hosts") {
+		t.Fatalf("ungated card %q", card.Summary)
+	}
+	ref := `"operations":[{"host":"web1","id":"` + strings.Repeat("a", 32) + `","digest":"` + strings.Repeat("b", 64) + `"}]`
+	if _, err := decodeFleet(json.RawMessage(`{"action":"prepare",` + ref + `,"rollout":{"soak_seconds":60,"health_files":true}}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		`{"action":"apply","id":"` + strings.Repeat("a", 32) + `","digest":"` + strings.Repeat("b", 64) + `","rollout":{"soak_seconds":0,"health_files":true}}`,
+		`{"action":"prepare",` + ref + `,"rollout":{"soak_seconds":60}}`,
+		`{"action":"prepare",` + ref + `,"rollout":{"soak_seconds":99999,"health_files":true}}`,
+		`{"action":"prepare",` + ref + `,"rollout":{"health_unit":"x;y"}}`,
+		`{"action":"prepare",` + ref + `,"rollout":{"health_command":"curl localhost"}}`,
+	} {
+		if _, err := decodeFleet(json.RawMessage(raw)); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}

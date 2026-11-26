@@ -534,6 +534,27 @@ fingerprints and controller policy. Every target is inspected before the first
 dispatch and again immediately before its turn. The target executor independently
 enforces live file, service, policy, age and capacity preconditions.
 
+A request may add an inter-host gate, which is part of the reviewed batch plan
+(so the approval digest covers it) and is stated on the apply card, for
+example "apply to 3 hosts serially; 60 s soak and health check between
+hosts; halts on first failure":
+
+```json
+{"requests": [...], "rollout": {"soak_seconds": 60, "health_unit": "nginx.service", "health_files": true}}
+```
+
+After a host applies and verifies, and before the next host is dispatched,
+apply waits `soak_seconds` (at most 1800, cancellable), then probes that host
+with the typed diagnostics only: `health_unit` must be active and, with
+`health_files`, every path its operation changed must still match its
+reviewed fingerprint. A failed probe, or an uncertain one (timeout,
+unreachable, unsupported, unexpected state), halts the rollout: no further
+host is dispatched, the batch is `rollout_stopped`, and each outcome records
+its typed `health` (`passed`, `failed`, `uncertain`) and `rollout` position
+(`applied`, `halted_at`, `not_started`, ...) with a one-line summary. Reverse-
+order recovery works as for any stopped batch. A gate whose soaks would
+outlive a later host's prepared operation is refused at prepare.
+
 Dispatch is strictly serial and persisted before sending. A failed command,
 timeout, lost connection or noncommitted result stops later hosts. A dispatched
 batch can never be applied again, including after a controller crash. Reconcile

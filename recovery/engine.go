@@ -51,6 +51,8 @@ type Engine struct {
 	fleet       FleetConfig
 	// Test-only transport substitution; production always invokes pinned SSH.
 	fleetCall func(context.Context, FleetHostPlan, FleetCommand, []byte) (FleetResponse, error)
+	// Test-only clock substitution for the inter-host soak.
+	fleetSleep func(context.Context, time.Duration) error
 }
 
 // New opens the executor over the v2 state database. Private recovery

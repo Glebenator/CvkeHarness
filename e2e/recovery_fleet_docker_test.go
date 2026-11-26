@@ -168,18 +168,22 @@ func TestRecoveryDockerFleet(t *testing.T) {
 	// recovery step) and writes the controller's reviewed host plans. No
 	// target is prepared out of band: each target's own executor prepares
 	// its plan when the controller sends it over the pinned transport.
-	writePlans := func(testName string) {
+	writePlans := func(testName string, rollout ...recovery.FleetRollout) {
 		var plans []recovery.FleetPrepareRequest
 		for i, c := range containers[1:] {
 			path := "/lab/" + testName
 			write(c, path, []byte("original"))
 			plans = append(plans, recovery.FleetPrepareRequest{Host: fmt.Sprintf("host%d", i), Changes: []recovery.Change{{Action: "replace", Path: path, Content: "changed"}}})
 		}
-		b, _ := json.Marshal(map[string]any{"requests": plans})
+		request := map[string]any{"requests": plans}
+		if len(rollout) > 0 {
+			request["rollout"] = rollout[0]
+		}
+		b, _ := json.Marshal(request)
 		write(controller, "/state/batch.json", b)
 	}
-	prepareBatch := func(testName string) recovery.FleetBatch {
-		writePlans(testName)
+	prepareBatch := func(testName string, rollout ...recovery.FleetRollout) recovery.FleetBatch {
+		writePlans(testName, rollout...)
 		b, out, err := batchCLI("", "prepare", "--request", "/state/batch.json")
 		if err != nil || b.Status != recovery.Ready || len(b.Plan.Entries) != 2 {
 			t.Fatalf("remote batch prepare %v %s", err, out)
@@ -363,6 +367,76 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		if _, out, err = diag("diag-service", "host1", "sshd.service;id"); err == nil {
 			t.Fatalf("hostile unit accepted: %s", out)
 		}
+	})
+	t.Run("soak_gate_passes_between_hosts", func(t *testing.T) {
+		b := prepareBatch("soak", recovery.FleetRollout{SoakSeconds: 1, HealthFiles: true})
+		start := time.Now()
+		b, out, err := batchCLI("", "apply", b.ID, "--confirm", b.Digest)
+		if err != nil || b.Status != recovery.Committed || b.Outcomes[0].Health != recovery.HealthPassed || time.Since(start) < time.Second {
+			t.Fatalf("%v %s", err, out)
+		}
+		assertFile(0, "soak", "changed")
+		assertFile(1, "soak", "changed")
+	})
+	t.Run("soak_gate_drift_on_first_host_halts_before_second", func(t *testing.T) {
+		b := prepareBatch("drift", recovery.FleetRollout{SoakSeconds: 6, HealthFiles: true})
+		type result struct {
+			b   recovery.FleetBatch
+			out []byte
+			err error
+		}
+		done := make(chan result, 1)
+		go func() {
+			b, out, err := batchCLI("", "apply", b.ID, "--confirm", b.Digest)
+			done <- result{b, out, err}
+		}()
+		// During host0's soak, another writer changes the applied file.
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			if got, _ := docker(nil, "exec", containers[1], "cat", "/lab/drift"); string(got) == "changed" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("host0 was never applied")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		write(containers[1], "/lab/drift", []byte("drifted"))
+		r := <-done
+		if r.err == nil {
+			t.Fatalf("rollout continued past a failed health gate: %s", r.out)
+		}
+		b, out, err := batchCLI("", "inspect", b.ID)
+		if err != nil || b.Status != recovery.FleetStopped || b.Outcomes[0].Health != recovery.HealthFailed || b.Outcomes[0].Rollout != recovery.RolloutHaltedAt || b.Outcomes[1].Dispatched || b.Outcomes[1].Rollout != recovery.RolloutNotStarted {
+			t.Fatalf("%v %s", err, out)
+		}
+		if !strings.Contains(b.Summary, "halted at: host0 (health failed); not started: host1") {
+			t.Fatalf("summary %q", b.Summary)
+		}
+		assertFile(1, "drift", "original")
+		// The drifted file is a conflicting writer: recovery preserves it.
+		if _, _, err = batchCLI("", "recover", b.ID, "--confirm", b.Digest); err == nil {
+			t.Fatal("recovery overwrote the drifted file")
+		}
+		assertFile(0, "drift", "drifted")
+	})
+	t.Run("soak_gate_uncertain_service_halts_and_recovers", func(t *testing.T) {
+		// No systemd on the lab targets: the unit probe is uncertain.
+		b := prepareBatch("uncertain", recovery.FleetRollout{SoakSeconds: 1, HealthUnit: "sshd.service"})
+		if _, out, err := batchCLI("", "apply", b.ID, "--confirm", b.Digest); err == nil {
+			t.Fatalf("uncertain health gate passed: %s", out)
+		}
+		b, out, err := batchCLI("", "inspect", b.ID)
+		if err != nil || b.Outcomes[0].Health != recovery.HealthUncertain || b.Outcomes[1].Dispatched {
+			t.Fatalf("%v %s", err, out)
+		}
+		assertFile(0, "uncertain", "changed")
+		assertFile(1, "uncertain", "original")
+		b, out, err = batchCLI("", "recover", b.ID, "--confirm", b.Digest)
+		if err != nil || b.Status != recovery.Recovered {
+			t.Fatalf("reverse-order recovery after a halt: %v %s", err, out)
+		}
+		assertFile(0, "uncertain", "original")
 	})
 	t.Run("aggregate_budget", func(t *testing.T) {
 		writePlans("budget")

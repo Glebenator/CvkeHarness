@@ -131,6 +131,7 @@ type FleetPlan struct {
 	CreatedAt time.Time    `json:"created_at"`
 	Limits    FleetLimits  `json:"limits"`
 	Impact    FleetImpact  `json:"impact"`
+	Rollout   FleetRollout `json:"rollout"`
 	Entries   []FleetEntry `json:"entries"`
 }
 type FleetOutcome struct {
@@ -138,11 +139,19 @@ type FleetOutcome struct {
 	State            string `json:"state"`
 	Repairs          int    `json:"repairs"`
 	ObservedRevision int64  `json:"observed_revision,omitempty"`
+	// Health is the inter-host gate's result for this host (HealthPassed,
+	// HealthFailed, HealthUncertain), empty when no gate ran.
+	Health string `json:"health,omitempty"`
+	// Rollout is this host's derived position (RolloutApplied, ...).
+	Rollout string `json:"rollout,omitempty"`
 }
 type FleetBatch struct {
 	BatchRecord
 	Plan     FleetPlan      `json:"plan"`
 	Outcomes []FleetOutcome `json:"outcomes"`
+	// Summary states which hosts are applied, where the rollout halted
+	// and which hosts were never dispatched (derived, not persisted).
+	Summary string `json:"rollout_summary,omitempty"`
 	// Remote holds what target executors said in their free-form problem
 	// field during this call, for display only: bounded, masked and
 	// stripped of terminal controls. It is remote-derived (untrusted) text,
@@ -204,39 +213,49 @@ func (e *Engine) saveBatch(ctx context.Context, b *FleetBatch, status, problem s
 			b.Outcomes = durable
 		}
 	}
+	b.annotate()
 	return err
 }
 
 // encodeOutcomes is the journaled form of the per-entry evidence: one
-// [dispatched, status code, repairs, observed revision] integer tuple per
-// entry, which secret masking cannot alter.
+// [dispatched, status code, repairs, observed revision, health code]
+// integer tuple per entry, which secret masking cannot alter.
 func encodeOutcomes(outcomes []FleetOutcome) (json.RawMessage, error) {
-	rows := make([][4]int64, len(outcomes))
+	rows := make([][5]int64, len(outcomes))
 	for i, o := range outcomes {
 		code, err := statusCode(o.State)
 		if err != nil {
 			return nil, err
 		}
+		health, ok := healthCodes[o.Health]
+		if !ok {
+			return nil, fmt.Errorf("invalid health gate result %q", o.Health)
+		}
 		if o.Dispatched {
 			rows[i][0] = 1
 		}
-		rows[i][1], rows[i][2], rows[i][3] = code, int64(o.Repairs), o.ObservedRevision
+		rows[i][1], rows[i][2], rows[i][3], rows[i][4] = code, int64(o.Repairs), o.ObservedRevision, health
 	}
 	return json.Marshal(rows)
 }
 
 func decodeOutcomes(raw json.RawMessage) ([]FleetOutcome, error) {
-	var rows [][4]int64
+	var rows [][5]int64
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		return nil, fmt.Errorf("invalid batch progress: %w", err)
+	}
+	healthNames := map[int64]string{}
+	for name, code := range healthCodes {
+		healthNames[code] = name
 	}
 	out := make([]FleetOutcome, len(rows))
 	for i, r := range rows {
 		state, ok := statusNames[r[1]]
-		if (r[0] != 0 && r[0] != 1) || !ok || r[2] < 0 || r[2] > 3 || r[3] < 0 {
+		health, hok := healthNames[r[4]]
+		if (r[0] != 0 && r[0] != 1) || !ok || !hok || r[2] < 0 || r[2] > 3 || r[3] < 0 {
 			return nil, fmt.Errorf("invalid batch progress")
 		}
-		out[i] = FleetOutcome{Dispatched: r[0] == 1, State: state, Repairs: int(r[2]), ObservedRevision: r[3]}
+		out[i] = FleetOutcome{Dispatched: r[0] == 1, State: state, Repairs: int(r[2]), ObservedRevision: r[3], Health: health}
 	}
 	return out, nil
 }
@@ -261,6 +280,10 @@ func (e *Engine) InspectBatch(ctx context.Context, id string) (FleetBatch, error
 			return b, fmt.Errorf("invalid repair evidence")
 		}
 	}
+	if err = b.Plan.Rollout.Validate(); err != nil {
+		return b, fmt.Errorf("invalid batch rollout: %w", err)
+	}
+	b.annotate()
 	return b, nil
 }
 func (e *Engine) ListBatches(ctx context.Context) ([]BatchRecord, error) {
@@ -347,7 +370,13 @@ func measureFleet(entries []FleetEntry) (FleetImpact, error) {
 func (i FleetImpact) within(l FleetLimits) bool {
 	return i.Hosts <= l.MaxHosts && i.Files <= l.MaxFiles && i.Bytes <= l.MaxBytes && i.Services <= l.MaxServices
 }
-func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference) (FleetBatch, error) {
+
+// PrepareBatch binds exact prepared target operations, the aggregate
+// impact and the reviewed rollout gate into one batch.
+func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference, rollout FleetRollout) (FleetBatch, error) {
+	if err := rollout.Validate(); err != nil {
+		return FleetBatch{}, err
+	}
 	unlock, err := e.locked()
 	if err != nil {
 		return FleetBatch{}, err
@@ -362,7 +391,7 @@ func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference) (Fleet
 	if len(refs) < 1 || len(refs) > e.fleet.Limits.MaxHosts {
 		return FleetBatch{}, fmt.Errorf("batch exceeds configured host limit")
 	}
-	b := FleetBatch{BatchRecord: BatchRecord{Target: e.target, Policy: e.policy}, Plan: FleetPlan{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.fleet.Limits}}
+	b := FleetBatch{BatchRecord: BatchRecord{Target: e.target, Policy: e.policy}, Plan: FleetPlan{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.fleet.Limits, Rollout: rollout}}
 	var claims []BatchClaim
 	for _, ref := range refs {
 		host, err := e.fleetHost(ref.Host)
@@ -400,6 +429,11 @@ func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference) (Fleet
 	}
 	if !b.Plan.Impact.within(e.fleet.Limits) {
 		return b, fmt.Errorf("aggregate file, byte or service impact exceeds operator limits")
+	}
+	if rollout.Gated() {
+		if err = checkSoakSchedule(rollout, b.Plan.Entries, time.Now()); err != nil {
+			return b, err
+		}
 	}
 	var random [16]byte
 	if _, err = rand.Read(random[:]); err != nil {
@@ -528,6 +562,18 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 			return b, err
 		}
 		if err = e.checkpoint("fleet_recorded", i); err != nil {
+			return b, err
+		}
+		// The inter-host gate: the next host is dispatched only after this
+		// one soaked and answered healthy.
+		if i == len(b.Plan.Entries)-1 || !b.Plan.Rollout.Gated() {
+			continue
+		}
+		b.Outcomes[i].Health = e.healthGate(ctx, b.Plan.Rollout, en)
+		if b.Outcomes[i].Health != HealthPassed {
+			return b, errors.Join(fmt.Errorf("health gate after %s %s; later hosts were not dispatched", en.Host.Config.Name, b.Outcomes[i].Health), e.saveBatch(context.WithoutCancel(ctx), &b, FleetStopped, "inter-host health gate failed or was uncertain; later hosts not dispatched", nil))
+		}
+		if err = e.saveBatch(ctx, &b, Applying, "", nil); err != nil {
 			return b, err
 		}
 	}

@@ -27,7 +27,7 @@ func TestFleetRemotePrepareBindsTargetPreparedPlans(t *testing.T) {
 	f := makeFleet(t, 2)
 	ctx := context.Background()
 	reqs, paths := remotePlans(t, f, "remote.conf", "remote change")
-	b, err := f.controller.PrepareRemoteBatch(ctx, reqs)
+	b, err := f.controller.PrepareRemoteBatch(ctx, reqs, FleetRollout{})
 	if err != nil || b.Status != Ready || len(b.Plan.Entries) != 2 {
 		t.Fatalf("%+v %v", b, err)
 	}
@@ -54,7 +54,7 @@ func TestFleetRemotePrepareTargetRulesAndRefusal(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside.conf")
 	put(t, outside, "original")
 	for _, path := range []string{outside, filepath.Join(filepath.Dir(f.paths[0]), ".ssh", "authorized_keys")} {
-		b, err := f.controller.PrepareRemoteBatch(ctx, []FleetPrepareRequest{{Host: "host0", Changes: []Change{{Action: "replace", Path: path, Content: "x"}}}})
+		b, err := f.controller.PrepareRemoteBatch(ctx, []FleetPrepareRequest{{Host: "host0", Changes: []Change{{Action: "replace", Path: path, Content: "x"}}}}, FleetRollout{})
 		if err == nil || !strings.Contains(err.Error(), CodePrepareRefused) || b.ID != "" {
 			t.Fatalf("%s: target refusal not typed: %v", path, err)
 		}
@@ -62,7 +62,7 @@ func TestFleetRemotePrepareTargetRulesAndRefusal(t *testing.T) {
 			t.Fatalf("%s: refusal explanation must be a display note only: %v %+v", path, err, b.Remote)
 		}
 	}
-	if _, err := f.controller.PrepareRemoteBatch(ctx, []FleetPrepareRequest{{Host: "unknown", Changes: []Change{{Action: "replace", Path: f.paths[0], Content: "x"}}}}); err == nil {
+	if _, err := f.controller.PrepareRemoteBatch(ctx, []FleetPrepareRequest{{Host: "unknown", Changes: []Change{{Action: "replace", Path: f.paths[0], Content: "x"}}}}, FleetRollout{}); err == nil {
 		t.Fatal("unenrolled host prepared")
 	}
 	for _, bad := range [][]FleetPrepareRequest{
@@ -104,7 +104,7 @@ func TestFleetRemotePrepareVerifiesReviewedPlan(t *testing.T) {
 				return r, err
 			}
 			reqs, _ := remotePlans(t, f, "tamper.conf", "reviewed")
-			if b, err := f.controller.PrepareRemoteBatch(context.Background(), reqs); err == nil || b.ID != "" {
+			if b, err := f.controller.PrepareRemoteBatch(context.Background(), reqs, FleetRollout{}); err == nil || b.ID != "" {
 				t.Fatalf("tampered prepare recorded: %+v %v", b, err)
 			}
 			if list, _ := f.controller.ListBatches(context.Background()); len(list) != 0 {
