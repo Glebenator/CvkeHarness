@@ -28,8 +28,10 @@ func init() {
 	add.Flags().String("schedule", "", "every <duration> or at <RFC3339 time>")
 	add.Flags().String("prompt", "", "prompt for each run")
 	addToolFlags(add)
+	addProbeFlags(add)
 	repin := &cobra.Command{Use: "repin <id>", Short: "Review and replace a job's pins", Args: cobra.ExactArgs(1), RunE: repinJob}
 	addToolFlags(repin)
+	addProbeFlags(repin)
 	jobs.AddCommand(add, repin,
 		readJobsCommand("list", "List jobs with their next run and latest outcome", cobra.NoArgs, listJobs),
 		readJobsCommand("show <id>", "Show a job's schedule, pins and most recent run", cobra.ExactArgs(1), showJob),
@@ -104,7 +106,11 @@ func addJob(c *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	job, err := s.CreatePinned(c.Context(), def, names, auth)
+	probe, _, err := readProbeFlags(c, schedulerLimits(cfg), false)
+	if err != nil {
+		return err
+	}
+	job, err := s.CreatePinnedProbe(c.Context(), def, names, probe, auth)
 	if err == nil {
 		fmt.Fprintf(c.OutOrStdout(), "Added %s (%s). Next run %s.\n", safeLine(job.Name), safeLine(job.ID), jobTime(job.NextRunAt))
 	}
@@ -241,6 +247,9 @@ func showJob(c *cobra.Command, db *state.Store, s *scheduler.Store, args []strin
 	if err != nil {
 		return err
 	}
+	if err := decorateJobBreaker(c.Context(), s, &j, schedulerLimits(cfg)); err != nil {
+		return err
+	}
 	if asJSON {
 		return writeJobJSON(c, j)
 	}
@@ -254,6 +263,7 @@ func showJob(c *cobra.Command, db *state.Store, s *scheduler.Store, args []strin
 	fmt.Fprintln(out, "Prompt digest:", pinValue(j.PromptDigest))
 	fmt.Fprintln(out, "Policy hash:", pinValue(j.PinnedPolicyHash))
 	fmt.Fprintln(out, "Tool allowlist:", pinValue(j.ToolAllowlist))
+	printJobProbe(c, j)
 	if j.LastRun != nil {
 		fmt.Fprintln(out, "Last run summary:", safeLine(j.LastRun.Summary))
 	}

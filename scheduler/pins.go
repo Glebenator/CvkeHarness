@@ -52,7 +52,7 @@ func (j Job) CheckPins(ctx context.Context, auth authority.Authority) (PinStatus
 	if err != nil {
 		return "", err
 	}
-	if !ok {
+	if !ok || (j.ProbeSpec != nil && j.Probe == nil) {
 		return PinsIntegrityFailed, nil
 	}
 	if j.CurrentPromptDigest() != *j.PromptDigest {
@@ -101,8 +101,8 @@ func (s *Store) writePins(ctx context.Context, tx *state.Tx, j Job, names []stri
 		return err
 	}
 	if err := one(tx.Exec(ctx, `UPDATE scheduler_jobs SET prompt_digest=?,pinned_policy_hash=?,
-		tool_allowlist=?,pin_mac=?,updated_at=? WHERE id=?`,
-		digest, hash, allowlist, mac, s.now().UnixNano(), j.ID)); err != nil {
+		tool_allowlist=?,pin_mac=?,probe_spec=?,updated_at=? WHERE id=?`,
+		digest, hash, allowlist, mac, valueOrNull(j.ProbeSpec), s.now().UnixNano(), j.ID)); err != nil {
 		return err
 	}
 	stored, err := scanJob(tx.QueryRow(ctx, `SELECT `+jobColumns+` FROM scheduler_jobs WHERE id=?`, j.ID))
@@ -121,6 +121,26 @@ func (s *Store) writePins(ctx context.Context, tx *state.Tx, j Job, names []stri
 
 // Repin replaces pins for the exact definition reviewed by the operator.
 func (s *Store) Repin(ctx context.Context, reviewed Job, names []string, auth authority.Authority) error {
+	return s.repin(ctx, reviewed, names, nil, false, auth)
+}
+
+// RepinProbe replaces or removes the probe as part of the same pin update.
+func (s *Store) RepinProbe(ctx context.Context, reviewed Job, names []string, probe *ProbeSpec, auth authority.Authority) error {
+	spec, err := encodeProbe(probe)
+	if err != nil {
+		return err
+	}
+	return s.repin(ctx, reviewed, names, spec, true, auth)
+}
+
+func valueOrNull(s *string) any {
+	if s == nil {
+		return nil
+	}
+	return *s
+}
+
+func (s *Store) repin(ctx context.Context, reviewed Job, names []string, spec *string, replaceProbe bool, auth authority.Authority) error {
 	return s.db.InTx(ctx, func(tx *state.Tx) error {
 		j, err := idle(ctx, tx, reviewed.ID)
 		if err != nil {
@@ -132,6 +152,17 @@ func (s *Store) Repin(ctx context.Context, reviewed Job, names []string, auth au
 		}
 		if _, err := nextRun(j.Schedule, s.now()); err != nil {
 			return err
+		}
+		if replaceProbe {
+			j.ProbeSpec = spec
+		} else if j.ProbeSpec != nil {
+			status, err := j.CheckPins(ctx, auth)
+			if err != nil {
+				return err
+			}
+			if status == PinsIntegrityFailed {
+				return errors.New("probe integrity check failed; supply a replacement probe or remove it explicitly")
+			}
 		}
 		return s.writePins(ctx, tx, j, names, auth)
 	})

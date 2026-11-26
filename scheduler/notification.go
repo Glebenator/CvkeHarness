@@ -40,6 +40,10 @@ func (n Notification) MarshalJSON() ([]byte, error) {
 			default:
 				return nil, errors.New("invalid failed notification reason")
 			}
+		case notificationBreakerOpen:
+			if n.reason != CodeBreakerOpen {
+				return nil, errors.New("invalid breaker notification reason")
+			}
 		case WaitingApproval:
 			if n.reason != codeApprovalRequired {
 				return nil, errors.New("invalid approval notification reason")
@@ -58,3 +62,5 @@ func (n Notification) MarshalJSON() ([]byte, error) {
 }
 
 const codeApprovalRequired ErrorCode = "approval_required"
+
+const notificationBreakerOpen RunStatus = "breaker_open"

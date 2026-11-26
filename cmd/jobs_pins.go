@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -111,6 +112,13 @@ func repinJob(c *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	probe, replace, err := readProbeFlags(c, schedulerLimits(cfg), true)
+	if err != nil {
+		return err
+	}
+	if !replace && job.ProbeSpec != nil && status == scheduler.PinsIntegrityFailed {
+		return usageError("probe integrity check failed; supply a replacement --probe or remove it with --probe '[]'")
+	}
 	out := c.OutOrStdout()
 	fmt.Fprintf(out, "Job %s (%s)\nSchedule: %s\nPrompt: %q\n", safeLine(job.ID), status, safeLine(job.Schedule), safeText(job.Prompt))
 	fmt.Fprintf(out, "Prompt digest: %s -> %s\n", pinValue(job.PromptDigest), job.CurrentPromptDigest())
@@ -125,6 +133,15 @@ func repinJob(c *cobra.Command, args []string) error {
 		if !slices.Contains(oldNames, n) {
 			fmt.Fprintln(out, "  +", n)
 		}
+	}
+	if replace {
+		replacement, err := json.Marshal(probe)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Probe: %s -> %s\n", pinValue(job.ProbeSpec), safeLine(string(replacement)))
+	} else if job.ProbeSpec != nil {
+		fmt.Fprintln(out, "Probe:", pinValue(job.ProbeSpec))
 	}
 	ok, err := confirmSchedulerChange(c, "job_repin", "Repin the displayed job definition")
 	if err != nil || !ok {
@@ -141,7 +158,18 @@ func repinJob(c *cobra.Command, args []string) error {
 	if policy.Hash != auth.Policy().Hash {
 		return fmt.Errorf("effective policy changed during review; run jobs repin again")
 	}
-	if err := store.Repin(ctx, job, names, auth); err != nil {
+	if replace {
+		if probe != nil {
+			limits := schedulerLimits(latest)
+			if probe.Limits.RunsPerHour > limits.RunsPerHour || probe.Limits.TokensPerHour > limits.TokensPerHour {
+				return usageError("probe limits changed during review; run jobs repin again")
+			}
+		}
+		err = store.RepinProbe(ctx, job, names, probe, auth)
+	} else {
+		err = store.Repin(ctx, job, names, auth)
+	}
+	if err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "Repinned job", safeLine(job.ID))

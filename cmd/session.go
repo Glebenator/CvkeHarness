@@ -40,6 +40,8 @@ var newSandboxRunner = sandbox.Default
 // newRegistry builds the tool registry (a test seam).
 var newRegistry = tools.NewDefaultRegistry
 
+var newSessionProvider = providerFactory
+
 type session struct {
 	agent   *agent.Agent
 	store   *state.Store // owned by the session, if it opened the store
@@ -174,7 +176,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 			return nil, err
 		}
 	}
-	bindings, err := cfg.BuildProviderBindings(ctx, providerFactory(auth))
+	bindings, err := cfg.BuildProviderBindings(ctx, newSessionProvider(auth))
 	if err != nil {
 		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml", err)
 	}

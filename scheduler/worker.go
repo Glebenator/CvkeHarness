@@ -21,6 +21,7 @@ type Claim struct {
 	RunID      string
 	owner      string
 	approvalID string
+	notify     func(Notification)
 }
 
 func (s *Store) claim(ctx context.Context, owner string, lease time.Duration) (*Claim, error) {
@@ -98,10 +99,10 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 			return err
 		}
 		if err := one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='running',started_at=?,
-			ended_at=NULL,summary='',error_code='',refusal_code=NULL WHERE id=? AND status='queued'`, now.UnixNano(), runID)); err != nil {
+			ended_at=NULL,summary='',error_code='',refusal_code=NULL,breaker_skipped=0 WHERE id=? AND status='queued'`, now.UnixNano(), runID)); err != nil {
 			return err
 		}
-		claim = &Claim{Job: job, RunID: runID, owner: owner, approvalID: approvalID}
+		claim = &Claim{Job: job, RunID: runID, owner: owner, approvalID: approvalID, notify: notify}
 		return nil
 	})
 	if err == nil && notify != nil && event.status != "" {
@@ -140,8 +141,9 @@ func (s *Store) renew(ctx context.Context, c Claim, lease time.Duration) error {
 
 // Result contains bounded-history inputs from a runner.
 type Result struct {
-	Summary string
-	Usage   Usage
+	Summary     string
+	Usage       Usage
+	ProbeLimits BreakerLimits
 }
 
 // Runner executes one prompt and must stop when ctx is cancelled.
@@ -159,11 +161,11 @@ type execution struct {
 	Result
 	status RunStatus
 	code   ErrorCode
-	notify func(Notification)
 }
 
 func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 	var event Notification
+	var opened bool
 	err := s.db.InTx(ctx, func(tx *state.Tx) error {
 		now := s.now().UnixNano()
 		if err := leaseResult(tx.Exec(ctx, `UPDATE scheduler_jobs SET claimed_by=NULL,lease_until=NULL,heartbeat_at=NULL
@@ -178,7 +180,7 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 			return err
 		}
 		if pending.Valid && r.status != Cancelled && r.code != CodePanic && r.code != CodeTimeout &&
-			r.code != CodePinIntegrity && r.code != CodePromptMismatch && r.code != CodePinPolicy {
+			r.code != CodePinIntegrity && r.code != CodePromptMismatch && r.code != CodePinPolicy && r.code != CodeBreakerOpen {
 			r.status, r.code, r.Summary = WaitingApproval, CodeNone, "Operator approval required. See jobs approvals."
 		} else if pending.Valid {
 			if _, err := tx.Exec(ctx, `UPDATE scheduler_approvals SET state='invalid' WHERE id=?`, pending.String); err != nil {
@@ -192,21 +194,43 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 		case CodePinIntegrity, CodePromptMismatch, CodePinPolicy:
 			refusal, code = code, CodeNone
 		}
-		if r.status == Failed || r.status == WaitingApproval {
+		if (r.status == Failed && r.code != CodeBreakerOpen) || r.status == WaitingApproval {
 			reason := r.code
 			if r.status == WaitingApproval {
 				reason = codeApprovalRequired
 			}
 			event = Notification{jobID: c.Job.ID, status: r.status, reason: reason, at: time.Unix(0, now)}
 		}
-		return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status=?,ended_at=?,summary=?,error_code=?,refusal_code=?,
+		skipped := r.code == CodeBreakerOpen
+		if skipped {
+			code = CodeNone
+		}
+		if err := one(tx.Exec(ctx, `UPDATE scheduler_runs SET status=?,ended_at=?,summary=?,error_code=?,refusal_code=?,breaker_skipped=?,
 			input_tokens=input_tokens+?,output_tokens=output_tokens+?,cached_input_tokens=cached_input_tokens+?,
-			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id)
-			WHERE id=? AND status='running'`, string(r.status), now, boundSummary(r.Summary), string(code), refusal,
-			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, c.RunID))
+			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id),
+			llm_tokens=llm_tokens+CASE WHEN llm_window IS NULL THEN 0 ELSE ? END
+			WHERE id=? AND status='running'`, string(r.status), now, boundSummary(r.Summary), string(code), refusal, skipped,
+			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, max(0, u.InputTokens)+max(0, u.OutputTokens), c.RunID)); err != nil {
+			return err
+		}
+		if r.ProbeLimits.RunsPerHour == 0 || u.InputTokens+u.OutputTokens <= 0 {
+			return nil
+		}
+		at := time.Unix(0, now)
+		b, err := readBreaker(ctx, tx, c.Job.ID, probeHour(at), r.ProbeLimits.effective(c.Job.Probe))
+		if err != nil {
+			return err
+		}
+		opened, err = openBreaker(ctx, tx, c, at, b)
+		return err
 	})
-	if err == nil && r.notify != nil && event.status != "" {
-		r.notify(event)
+	if err == nil && c.notify != nil {
+		if event.status != "" {
+			c.notify(event)
+		}
+		if opened {
+			c.notifyBreaker(s.now())
+		}
 	}
 	return err
 }
@@ -376,7 +400,6 @@ func (s *Store) run(active context.Context, runner Runner, c Claim, opts WorkerO
 		}
 	}()
 	r := execute(ctx, runner, c)
-	r.notify = opts.Notify
 	stop()
 	if err := <-done; err != nil {
 		return true, err

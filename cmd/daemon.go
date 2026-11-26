@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -64,9 +65,6 @@ func runDaemon(c *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if err := cfg.CheckReady(); err != nil {
-		return fmt.Errorf("%w; check models and connections with cvkeharness doctor", err)
-	}
 	runner, err := newDaemonRunner(db, store, dir, report)
 	if err != nil {
 		return err
@@ -123,6 +121,18 @@ func daemonStatus(c *cobra.Command, _ *state.Store, s *scheduler.Store, _ []stri
 	if err != nil {
 		return err
 	}
+	if slices.ContainsFunc(status.Jobs, func(j scheduler.Job) bool { return j.Probe != nil }) {
+		cfg, err := loadJobConfig()
+		if err != nil {
+			return err
+		}
+		limits := schedulerLimits(cfg)
+		for i := range status.Jobs {
+			if err := decorateJobBreaker(c.Context(), s, &status.Jobs[i], limits); err != nil {
+				return err
+			}
+		}
+	}
 	if asJSON {
 		return writeJobJSON(c, status)
 	}
@@ -141,5 +151,13 @@ func daemonStatus(c *cobra.Command, _ *state.Store, s *scheduler.Store, _ []stri
 			return err
 		}
 	}
-	return printJobs(out, status.Jobs)
+	if err := printJobs(out, status.Jobs); err != nil {
+		return err
+	}
+	for _, job := range status.Jobs {
+		if b := job.Breaker; b != nil && b.OpenUntil != nil {
+			fmt.Fprintf(out, "Breaker open for %s until %s\n", safeLine(job.ID), jobTime(b.OpenUntil))
+		}
+	}
+	return nil
 }

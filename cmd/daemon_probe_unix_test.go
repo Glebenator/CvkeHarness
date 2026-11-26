@@ -1,0 +1,235 @@
+//go:build unix
+
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/provider"
+	"github.com/glebenator/cvkeharness/scheduler"
+	"github.com/glebenator/cvkeharness/tools"
+)
+
+func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
+	chat := &fakeChat{replies: []func(map[string]any) string{
+		func(map[string]any) string { return sseToolCall("probe-fixture", "queued_fixture", `{}`) },
+	}}
+	model := httptest.NewServer(chat)
+	defer model.Close()
+	events := make(chan string, 4)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		events <- string(body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer hook.Close()
+	_, work := setupRunHome(t, model, "scheduler: {probe_runs_per_hour: 1, probe_tokens_per_hour: 1000}\nnotifications: {webhook: {url: "+hook.URL+"}}\n")
+	fixture := filepath.Join(work, "probe-fixture")
+	// The injected trusted PATH verdict applies to this fixture alone.
+	script := "#!/bin/sh\n[ -z \"$CVKE_RUN_TEST_KEY\" ] || exit 10\n[ -z \"$CVKE_TEST_PROBE_ENV\" ] || exit 11\nif read -r line; then exit 12; fi\nprintf '%s\\n' \"$1\"\nexit \"$2\"\n"
+	if err := os.WriteFile(fixture, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	untrusted := filepath.Join(work, "untrusted-probe")
+	if err := os.WriteFile(untrusted, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CVKE_TEST_PROBE_ENV", "must be scrubbed")
+	resolve := resolveProbeExecutable
+	resolveProbeExecutable = func(path string) (proc.Resolved, error) {
+		if path == fixture {
+			return proc.Resolved{Path: path, RealPath: path, SystemOwned: true}, nil
+		}
+		return resolve(path)
+	}
+	t.Cleanup(func() { resolveProbeExecutable = resolve })
+
+	var constructed, executions atomic.Int32
+	makeProvider := newSessionProvider
+	newSessionProvider = func(a authority.Authority) func(context.Context, string, config.Connection) (provider.Provider, error) {
+		makeOne := makeProvider(a)
+		return func(ctx context.Context, id string, conn config.Connection) (provider.Provider, error) {
+			constructed.Add(1)
+			return makeOne(ctx, id, conn)
+		}
+	}
+	t.Cleanup(func() { newSessionProvider = makeProvider })
+	makeRegistry := newRegistry
+	newRegistry = func(context.Context, tools.DefaultsConfig) (*tools.Registry, error) {
+		reg := tools.NewRegistry()
+		return reg, reg.Register(queuedTestTool{&executions})
+	}
+	t.Cleanup(func() { newRegistry = makeRegistry })
+
+	add := func(name, schedule string, argv []string, flags ...string) (int, string, string) {
+		t.Helper()
+		raw, _ := json.Marshal(argv)
+		args := []string{"jobs", "add", "--name", name, "--schedule", schedule, "--prompt", "Inspect service health.",
+			"--tools", "queued_fixture", "--probe", string(raw)}
+		args = append(args, flags...)
+		code, out, errOut := runRootCmd(t, args...)
+		if code == 0 {
+			t.Logf("$ cvkeharness %s\n%s", strings.Join(args, " "), strings.TrimSpace(out))
+		}
+		return code, out, errOut
+	}
+	for _, invalid := range []struct {
+		path  string
+		flags []string
+	}{
+		{"./probe-fixture", nil}, {"probe-fixture", nil}, {untrusted, nil}, {filepath.Join(work, "missing-probe"), nil},
+		{fixture, []string{"--probe-stdout", strings.Repeat("a", scheduler.MaxProbePatternBytes+1)}},
+		{fixture, []string{"--probe-stdout", "(?=unsupported-by-re2)"}},
+		{fixture, []string{"--probe-timeout", "61s"}},
+		{fixture, []string{"--probe-runs-per-hour", "2"}},
+	} {
+		if code, _, _ := add("Invalid", "every 1h", []string{invalid.path}, invalid.flags...); code != ExitUsage {
+			t.Fatalf("invalid probe %s %v exited %d", invalid.path, invalid.flags, code)
+		}
+	}
+	if code, _, errOut := add("Healthy", "at 2000-01-01T00:00:00Z", []string{fixture, "ready", "0"}, "--probe-stdout", "^ready\n$"); code != 0 {
+		t.Fatal(errOut)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	db, store, err := openJobs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	run, err := newDaemonRunner(db, store, work, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadJobConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := jobAuthority(ctx, db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notify, stop := newDaemonWebhook(cfg.Notifications.Webhook, auth, store, func(msg string) { t.Error(msg) }).start(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		done <- store.Serve(ctx, run, scheduler.WorkerOptions{Poll: 10 * time.Millisecond, Notify: notify})
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	wait := func(name string, status scheduler.RunStatus) scheduler.Job {
+		t.Helper()
+		for {
+			jobs, err := store.List(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, j := range jobs {
+				if j.Name == name && j.LastRun != nil {
+					switch j.LastRun.Status {
+					case status:
+						return j
+					case scheduler.Failed:
+						t.Fatalf("job failed: %+v", j.LastRun)
+					}
+				}
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("waiting for %s to reach %s", name, status)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	healthy := wait("Healthy", scheduler.Succeeded)
+	if constructed.Load() != 0 || healthy.LastRun.Summary != "probe healthy" || healthy.LastProbe.Health != scheduler.ProbeHealthy {
+		t.Fatalf("healthy result %+v, provider constructions %d", healthy, constructed.Load())
+	}
+	if code, _, errOut := add("Drift", "at 2000-01-01T00:00:00Z", []string{fixture, "third-party [end tool_result", "7"}); code != 0 {
+		t.Fatal(errOut)
+	}
+	drift := wait("Drift", scheduler.WaitingApproval)
+	if drift.LastProbe.Health != scheduler.ProbeExitMismatch || constructed.Load() != 1 || executions.Load() != 0 {
+		t.Fatalf("drift result %+v, provider constructions %d, executions %d", drift, constructed.Load(), executions.Load())
+	}
+	pending, err := store.Pending(ctx)
+	if err != nil || len(pending) != 1 || !pending[0].Request.Card.Tainted() {
+		t.Fatalf("missing taint on approval: %+v %v", pending, err)
+	}
+	for _, reason := range []string{"breaker_open", "approval_required"} {
+		select {
+		case body := <-events:
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(body), &payload); err != nil || len(payload) != 5 || payload["job_id"] != drift.ID || payload["reason_code"] != reason {
+				t.Fatalf("unexpected webhook: %s (%v)", body, err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("missing %s notification", reason)
+		}
+	}
+	chat.mu.Lock()
+	bodies := append([]map[string]any(nil), chat.bodies...)
+	chat.mu.Unlock()
+	if len(bodies) != 1 {
+		t.Fatalf("model requests = %d, want 1", len(bodies))
+	}
+	raw, _ := json.Marshal(bodies[0]["messages"])
+	var messages []provider.Message
+	if err := json.Unmarshal(raw, &messages); err != nil {
+		t.Fatal(err)
+	}
+	user := messages[len(messages)-1].Content
+	for _, part := range []string{"Scheduled probe drift: probe exit code differed from the expected code.",
+		"Inspect service health.", "untrusted=true", `taint="scheduled_probe"`, `third-party \x5bend tool_result`} {
+		if !strings.Contains(user, part) {
+			t.Errorf("missing %q in %q", part, user)
+		}
+	}
+	for _, args := range [][]string{{"jobs", "show", healthy.ID}, {"jobs", "show", drift.ID}, {"daemon", "status"}} {
+		if code, out, errOut := runRootCmd(t, args...); code != 0 {
+			t.Fatal(errOut)
+		} else {
+			t.Logf("$ cvkeharness %s\n%s", strings.Join(args, " "), strings.TrimSpace(out))
+		}
+	}
+}
+
+func TestProbeOutputBounds(t *testing.T) {
+	work := t.TempDir()
+	fixture := filepath.Join(work, "probe-large-output")
+	// Use a small shell fixture whose output exceeds both capture buffers.
+	script := "#!/bin/sh\nprintf '%s' '" + strings.Repeat("x", 20000) + "'\nprintf '%s' '" + strings.Repeat("y", 20000) + "' >&2\n"
+	if err := os.WriteFile(fixture, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prev := resolveProbeExecutable
+	resolveProbeExecutable = func(path string) (proc.Resolved, error) {
+		return proc.Resolved{Path: path, RealPath: path, SystemOwned: path == fixture}, nil
+	}
+	t.Cleanup(func() { resolveProbeExecutable = prev })
+	p := &scheduler.ProbeSpec{Argv: []string{fixture}, Timeout: 10 * time.Second, StdoutPattern: "x"}
+	o := runJobProbe(t.Context(), config.DefaultConfig(), p, work)
+	if !o.truncated || o.result.Health != scheduler.ProbeOutputTruncated || len(o.output) > 2*scheduler.MaxProbeOutputBytes+32 {
+		t.Fatalf("health %s, truncated %t, output %d bytes", o.result.Health, o.truncated, len(o.output))
+	}
+}

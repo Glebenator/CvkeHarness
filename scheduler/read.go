@@ -11,7 +11,7 @@ const jobColumns = `id,name,schedule,prompt,enabled,next_run_at,created_at,updat
 	prompt_digest,pinned_policy_hash,tool_allowlist,probe_spec,pin_mac`
 
 const runColumns = `id,job_id,status,queued_at,started_at,ended_at,summary,
-	input_tokens,output_tokens,cached_input_tokens,steps,tool_calls,coalesce(refusal_code,error_code)`
+	input_tokens,output_tokens,cached_input_tokens,steps,tool_calls,CASE WHEN breaker_skipped=1 THEN 'breaker_open' ELSE coalesce(refusal_code,error_code) END`
 
 type scanner interface{ Scan(...any) error }
 
@@ -24,6 +24,7 @@ func scanJob(row scanner) (Job, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, ErrNotFound
 	}
+	j.Probe, _ = decodeProbe(j.ProbeSpec)
 	j.NextRunAt, j.CreatedAt, j.UpdatedAt = asTime(next), time.Unix(0, created).UTC(), time.Unix(0, updated).UTC()
 	return j, err
 }
@@ -84,6 +85,24 @@ func (s *Store) decorate(ctx context.Context, j *Job) error {
 		j.LastRun = &r
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if j.ProbeSpec != nil {
+		var probe ProbeResult
+		var at int64
+		var exit sql.NullInt64
+		err := s.db.QueryRow(ctx, `SELECT probe_health,probe_at,probe_exit_code FROM scheduler_runs
+			WHERE job_id=? AND probe_at IS NOT NULL ORDER BY probe_at DESC,rowid DESC LIMIT 1`, j.ID).
+			Scan(&probe.Health, &at, &exit)
+		if err == nil {
+			probe.At = time.Unix(0, at).UTC()
+			if exit.Valid {
+				code := int(exit.Int64)
+				probe.ExitCode = &code
+			}
+			j.LastProbe = &probe
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	}
 	switch {
 	case r.Status == WaitingApproval:

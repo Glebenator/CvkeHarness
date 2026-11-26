@@ -44,7 +44,10 @@ type Job struct {
 	ProbeSpec        *string    `json:"probe_spec,omitempty"`
 	PinStatus        PinStatus  `json:"pin_status,omitempty"`
 	pinMAC           []byte
-	LastRun          *Run `json:"last_run,omitempty"`
+	Probe            *ProbeSpec    `json:"probe,omitempty"`
+	LastProbe        *ProbeResult  `json:"last_probe,omitempty"`
+	Breaker          *BreakerState `json:"breaker,omitempty"`
+	LastRun          *Run          `json:"last_run,omitempty"`
 }
 
 type RunStatus string
@@ -74,6 +77,7 @@ const (
 	CodeApproval       ErrorCode = "approval_queue"
 	CodePinIntegrity   ErrorCode = "pin_integrity"
 	CodePromptMismatch ErrorCode = "prompt_mismatch"
+	CodeBreakerOpen    ErrorCode = "breaker_open"
 	CodePinPolicy      ErrorCode = "pin_policy_mismatch"
 )
 
@@ -152,6 +156,18 @@ var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.S
 	`CREATE TABLE scheduler_webhook_failure (
 		id INTEGER PRIMARY KEY CHECK(id=1), failed_at INTEGER NOT NULL, count INTEGER NOT NULL
 	) STRICT`,
+), state.SQL(
+	`ALTER TABLE scheduler_runs ADD COLUMN probe_health TEXT CHECK(probe_health IN
+		('healthy','start_failed','timed_out','exit_code_mismatch','stdout_regex_mismatch','stdout_truncated'))`,
+	`ALTER TABLE scheduler_runs ADD COLUMN probe_at INTEGER`,
+	`ALTER TABLE scheduler_runs ADD COLUMN probe_exit_code INTEGER`,
+	`ALTER TABLE scheduler_runs ADD COLUMN llm_window INTEGER`,
+	`ALTER TABLE scheduler_runs ADD COLUMN llm_runs INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE scheduler_runs ADD COLUMN llm_tokens INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE scheduler_runs ADD COLUMN breaker_notified_window INTEGER`,
+	`ALTER TABLE scheduler_runs ADD COLUMN breaker_skipped INTEGER NOT NULL DEFAULT 0 CHECK(breaker_skipped IN (0,1))`,
+	`CREATE INDEX scheduler_probe_budget ON scheduler_runs(job_id,llm_window) WHERE llm_window IS NOT NULL`,
+	`CREATE INDEX scheduler_probe_history ON scheduler_runs(job_id,probe_at DESC) WHERE probe_at IS NOT NULL`,
 )}}
 
 func nextRun(schedule string, now time.Time) (time.Time, error) {
@@ -209,6 +225,14 @@ func (s *Store) Create(ctx context.Context, def Definitions) (Job, error) {
 
 // CreatePinned creates the definition and authenticated pins atomically.
 func (s *Store) CreatePinned(ctx context.Context, def Definitions, names []string, auth authority.Authority) (Job, error) {
+	return s.CreatePinnedProbe(ctx, def, names, nil, auth)
+}
+
+func (s *Store) CreatePinnedProbe(ctx context.Context, def Definitions, names []string, probe *ProbeSpec, auth authority.Authority) (Job, error) {
+	encoded, err := encodeProbe(probe)
+	if err != nil {
+		return Job{}, err
+	}
 	if err := validatePinnedText(def.Prompt); err != nil {
 		return Job{}, err
 	}
@@ -221,12 +245,12 @@ func (s *Store) CreatePinned(ctx context.Context, def Definitions, names []strin
 	def.Prompt = prompt
 	id := rand.Text()
 	err = s.db.InTx(ctx, func(tx *state.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO scheduler_jobs(id,name,schedule,prompt,created_at,updated_at,next_run_at)
-			VALUES(?,?,?,?,?,?,?)`, id, def.Name, def.Schedule, def.Prompt, now.UnixNano(), now.UnixNano(), next.UnixNano())
+		_, err := tx.Exec(ctx, `INSERT INTO scheduler_jobs(id,name,schedule,prompt,created_at,updated_at,next_run_at,probe_spec)
+			VALUES(?,?,?,?,?,?,?,?)`, id, def.Name, def.Schedule, def.Prompt, now.UnixNano(), now.UnixNano(), next.UnixNano(), valueOrNull(encoded))
 		if err != nil {
 			return err
 		}
-		return s.writePins(ctx, tx, Job{ID: id, Definitions: def}, names, auth)
+		return s.writePins(ctx, tx, Job{ID: id, Definitions: def, ProbeSpec: encoded}, names, auth)
 	})
 	if err != nil {
 		return Job{}, err

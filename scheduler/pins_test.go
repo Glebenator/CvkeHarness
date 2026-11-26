@@ -53,7 +53,7 @@ func TestTamperedJobPinsRefuseBeforePrompt(t *testing.T) {
 				}
 				return Result{}, status.Refusal()
 			}, claim)
-			r.notify = func(n Notification) {
+			claim.notify = func(n Notification) {
 				raw, err := json.Marshal(n)
 				check(t, err)
 				var msg map[string]any

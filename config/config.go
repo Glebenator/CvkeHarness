@@ -113,6 +113,7 @@ type Config struct {
 	Security       *securitypolicy.Selection `yaml:"security,omitempty"`
 	Sandbox        SandboxMode               `yaml:"sandbox,omitempty"`
 	EnvPassthrough []string                  `yaml:"env_passthrough,omitempty"`
+	Scheduler      SchedulerConfig           `yaml:"scheduler,omitempty"`
 	Notifications  NotificationsConfig       `yaml:"notifications,omitempty"`
 	Tools          ToolsConfig               `yaml:"tools,omitempty"`
 	// Recovery is the operator-authored recovery engine section (roots,
@@ -466,6 +467,9 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.Scheduler.ProbeRunsPerHour < 0 || c.Scheduler.ProbeTokensPerHour < 0 {
+		return fmt.Errorf("%s: scheduler probe limits must be positive when set", loc)
+	}
 	if w := c.Notifications.Webhook; w != nil {
 		if err := w.validate(); err != nil {
 			return fmt.Errorf("%s: notifications.webhook: %w", loc, err)

@@ -303,11 +303,33 @@ func (a *Agent) emit(e Event) { a.opts.Observer.OnEvent(e) }
 // Cancelling ctx stops the provider stream and kills running tools. The
 // conversation keeps whatever completed, so a later Run continues it.
 func (a *Agent) Run(ctx context.Context, userText string) (TurnResult, error) {
+	return a.run(ctx, userText, nil)
+}
+
+// RunWithProbeObservation starts the turn tainted and frames probe output
+// with the same bounds and untrusted-data markers as a tool result.
+func (a *Agent) RunWithProbeObservation(ctx context.Context, userText, output string, truncated bool) (TurnResult, error) {
+	return a.run(ctx, userText, &probeObservation{output, truncated})
+}
+
+type probeObservation struct {
+	output    string
+	truncated bool
+}
+
+func (a *Agent) run(ctx context.Context, userText string, probe *probeObservation) (TurnResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var res TurnResult
+	content := secrets.Mask(userText)
+	if probe != nil {
+		const source = "scheduled_probe"
+		a.taint.add(source, a.opts.Now())
+		body, cut := boundOutput(probe.output, a.opts.MaxOutputBytes)
+		content += "\n\n" + wrapResult(source, ToolFailed, source, cut || probe.truncated, body)
+	}
 	a.refreshReference(ctx)
-	a.messages = append(a.messages, provider.Message{Role: provider.RoleUser, Content: secrets.Mask(userText)})
+	a.messages = append(a.messages, provider.Message{Role: provider.RoleUser, Content: content})
 	userIdx := len(a.messages) - 1
 	for {
 		if err := ctx.Err(); err != nil {

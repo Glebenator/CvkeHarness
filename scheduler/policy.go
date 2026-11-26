@@ -19,11 +19,11 @@ type PolicyAck struct {
 	mac  []byte
 }
 
-type policyReader interface {
+type rowReader interface {
 	QueryRow(context.Context, string, ...any) *state.Row
 }
 
-func readPolicyAck(ctx context.Context, db policyReader, auth authority.Authority) (PolicyAck, error) {
+func readPolicyAck(ctx context.Context, db rowReader, auth authority.Authority) (PolicyAck, error) {
 	var a PolicyAck
 	var hash sql.NullString
 	var initialized bool
