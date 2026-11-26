@@ -63,7 +63,7 @@ func TestComposeManageRawSources(t *testing.T) {
 			}},
 		{name: "extends outside", compose: "services:\n  web:\n    extends: {file: /etc/compose.yaml, service: x}\n",
 			want: "service web: extends: file /etc/compose.yaml is outside the project directory"},
-		{name: "interpolated project name", compose: "name: ${PROJECT}\nservices: {}\n", want: "use a literal lowercase project name"},
+		{name: "interpolated project name", compose: "name: ${PROJECT}\nservices: {}\n", want: `the compose file sets name: "${PROJECT}"`},
 		{name: "in-project references are fine", compose: "include: [base.yaml]\nservices:\n  web:\n    image: nginx\n    env_file: [conf/web.env, {path: missing.env, required: false}]\n    extends: {file: base.yaml, service: common}\n",
 			setup: func(f *composeFake) {
 				must(f.t, os.Mkdir(filepath.Join(f.proj, "conf"), 0o700))
@@ -81,21 +81,20 @@ func TestComposeManageRawSources(t *testing.T) {
 			}
 			tl := f.tool(ComposeAllowlist{})
 			err := tl.Precheck(f.args(`"action":"up"`))
-			_, effErr := tl.Effects(f.args(`"action":"up"`))
 			if c.want == "" {
-				if err != nil || effErr != nil {
-					t.Fatalf("Precheck = %v, Effects = %v", err, effErr)
+				if err != nil {
+					t.Fatalf("Precheck = %v", err)
 				}
 			} else {
 				if err == nil || !strings.Contains(err.Error(), c.want) || !errors.Is(err, ErrNotApprovable) {
 					t.Fatalf("Precheck = %v, want a refusal containing %q", err, c.want)
 				}
-				if effErr == nil {
-					t.Fatal("Effects classified an unsafe project")
-				}
 				if strings.Contains(err.Error(), "secret\n") || strings.Contains(err.Error(), "aws_secret") {
 					t.Fatalf("refusal leaked file content: %v", err)
 				}
+			}
+			if _, err := tl.Effects(f.args(`"action":"up"`)); err != nil {
+				t.Fatalf("Effects depends only on the arguments: %v", err)
 			}
 			if calls := f.calls(); calls != "" {
 				t.Fatalf("Precheck or Effects started a process:\n%s", calls)
@@ -140,13 +139,15 @@ func TestComposeManageProjectName(t *testing.T) {
 		!strings.Contains(err.Error(), `resolved project name "prod", but the reviewed project is "shop"`) {
 		t.Fatalf("Review = %v", err)
 	}
-	// A literal name: in the compose file is the project, for effects too.
-	f.write(filepath.Join(f.proj, "compose.yaml"), "name: prod\nservices: {}\n")
-	if eff, err = tl.Effects(f.args(`"action":"restart","services":["web"]`)); err != nil || eff[0].Target != "prod/web" {
-		t.Fatalf("effects = %+v, %v", eff, err)
-	}
-	if _, err := tl.Review(t.Context(), f.args(`"action":"restart","services":["web"]`)); err != nil {
+	// A compose file may repeat the directory's name but not choose another.
+	f.write(filepath.Join(f.proj, "compose.yaml"), "name: shop\nservices: {}\n")
+	if err := tl.Precheck(f.args(`"action":"restart","services":["web"]`)); err != nil {
 		t.Fatal(err)
+	}
+	f.write(filepath.Join(f.proj, "compose.yaml"), "name: prod\nservices: {}\n")
+	if err := tl.Precheck(f.args(`"action":"restart","services":["web"]`)); err == nil ||
+		!strings.Contains(err.Error(), `the compose file sets name: "prod", but compose_manage names the project after its directory ("shop")`) {
+		t.Fatalf("Precheck = %v", err)
 	}
 	if got := composeDirProject("/srv/My.Shop_1"); got != "myshop_1" {
 		t.Fatalf("composeDirProject = %q", got)

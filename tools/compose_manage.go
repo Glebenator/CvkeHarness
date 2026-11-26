@@ -190,7 +190,8 @@ func (t *composeManageTool) parse(raw json.RawMessage) (composeManageArgs, error
 	return a, nil
 }
 
-// Effects declares a container change per named service (or the project)
+// Effects declares, from the arguments alone, a container change per named
+// service (or the project), named <directory project>/<service>,
 // plus, for up, the registry traffic of digest resolution and pulls. plan
 // reads the engine through its credentialed socket and asks registries for
 // digests: declared as such, never DryRun or Confined.
@@ -199,11 +200,7 @@ func (t *composeManageTool) Effects(raw json.RawMessage) ([]securitypolicy.Effec
 	if err != nil {
 		return nil, err
 	}
-	src, err := t.source(a)
-	if err != nil {
-		return nil, err
-	}
-	return composeEffects(a.Action, src.project, a.Services), nil
+	return composeEffects(a.Action, composeDirProject(a.ProjectDir), a.Services), nil
 }
 
 func composeEffects(action, project string, services []string) []securitypolicy.Effect {

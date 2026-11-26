@@ -120,7 +120,12 @@ func newEmptyE2EProject(t *testing.T, docker, extra string) *e2eProject {
 	t.Helper()
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
-	p := &e2eProject{docker: docker, name: "cvke-e2e-" + hex.EncodeToString(suffix), dir: t.TempDir(), extra: extra}
+	p := &e2eProject{docker: docker, name: "cvke-e2e-" + hex.EncodeToString(suffix), extra: extra}
+	// compose_manage names the project after its directory.
+	p.dir = filepath.Join(t.TempDir(), p.name)
+	if err := os.Mkdir(p.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		out, err := exec.Command(docker, "compose", "-p", p.name, "down", "-v", "--remove-orphans", "--timeout", "1").CombinedOutput()
 		t.Logf("cleanup %s: %v %s", p.name, err, strings.TrimSpace(string(out)))

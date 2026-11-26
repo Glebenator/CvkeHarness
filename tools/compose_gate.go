@@ -145,21 +145,22 @@ func (t *composeManageTool) source(a composeManageArgs) (*composeSource, error) 
 		slices.Sort(in.bad)
 		return nil, composeRefusal(src.dir, "the compose project cannot be resolved safely: "+strings.Join(slices.Compact(in.bad), "; "), errComposeRefused)
 	}
-	src.project = composeDirProject(src.dir)
-	if name, ok := doc["name"]; ok {
-		s, _ := name.(string)
-		if !composeProject.MatchString(s) {
-			return nil, composeRefusal(src.file, fmt.Sprintf("the compose file sets name: %q; use a literal lowercase project name (no variables)", fmt.Sprint(name)), errComposeRefused)
-		}
-		src.project = s
-	}
+	// The project is named after its directory, as the effects and the
+	// operator's confirmation name it before anything runs; a compose file
+	// may repeat that name but not choose another (M2).
+	src.project = composeDirProject(a.ProjectDir)
 	if !composeProject.MatchString(src.project) {
-		return nil, composeRefusal(src.dir, "the project directory name gives no valid Compose project name; set name: in the compose file", errComposeRefused)
+		return nil, composeRefusal(src.dir, "the project directory name gives no valid Compose project name", errComposeRefused)
+	}
+	if name, ok := doc["name"]; ok && name != src.project {
+		return nil, composeRefusal(src.file, fmt.Sprintf("the compose file sets name: %q, but compose_manage names the project after its directory (%q); "+
+			"remove name: or rename the directory", fmt.Sprint(name), src.project), errComposeRefused)
 	}
 	return src, nil
 }
 
-// composeDirProject is the project name Compose derives from a directory:
+// composeDirProject is the project name Compose derives from a directory
+// (as given, not resolved):
 // its base name, lowercased, keeping [a-z0-9_-] and dropping a leading
 // separator.
 func composeDirProject(dir string) string {
