@@ -29,18 +29,19 @@ func TestNGINXResourceEnvelope(t *testing.T) {
 }
 
 func TestNGINXResourceParsingUsesGrammarAndPreservesOldDigests(t *testing.T) {
-	var r NGINXResources
 	cfg := strings.Replace(testNGINXConfig(), `return 200 "original"`, `return 200 "worker_processes 16; worker_connections 65536;"`, 1)
-	if _, err := nginxShapeWithResources(testNGINXService(), cfg, &r); err != nil || r.Workers != 1 || r.ConnectionsPerWorker != 128 {
-		t.Fatalf("quoted response altered demand: %+v %v", r, err)
+	got, err := parseNGINXConfig(testNGINXService(), []byte(cfg), nil)
+	if err != nil || got.Resources != (NGINXResources{1, 128}) {
+		t.Fatalf("quoted response altered demand: %+v %v", got.Resources, err)
 	}
 	cfg = strings.Replace(cfg, "worker_processes 1;", "", 1)
 	cfg = strings.Replace(cfg, "worker_connections 128;", "", 1)
-	if _, err := nginxShapeWithResources(testNGINXService(), cfg, &r); err != nil || r.Workers != 1 || r.ConnectionsPerWorker != 512 {
-		t.Fatalf("NGINX defaults: %+v %v", r, err)
+	got, err = parseNGINXConfig(testNGINXService(), []byte(cfg), nil)
+	if err != nil || got.Resources != (NGINXResources{1, 512}) {
+		t.Fatalf("NGINX defaults: %+v %v", got.Resources, err)
 	}
 	b, err := json.Marshal(testNGINXService())
-	if err != nil || strings.Contains(string(b), "resource_limits") {
-		t.Fatal("zero limits changed existing manifest serialization")
+	if err != nil || strings.Contains(string(b), "resource_limits") || strings.Contains(string(b), "directories") || strings.Contains(string(b), "sockets") {
+		t.Fatal("zero limits or empty reference lists changed existing manifest serialization")
 	}
 }

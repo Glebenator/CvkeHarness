@@ -221,13 +221,10 @@ func (e *Engine) checkPath(path string) (string, error) {
 			return "", fmt.Errorf("path is protected: %s", path)
 		}
 	}
-	parts := strings.Split(key, "/")
-	for i, part := range parts {
-		for _, c := range credentialComponents {
-			if i+len(c) <= len(parts) && slices.Equal(parts[i:i+len(c)], c) {
-				return "", fmt.Errorf("credential/repository/recovery path is protected: %s", path)
-			}
-		}
+	if hasCredentialComponent(path) {
+		return "", fmt.Errorf("credential/repository/recovery path is protected: %s", path)
+	}
+	for _, part := range strings.Split(key, "/") {
 		if strings.HasPrefix(part, ".cvkeharness-") {
 			return "", fmt.Errorf("recovery artifact path is protected")
 		}
@@ -252,6 +249,20 @@ func (e *Engine) checkPath(path string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("path is outside operator-configured recovery roots: %s", path)
+}
+
+// hasCredentialComponent reports whether path passes through one of the
+// credentialComponents, compared folded.
+func hasCredentialComponent(path string) bool {
+	parts := strings.Split(secrets.PathKey(path), "/")
+	for i := range parts {
+		for _, c := range credentialComponents {
+			if i+len(c) <= len(parts) && slices.Equal(parts[i:i+len(c)], c) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func within(path, root string) bool {
@@ -768,9 +779,10 @@ func discardStaged(p *safefs.Dir, name string, cause error) error {
 }
 
 // removeOrphans deletes the staging files an interrupted apply of op left
-// beside its entries. Only the exact names this engine derives from op.ID and
-// an entry index are touched, each through that entry's identity-verified
-// parent, and only while the executor lock is held, so no apply is in flight.
+// beside its entries, and the nginx -t copy of a service candidate. Only the
+// exact names this engine derives from op.ID and an entry index are touched,
+// each through that entry's identity-verified parent, and only while the
+// executor lock is held, so no apply is in flight.
 // A parent that no longer verifies is skipped: nothing there is provably ours.
 func (e *Engine) removeOrphans(op Operation) error {
 	var failures []error
@@ -782,8 +794,14 @@ func (e *Engine) removeOrphans(op Operation) error {
 		if err != nil {
 			continue
 		}
-		if err = removeAt(p, pendingName(op.ID, i)); err != nil && !isNotExist(err) {
-			failures = append(failures, fmt.Errorf("remove orphaned staging file beside %s: %w", en.Path, err))
+		names := []string{pendingName(op.ID, i)}
+		if op.Plan.Service != nil && i == 0 {
+			names = append(names, validateName(op.ID))
+		}
+		for _, name := range names {
+			if err = removeAt(p, name); err != nil && !isNotExist(err) {
+				failures = append(failures, fmt.Errorf("remove orphaned staging file beside %s: %w", en.Path, err))
+			}
 		}
 		p.Close()
 	}

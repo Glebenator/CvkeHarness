@@ -1,26 +1,42 @@
 package recovery
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// NGINXService is operator configuration, never supplied by a model. This
-// deliberately narrow adapter supports an already-running, standalone HTTP
-// configuration. Includes, modules, upstreams, TLS and arbitrary log paths are
-// refused. A fixed health location must expose X-Cvke-Worker: $pid.
+// NGINXService is operator configuration, never supplied by a model. The
+// adapter manages an already-running NGINX master started as
+// `binary -p prefix -c config_path`, whose configuration passes the grammar
+// in nginx_config.go (production reverse proxies and static sites; no
+// modules or embedded code). A fixed health location must expose
+// X-Cvke-Worker: $pid.
+//
+// The directory lists say where the configuration may point NGINX. The
+// engine never reads or writes anything in them:
+//   - certificate_directories: certificates, keys, password and htpasswd
+//     files outside the prefix, e.g. /etc/letsencrypt/live (read by NGINX).
+//   - content_directories: document roots for root/alias.
+//   - log_directories: access/error log directories, under /var/log.
+//   - upstream_sockets: exact unix sockets proxy_pass/fastcgi_pass/upstream
+//     servers may use; container engine sockets are always refused.
 type NGINXService struct {
 	ResourceLimits NGINXResourceLimits `json:"resource_limits,omitzero" yaml:"resource_limits,omitempty"`
 	Name           string              `json:"name" yaml:"name"`
@@ -32,6 +48,19 @@ type NGINXService struct {
 	HealthStatus   int                 `json:"health_status" yaml:"health_status"`
 	HealthSHA256   string              `json:"health_sha256" yaml:"health_sha256"`
 	TimeoutSeconds int                 `json:"timeout_seconds" yaml:"timeout_seconds"`
+
+	CertificateDirectories []string `json:"certificate_directories,omitempty" yaml:"certificate_directories,omitempty"`
+	ContentDirectories     []string `json:"content_directories,omitempty" yaml:"content_directories,omitempty"`
+	LogDirectories         []string `json:"log_directories,omitempty" yaml:"log_directories,omitempty"`
+	UpstreamSockets        []string `json:"upstream_sockets,omitempty" yaml:"upstream_sockets,omitempty"`
+}
+
+// same compares two service configurations as they are bound into plans
+// (nil and empty lists are the same configuration).
+func (s NGINXService) same(o NGINXService) bool {
+	a, errA := json.Marshal(s)
+	b, errB := json.Marshal(o)
+	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
 type ServiceProcess struct {
@@ -47,6 +76,7 @@ type ServicePlan struct {
 	Binary      Fingerprint        `json:"binary"`
 	Master      ServiceProcess     `json:"master"`
 	Directories []ServiceDirectory `json:"directories"`
+	Includes    []ServiceInclude   `json:"includes,omitempty"`
 }
 
 type ServiceDirectory struct {
@@ -116,7 +146,89 @@ func (s NGINXService) validate() error {
 	if err != nil || port < 1024 || port > 65535 || s.HealthStatus < 200 || s.HealthStatus > 299 || len(s.HealthSHA256) != 64 || strings.Trim(s.HealthSHA256, "0123456789abcdef") != "" || s.TimeoutSeconds < 1 || s.TimeoutSeconds > 30 {
 		return fmt.Errorf("invalid service health port/status/hash or timeout (1..30 seconds)")
 	}
+	return s.validateReferences()
+}
+
+// validateReferences checks the operator's NGINX reference lists. They are
+// trusted configuration, but never so wide that the grammar's containment
+// checks would admit a protected location: no list may overlap a private
+// key, privilege file or engine socket (certificate_directories may sit in
+// /etc/letsencrypt, which exists to be referenced), document roots may not
+// overlap the prefix, certificates or logs, and logs live under /var/log,
+// away from anything NGINX parses as configuration.
+func (s NGINXService) validateReferences() error {
+	if recoveryProtected.Overlaps(s.Prefix) || hasCredentialComponent(s.Prefix) {
+		return fmt.Errorf("service prefix overlaps a protected location")
+	}
+	lists := [][]string{s.CertificateDirectories, s.ContentDirectories, s.LogDirectories, s.UpstreamSockets}
+	for _, list := range lists {
+		if len(list) > 16 {
+			return fmt.Errorf("at most 16 entries per NGINX reference list")
+		}
+		for _, p := range list {
+			if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" || strings.ContainsAny(p, " \t\r\n\x00;$*?[]{}\"'\\#") {
+				return fmt.Errorf("NGINX reference entries must be clean absolute paths without whitespace, quotes, variables or globs")
+			}
+			if hasCredentialComponent(p) {
+				return fmt.Errorf("NGINX reference %s is inside a credential store", p)
+			}
+		}
+	}
+	overlaps := func(a, b string) bool {
+		a, b = secrets.PathKey(a), secrets.PathKey(b)
+		return within(a, b) || within(b, a)
+	}
+	for _, d := range s.CertificateDirectories {
+		if !within(secrets.PathKey(d), "/etc/letsencrypt") && recoveryProtected.Overlaps(d) {
+			return fmt.Errorf("certificate directory %s overlaps a protected location", d)
+		}
+	}
+	for _, d := range s.ContentDirectories {
+		if recoveryProtected.Overlaps(d) || overlaps(d, s.Prefix) {
+			return fmt.Errorf("content directory %s overlaps a protected location or the service prefix", d)
+		}
+		for _, other := range append(slices.Clone(s.CertificateDirectories), s.LogDirectories...) {
+			if overlaps(d, other) {
+				return fmt.Errorf("content directory %s overlaps a certificate or log directory", d)
+			}
+		}
+		key := secrets.PathKey(d)
+		if within(key, "/etc") || within(key, "/root") {
+			return fmt.Errorf("content directory %s would expose system configuration", d)
+		}
+		for _, system := range []string{"/etc", "/root", "/home", "/users", "/usr", "/var", "/proc", "/sys", "/dev", "/boot"} {
+			if within(system, key) {
+				return fmt.Errorf("content directory %s would expose %s", d, system)
+			}
+		}
+	}
+	for _, d := range s.LogDirectories {
+		if key := secrets.PathKey(d); key == "/var/log" || !within(key, "/var/log") || overlaps(d, s.Prefix) {
+			return fmt.Errorf("log directory %s must be a directory under /var/log, outside the service prefix", d)
+		}
+	}
+	for _, p := range s.UpstreamSockets {
+		if engineSocket(p) {
+			return fmt.Errorf("upstream socket %s is a container engine socket", p)
+		}
+	}
 	return nil
+}
+
+// engineSocket recognizes container engine API sockets, which grant root on
+// the host to whoever can write to them.
+func engineSocket(p string) bool {
+	if _, ok := recoveryProtected.Contains(p); ok {
+		return true
+	}
+	key := secrets.PathKey(p)
+	for _, part := range strings.Split(key, "/") {
+		switch strings.TrimSuffix(part, ".sock") {
+		case "docker", "dockerd", "containerd", "podman", "crio", "cri-dockerd", "buildkit", "buildkitd", "dockershim", "k3s", "rke2", ".colima", ".orbstack", ".lima", ".docker", ".rd":
+			return true
+		}
+	}
+	return false
 }
 
 func serviceBinary(s NGINXService) (Fingerprint, error) {
@@ -149,7 +261,14 @@ func (e *Engine) prepareService(name string, op Operation, original, candidates 
 	if _, err := e.checkPath(s.PIDFile); err != nil {
 		return nil, err
 	}
-	if err := validateNGINXChange(s, original[0], candidates[0]); err != nil {
+	state := filepath.Dir(e.assets)
+	for _, d := range append(append(append([]string{s.Prefix}, s.CertificateDirectories...), s.ContentDirectories...), s.LogDirectories...) {
+		if within(secrets.PathKey(d), secrets.PathKey(state)) || within(secrets.PathKey(state), secrets.PathKey(d)) {
+			return nil, fmt.Errorf("NGINX service directories must not overlap the harness state directory")
+		}
+	}
+	candidate, includes, err := validateNGINXChange(s, original[0], candidates[0], readNGINXInclude)
+	if err != nil {
 		return nil, err
 	}
 	b, err := serviceBinary(s)
@@ -160,10 +279,7 @@ func (e *Engine) prepareService(name string, op Operation, original, candidates 
 	if err != nil {
 		return nil, err
 	}
-	p := &ServicePlan{Adapter: "nginx-standalone-v1", Config: s, Binary: b, Master: master}
-	if _, err := nginxShapeWithResources(s, string(candidates[0]), &p.Resources); err != nil {
-		return nil, err
-	}
+	p := &ServicePlan{Adapter: "nginx-standalone-v1", Config: s, Binary: b, Master: master, Resources: candidate.Resources, Includes: includes}
 	if err := validateNGINXResourceBudget(p.Resources, s.ResourceLimits.effective()); err != nil {
 		return nil, err
 	}
@@ -188,7 +304,7 @@ func (e *Engine) prepareService(name string, op Operation, original, candidates 
 
 func (e *Engine) servicePreflight(ctx context.Context, op *Operation) error {
 	p := op.Plan.Service
-	if p.Adapter != "nginx-standalone-v1" || e.services[p.Config.Name] != p.Config {
+	if p.Adapter != "nginx-standalone-v1" || !e.services[p.Config.Name].same(p.Config) {
 		return fmt.Errorf("service configuration changed or adapter is unsupported; prepare again")
 	}
 	if err := verifyServiceIdentity(*p); err != nil {
@@ -214,8 +330,7 @@ func (e *Engine) servicePreflight(ctx context.Context, op *Operation) error {
 		if err := checkServiceHealth(baselineCtx, *p, nil); err != nil {
 			return fmt.Errorf("baseline health failed: %w", err)
 		}
-		path := filepath.Join(e.assets, op.ID, op.Plan.Entries[0].Candidate)
-		return validateServiceConfig(ctx, *p, path)
+		return e.validateStaged(ctx, *op)
 	}
 	if err := validate(); err != nil {
 		return errors.Join(err, e.save(context.WithoutCancel(ctx), op, ValidationFailed, "baseline health or staged syntax validation failed; target config unchanged"))
@@ -244,6 +359,9 @@ func verifyServiceIdentity(p ServicePlan) error {
 	if m != p.Master {
 		return fmt.Errorf("service master changed or restarted; manual service reconciliation required")
 	}
+	if err := verifyIncludes(p.Includes); err != nil {
+		return err
+	}
 	if len(p.Directories) != len(nginxTempDirectories) {
 		return fmt.Errorf("missing service directory identities")
 	}
@@ -262,6 +380,100 @@ func verifyServiceIdentity(p ServicePlan) error {
 		}
 	}
 	return nil
+}
+
+// verifyIncludes resolves every reviewed include pattern again: NGINX must
+// read exactly the files, in the order and with the content, that were
+// validated when the plan was prepared.
+func verifyIncludes(includes []ServiceInclude) error {
+	for _, inc := range includes {
+		files, err := readNGINXInclude(inc.Pattern)
+		if err != nil || len(files) != len(inc.Files) {
+			return errors.Join(fmt.Errorf("NGINX include %s changed since review; prepare again", inc.Pattern), err)
+		}
+		for i, f := range files {
+			if f.Path != inc.Files[i].Path || sum(f.Data) != inc.Files[i].SHA256 {
+				return fmt.Errorf("NGINX include %s changed since review; prepare again", f.Path)
+			}
+		}
+	}
+	return nil
+}
+
+// readNGINXInclude is the production nginxIncluder: it lists and reads the
+// include target through the descriptor walk (no symlinks anywhere), with
+// glob(3) semantics for * and ? in the file name (no leading-dot matches,
+// byte-order sort). Non-ASCII names in a globbed directory are refused so
+// the match never differs from the C library's byte-wise one.
+func readNGINXInclude(pattern string) ([]nginxIncludedFile, error) {
+	dir, base := filepath.Split(pattern)
+	d, err := openDirectory(filepath.Clean(dir))
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	names := []string{base}
+	if strings.ContainsAny(base, "*?") {
+		entries, err := d.ReadDir(-1)
+		if err != nil {
+			return nil, err
+		}
+		names = nil
+		for _, entry := range entries {
+			name := entry.Name()
+			for i := 0; i < len(name); i++ {
+				if name[i] >= 0x80 {
+					return nil, fmt.Errorf("include directory %s holds a non-ASCII file name", dir)
+				}
+			}
+			if ok, _ := path.Match(base, name); ok && !strings.HasPrefix(name, ".") {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+	}
+	if len(names) > nginxMaxIncludeFiles {
+		return nil, fmt.Errorf("include %s matches more than %d files", pattern, nginxMaxIncludeFiles)
+	}
+	out := make([]nginxIncludedFile, 0, len(names))
+	for _, name := range names {
+		f, data, err := readRegular(d, name, nginxMaxIncludeBytes)
+		if err != nil {
+			return nil, fmt.Errorf("include %s: %w", filepath.Join(dir, name), err)
+		}
+		if !f.Exists {
+			return nil, fmt.Errorf("include %s does not exist", filepath.Join(dir, name))
+		}
+		out = append(out, nginxIncludedFile{Path: filepath.Join(dir, name), Data: data})
+	}
+	return out, nil
+}
+
+// validateName is the copy of a candidate config that validateStaged
+// places beside the installed one.
+func validateName(id string) string { return ".cvkeharness-" + id + ".validate" }
+
+// validateStaged runs nginx -t on the reviewed candidate staged beside the
+// installed config: NGINX resolves relative include, certificate and
+// htpasswd paths against the directory of the -c file, so only there do
+// they resolve as they will after the rename. The copy is always removed.
+func (e *Engine) validateStaged(ctx context.Context, op Operation) error {
+	p, en := *op.Plan.Service, op.Plan.Entries[0]
+	b, err := e.artifact(op, en.Candidate, en.After.SHA256)
+	if err != nil {
+		return err
+	}
+	dir, err := e.entryParent(en)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	name := validateName(op.ID)
+	if err = writeAt(dir, name, b, Fingerprint{}); err != nil {
+		return err
+	}
+	err = validateServiceConfig(ctx, p, filepath.Join(filepath.Dir(p.Config.ConfigPath), name))
+	return discardStaged(dir, name, err)
 }
 
 func validateServiceConfig(ctx context.Context, p ServicePlan, path string) error {
