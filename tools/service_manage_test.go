@@ -126,7 +126,7 @@ func TestServiceManageLinuxArgvAllActionsAndScopes(t *testing.T) {
 		t.Skip("fake shell scripts require POSIX /bin/sh")
 	}
 	setupUserRuntimeDir(t)
-	binDir := t.TempDir()
+	binDir := realTempDir(t)
 	logFile := filepath.Join(t.TempDir(), "calls.log")
 	stateFile := filepath.Join(t.TempDir(), "state.txt")
 	makeStatefulSystemctl(t, binDir, logFile, stateFile, "")
@@ -181,7 +181,7 @@ func TestServiceManageOptionInjectionRejectedBeforeExec(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell scripts require POSIX /bin/sh")
 	}
-	binDir := t.TempDir()
+	binDir := realTempDir(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	for _, name := range []string{"systemctl", "launchctl", "journalctl"} {
 		writeFakeBin(t, binDir, name, ": > "+marker)
@@ -343,7 +343,7 @@ func TestServiceManageSudoPathAndPasswordFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("sudo path is Unix-only")
 	}
-	binDir := t.TempDir()
+	binDir := realTempDir(t)
 	logFile := filepath.Join(t.TempDir(), "calls.log")
 	stateFile := filepath.Join(t.TempDir(), "state.txt")
 	makeStatefulSystemctl(t, binDir, logFile, stateFile, "")
@@ -432,7 +432,7 @@ func TestServiceManageVerificationPollingFailureAndTimeout(t *testing.T) {
 	}
 
 	t.Run("polls through transient activating to active", func(t *testing.T) {
-		binDir := t.TempDir()
+		binDir := realTempDir(t)
 		counter := filepath.Join(t.TempDir(), "count")
 		writeFakeBin(t, binDir, "systemctl", `
 if [ "$1" = "show" ]; then
@@ -460,7 +460,7 @@ exit 0
 	})
 
 	t.Run("failed state includes tainted masked journal tail", func(t *testing.T) {
-		binDir := t.TempDir()
+		binDir := realTempDir(t)
 		journalArgv := filepath.Join(t.TempDir(), "jargv")
 		writeFakeBin(t, binDir, "systemctl", `
 if [ "$1" = "show" ]; then
@@ -497,7 +497,7 @@ printf 'Nov 25 23:00:01 host nginx[1]: bind failed\nNov 25 23:00:02 host nginx[1
 	})
 
 	t.Run("timeout includes last state and tainted journal tail", func(t *testing.T) {
-		binDir := t.TempDir()
+		binDir := realTempDir(t)
 		writeFakeBin(t, binDir, "systemctl", `
 if [ "$1" = "show" ]; then
   printf 'LoadState=loaded\nActiveState=activating\nSubState=start-pre\nResult=success\nUnitFileState=enabled\n'
@@ -525,7 +525,7 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell scripts require POSIX /bin/sh")
 	}
-	binDir := t.TempDir()
+	binDir := realTempDir(t)
 	stateFile := filepath.Join(t.TempDir(), "state.txt")
 	makeStatefulSystemctl(t, binDir, filepath.Join(t.TempDir(), "calls.log"), stateFile, "")
 
@@ -677,7 +677,7 @@ func TestServiceManageDarwinMappingAndAllowlist(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell scripts require POSIX /bin/sh")
 	}
-	binDir := t.TempDir()
+	binDir := realTempDir(t)
 	logFile := filepath.Join(t.TempDir(), "launchctl.log")
 	stateFile := filepath.Join(t.TempDir(), "launchd.state")
 
@@ -693,10 +693,18 @@ if [ "$1" = "print" ]; then
   printf '%s = {\n\tactive count = 1\n\ttype = LaunchDaemon\n\tstate = %s\n\tprogram = /usr/local/bin/agent\n\targuments = {\n\t\t--token=hunter2\n\t}\n\tenvironment = {\n\t\tAPI_KEY => hunter2\n\t}\n\tpid = 4242\n\tlast exit code = 0\n}\n' "$2" "$st"
   exit 0
 fi
+if [ "$1" = "print-disabled" ]; then
+  printf '\n\tdisabled services = {\n\t\t"com.apple.ftpd" => disabled\n'
+  if [ -f "$STATE.disabled" ]; then printf '\t\t"com.example.agent" => %s\n' "$(/bin/cat "$STATE.disabled")"; fi
+  printf '\t}\n'
+  exit 0
+fi
 printf '%s\n' "$*" >> "$LOG"
 case "$1" in
   kickstart) echo "running" > "$STATE";;
   kill)      echo "not running" > "$STATE";;
+  enable)    [ -f "$STATE.noop" ] || echo "enabled" > "$STATE.disabled";;
+  disable)   [ -f "$STATE.noop" ] || echo "disabled" > "$STATE.disabled";;
 esac
 exit 0
 `)
@@ -724,8 +732,8 @@ exit 0
 		{`{"action":"restart","unit":"com.example.agent"}`, "kickstart -k system/com.example.agent", "verified: state=running (pid 4242)"},
 		{`{"action":"start","unit":"com.example.agent"}`, "kickstart system/com.example.agent", "verified: state=running (pid 4242)"},
 		{`{"action":"stop","unit":"com.example.agent"}`, "kill SIGTERM system/com.example.agent", "verified: state=not running (pid 4242)"},
-		{`{"action":"enable","unit":"com.example.agent"}`, "enable system/com.example.agent", "verified: enabled"},
-		{`{"action":"disable","unit":"com.example.agent","scope":"user"}`, "disable gui/501/com.example.agent", "verified: disabled"},
+		{`{"action":"enable","unit":"com.example.agent"}`, "enable system/com.example.agent", "verified: enabled (launchctl print-disabled system)"},
+		{`{"action":"disable","unit":"com.example.agent","scope":"user"}`, "disable gui/501/com.example.agent", "verified: disabled (launchctl print-disabled gui/501)"},
 		{`{"action":"restart","unit":"com.example.agent","scope":"user"}`, "kickstart -k gui/501/com.example.agent", "verified: state=running (pid 4242)"},
 	}
 	for _, tc := range cases {
@@ -748,8 +756,27 @@ exit 0
 		}
 	}
 
+	// enable that leaves the override disabled, or records none, is a
+	// failed verification, never a claimed success.
+	if err := os.WriteFile(stateFile+".disabled", []byte("disabled\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stateFile+".noop", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"enable","unit":"com.example.agent"}`))
+	if err == nil || !res.Failed || !strings.Contains(err.Error(), "disabled") {
+		t.Errorf("enable left disabled: res=%+v err=%v", res, err)
+	}
+	os.Remove(stateFile + ".disabled")
+	res, err = tool.Run(context.Background(), json.RawMessage(`{"action":"enable","unit":"com.example.agent"}`))
+	if err == nil || !res.Failed || !strings.Contains(err.Error(), "could not be verified") {
+		t.Errorf("enable with no recorded override: res=%+v err=%v", res, err)
+	}
+	os.Remove(stateFile + ".noop")
+
 	// Unrecognised launchctl print output must fail closed without leaking secrets.
-	res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"restart","unit":"com.example.weird"}`))
+	res, err = tool.Run(context.Background(), json.RawMessage(`{"action":"restart","unit":"com.example.weird"}`))
 	if err == nil || !strings.Contains(err.Error(), "unrecognised") || strings.Contains(res.Output, "AKIAABCDEFGHIJKLMNOP") {
 		t.Errorf("weird launchctl output: res=%q err=%v, want fail-closed refusal", res.Output, err)
 	}
@@ -765,7 +792,7 @@ func TestServiceManageConstructorAndCommandFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	binDir := t.TempDir()
+	binDir := realTempDir(t)
 	writeFakeBin(t, binDir, "systemctl", `echo "Job for broken.service failed." >&2; exit 1`)
 	writeFakeBin(t, binDir, "journalctl", `echo "Nov 25 23:01:00 host broken[9]: syntax error in config"`)
 	tool := newManageTool(t, ServiceManageConfig{
@@ -781,4 +808,104 @@ func TestServiceManageConstructorAndCommandFailure(t *testing.T) {
 	if res.Taint != "service_manage:journal:broken.service" || !strings.Contains(res.Output, "syntax error in config") {
 		t.Errorf("non-zero systemctl missing tainted journal tail: taint=%q out=\n%s", res.Taint, res.Output)
 	}
+}
+
+func TestParseLaunchdDisabled(t *testing.T) {
+	out := "\n\tdisabled services = {\n\t\t\"com.apple.ftpd\" => disabled\n\t\t\"com.example.a\" => enabled\n\t\t\"com.example.old\" => true\n\t}\n"
+	m, err := parseLaunchdDisabled(out)
+	if err != nil || m["com.apple.ftpd"] != "disabled" || m["com.example.a"] != "enabled" || m["com.example.old"] != "disabled" {
+		t.Fatalf("parse = %v %v", m, err)
+	}
+	for _, bad := range []string{
+		"", "garbage\n", "\tdisabled services = {\n\t\t\"x.y\" => maybe\n\t}\n",
+		"\tdisabled services = {\n\t\t\"x.y\" => enabled\n", // unterminated
+		"\tdisabled services = {\n\t\tAPI_KEY=1\n\t}\n",
+	} {
+		if _, err := parseLaunchdDisabled(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestServiceManageBuiltinRefusalsAndDenyBreadth(t *testing.T) {
+	tool := newManageTool(t, ServiceManageConfig{
+		Policy: policyWithServiceLists(t, []string{"nginx*", "app*"}, []string{"nginx", "app@.service"}),
+		GOOS:   "linux", TrustedPath: []string{t.TempDir()},
+	})
+	for _, raw := range []string{
+		// Deny beats allow, and a bare denied name covers every unit type
+		// and a denied template every instance.
+		`{"action":"restart","unit":"nginx.service"}`,
+		`{"action":"stop","unit":"nginx.socket"}`,
+		`{"action":"restart","unit":"app@blue.service"}`,
+		// Units whose loss would cut the operator off.
+		`{"action":"stop","unit":"NetworkManager.service"}`,
+		`{"action":"restart","unit":"systemd-networkd"}`,
+		`{"action":"stop","unit":"tailscaled.service"}`,
+		`{"action":"start","unit":"ufw.service"}`,
+		`{"action":"reload","unit":"firewalld"}`,
+		`{"action":"enable","unit":"nftables.service"}`,
+		`{"action":"stop","unit":"user@1000.service"}`,
+		`{"action":"stop","unit":"getty@tty1.service"}`,
+		`{"action":"stop","unit":"multi-user.target"}`,
+		`{"action":"restart","unit":"sshd.socket"}`,
+		`{"action":"start","unit":"reboot.target"}`,
+	} {
+		if err := tool.Precheck(json.RawMessage(raw)); !errors.Is(err, ErrNotApprovable) {
+			t.Errorf("Precheck(%s) = %v, want refusal", raw, err)
+		}
+	}
+	for _, raw := range []string{`{"action":"restart","unit":"nginx-exporter.service"}`, `{"action":"start","unit":"app.service"}`} {
+		if err := tool.Precheck(json.RawMessage(raw)); err != nil {
+			t.Errorf("Precheck(%s) = %v, want allowed", raw, err)
+		}
+	}
+}
+
+func TestServiceManageVerificationFailureIsFailed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake shell scripts require POSIX /bin/sh")
+	}
+	bin := t.TempDir()
+	writeFakeBin(t, bin, "systemctl", `case "$1" in
+show) printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\nUnitFileState=enabled\n';;
+esac
+exit 0`)
+	writeFakeBin(t, bin, "journalctl", `echo "boom"`)
+	tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin}})
+	tool.geteuid = func() int { return 0 }
+	res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"start","unit":"broken.service"}`))
+	if err == nil || !res.Failed || !strings.Contains(res.FailDetail, "verification failed") {
+		t.Fatalf("failed verification: res=%+v err=%v", res, err)
+	}
+}
+
+func TestServiceManageRestartNeedsANewInvocation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake shell scripts require POSIX /bin/sh")
+	}
+	bin := t.TempDir()
+	// systemctl restart "succeeds" but the unit keeps its old invocation.
+	writeFakeBin(t, bin, "systemctl", `case "$1" in
+show) printf 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nInvocationID=0123abcd\n';;
+esac
+exit 0`)
+	writeFakeBin(t, bin, "journalctl", `true`)
+	tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin}})
+	tool.geteuid = func() int { return 0 }
+	res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"restart","unit":"web.service"}`))
+	if err == nil || !res.Failed {
+		t.Fatalf("restart that did not restart: res=%+v err=%v", res, err)
+	}
+}
+
+// realTempDir is a temp dir spelled without symlinks (macOS /var is
+// /private/var), matching the resolved binary paths service_manage runs.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return real
+	}
+	return dir
 }
