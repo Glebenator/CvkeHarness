@@ -1,0 +1,23 @@
+------------------------------------------------------------------------
+APPROVAL REQUIRED  [Tier 1 · Single-use]
+------------------------------------------------------------------------
+Target:        lab1 · unknown env (unverified)
+Reversibility: Reversible (can be undone directly)
+Action:        compose_manage — Stop 2 services in project shop
+
+Command:
+  /usr/bin/docker compose --project-directory /srv/shop -f /srv/shop/compose.yaml stop
+
+Changes:
+  - [container] stop db
+    postgres@sha256:333333333333 -> stopped
+  - [container] stop web
+    nginx@sha256:111111111111 -> stopped
+
+Effects:
+  - remote.container_changes: stop service in compose project shop (db)
+  - remote.container_changes: stop service in compose project shop (web)
+  - remote.container_changes: stop 2 services in compose project shop (shop)
+
+Scope:         Single-use exact match
+------------------------------------------------------------------------

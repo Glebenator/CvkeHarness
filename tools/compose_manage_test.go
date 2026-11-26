@@ -1,0 +1,640 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+var (
+	dWebOld = "sha256:" + strings.Repeat("1", 64)
+	dWebNew = "sha256:" + strings.Repeat("2", 64)
+	dDBOld  = "sha256:" + strings.Repeat("3", 64)
+	dDBNew  = "sha256:" + strings.Repeat("4", 64)
+	idWeb   = "sha256:" + strings.Repeat("a", 64)
+	idDB    = "sha256:" + strings.Repeat("b", 64)
+)
+
+// composeFake is a fake docker binary on an injected trusted PATH. It logs
+// every argv, keeps a copy of every override file it is handed, and answers
+// from a rules file: "phase|pattern|exit|output|next-phase", first match
+// wins, where pattern is an sh case pattern over "$*" and an output starting
+// with "!" goes to stderr.
+type composeFake struct {
+	t                     *testing.T
+	bin, proj, real, home string
+	overrides             []string
+	config                map[string]any
+}
+
+const composeFakeScript = `#!/bin/sh
+D=%q
+printf '%%s\n' "$*" >> "$D/calls"
+for a in "$@"; do case "$a" in *.pin.json|*.rollback.json) [ -f "$a" ] && /bin/cp "$a" "$D/seen.${a##*/}";; esac; done
+phase=$(/bin/cat "$D/phase")
+while IFS='|' read -r ph pat code out next; do
+  case "$phase" in $ph) ;; *) continue;; esac
+  case "$*" in $pat)
+    case "$out" in "") ;; !*) /bin/cat "$D/${out#!}" >&2;; *) /bin/cat "$D/$out";; esac
+    [ -n "$next" ] && printf '%%s' "$next" > "$D/phase"
+    exit "$code";;
+  esac
+done < "$D/rules"
+echo "fake docker: no rule for: $*" >&2
+exit 99
+`
+
+func newComposeFake(t *testing.T) *composeFake {
+	t.Helper()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("the fake docker is a POSIX sh script")
+	}
+	root := t.TempDir()
+	f := &composeFake{t: t, bin: filepath.Join(root, "bin"), proj: filepath.Join(root, "shop"), home: filepath.Join(root, "home")}
+	for _, d := range []string{f.bin, f.proj, f.home} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.write(filepath.Join(f.proj, "compose.yaml"), "services: {}\n")
+	var err error
+	if f.real, err = filepath.EvalSymlinks(f.proj); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.bin, "docker"), fmt.Appendf(nil, composeFakeScript, f.bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(composeFixture(t, "config-shop.json")), &f.config); err != nil {
+		t.Fatal(err)
+	}
+	f.write(filepath.Join(f.bin, "phase"), "0")
+	for name, body := range map[string]string{
+		"ps-healthy.json": composeFixture(t, "ps-healthy.json"), "ps-unhealthy.json": composeFixture(t, "ps-unhealthy.json"),
+		"ps-stopped.json": composeFixture(t, "ps-stopped.json"),
+		"id-web":          idWeb + "\n", "id-db": idDB + "\n",
+		"rd-web": `["nginx@` + dWebOld + `"]` + "\n", "rd-db": `["postgres@` + dDBOld + `"]` + "\n",
+		"reg-web": `"` + dWebNew + `"` + "\n", "reg-db": `"` + dDBNew + `"` + "\n",
+		"up-ok":   "Container shop-web-1 Recreated\nContainer shop-web-1 Healthy\n",
+		"up-bad":  "Container shop-web-1 Recreated\ncontainer shop-web-1 is unhealthy\n",
+		"stop-ok": "Container shop-web-1 Stopped\n", "nocompose": "docker: 'compose' is not a docker command.\n",
+	} {
+		f.write(filepath.Join(f.bin, name), body)
+	}
+	f.flush()
+	return f
+}
+
+func composeFixture(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "compose_manage", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (f *composeFake) write(path, body string) {
+	f.t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// rule adds a higher-priority rule ahead of the defaults.
+func (f *composeFake) rule(r string) {
+	f.overrides = append(f.overrides, r)
+	f.flush()
+}
+
+func (f *composeFake) flush() {
+	f.t.Helper()
+	cfg, err := json.Marshal(f.config)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.write(filepath.Join(f.bin, "config.json"), string(cfg))
+	rules := append(append([]string(nil), f.overrides...),
+		"*|compose * config --format json|0|config.json|",
+		"0|compose * ps --all --format json|0|ps-healthy.json|",
+		"*|inspect --format {{.Image}} -- c0ffee00web1|0|id-web|",
+		"*|inspect --format {{.Image}} -- c0ffee000db1|0|id-db|",
+		"*|image inspect --format {{json .RepoDigests}} -- "+idWeb+"|0|rd-web|",
+		"*|image inspect --format {{json .RepoDigests}} -- "+idDB+"|0|rd-db|",
+		"*|buildx imagetools inspect --format {{json .Manifest.Digest}} -- nginx:1.27|0|reg-web|",
+		"*|buildx imagetools inspect --format {{json .Manifest.Digest}} -- postgres:16|0|reg-db|",
+		"0|compose * up -d --wait *|0|up-ok|1",
+		"1|compose * ps --all --format json|0|ps-healthy.json|",
+	)
+	f.write(filepath.Join(f.bin, "rules"), strings.Join(rules, "\n")+"\n")
+}
+
+func (f *composeFake) service(name string) map[string]any {
+	return f.config["services"].(map[string]any)[name].(map[string]any)
+}
+
+func (f *composeFake) tool(allow ComposeAllowlist) *composeManageTool {
+	f.t.Helper()
+	tl, err := NewComposeManage(ComposeManageConfig{Home: f.home, Host: "lab1", TrustedPath: []string{f.bin},
+		GOOS: "linux", WaitTimeout: 30e9, Allow: allow})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return tl.(*composeManageTool)
+}
+
+func (f *composeFake) args(extra string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"project_dir":%q,%s}`, f.proj, extra))
+}
+
+func (f *composeFake) calls() string {
+	b, err := os.ReadFile(filepath.Join(f.bin, "calls"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		f.t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (f *composeFake) seen(kind string) map[string]any {
+	f.t.Helper()
+	matches, _ := filepath.Glob(filepath.Join(f.bin, "seen.*."+kind+".json"))
+	if len(matches) != 1 {
+		f.t.Fatalf("seen %s overrides: %v", kind, matches)
+	}
+	var doc map[string]any
+	b, _ := os.ReadFile(matches[0])
+	if err := json.Unmarshal(b, &doc); err != nil {
+		f.t.Fatal(err)
+	}
+	return doc
+}
+
+func overrideImage(doc map[string]any, svc string) string {
+	s, _ := doc["services"].(map[string]any)[svc].(map[string]any)
+	img, _ := s["image"].(string)
+	return img
+}
+
+func reviewAndRun(t *testing.T, tl *composeManageTool, raw json.RawMessage) (approval.EffectCard, Result) {
+	t.Helper()
+	card, err := tl.Review(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tl.Run(context.Background(), append(json.RawMessage(nil), raw...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return card, res
+}
+
+func TestComposeManageRejectsInjectionBeforeAnyProcess(t *testing.T) {
+	f := newComposeFake(t)
+	tl := f.tool(ComposeAllowlist{})
+	for _, raw := range []string{
+		string(f.args(`"action":"restart","services":["--privileged"]`)),
+		string(f.args(`"action":"restart","services":["-f"]`)),
+		string(f.args(`"action":"restart","services":["web;rm -rf /"]`)),
+		string(f.args(`"action":"restart","services":["web","web"]`)),
+		string(f.args(`"action":"up","services":[""]`)),
+		string(f.args(`"action":"up","file":"-f"`)),
+		string(f.args(`"action":"up","file":"--project-directory=/"`)),
+		string(f.args(`"action":"up","file":"../compose.yaml"`)),
+		string(f.args(`"action":"up","file":"sub/compose.yaml"`)),
+		string(f.args(`"action":"down"`)),
+		string(f.args(`"action":"up","command":"rm"`)),
+		string(f.args(`"action":"stop","rollback_stateful":true`)),
+		string(f.args(`"action":"restart"`)),
+		`{"action":"up","project_dir":"-H=tcp://evil:2375"}`,
+		`{"action":"up","project_dir":"shop"}`,
+		`{"action":"up","project_dir":"/srv/shop\n"}`,
+		`{"action":"up","project_dir":"/srv/shop"} {}`,
+	} {
+		raw := json.RawMessage(raw)
+		if err := tl.Precheck(raw); err == nil {
+			t.Errorf("Precheck accepted %s", raw)
+		}
+		if _, err := tl.Effects(raw); err == nil {
+			t.Errorf("Effects accepted %s", raw)
+		}
+		if _, err := tl.Review(context.Background(), raw); err == nil {
+			t.Errorf("Review accepted %s", raw)
+		}
+		if _, err := tl.Run(context.Background(), raw); err == nil {
+			t.Errorf("Run accepted %s", raw)
+		}
+	}
+	if calls := f.calls(); calls != "" {
+		t.Fatalf("a process started for invalid arguments:\n%s", calls)
+	}
+}
+
+func TestComposeManageGate(t *testing.T) {
+	stateDir := "" // filled per fake: <home>/.cvkeharness
+	for _, c := range []struct {
+		name  string
+		edit  func(f *composeFake)
+		want  string
+		allow ComposeAllowlist
+	}{
+		{"privileged", func(f *composeFake) { f.service("web")["privileged"] = true }, "service web: privileged: true", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"pid host", func(f *composeFake) { f.service("web")["pid"] = "host" }, "service web: pid: host", ComposeAllowlist{HostNamespaces: []string{"web"}}},
+		{"network host", func(f *composeFake) { f.service("web")["network_mode"] = "host" }, "service web: network_mode: host", ComposeAllowlist{HostNamespaces: []string{"web"}}},
+		{"ipc host", func(f *composeFake) { f.service("db")["ipc"] = "host" }, "service db: ipc: host", ComposeAllowlist{HostNamespaces: []string{"db"}}},
+		{"userns host", func(f *composeFake) { f.service("web")["userns_mode"] = "host" }, "service web: userns_mode: host", ComposeAllowlist{HostNamespaces: []string{"web"}}},
+		{"cap SYS_ADMIN", func(f *composeFake) { f.service("web")["cap_add"] = []string{"SYS_ADMIN"} }, "service web: cap_add SYS_ADMIN", ComposeAllowlist{CapAdd: []string{"SYS_ADMIN"}}},
+		{"cap CAP_SYS_PTRACE", func(f *composeFake) { f.service("web")["cap_add"] = []string{"cap_sys_ptrace"} }, "service web: cap_add SYS_PTRACE", ComposeAllowlist{CapAdd: []string{"SYS_PTRACE"}}},
+		{"cap ALL", func(f *composeFake) { f.service("web")["cap_add"] = []string{"ALL"} }, "service web: cap_add ALL", ComposeAllowlist{CapAdd: []string{"ALL"}}},
+		{"cap NET_ADMIN", func(f *composeFake) { f.service("web")["cap_add"] = []string{"NET_ADMIN"} }, "service web: cap_add NET_ADMIN", ComposeAllowlist{CapAdd: []string{"NET_ADMIN"}}},
+		{"devices", func(f *composeFake) {
+			f.service("web")["devices"] = []any{map[string]any{"source": "/dev/kmsg", "target": "/dev/kmsg", "permissions": "rwm"}}
+		}, "service web: devices /dev/kmsg", ComposeAllowlist{Devices: []string{"/dev/kmsg"}}},
+		{"devices short syntax", func(f *composeFake) { f.service("web")["devices"] = []string{"/dev/fuse:/dev/fuse"} }, "service web: devices /dev/fuse", ComposeAllowlist{Devices: []string{"/dev/fuse"}}},
+		{"seccomp unconfined", func(f *composeFake) { f.service("web")["security_opt"] = []string{"seccomp:unconfined"} }, "service web: security_opt seccomp:unconfined disables confinement", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"apparmor unconfined", func(f *composeFake) { f.service("web")["security_opt"] = []string{"apparmor=unconfined"} }, "security_opt apparmor=unconfined", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"no-new-privileges false", func(f *composeFake) { f.service("web")["security_opt"] = []string{"no-new-privileges:false"} }, "security_opt no-new-privileges:false", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"bind root", bindEdit("/"), "service web: volumes mounts host path /", ComposeAllowlist{HostMounts: []string{"/"}}},
+		{"bind etc", bindEdit("/etc"), "volumes mounts host path /etc", ComposeAllowlist{HostMounts: []string{"/etc"}}},
+		{"bind etc child", bindEdit("/etc/nginx"), "volumes mounts host path /etc/nginx", ComposeAllowlist{HostMounts: []string{"/etc/nginx"}}},
+		{"bind docker socket", bindEdit("/var/run/docker.sock"), "volumes mounts host path /var/run/docker.sock", ComposeAllowlist{HostMounts: []string{"/var/run/docker.sock"}}},
+		{"bind podman socket", bindEdit("/srv/run/podman.sock"), "mounts host path /srv/run/podman.sock", ComposeAllowlist{HostMounts: []string{"/srv/run/podman.sock"}}},
+		{"bind var (holds the socket)", bindEdit("/var"), "mounts host path /var", ComposeAllowlist{HostMounts: []string{"/var"}}},
+		{"bind proc", bindEdit("/proc"), "mounts host path /proc", ComposeAllowlist{HostMounts: []string{"/proc"}}},
+		{"bind sys", bindEdit("/sys/fs/cgroup"), "mounts host path /sys/fs/cgroup", ComposeAllowlist{HostMounts: []string{"/sys/fs/cgroup"}}},
+		{"bind dev", bindEdit("/dev"), "mounts host path /dev", ComposeAllowlist{HostMounts: []string{"/dev"}}},
+		{"bind root home", bindEdit("/root"), "mounts host path /root", ComposeAllowlist{HostMounts: []string{"/root"}}},
+		{"bind home", bindEdit("/home"), "mounts host path /home", ComposeAllowlist{HostMounts: []string{"/home"}}},
+		{"bind operator home", func(f *composeFake) { bindEdit(f.home)(f) }, "mounts host path", ComposeAllowlist{}},
+		{"bind ssh dir", func(f *composeFake) { bindEdit(filepath.Join(f.home, ".ssh"))(f) }, "mounts host path", ComposeAllowlist{}},
+		{"bind state dir", func(f *composeFake) { bindEdit(filepath.Join(f.home, ".cvkeharness", "compose-journal"))(f) }, "mounts host path", ComposeAllowlist{}},
+		{"writable bind of a host-critical path", func(f *composeFake) {
+			f.service("db")["volumes"] = []any{map[string]any{"type": "bind", "source": "/etc", "target": "/x"}}
+		}, "service db: volumes mounts host path /etc", ComposeAllowlist{HostMounts: []string{"/etc"}}},
+		{"secret file", func(f *composeFake) {
+			f.config["secrets"] = map[string]any{"dbpass": map[string]any{"file": "/etc/shadow"}}
+		}, "secret dbpass: file mounts host path /etc/shadow", ComposeAllowlist{HostMounts: []string{"/etc/shadow"}}},
+		{"volume device", func(f *composeFake) {
+			f.config["volumes"] = map[string]any{"pgdata": map[string]any{"driver_opts": map[string]any{"type": "none", "o": "bind", "device": "/etc"}}}
+		}, "volume pgdata: driver_opts.device mounts host path /etc", ComposeAllowlist{HostMounts: []string{"/etc"}}},
+		{"build context", func(f *composeFake) { f.service("web")["build"] = map[string]any{"context": "/srv/shop"} }, "service web: build: local build contexts are not supported", ComposeAllowlist{}},
+		{"safe bind and capability", func(f *composeFake) {
+			bindEdit("/srv/shop/data")(f)
+			f.service("web")["cap_add"] = []string{"NET_BIND_SERVICE"}
+		}, "", ComposeAllowlist{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newComposeFake(t)
+			_ = stateDir
+			c.edit(f)
+			f.flush()
+			err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"plan"`))
+			if c.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) || !errors.Is(err, ErrNotApprovable) || !errors.Is(err, errComposeRefused) {
+				t.Fatalf("Precheck = %v, want a refusal containing %q", err, c.want)
+			}
+			for _, raw := range []json.RawMessage{f.args(`"action":"up"`), f.args(`"action":"restart","services":["web"]`)} {
+				if _, err := f.tool(ComposeAllowlist{}).Review(context.Background(), raw); err == nil && c.name != "build context" {
+					t.Errorf("Review %s accepted the unsafe spec", raw)
+				}
+			}
+			if c.name == "build context" {
+				if err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"restart","services":["web"]`)); err != nil {
+					t.Fatalf("restart of a build service refused: %v", err)
+				}
+				return
+			}
+			if len(c.allow.Privileged)+len(c.allow.HostNamespaces)+len(c.allow.CapAdd)+len(c.allow.HostMounts)+len(c.allow.Devices) > 0 {
+				if err := f.tool(c.allow).Precheck(f.args(`"action":"plan"`)); err != nil {
+					t.Fatalf("allowlisted item still refused: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func bindEdit(src string) func(*composeFake) {
+	return func(f *composeFake) {
+		f.service("web")["volumes"] = []any{map[string]any{"type": "bind", "source": src, "target": "/data", "read_only": true}}
+	}
+}
+
+func TestComposeManageSpecCap(t *testing.T) {
+	f := newComposeFake(t)
+	f.config["x-pad"] = strings.Repeat("a", composeSpecCap)
+	f.flush()
+	err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"plan"`))
+	if err == nil || !strings.Contains(err.Error(), "larger than 512 KB") || !errors.Is(err, ErrNotApprovable) {
+		t.Fatalf("Precheck = %v", err)
+	}
+	f.config["x-pad"] = strings.Repeat("a", composeSpecCap-4096)
+	f.flush()
+	if err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"plan"`)); err != nil {
+		t.Fatalf("spec under the cap refused: %v", err)
+	}
+}
+
+func TestComposeManageUnsupportedHosts(t *testing.T) {
+	f := newComposeFake(t)
+	tl, err := NewComposeManage(ComposeManageConfig{Home: f.home, TrustedPath: []string{f.bin}, GOOS: "windows"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tl.(Prechecker).Precheck(f.args(`"action":"plan"`)); err == nil || !strings.Contains(err.Error(), "Linux and macOS") || !errors.Is(err, ErrNotApprovable) {
+		t.Fatalf("windows Precheck = %v", err)
+	}
+	if f.calls() != "" {
+		t.Fatal("a process started on an unsupported OS")
+	}
+	f.rule("*|compose * config *|1|!nocompose|")
+	if err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"plan"`)); err == nil || !strings.Contains(err.Error(), "no docker compose v2") {
+		t.Fatalf("missing compose plugin Precheck = %v", err)
+	}
+	empty := t.TempDir()
+	tl, _ = NewComposeManage(ComposeManageConfig{Home: f.home, TrustedPath: []string{empty}, GOOS: "linux"})
+	if err := tl.(Prechecker).Precheck(f.args(`"action":"plan"`)); err == nil || !strings.Contains(err.Error(), "docker not found") {
+		t.Fatalf("missing docker Precheck = %v", err)
+	}
+}
+
+func TestComposeManageProtectedProjectDir(t *testing.T) {
+	f := newComposeFake(t)
+	ssh := filepath.Join(f.home, ".ssh")
+	if err := os.MkdirAll(ssh, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(fmt.Sprintf(`{"action":"plan","project_dir":%q}`, ssh))
+	if err := f.tool(ComposeAllowlist{}).Precheck(raw); err == nil || !errors.Is(err, ErrNotApprovable) {
+		t.Fatalf("Precheck = %v", err)
+	}
+	if f.calls() != "" {
+		t.Fatal("a process started for a protected project_dir")
+	}
+}
+
+func TestComposeManageEffects(t *testing.T) {
+	f := newComposeFake(t)
+	tl := f.tool(ComposeAllowlist{})
+	eff, err := tl.Effects(f.args(`"action":"up","services":["web","db"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, e := range eff {
+		got[e.Setting+" "+e.Target]++
+	}
+	want := map[string]int{securitypolicy.SettingContainerChanges + " web": 1, securitypolicy.SettingContainerChanges + " db": 1,
+		securitypolicy.SettingContainerChanges + " shop": 1, securitypolicy.SettingNetworkAccess + " shop": 1}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("effects = %v", got)
+	}
+	plan, _ := tl.Effects(f.args(`"action":"plan"`))
+	if len(plan) != 2 || plan[0].Setting != securitypolicy.SettingReadCommands || plan[1].Setting != securitypolicy.SettingNetworkAccess {
+		t.Fatalf("plan effects = %+v", plan)
+	}
+	card, err := tl.Review(context.Background(), f.args(`"action":"plan"`))
+	if err != nil || card.DryRun || card.Confined || approval.EffectiveTier(card) != approval.Tier1 {
+		t.Fatalf("plan card = %+v, %v", card, err)
+	}
+}
+
+func TestComposeManageUpPinsDigestsAndJournals(t *testing.T) {
+	f := newComposeFake(t)
+	tl := f.tool(ComposeAllowlist{})
+	card, res := reviewAndRun(t, tl, f.args(`"action":"up"`))
+	if res.Failed || res.Taint != "compose_manage:shop" || !strings.Contains(res.Output, "verified running and healthy") {
+		t.Fatalf("result = %+v", res)
+	}
+	if strings.Contains(res.Output+card.Summary+card.Command, "hunter2") {
+		t.Fatal("a .env value leaked into the output or card")
+	}
+	journals, _ := filepath.Glob(filepath.Join(f.home, ".cvkeharness", "compose-journal", "shop-*.rollback.json"))
+	if len(journals) != 1 {
+		t.Fatalf("journals = %v", journals)
+	}
+	pin := strings.TrimSuffix(journals[0], ".rollback.json") + ".pin.json"
+	wantUp := fmt.Sprintf("compose --project-directory %s -f %s -f %s up -d --wait --wait-timeout 30 --no-deps -- db web",
+		f.real, filepath.Join(f.real, "compose.yaml"), pin)
+	if !strings.Contains(f.calls(), wantUp+"\n") || card.Command != filepath.Join(f.bin, "docker")+" "+wantUp {
+		t.Fatalf("up argv missing\nwant %s\ncalls:\n%s\ncard: %s", wantUp, f.calls(), card.Command)
+	}
+	pinned := f.seen("pin")
+	if overrideImage(pinned, "web") != "nginx@"+dWebNew || overrideImage(pinned, "db") != "postgres@"+dDBNew || len(pinned) != 1 {
+		t.Fatalf("pinned override = %v", pinned)
+	}
+	if _, err := os.Stat(pin); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pinned override left behind: %v", err)
+	}
+	info, err := os.Stat(journals[0])
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("journal mode = %v, %v", info, err)
+	}
+	b, _ := os.ReadFile(journals[0])
+	var journal map[string]any
+	if err := json.Unmarshal(b, &journal); err != nil || overrideImage(journal, "web") != "nginx@"+dWebOld || overrideImage(journal, "db") != "postgres@"+dDBOld {
+		t.Fatalf("journal = %s", b)
+	}
+	if dir, _ := os.Stat(filepath.Dir(journals[0])); dir.Mode().Perm() != 0o700 {
+		t.Fatalf("journal dir mode = %v", dir.Mode())
+	}
+}
+
+func TestComposeManageStatefulGuard(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		changing bool
+		volumes  []any
+		want     bool
+	}{
+		{"changing image, writable named volume", true, []any{map[string]any{"type": "volume", "source": "webdata", "target": "/d"}}, true},
+		{"changing image, writable bind", true, []any{map[string]any{"type": "bind", "source": "/srv/shop/data", "target": "/d"}}, true},
+		{"changing image, read-only mounts only", true, []any{map[string]any{"type": "volume", "source": "webdata", "target": "/d", "read_only": true}, map[string]any{"type": "tmpfs", "target": "/tmp"}}, false},
+		{"same image, writable named volume", false, []any{map[string]any{"type": "volume", "source": "webdata", "target": "/d"}}, false},
+		{"same image, no writable mount", false, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newComposeFake(t)
+			f.service("web")["volumes"] = c.volumes
+			if !c.changing {
+				f.write(filepath.Join(f.bin, "reg-web"), `"`+dWebOld+`"`)
+				f.write(filepath.Join(f.bin, "id-web"), "sha256:"+strings.Repeat("a", 64))
+			}
+			f.flush()
+			raw := f.args(`"action":"up","services":["web"]`)
+			p, err := f.tool(ComposeAllowlist{}).plan(context.Background(), raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := p.services[0]; s.Stateful != c.want || s.Changing != c.changing {
+				t.Fatalf("plan = %+v", s)
+			}
+			card, err := f.tool(ComposeAllowlist{}).Review(context.Background(), raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tier := approval.MinimumTier(card); (tier == approval.Tier2) != c.want {
+				t.Fatalf("tier = %v for %+v", tier, card.Changes)
+			}
+		})
+	}
+}
+
+var composeGoldenDigest = regexp.MustCompile(`shop-[0-9a-f]{12}\.`)
+
+func TestComposeManageCards(t *testing.T) {
+	for _, c := range []struct{ name, args string }{
+		{"card-stateless-update.txt", `"action":"up","services":["web"]`},
+		{"card-stateful-update.txt", `"action":"up","services":["db"]`},
+		{"card-stop.txt", `"action":"stop"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newComposeFake(t)
+			card, err := f.tool(ComposeAllowlist{}).Review(context.Background(), f.args(c.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.name == "card-stateful-update.txt" && (approval.SalientTarget(card) != "shop" || card.Reversibility != approval.Irreversible) {
+				t.Fatalf("stateful card = %+v", card)
+			}
+			r := strings.NewReplacer(filepath.Join(f.bin, "docker"), "/usr/bin/docker", f.real, "/srv/shop",
+				filepath.Join(f.home, ".cvkeharness"), "/var/lib/cvkeharness")
+			card.Command = composeGoldenDigest.ReplaceAllString(r.Replace(card.Command), "shop-<plan>.")
+			got := approval.FormatCard(approval.Request{Card: card}, approval.FormatOptions{Width: 100})
+			if os.Getenv("CVKE_UPDATE_COMPOSE_GOLDENS") == "1" {
+				f.write(filepath.Join("testdata", "compose_manage", c.name), got)
+			}
+			if want := composeFixture(t, c.name); got != want {
+				t.Errorf("card differs\n%s", got)
+			}
+		})
+	}
+}
+
+func TestComposeManageReviewBinding(t *testing.T) {
+	f := newComposeFake(t)
+	tl := f.tool(ComposeAllowlist{})
+	raw := f.args(`"action":"up","services":["web"]`)
+	if _, err := tl.Run(context.Background(), raw); err == nil || !strings.Contains(err.Error(), "no current review") {
+		t.Fatalf("Run without review = %v", err)
+	}
+	if _, err := tl.Review(context.Background(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tl.Run(context.Background(), json.RawMessage(strings.Replace(string(raw), ",", ", ", 1))); err == nil || !strings.Contains(err.Error(), "no current review") {
+		t.Fatalf("Run with different argument bytes = %v", err)
+	}
+	f.write(filepath.Join(f.bin, "reg-web"), `"sha256:`+strings.Repeat("9", 64)+`"`)
+	if _, err := tl.Run(context.Background(), append(json.RawMessage(nil), raw...)); err == nil || !strings.Contains(err.Error(), "the compose plan changed since it was reviewed") {
+		t.Fatalf("Run after drift = %v", err)
+	}
+	if _, err := tl.Run(context.Background(), raw); err == nil || !strings.Contains(err.Error(), "no current review") {
+		t.Fatalf("second Run = %v (reviews must be single use)", err)
+	}
+	if strings.Contains(f.calls(), " up ") {
+		t.Fatalf("compose up ran without a matching review:\n%s", f.calls())
+	}
+}
+
+func failingUp(f *composeFake) {
+	f.rule("0|compose * -f *.pin.json up *|1|up-bad|1")
+	f.rule("1|compose * -f *.rollback.json up *|0|up-ok|2")
+	f.rule("1|compose * ps --all --format json|0|ps-unhealthy.json|")
+	f.rule("2|compose * ps --all --format json|0|ps-healthy.json|")
+}
+
+func TestComposeManageStatelessRollback(t *testing.T) {
+	f := newComposeFake(t)
+	failingUp(f)
+	_, res := reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"up","services":["web"]`))
+	if !res.Failed || !strings.Contains(res.FailDetail, "rolled back and verified") ||
+		!strings.Contains(res.Output, "rolled back automatically to the journaled prior digest and verified healthy") {
+		t.Fatalf("result = %+v", res)
+	}
+	journals, _ := filepath.Glob(filepath.Join(f.home, ".cvkeharness", "compose-journal", "shop-*.rollback.json"))
+	want := fmt.Sprintf("compose --project-directory %s -f %s -f %s up -d --wait --wait-timeout 30 --no-deps -- web\n",
+		f.real, filepath.Join(f.real, "compose.yaml"), journals[0])
+	if !strings.Contains(f.calls(), want) {
+		t.Fatalf("rollback argv missing\nwant %s\ncalls:\n%s", want, f.calls())
+	}
+	if img := overrideImage(f.seen("rollback"), "web"); img != "nginx@"+dWebOld {
+		t.Fatalf("rollback image = %q", img)
+	}
+}
+
+func TestComposeManageStatefulHaltAndNotify(t *testing.T) {
+	f := newComposeFake(t)
+	failingUp(f)
+	card, res := reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"up","services":["db"]`))
+	if !card.Changes[0].Stateful || approval.EffectiveTier(card) != approval.Tier2 {
+		t.Fatalf("card = %+v", card)
+	}
+	journals, _ := filepath.Glob(filepath.Join(f.home, ".cvkeharness", "compose-journal", "shop-*.rollback.json"))
+	manual := shellJoin([]string{filepath.Join(f.bin, "docker"), "compose", "--project-directory", f.real, "-f", filepath.Join(f.real, "compose.yaml"),
+		"-f", journals[0], "up", "-d", "--wait", "--wait-timeout", "30", "--no-deps", "--", "db"})
+	if !res.Failed || !strings.Contains(res.FailDetail, "halted without rollback: db") || !strings.Contains(res.Output, "HALTED, not rolled back") ||
+		!strings.Contains(res.Output, "manual rollback: "+manual) || !strings.Contains(res.Output, "prior digest: postgres@"+dDBOld) {
+		t.Fatalf("result = %+v", res)
+	}
+	if strings.Contains(f.calls(), ".rollback.json up") {
+		t.Fatalf("a stateful service was rolled back:\n%s", f.calls())
+	}
+}
+
+func TestComposeManageRollbackStatefulOptIn(t *testing.T) {
+	f := newComposeFake(t)
+	failingUp(f)
+	card, res := reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"up","services":["db"],"rollback_stateful":true`))
+	if card.Reversibility != approval.Recoverable || !card.Changes[0].Stateful {
+		t.Fatalf("card = %+v", card)
+	}
+	if !res.Failed || !strings.Contains(res.FailDetail, "rolled back and verified") || strings.Contains(res.Output, "HALTED") {
+		t.Fatalf("result = %+v", res)
+	}
+	if img := overrideImage(f.seen("rollback"), "db"); img != "postgres@"+dDBOld {
+		t.Fatalf("rollback image = %q", img)
+	}
+}
+
+func TestComposeManageRestartAndStop(t *testing.T) {
+	f := newComposeFake(t)
+	f.rule("*|compose * restart -- web|0|up-ok|")
+	_, res := reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"restart","services":["web"]`))
+	if res.Failed || !strings.Contains(res.Output, "verified") {
+		t.Fatalf("restart = %+v", res)
+	}
+	f.rule("0|compose * stop|0|stop-ok|1")
+	f.rule("1|compose * ps --all --format json|0|ps-stopped.json|")
+	_, res = reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"stop"`))
+	if res.Failed || !strings.Contains(f.calls(), "-f "+filepath.Join(f.real, "compose.yaml")+" stop\n") {
+		t.Fatalf("stop = %+v\n%s", res, f.calls())
+	}
+	f.write(filepath.Join(f.bin, "phase"), "0")
+	f.rule("0|compose * stop -- web|0|stop-ok|")
+	if _, res = reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"stop","services":["web"]`)); !res.Failed || !strings.Contains(res.FailDetail, "web is still running") {
+		t.Fatalf("unverified stop = %+v", res)
+	}
+}
+
+func TestComposeManagePlanRunsNothing(t *testing.T) {
+	f := newComposeFake(t)
+	res, err := f.tool(ComposeAllowlist{}).Run(context.Background(), f.args(`"action":"plan"`))
+	if err != nil || res.Failed || !strings.Contains(res.Output, "- db: update postgres@"+dDBOld+" -> postgres@"+dDBNew+" [stateful") {
+		t.Fatalf("plan = %+v, %v", res, err)
+	}
+	if strings.Contains(f.calls(), " up ") {
+		t.Fatal("plan ran compose up")
+	}
+}

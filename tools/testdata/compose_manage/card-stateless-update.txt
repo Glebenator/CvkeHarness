@@ -1,0 +1,23 @@
+------------------------------------------------------------------------
+APPROVAL REQUIRED  [Tier 1 · Single-use]
+------------------------------------------------------------------------
+Target:        lab1 · unknown env (unverified)
+Reversibility: Reversible (can be undone directly)
+Action:        compose_manage — Update 1 service in project shop. Automatic rollback to the previous
+               image if the health check fails
+
+Command:
+  /usr/bin/docker compose --project-directory /srv/shop -f /srv/shop/compose.yaml -f
+  ↳ /var/lib/cvkeharness/compose-journal/shop-<plan>.pin.json up -d --wait --wait-timeout 30
+  ↳ --no-deps -- web
+
+Changes:
+  - [container] update web
+    nginx@sha256:111111111111 -> nginx@sha256:222222222222
+
+Effects:
+  - remote.container_changes: update service in compose project shop (web)
+  - network.outbound: resolve image digests from their registries and pull the pinned images (shop)
+
+Scope:         Single-use exact match
+------------------------------------------------------------------------
