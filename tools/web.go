@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/internal/httputil"
@@ -737,10 +738,33 @@ func checkQuery(q string) error {
 	if len([]rune(q)) > maxQueryChars {
 		return fmt.Errorf("query exceeds %d characters", maxQueryChars)
 	}
+	if r, ok := hiddenRune(q); ok {
+		// A zero-width or format character could split "foo.internal"
+		// so the name checks below no longer see it.
+		return fmt.Errorf("query contains a control or invisible character (U+%04X)", r)
+	}
 	if secrets.PolicyTrigger(q) {
 		return errors.New("query appears to contain a secret")
 	}
 	return checkText(q, 0)
+}
+
+// hiddenRune finds a rune that does not display as itself: control
+// characters other than tab, format characters (zero-width spaces and
+// joiners, BOM, soft hyphen, bidi controls), line and paragraph
+// separators, variation selectors and Hangul fillers.
+func hiddenRune(q string) (rune, bool) {
+	for _, r := range q {
+		switch {
+		case r == '\t':
+		case unicode.IsControl(r), unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
+			return r, true
+		case r >= 0xFE00 && r <= 0xFE0F, r >= 0xE0100 && r <= 0xE01EF, r >= 0x180B && r <= 0x180F,
+			r == 0x034F, r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0:
+			return r, true
+		}
+	}
+	return 0, false
 }
 
 func checkText(q string, depth int) error {

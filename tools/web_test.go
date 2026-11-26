@@ -450,3 +450,19 @@ func TestWebFetchCardShowsEverythingSent(t *testing.T) {
 		t.Fatalf("escaped query: %d runes, %v", utf8.RuneCountInString(card.Command), err)
 	}
 }
+
+func TestCheckQueryRejectsHiddenCharacters(t *testing.T) {
+	for _, q := range []string{
+		"foo.internal\u200b error", "foo.int\u200bernal", "a\u200db", "x\ufeffy", "x\u2060y", "x\u00ady",
+		"tab\tseparated\u0007bell", "line\u2028sep", "par\u2029sep", "x\u202eevil", "x\ufe0fy", "esc\x1b[31m",
+	} {
+		if err := checkQuery(q); err == nil {
+			t.Errorf("checkQuery(%q) accepted hidden characters", q)
+		}
+	}
+	for _, q := range []string{"nginx 502 bad gateway", "ошибка systemd", "café crème", "tab\tok"} {
+		if err := checkQuery(q); err != nil {
+			t.Errorf("checkQuery(%q) = %v", q, err)
+		}
+	}
+}
