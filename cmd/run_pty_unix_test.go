@@ -90,7 +90,9 @@ func startREPL(t *testing.T, args ...string) *ptySession {
 	}
 	argv, _ := json.Marshal(args)
 	cmd := exec.Command(exe, "-test.run=^TestRunREPLHelperProcess$")
-	cmd.Env = append(os.Environ(), "CVKE_RUN_HELPER=1", "CVKE_RUN_HELPER_ARGS="+string(argv), "NO_COLOR=1")
+	// This PTY transports bytes but has no emulator to answer cursor or color
+	// queries. Advertise that before Bubble Tea's package initialization.
+	cmd.Env = append(os.Environ(), "CVKE_RUN_HELPER=1", "CVKE_RUN_HELPER_ARGS="+string(argv), "NO_COLOR=1", "TERM=dumb")
 	tty, err := pty.Start(cmd)
 	if err != nil {
 		t.Skipf("pty unavailable: %v", err)
