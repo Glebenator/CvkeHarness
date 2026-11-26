@@ -799,8 +799,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-06" data-status="in-progress" data-note="wave 7 (fleet chain)">
-        <input type="checkbox" aria-label="S2-06" />
+      <li class="task" id="S2-06" data-status="done" data-note="Opus 5.5 · Docker fleet e2e passes (18 subtests) · review pending with Slice 2">
+        <input type="checkbox" checked aria-label="S2-06" />
         <div>
           <div class="task-head"><span class="task-id">S2-06</span><span class="task-title">Fix <code>recovery_fleet</code> policy deadlock &amp; add exact <code>fleet-dispatch</code></span></div>
           <div class="task-desc">Remove <code>data.credential_access</code> from <code>recovery_fleet</code>; map reads to <code>remote.read</code> and mutations to <code>remote.mutations</code>; add <code>cvkeharness recovery fleet-dispatch</code> exact-matching <code>SSH_ORIGINAL_COMMAND</code> against a fixed table (zero shell) + <code>fleet enroll-snippet</code> generating <code>authorized_keys</code> <code>restrict,command=...,from=...</code>.</div>
@@ -808,8 +808,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-07" data-status="in-progress" data-note="wave 7 (fleet chain)">
-        <input type="checkbox" aria-label="S2-07" />
+      <li class="task" id="S2-07" data-status="done" data-note="Opus 5.5 · remote prepare + diagnostics in Docker lab · diag-service/diag-logs never run against real systemd">
+        <input type="checkbox" checked aria-label="S2-07" />
         <div>
           <div class="task-head"><span class="task-id">S2-07</span><span class="task-title">Add fleet remote <code>prepare</code> &amp; typed remote read-only diagnostics</span></div>
           <div class="task-desc">Eliminate out-of-band per-target preparation by supporting bounded remote <code>prepare</code> and typed remote diagnostics (service status, bounded logs, file fingerprints) over the pinned SSH transport.</div>
@@ -817,8 +817,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-08" data-status="in-progress" data-note="wave 7 (fleet chain)">
-        <input type="checkbox" aria-label="S2-08" />
+      <li class="task" id="S2-08" data-status="done" data-note="Opus 5.5 · soak gate unit + Docker e2e · gate runs between hosts, not after the last">
+        <input type="checkbox" checked aria-label="S2-08" />
         <div>
           <div class="task-head"><span class="task-id">S2-08</span><span class="task-title">Add inter-host soak/health gate to fleet <code>ApplyBatch</code></span></div>
           <div class="task-desc">Support configurable <code>soak_seconds</code> + health probe verification between serial hosts in <code>ApplyBatch</code>, halting rollout cleanly on first failure or uncertain state and preserving reverse-order <code>recover</code>.</div>
@@ -826,7 +826,7 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-09" data-status="todo" data-note="">
+      <li class="task" id="S2-09" data-status="in-progress" data-note="wave 8: card integration across all typed tools">
         <input type="checkbox" aria-label="S2-09" />
         <div>
           <div class="task-head"><span class="task-id">S2-09</span><span class="task-title">Wire Effect Card previews for all typed recovery &amp; DevOps tools</span></div>
