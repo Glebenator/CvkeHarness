@@ -80,6 +80,10 @@ func writeFakeBin(t *testing.T, dir, name, body string) string {
 // Mutating invocations record their exact argv (one line per call, arguments
 // separated by '|') into logFile and update stateFile so post-action
 // verification observes the transition.
+// fakeUnitID is sh for a fake systemctl show: the Id and Names of the unit
+// named by the last argument (".service" added to a bare name).
+const fakeUnitID = `for a in "$@"; do u=$a; done; case "$u" in *.*) ;; *) u="$u.service";; esac; printf 'Id=%s\nNames=%s\n' "$u" "$u"`
+
 func makeStatefulSystemctl(t *testing.T, dir, logFile, stateFile, journalBody string) {
 	t.Helper()
 	systemctlScript := `
@@ -92,6 +96,8 @@ if [ "$1" = "show" ] || [ "$2" = "show" ]; then
   else
     printf 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\n'
   fi
+  printf 'InvocationID=%032d\n' "$(/bin/cat "$STATE.inv" 2>/dev/null || echo 1)"
+  ` + fakeUnitID + `
   exit 0
 fi
 # Record exact argv for mutating commands.
@@ -104,7 +110,8 @@ action="$1"
 if [ "$action" = "--user" ]; then action="$2"; fi
 case "$action" in
   start|restart|reload)
-    printf 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\n' > "$STATE";;
+    printf 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\n' > "$STATE"
+    [ "$action" = reload ] || echo $(( $(/bin/cat "$STATE.inv" 2>/dev/null || echo 1) + 1 )) > "$STATE.inv";;
   stop)
     printf 'LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nUnitFileState=enabled\n' > "$STATE";;
   enable)
@@ -291,8 +298,8 @@ func TestServiceManageBuiltinRefusalsIgnoreAllowList(t *testing.T) {
 		for _, act := range []string{"stop", "disable", "restart"} {
 			raw := fmt.Sprintf(`{"action":%q,"unit":%q}`, act, unit)
 			err := tool.Precheck(json.RawMessage(raw))
-			if !errors.Is(err, ErrNotApprovable) || !strings.Contains(err.Error(), "recovery tool, which has a rollback watchdog") {
-				t.Errorf("Precheck(%s) = %v, want rollback watchdog refusal", raw, err)
+			if !errors.Is(err, ErrNotApprovable) || !strings.Contains(err.Error(), "Change it through an operator session with out-of-band access") {
+				t.Errorf("Precheck(%s) = %v, want an out-of-band refusal", raw, err)
 			}
 		}
 	}
@@ -444,6 +451,7 @@ if [ "$1" = "show" ]; then
   else
     printf 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\n'
   fi
+  `+fakeUnitID+`
   exit 0
 fi
 exit 0
@@ -465,6 +473,7 @@ exit 0
 		writeFakeBin(t, binDir, "systemctl", `
 if [ "$1" = "show" ]; then
   printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\nUnitFileState=enabled\n'
+  `+fakeUnitID+`
   exit 0
 fi
 exit 0
@@ -501,6 +510,7 @@ printf 'Nov 25 23:00:01 host nginx[1]: bind failed\nNov 25 23:00:02 host nginx[1
 		writeFakeBin(t, binDir, "systemctl", `
 if [ "$1" = "show" ]; then
   printf 'LoadState=loaded\nActiveState=activating\nSubState=start-pre\nResult=success\nUnitFileState=enabled\n'
+  `+fakeUnitID+`
   exit 0
 fi
 exit 0
@@ -573,7 +583,8 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 		"------------------------------------------------------------------------",
 		"Target:        web-01.internal · unknown env (unverified)",
 		"Reversibility: Reversible (can be undone directly)",
-		"Undo:          Start or stop the unit to restore its prior running state",
+		"Undo:          Running state only: a restart cannot restore in-memory state or",
+		"               dropped connections",
 		"Action:        service_manage — Restart nginx.service (system scope)",
 		"Reason:        policy setting system.service_changes requires approval",
 		"",
@@ -582,7 +593,7 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 		"",
 		"Changes:",
 		"  1. [service] restart nginx.service",
-		"     active (running), enabled -> active (running)",
+		"     active (running), enabled -> active (running), new invocation",
 		"",
 		"Effects:",
 		"  1. system.service_changes: restart service (system scope) (nginx.service)",
@@ -622,7 +633,8 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 		"------------------------------------------------------------------------",
 		"Target:        web-01.internal · unknown env (unverified)",
 		"Reversibility: Reversible (can be undone directly)",
-		"Undo:          Start the unit again to restore its running state",
+		"Undo:          Start the unit again to restore its running state; in-memory",
+		"               state and connections are lost",
 		"Action:        service_manage — Stop nginx.service (system scope)",
 		"Reason:        policy setting system.service_changes requires approval",
 		"",
@@ -690,7 +702,8 @@ if [ "$1" = "print" ]; then
     exit 0
   fi
   st=$(/bin/cat "$STATE" 2>/dev/null || echo "running")
-  printf '%s = {\n\tactive count = 1\n\ttype = LaunchDaemon\n\tstate = %s\n\tprogram = /usr/local/bin/agent\n\targuments = {\n\t\t--token=hunter2\n\t}\n\tenvironment = {\n\t\tAPI_KEY => hunter2\n\t}\n\tpid = 4242\n\tlast exit code = 0\n}\n' "$2" "$st"
+  pid=$(/bin/cat "$STATE.pid" 2>/dev/null || echo 4242)
+  printf '%s = {\n\tactive count = 1\n\ttype = LaunchDaemon\n\tstate = %s\n\tprogram = /usr/local/bin/agent\n\targuments = {\n\t\t--token=hunter2\n\t}\n\tenvironment = {\n\t\tAPI_KEY => hunter2\n\t}\n\tpid = %s\n\tlast exit code = 0\n}\n' "$2" "$st" "$pid"
   exit 0
 fi
 if [ "$1" = "print-disabled" ]; then
@@ -701,7 +714,7 @@ if [ "$1" = "print-disabled" ]; then
 fi
 printf '%s\n' "$*" >> "$LOG"
 case "$1" in
-  kickstart) echo "running" > "$STATE";;
+  kickstart) echo "running" > "$STATE"; [ "$2" != -k ] || echo $(( $(/bin/cat "$STATE.pid" 2>/dev/null || echo 4242) + 1 )) > "$STATE.pid";;
   kill)      echo "not running" > "$STATE";;
   enable)    [ -f "$STATE.noop" ] || echo "enabled" > "$STATE.disabled";;
   disable)   [ -f "$STATE.noop" ] || echo "disabled" > "$STATE.disabled";;
@@ -729,12 +742,12 @@ exit 0
 		wantArgv string
 		wantOut  string
 	}{
-		{`{"action":"restart","unit":"com.example.agent"}`, "kickstart -k system/com.example.agent", "verified: state=running (pid 4242)"},
-		{`{"action":"start","unit":"com.example.agent"}`, "kickstart system/com.example.agent", "verified: state=running (pid 4242)"},
-		{`{"action":"stop","unit":"com.example.agent"}`, "kill SIGTERM system/com.example.agent", "verified: state=not running (pid 4242)"},
+		{`{"action":"restart","unit":"com.example.agent"}`, "kickstart -k system/com.example.agent", "verified: state=running (pid 4243)"},
+		{`{"action":"start","unit":"com.example.agent"}`, "kickstart system/com.example.agent", "verified: state=running (pid 4243)"},
+		{`{"action":"stop","unit":"com.example.agent"}`, "kill SIGTERM system/com.example.agent", "verified: state=not running (pid 4243)"},
 		{`{"action":"enable","unit":"com.example.agent"}`, "enable system/com.example.agent", "verified: enabled (launchctl print-disabled system)"},
 		{`{"action":"disable","unit":"com.example.agent","scope":"user"}`, "disable gui/501/com.example.agent", "verified: disabled (launchctl print-disabled gui/501)"},
-		{`{"action":"restart","unit":"com.example.agent","scope":"user"}`, "kickstart -k gui/501/com.example.agent", "verified: state=running (pid 4242)"},
+		{`{"action":"restart","unit":"com.example.agent","scope":"user"}`, "kickstart -k gui/501/com.example.agent", "verified: state=running (pid 4244)"},
 	}
 	for _, tc := range cases {
 		_ = os.Remove(logFile)
@@ -793,7 +806,8 @@ func TestServiceManageConstructorAndCommandFailure(t *testing.T) {
 		return
 	}
 	binDir := realTempDir(t)
-	writeFakeBin(t, binDir, "systemctl", `echo "Job for broken.service failed." >&2; exit 1`)
+	writeFakeBin(t, binDir, "systemctl", `if [ "$1" = show ]; then printf 'LoadState=loaded\nActiveState=active\n'; `+fakeUnitID+`; exit 0; fi
+echo "Job for broken.service failed." >&2; exit 1`)
 	writeFakeBin(t, binDir, "journalctl", `echo "Nov 25 23:01:00 host broken[9]: syntax error in config"`)
 	tool := newManageTool(t, ServiceManageConfig{
 		Policy:      policyWithServiceLists(t, nil, nil),
@@ -868,7 +882,7 @@ func TestServiceManageVerificationFailureIsFailed(t *testing.T) {
 	}
 	bin := t.TempDir()
 	writeFakeBin(t, bin, "systemctl", `case "$1" in
-show) printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\nUnitFileState=enabled\n';;
+show) printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\nUnitFileState=enabled\n'; `+fakeUnitID+`;;
 esac
 exit 0`)
 	writeFakeBin(t, bin, "journalctl", `echo "boom"`)
@@ -880,22 +894,129 @@ exit 0`)
 	}
 }
 
+// A restart of an active unit is verified only by a valid, new
+// InvocationID; missing evidence is a failure that says so (Q4).
 func TestServiceManageRestartNeedsANewInvocation(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell scripts require POSIX /bin/sh")
 	}
+	idA, idB := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	for _, c := range []struct{ name, before, after, want string }{
+		{"new invocation", idA, idB, ""},
+		{"same invocation", idA, idA, "waiting for web.service to become a new process"},
+		{"no invocation before", "", idB, "the restart is unverified (inconclusive: systemd reported no InvocationID before the restart)"},
+		{"no invocation after", idA, "", "the restart is unverified (inconclusive: systemd reported no InvocationID after the restart)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bin := t.TempDir()
+			marker := filepath.Join(t.TempDir(), "restarted")
+			writeFakeBin(t, bin, "systemctl", `case "$1" in
+show) inv=`+c.before+`; [ ! -e `+marker+` ] || inv=`+c.after+`
+  printf 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nInvocationID=%s\n' "$inv"; `+fakeUnitID+`;;
+restart) : > `+marker+`;;
+esac
+exit 0`)
+			writeFakeBin(t, bin, "journalctl", `true`)
+			tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin},
+				VerifyTimeout: 300 * time.Millisecond, VerifyInterval: 20 * time.Millisecond})
+			tool.geteuid = func() int { return 0 }
+			res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"restart","unit":"web.service"}`))
+			if c.want == "" {
+				if err != nil || res.Failed {
+					t.Fatalf("verified restart: res=%+v err=%v", res, err)
+				}
+				return
+			}
+			if err == nil || !res.Failed || !strings.Contains(res.FailDetail+err.Error(), c.want) {
+				t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
+			}
+		})
+	}
+}
+
+// The verification loop has one hard deadline, probes included.
+func TestServiceManageVerifyDeadlineIsHard(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake shell scripts require POSIX /bin/sh")
+	}
 	bin := t.TempDir()
-	// systemctl restart "succeeds" but the unit keeps its old invocation.
+	marker := filepath.Join(t.TempDir(), "started")
 	writeFakeBin(t, bin, "systemctl", `case "$1" in
-show) printf 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nInvocationID=0123abcd\n';;
+show) [ ! -e `+marker+` ] || /bin/sleep 5
+  printf 'LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nUnitFileState=enabled\n'; `+fakeUnitID+`;;
+start) : > `+marker+`;;
 esac
 exit 0`)
 	writeFakeBin(t, bin, "journalctl", `true`)
+	tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin},
+		VerifyTimeout: 300 * time.Millisecond, VerifyInterval: 20 * time.Millisecond})
+	tool.geteuid = func() int { return 0 }
+	start := time.Now()
+	res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"start","unit":"slow.service"}`))
+	if err == nil || !res.Failed || !strings.Contains(err.Error(), "timed out after 300ms") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("verification overran its deadline: %s", elapsed)
+	}
+}
+
+// Aliases resolve to the canonical unit before the refusal lists apply;
+// masked, static and template units are refused with the reason (M5, Q4).
+func TestServiceManageCanonicalIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake shell scripts require POSIX /bin/sh")
+	}
+	for _, c := range []struct{ name, unit, action, show, deny, want string }{
+		{"alias of sshd", "web.service", "restart", "Id=ssh.service\nNames=ssh.service sshd.service web.service\nLoadState=loaded\nActiveState=active\nUnitFileState=enabled", "",
+			"restart on ssh.service: this unit can cut off access, networking or logging. Change it through an operator session with out-of-band access (web.service is an alias of ssh.service)"},
+		{"alias of a denied unit", "frontend.service", "stop", "Id=nginx.service\nNames=nginx.service frontend.service\nLoadState=loaded\nActiveState=active\nUnitFileState=enabled", "nginx",
+			"nginx.service is matched by services.deny (frontend.service is an alias of nginx.service)"},
+		{"masked", "app.service", "start", "Id=app.service\nNames=app.service\nLoadState=masked\nActiveState=inactive\nUnitFileState=masked", "",
+			"app.service is masked; unmask it in an operator session first"},
+		{"static enable", "app.service", "enable", "Id=app.service\nNames=app.service\nLoadState=loaded\nActiveState=inactive\nUnitFileState=static", "",
+			"app.service is static: it has no [Install] section of its own, so enable would change nothing"},
+		{"not found", "nope.service", "start", "Id=nope.service\nNames=nope.service\nLoadState=not-found\nActiveState=inactive", "",
+			"nope.service is not loaded (not-found)"},
+		{"no identity", "app.service", "start", "LoadState=loaded\nActiveState=inactive", "",
+			"could not resolve the unit's identity"},
+		{"template", "app@.service", "start", "", "", "app@.service is a template unit; name an instance such as app@NAME.service"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bin := t.TempDir()
+			log := filepath.Join(t.TempDir(), "calls")
+			writeFakeBin(t, bin, "systemctl", `case "$1" in
+show) printf '`+c.show+`\n';;
+*) echo "$*" >> `+log+`;;
+esac
+exit 0`)
+			var deny []string
+			if c.deny != "" {
+				deny = []string{c.deny}
+			}
+			tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, deny), GOOS: "linux", TrustedPath: []string{bin}})
+			tool.geteuid = func() int { return 0 }
+			raw := json.RawMessage(`{"action":"` + c.action + `","unit":"` + c.unit + `"}`)
+			_, rerr := tool.Review(t.Context(), raw)
+			_, err := tool.Run(t.Context(), raw)
+			for _, e := range []error{rerr, err} {
+				if e == nil || !strings.Contains(e.Error(), c.want) || !errors.Is(e, ErrNotApprovable) {
+					t.Fatalf("got %v, want a refusal containing %q", e, c.want)
+				}
+			}
+			if b, _ := os.ReadFile(log); len(b) > 0 {
+				t.Fatalf("a refused unit was changed: %s", b)
+			}
+		})
+	}
+	// The card names the canonical unit and the alias it was asked by.
+	bin := t.TempDir()
+	writeFakeBin(t, bin, "systemctl", `printf 'Id=nginx.service\nNames=nginx.service frontend.service\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n'`)
 	tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin}})
 	tool.geteuid = func() int { return 0 }
-	res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"restart","unit":"web.service"}`))
-	if err == nil || !res.Failed {
-		t.Fatalf("restart that did not restart: res=%+v err=%v", res, err)
+	card, err := tool.Review(t.Context(), json.RawMessage(`{"action":"reload","unit":"frontend.service"}`))
+	if err != nil || card.Changes[0].Subject != "nginx.service" || card.Changes[0].Via != "frontend.service" || !strings.Contains(card.Summary, "an alias of nginx.service") {
+		t.Fatalf("alias card = %+v, %v", card, err)
 	}
 }
 
@@ -908,4 +1029,32 @@ func realTempDir(t *testing.T) string {
 		return real
 	}
 	return dir
+}
+
+// On macOS a restart must change the PID, and a stop must hold: launchd
+// relaunches a KeepAlive job right after a kill (Q4).
+func TestServiceManageDarwinRestartAndStopEvidence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake shell scripts require POSIX /bin/sh")
+	}
+	for _, c := range []struct{ name, raw, print, want string }{
+		{"restart keeps its pid", `{"action":"restart","unit":"com.example.agent"}`,
+			`printf '%s = {\n\tstate = running\n\tpid = 4242\n}\n' "$2"`, "waiting for com.example.agent to become a new process"},
+		{"stop relaunched by KeepAlive", `{"action":"stop","unit":"com.example.agent"}`,
+			`n=$(/bin/cat "$D/n" 2>/dev/null || echo 0); echo $((n+1)) > "$D/n"
+if [ "$n" = 1 ]; then printf '%s = {\n\tstate = not running\n}\n' "$2"; else printf '%s = {\n\tstate = running\n\tpid = 5151\n}\n' "$2"; fi`,
+			"launchd relaunched com.example.agent after the stop"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bin := realTempDir(t)
+			writeFakeBin(t, bin, "launchctl", "D="+bin+"\nif [ \"$1\" = print ]; then\n"+c.print+"\nfi\nexit 0")
+			tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "darwin", TrustedPath: []string{bin},
+				VerifyTimeout: 400 * time.Millisecond, VerifyInterval: 20 * time.Millisecond})
+			tool.geteuid = func() int { return 0 }
+			res, err := tool.Run(t.Context(), json.RawMessage(c.raw))
+			if err == nil || !res.Failed || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
+			}
+		})
+	}
 }

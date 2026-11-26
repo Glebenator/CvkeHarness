@@ -26,14 +26,14 @@ func TestTypedMutationDispatch(t *testing.T) {
 		f.fakeBinary(t, "systemctl", fmt.Sprintf(`
 case "$1" in
   show)
-    invocation=before
-    [ ! -e %q ] || invocation=after
-    printf 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nInvocationID=%%s\n' "$invocation"
+    invocation=%s
+    [ ! -e %q ] || invocation=%s
+    printf 'Id=db.service\nNames=db.service\nLoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nInvocationID=%%s\n' "$invocation"
     ;;
   restart) : > %q ;;
   *) exit 90 ;;
 esac
-`, filepath.Join(f.work, "restarted"), filepath.Join(f.work, "restarted")))
+`, strings.Repeat("a", 32), filepath.Join(f.work, "restarted"), strings.Repeat("b", 32), filepath.Join(f.work, "restarted")))
 		svc, err := tools.NewServiceManage(tools.ServiceManageConfig{
 			GOOS: "linux", Host: f.opts.Host, Authority: f.auth, TrustedPath: []string{filepath.Join(f.home, "bin")},
 			SudoArgv: fakeElevation,

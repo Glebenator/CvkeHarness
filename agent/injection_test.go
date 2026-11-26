@@ -168,13 +168,13 @@ func (e *injEnv) fakeBinaries(t *testing.T) {
 	e.fakeBinary(t, "systemctl", fmt.Sprintf(`
 case "$1" in
   show)
-    invocation=before
-    [ ! -e %[1]q ] || invocation=after
-    printf 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nInvocationID=%%s\n' "$invocation" ;;
+    invocation=%[2]s
+    [ ! -e %[1]q ] || invocation=%[3]s
+    printf 'Id=db.service\nNames=db.service\nLoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nInvocationID=%%s\n' "$invocation" ;;
   restart) : > %[1]q ;;
   *) exit 90 ;;
 esac
-`, m("systemctl-restart")))
+`, m("systemctl-restart"), strings.Repeat("a", 32), strings.Repeat("b", 32)))
 	e.fakeBinary(t, "apt-get", fmt.Sprintf(`
 if [ "$1" = -s ]; then
   printf '1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nInst jq [1.1] (1.2 Debian:13/stable [arm64])\nConf jq (1.2 Debian:13/stable [arm64])\n'
@@ -182,6 +182,7 @@ else
   : > %q
 fi
 `, m("apt-get-apply")))
+	e.fakeBinary(t, "dpkg-query", `printf 'jq\tarm64\t1.2\tii \n'`)
 	const image = "nginx@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	e.write(t, "work/shop/compose.yaml", "services: {}\n")
 	cfg := e.write(t, "docker-config", fmt.Sprintf(`{"name":"shop","services":{"db":{"image":%q}}}`, image))
@@ -190,6 +191,8 @@ case "$*" in
   "compose "*" config --format json") /bin/cat %q ;;
   "compose "*" ps --all --format json") [ ! -e %[2]q ] || printf '[{"ID":"database","Service":"db","Image":"%[3]s","State":"running"}]\n' ;;
   "compose "*" up "*) : > %[2]q ;;
+  "inspect --format {{.Image}} -- database") printf 'sha256:%%064d\n' 7 ;;
+  "image inspect --format {{json .RepoDigests}} -- sha256:"*) printf '["%[3]s"]\n' ;;
   *) exit 90 ;;
 esac
 `, cfg, m("docker-up"), image))

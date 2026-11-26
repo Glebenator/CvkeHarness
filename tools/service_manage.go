@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,11 +25,12 @@ import (
 
 const (
 	serviceManageName    = "service_manage"
-	verifyShowProperties = "LoadState,ActiveState,SubState,Result,UnitFileState,InvocationID"
+	verifyShowProperties = "Id,Names,LoadState,ActiveState,SubState,Result,UnitFileState,InvocationID"
 	reviewQueryTimeout   = 3 * time.Second
 )
 
 var (
+	invocationID          = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	errServiceRefused     = errors.New("service action refused")
 	errServiceUnsupported = errors.New("service_manage unsupported")
 	errManageUnbuilt      = errors.New("service_manage used without NewServiceManage")
@@ -160,10 +162,10 @@ type actionInfo struct {
 }
 
 var serviceActionMeta = map[string]actionInfo{
-	"restart":       {"Restart", "Start or stop the unit to restore its prior running state", "active (running)", "state=running", []string{"kickstart", "-k"}, approval.Reversible},
+	"restart":       {"Restart", "Running state only: a restart cannot restore in-memory state or dropped connections", "active (running), new invocation", "state=running, new pid", []string{"kickstart", "-k"}, approval.Reversible},
 	"reload":        {"Reload", "Restore the previous configuration, then reload the unit", "active (running)", "", nil, approval.Reversible},
 	"start":         {"Start", "stop it again", "active (running)", "state=running", []string{"kickstart"}, approval.Reversible},
-	"stop":          {"Stop", "Start the unit again to restore its running state", "inactive (dead)", "state=not running", []string{"kill", "SIGTERM"}, approval.Reversible},
+	"stop":          {"Stop", "Start the unit again to restore its running state; in-memory state and connections are lost", "inactive (dead)", "state=not running", []string{"kill", "SIGTERM"}, approval.Reversible},
 	"enable":        {"Enable", "disable it again", "enabled", "enabled", []string{"enable"}, approval.Reversible},
 	"disable":       {"Disable", "re-enable it", "disabled", "disabled", []string{"disable"}, approval.Reversible},
 	"daemon-reload": {"Reload", "Restore the previous unit definitions and reload the manager again", "manager configuration reloaded", "", nil, approval.Reversible},
@@ -223,23 +225,76 @@ func (t *serviceManageTool) Precheck(raw json.RawMessage) error {
 	case a.Unit == "":
 		return nil
 	}
-	if reason := t.builtinRefusal(a); reason != "" {
-		return refuse(reason, errServiceRefused)
+	if t.goos == "linux" && (strings.Contains(a.Unit, "@.") || strings.HasSuffix(a.Unit, "@")) {
+		return refuse(a.Unit+" is a template unit; name an instance such as "+strings.Replace(a.Unit, "@", "@NAME", 1), errServiceRefused)
+	}
+	return t.listRefusal(a, a.Unit, []string{a.Unit})
+}
+
+// listRefusal applies the built-in refusals and services.deny to every
+// name of the unit (its requested name, canonical Id and aliases), and
+// services.allow to the requested name or the canonical Id.
+func (t *serviceManageTool) listRefusal(a serviceManageArgs, id string, names []string) error {
+	refuse := func(reason string) error {
+		return &RefusalError{Tool: serviceManageName, Target: a.Unit, Reason: reason, Cause: errServiceRefused}
 	}
 	policy := t.policy()
-	if matchesServiceDeny(a.Unit, policy.List(securitypolicy.ListServiceDeny), t.goos) {
-		return refuse(a.Unit+" is matched by services.deny", errServiceRefused)
+	for _, name := range names {
+		alias := ""
+		if name != a.Unit {
+			alias = " (" + a.Unit + " is an alias of " + id + ")"
+		}
+		if reason := t.builtinRefusal(serviceManageArgs{Action: a.Action, Unit: name, Scope: a.Scope}); reason != "" {
+			return refuse(reason + alias)
+		}
+		if matchesServiceDeny(name, policy.List(securitypolicy.ListServiceDeny), t.goos) {
+			return refuse(name + " is matched by services.deny" + alias)
+		}
 	}
-	if allow := policy.List(securitypolicy.ListServiceAllow); len(allow) > 0 && !matchesServiceList(a.Unit, allow, t.goos) {
-		return refuse(a.Unit+" is not in services.allow", errServiceRefused)
+	if allow := policy.List(securitypolicy.ListServiceAllow); len(allow) > 0 && !matchesServiceList(a.Unit, allow, t.goos) && !matchesServiceList(id, allow, t.goos) {
+		return refuse(a.Unit + " is not in services.allow")
 	}
 	return nil
 }
 
+// identify resolves the unit as the service manager knows it before it is
+// shown or changed: on systemd its canonical Id and every alias (Names),
+// to which the refusal lists apply, and its load and unit-file state
+// (masked, static, not-found units are refused for actions that cannot
+// work on them). It returns the probe, which also records the state the
+// action starts from.
+func (t *serviceManageTool) identify(ctx context.Context, a serviceManageArgs, extraEnv []string) (unitProbe, error) {
+	if a.Unit == "" {
+		return unitProbe{}, nil
+	}
+	// The identity is required (a failed probe refuses), so it gets the
+	// command timeout rather than the short display-only query timeout.
+	qctx, cancel := context.WithTimeout(ctx, t.cmdTimeout)
+	defer cancel()
+	p, err := t.probeUnit(qctx, a, extraEnv)
+	if t.goos != "linux" {
+		return p, nil // launchd labels have no aliases; an unreadable state is shown as unknown
+	}
+	refuse := func(reason string) error {
+		return &RefusalError{Tool: serviceManageName, Target: a.Unit, Reason: reason, Cause: errServiceRefused}
+	}
+	switch {
+	case err != nil || p.id == "":
+		return p, refuse("could not resolve the unit's identity with systemctl show; nothing was changed")
+	case p.load == "not-found":
+		return p, refuse(a.Unit + " is not loaded (not-found)")
+	case (p.load == "masked" || p.ufs == "masked" || p.ufs == "masked-runtime") && a.Action != "stop" && a.Action != "disable":
+		return p, refuse(a.Unit + " is masked; unmask it in an operator session first")
+	case (a.Action == "enable" || a.Action == "disable") && slices.Contains([]string{"static", "generated", "transient", "indirect"}, p.ufs):
+		return p, refuse(fmt.Sprintf("%s is %s: it has no [Install] section of its own, so %s would change nothing", a.Unit, p.ufs, a.Action))
+	}
+	return p, t.listRefusal(a, p.id, append([]string{a.Unit, p.id}, p.names...))
+}
+
 // Built-in refusals: units whose state change could cut the operator off
 // from the host (or the harness off from itself). They apply whatever the
-// operator's lists say; changes to them go through the recovery tool,
-// which has a rollback watchdog.
+// operator's lists say, to every name of the unit; changes to them belong
+// in an operator session with out-of-band access.
 var (
 	// firewallUnits can cut off access when they start, restart, reload
 	// or are enabled, as much as when they stop: every action is refused.
@@ -268,13 +323,13 @@ func (t *serviceManageTool) builtinRefusal(a serviceManageArgs) string {
 		return a.Unit + " is a system power or recovery target"
 	}
 	if firewallUnits[stem] {
-		return fmt.Sprintf("%s on firewall unit %s could cut off access to this host: use the recovery tool, which has a rollback watchdog", a.Action, a.Unit)
+		return fmt.Sprintf("%s on firewall unit %s: this unit can cut off access. Change it through an operator session with out-of-band access", a.Action, a.Unit)
 	}
 	if a.Action != "stop" && a.Action != "disable" && a.Action != "restart" {
 		return ""
 	}
 	if accessUnits[stem] || accessUnits[lower] {
-		return fmt.Sprintf("%s on %s could sever operator access, networking or logging: use the recovery tool, which has a rollback watchdog", a.Action, a.Unit)
+		return fmt.Sprintf("%s on %s: this unit can cut off access, networking or logging. Change it through an operator session with out-of-band access", a.Action, a.Unit)
 	}
 	if t.goos == "linux" && strings.HasSuffix(lower, ".target") {
 		return fmt.Sprintf("%s on target %s would change the state of every unit it pulls in", a.Action, a.Unit)
@@ -391,21 +446,24 @@ func (t *serviceManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	meta := serviceActionMeta[a.Action]
 	target := t.serviceSubject(a)
 	before, summary := "current unit definitions on disk", fmt.Sprintf("Reload systemd unit definitions (%s scope)", a.Scope)
+	via := ""
 	if a.Unit != "" {
-		summary = fmt.Sprintf("%s %s (%s scope)", meta.verb, a.Unit, a.Scope)
-		before = "unknown"
-		qctx, cancel := context.WithTimeout(ctx, reviewQueryTimeout)
 		var extraEnv []string
-		var eerr error
 		if t.goos == "linux" && a.Scope == "user" {
-			extraEnv, eerr = userBusEnv()
-		}
-		if eerr == nil {
-			if p, perr := t.probeUnit(qctx, a, extraEnv); perr == nil && p.summary != "" {
-				before = p.summary
+			if extraEnv, err = userBusEnv(); err != nil {
+				return approval.EffectCard{}, fmt.Errorf("service_manage: %w", err)
 			}
 		}
-		cancel()
+		p, err := t.identify(ctx, a, extraEnv)
+		if err != nil {
+			return approval.EffectCard{}, err
+		}
+		summary = fmt.Sprintf("%s %s (%s scope)", meta.verb, a.Unit, a.Scope)
+		before = cmp.Or(p.summary, "unknown")
+		if p.id != "" && p.id != target {
+			via, target = target, p.id
+			summary = fmt.Sprintf("%s %s, an alias of %s (%s scope)", meta.verb, a.Unit, p.id, a.Scope)
+		}
 	}
 	after := meta.linuxAfter
 	if t.goos == "darwin" {
@@ -414,7 +472,7 @@ func (t *serviceManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	card := approval.EffectCard{
 		Action: serviceManageName, Summary: summary, Command: shellJoin(argv), Undo: meta.undo,
 		Target:  approval.Target{Host: t.host},
-		Changes: []approval.Change{{Kind: approval.ChangeService, Subject: target, Action: a.Action, Before: before, After: after}},
+		Changes: []approval.Change{{Kind: approval.ChangeService, Subject: target, Via: via, Action: a.Action, Before: before, After: after}},
 		Effects: t.effects(a), Reversibility: meta.rev, SalientTarget: target,
 	}
 	if s := approval.SalientTarget(card); s != "" {
@@ -552,13 +610,11 @@ func (t *serviceManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	// A restart is verified by a new systemd invocation, not just by the
-	// unit being active (it was active before, too).
-	var before string
-	if t.goos == "linux" && a.Action == "restart" {
-		if p, err := t.probeUnit(ctx, a, extraEnv); err == nil {
-			before = p.invocation
-		}
+	// The unit is resolved and checked again right before the change; the
+	// probe is also the state a restart must move away from.
+	before, err := t.identify(ctx, a, extraEnv)
+	if err != nil {
+		return Result{}, err
 	}
 	pr, err := t.runProc(ctx, argv, extraEnv, t.cmdTimeout)
 	if err != nil {
@@ -583,11 +639,53 @@ func (t *serviceManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 	return t.verify(ctx, a, argv, extraEnv, before)
 }
 
+// restartEvidence reports whether p proves that a restart replaced the
+// process that ran before ("" when it does), "inconclusive: ..." when the
+// manager gave no evidence either way, or why p is still the old process.
+func (t *serviceManageTool) restartEvidence(before, p unitProbe) string {
+	if t.goos == "darwin" {
+		switch {
+		case before.pid == "" || before.active != "running":
+			return "" // it was not running: running now is the evidence
+		case p.pid == "":
+			return "inconclusive: launchd reported no pid after the restart"
+		case p.pid == before.pid:
+			return "still the process from before the restart (pid " + p.pid + ")"
+		}
+		return ""
+	}
+	switch {
+	case before.active != "active":
+		return "" // a restart of an inactive unit starts it: active is the evidence
+	case !invocationID.MatchString(before.invocation):
+		return "inconclusive: systemd reported no InvocationID before the restart"
+	case !invocationID.MatchString(p.invocation):
+		return "inconclusive: systemd reported no InvocationID after the restart"
+	case p.invocation == before.invocation:
+		return "still the invocation from before the restart"
+	}
+	return ""
+}
+
 type unitProbe struct {
 	summary, want string
 	ok, failed    bool
-	// invocation is systemd's InvocationID ("" when unknown).
-	invocation string
+	// invocation is systemd's InvocationID, pid launchd's PID ("" when
+	// unknown); a restart must change it.
+	invocation, pid string
+	// id and names are systemd's canonical unit name and aliases.
+	id                string
+	names             []string
+	load, active, ufs string
+}
+
+// probeTimeout is how long one state query may take: until ctx's deadline
+// (the caller bounds it), else the short display query timeout.
+func probeTimeout(ctx context.Context) time.Duration {
+	if d, ok := ctx.Deadline(); ok {
+		return max(time.Until(d), time.Millisecond)
+	}
+	return reviewQueryTimeout
 }
 
 func (t *serviceManageTool) probeUnit(ctx context.Context, a serviceManageArgs, extraEnv []string) (unitProbe, error) {
@@ -603,7 +701,7 @@ func (t *serviceManageTool) probeUnit(ctx context.Context, a serviceManageArgs, 
 		argv = append(argv, "--user")
 	}
 	argv = append(argv, "show", "--no-pager", "--property="+verifyShowProperties, "--", a.Unit)
-	pr, err := t.runProc(ctx, argv, extraEnv, reviewQueryTimeout)
+	pr, err := t.runProc(ctx, argv, extraEnv, probeTimeout(ctx))
 	if err != nil || pr.TimedOut || pr.Canceled || pr.ExitCode() != 0 {
 		return unitProbe{}, errors.New("systemctl show failed")
 	}
@@ -629,7 +727,7 @@ func (t *serviceManageTool) probeUnit(ctx context.Context, a serviceManageArgs, 
 			summary += ", result=" + res
 		}
 	}
-	p := unitProbe{summary: summary, invocation: m["InvocationID"]}
+	p := unitProbe{summary: summary, invocation: m["InvocationID"], id: m["Id"], names: strings.Fields(m["Names"]), load: load, active: act, ufs: ufs}
 	switch a.Action {
 	case "start", "restart", "reload":
 		p.ok, p.failed, p.want = act == "active", act == "failed" || load == "not-found", "active"
@@ -648,7 +746,7 @@ func (t *serviceManageTool) probeLaunchd(ctx context.Context, a serviceManageArg
 	if err != nil {
 		return unitProbe{}, err
 	}
-	pr, err := t.runProc(ctx, []string{bin, "print", t.launchdTarget(a)}, nil, reviewQueryTimeout)
+	pr, err := t.runProc(ctx, []string{bin, "print", t.launchdTarget(a)}, nil, probeTimeout(ctx))
 	if err != nil || pr.TimedOut || pr.Canceled {
 		return unitProbe{}, errors.New("launchctl print failed")
 	}
@@ -677,7 +775,7 @@ func (t *serviceManageTool) probeLaunchd(ctx context.Context, a serviceManageArg
 	if pid != "" {
 		summary += " (pid " + pid + ")"
 	}
-	p := unitProbe{summary: summary}
+	p := unitProbe{summary: summary, pid: pid, active: state}
 	switch a.Action {
 	case "start", "restart":
 		p.ok, p.want = state == "running", "running"
@@ -689,7 +787,7 @@ func (t *serviceManageTool) probeLaunchd(ctx context.Context, a serviceManageArg
 	return p, nil
 }
 
-func (t *serviceManageTool) verify(ctx context.Context, a serviceManageArgs, argv, extraEnv []string, before string) (Result, error) {
+func (t *serviceManageTool) verify(ctx context.Context, a serviceManageArgs, argv, extraEnv []string, before unitProbe) (Result, error) {
 	okRes := func(verified string) Result {
 		what := strings.TrimSpace(a.Action + " " + a.Unit)
 		return finish("", fmt.Sprintf("action: %s (%s scope)\ncommand: %s\nverified: %s\n", what, a.Scope, strings.Join(argv, " "), verified), false, false, t.outputBytes)
@@ -702,45 +800,59 @@ func (t *serviceManageTool) verify(ctx context.Context, a serviceManageArgs, arg
 	if t.goos == "darwin" && (a.Action == "enable" || a.Action == "disable") {
 		return t.verifyLaunchdOverride(ctx, a, okRes)
 	}
-	deadline := time.Now().Add(t.verifyTimeout)
+	// One hard deadline bounds the whole loop, probes included.
+	vctx, cancel := context.WithTimeout(ctx, t.verifyTimeout)
+	defer cancel()
 	var last unitProbe
 	var lastErr error
+	inconclusive := ""
+	settled := false
 	for {
-		p, err := t.probeUnit(ctx, a, extraEnv)
+		p, err := t.probeUnit(vctx, a, extraEnv)
 		if errors.Is(err, errLaunchdShape) {
 			return failed(Result{}, "verification failed: unrecognised launchctl output"), fmt.Errorf("service_manage: %w", err)
 		}
-		if err == nil && a.Action == "restart" && before != "" && p.invocation == before {
-			p.ok = false // still the invocation from before the restart
-			p.want = "a new invocation"
+		if err == nil && a.Action == "restart" && p.ok {
+			if why := t.restartEvidence(before, p); why != "" {
+				p.ok, p.want = false, "a new process"
+				if inconclusive = ""; strings.HasPrefix(why, "inconclusive") {
+					inconclusive = why
+				}
+				if strings.Contains(why, "before the restart") && inconclusive != "" {
+					// Nothing later can supply the missing starting point.
+					return t.failWithJournal(ctx, a, extraEnv, p.summary, fmt.Sprintf("%s %s ran, but the restart is unverified (%s)", a.Action, a.Unit, inconclusive))
+				}
+			}
 		}
 		if err == nil {
 			last, lastErr = p, nil
-			if p.ok {
+			switch {
+			case p.ok && t.goos == "darwin" && a.Action == "stop" && !settled:
+				// launchd relaunches a KeepAlive job right after a kill:
+				// a stop holds only if it is still down one interval later.
+				settled = true
+			case p.ok:
 				return okRes(p.summary), nil
-			}
-			if p.failed {
+			case p.failed:
 				return t.failWithJournal(ctx, a, extraEnv, p.summary, fmt.Sprintf("verification failed for %s %s: expected %s, got %s", a.Action, a.Unit, p.want, p.summary))
+			case settled && t.goos == "darwin" && a.Action == "stop":
+				return t.failWithJournal(ctx, a, extraEnv, p.summary, fmt.Sprintf("launchd relaunched %s after the stop (%s); it is a KeepAlive job: disable it to keep it stopped", a.Unit, p.summary))
 			}
 		} else {
 			lastErr = err
 		}
-		if time.Now().After(deadline) {
-			desc, want := last.summary, last.want
-			if desc == "" && lastErr != nil {
-				desc = lastErr.Error()
-			}
-			if desc == "" {
-				desc = "unknown"
-			}
-			if want == "" {
-				want = "expected state"
-			}
-			return t.failWithJournal(ctx, a, extraEnv, desc, fmt.Sprintf("verification timed out after %s waiting for %s to become %s (last state: %s)", t.verifyTimeout, a.Unit, want, desc))
-		}
 		select {
 		case <-ctx.Done():
 			return Result{}, context.Cause(ctx)
+		case <-vctx.Done():
+			desc := cmp.Or(last.summary, "unknown")
+			if last.summary == "" && lastErr != nil {
+				desc = lastErr.Error()
+			}
+			if inconclusive != "" {
+				return t.failWithJournal(ctx, a, extraEnv, desc, fmt.Sprintf("%s %s ran, but the restart is unverified (%s)", a.Action, a.Unit, inconclusive))
+			}
+			return t.failWithJournal(ctx, a, extraEnv, desc, fmt.Sprintf("verification timed out after %s waiting for %s to become %s (last state: %s)", t.verifyTimeout, a.Unit, cmp.Or(last.want, "expected state"), desc))
 		case <-time.After(t.verifyInterval):
 		}
 	}
