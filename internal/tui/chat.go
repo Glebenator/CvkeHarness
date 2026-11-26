@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/provider"
 )
 
@@ -22,9 +23,14 @@ const (
 	itemUser itemKind = iota
 	itemAssistant
 	itemTool
+	itemApproval
 	itemNotice
 	itemError
 )
+
+type approvalRecord struct {
+	reqID, action, outcome string
+}
 
 type toolRecord struct {
 	callID, name, summary, confinement, decision, detail, taint string
@@ -34,9 +40,10 @@ type toolRecord struct {
 }
 
 type chatItem struct {
-	kind itemKind
-	text string
-	tool *toolRecord
+	kind     itemKind
+	text     string
+	tool     *toolRecord
+	approval *approvalRecord
 }
 
 // SubmitPromptMsg is emitted by ChatView when the operator submits a prompt.
@@ -55,6 +62,7 @@ type ChatView struct {
 	width, height, scrollOffset      int
 	follow, hasNewOutput, dirty      bool
 	toolLineRange                    map[int][2]int
+	approvalIdx                      map[string]int
 	cachedLines                      []string
 }
 
@@ -154,9 +162,42 @@ func (c *ChatView) markDirty() {
 
 // ClearDisplay clears the visible transcript without resetting agent history.
 func (c *ChatView) ClearDisplay() {
-	c.items, c.toolIndices = nil, nil
+	c.items, c.toolIndices, c.approvalIdx = nil, nil, nil
 	c.selectedTool, c.activeToolIdx, c.scrollOffset = -1, -1, 0
 	c.follow, c.hasNewOutput, c.dirty = true, false, true
+}
+
+// MarkApprovalWaiting inserts an inline "waiting for your approval" line
+// deduplicated by req.ID.
+func (c *ChatView) MarkApprovalWaiting(req approval.Request) {
+	c.upsertApproval(req.ID, req.Card.Action, "")
+}
+
+// MarkApprovalOutcome records a one-line outcome ("approved once", "rejected",
+// "expired", or "cancelled") for reqID.
+func (c *ChatView) MarkApprovalOutcome(reqID, action, outcome string) {
+	c.upsertApproval(reqID, action, fallback(SafeLine(strings.TrimSpace(outcome)), "rejected"))
+}
+
+func (c *ChatView) upsertApproval(reqID, action, outcome string) {
+	id := SafeLine(reqID)
+	if id != "" && c.approvalIdx != nil {
+		if idx, ok := c.approvalIdx[id]; ok && idx < len(c.items) && c.items[idx].approval != nil {
+			if outcome != "" && c.items[idx].approval.outcome == "" {
+				c.items[idx].approval.outcome = outcome
+				c.markDirty()
+			}
+			return
+		}
+	}
+	c.items = append(c.items, chatItem{kind: itemApproval, approval: &approvalRecord{reqID: id, action: fallback(SafeLine(action), "action"), outcome: outcome}})
+	if id != "" {
+		if c.approvalIdx == nil {
+			c.approvalIdx = make(map[string]int)
+		}
+		c.approvalIdx[id] = len(c.items) - 1
+	}
+	c.markDirty()
 }
 
 // ApplyEvent ingests one agent.Event into the transcript in order.
@@ -193,6 +234,14 @@ func (c *ChatView) ApplyEvent(e agent.Event) {
 		rec.bytes, rec.lines, rec.truncated = e.Tool.Bytes, e.Tool.Lines, e.Tool.Truncated
 		rec.taint, rec.running, c.activeToolIdx = SafeLine(e.Tool.Taint), false, -1
 		c.markDirty()
+	case agent.EventApprovalRequested:
+		if e.Approval != nil {
+			c.MarkApprovalWaiting(e.Approval.Request)
+		}
+	case agent.EventApprovalDecided:
+		if e.Approval != nil {
+			c.MarkApprovalOutcome(e.Approval.Request.ID, e.Approval.Request.Card.Action, approvalOutcomeText(e.Approval.Decision, nil))
+		}
 	case agent.EventUsage:
 		if e.Usage != nil {
 			c.usage.InputTokens += e.Usage.InputTokens
@@ -457,6 +506,23 @@ func (c *ChatView) ensureLines() {
 				mark, st = "✗ ", c.theme.ErrBold
 			}
 			for idx, wl := range wrapPlain(it.text, max(1, contentW-2)) {
+				if idx > 0 {
+					mark = "  "
+				}
+				lines = append(lines, " "+st.Render(mark+wl))
+			}
+		case itemApproval:
+			a := it.approval
+			mark, st, body := "! ", c.theme.WarnBold, fmt.Sprintf("Approval (%s): waiting for your approval", a.action)
+			if a.outcome != "" {
+				body = fmt.Sprintf("Approval (%s): %s", a.action, a.outcome)
+				if a.outcome == "approved once" {
+					mark, st = "✓ ", c.theme.OK
+				} else {
+					mark, st = "✗ ", c.theme.Warn
+				}
+			}
+			for idx, wl := range wrapPlain(body, max(1, contentW-2)) {
 				if idx > 0 {
 					mark = "  "
 				}

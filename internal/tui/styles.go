@@ -20,7 +20,7 @@ type Theme struct {
 	// High-contrast security badges and selection highlight.
 	BadgeAlert, BadgeTainted, Selected lipgloss.Style
 	// Borders.
-	InputBorder, InputBorderActive, ModalBorder lipgloss.Style
+	InputBorder, InputBorderActive, ModalBorder, Tier1ModalBorder, Tier2ModalBorder lipgloss.Style
 }
 
 // PlainEnvironment reports whether NO_COLOR is set or TERM is "dumb".
@@ -51,6 +51,8 @@ func NewTheme(plain bool, r *lipgloss.Renderer) Theme {
 			Body: p, Bold: p, Muted: p, Subtle: p, Accent: p, AccentUL: p, OK: p, Warn: p, WarnBold: p, Err: p, ErrBold: p,
 			BadgeAlert: p, BadgeTainted: p, Selected: p,
 			InputBorder: b, InputBorderActive: b, ModalBorder: b.Padding(1, 2),
+			Tier1ModalBorder: b.Padding(0, 1),
+			Tier2ModalBorder: r.NewStyle().Border(lipgloss.DoubleBorder()).Padding(0, 1),
 		}
 	}
 
@@ -87,5 +89,7 @@ func NewTheme(plain bool, r *lipgloss.Renderer) Theme {
 		InputBorder:       s().Border(lipgloss.RoundedBorder()).BorderForeground(subtle),
 		InputBorderActive: s().Border(lipgloss.RoundedBorder()).BorderForeground(accent),
 		ModalBorder:       s().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2),
+		Tier1ModalBorder:  s().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(0, 1),
+		Tier2ModalBorder:  s().Border(lipgloss.DoubleBorder()).BorderForeground(errC).Padding(0, 1),
 	}
 }

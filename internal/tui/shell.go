@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -17,17 +18,21 @@ import (
 
 // Options configures a Shell instance.
 type Options struct {
-	Runner         TurnRunner
-	Events         *EventBridge
-	Status         StatusInfo
-	InitialNotices []string
-	Views          map[ViewID]View
-	Theme          *Theme
-	Plain          bool
-	Width, Height  int
-	TurnContext    context.Context
-	FormatError    func(error) string
-	OnTurnEnd      func() []string
+	Runner          TurnRunner
+	Events          *EventBridge
+	Broker          *Broker
+	ApprovalSources []ApprovalSource
+	Status          StatusInfo
+	InitialNotices  []string
+	Views           map[ViewID]View
+	Theme           *Theme
+	Plain           bool
+	Width, Height   int
+	TurnContext     context.Context
+	Now             func() time.Time
+	InputGuard      time.Duration
+	FormatError     func(error) string
+	OnTurnEnd       func() []string
 }
 
 // Shell is the top-level Bubble Tea model hosting the persistent status bar,
@@ -37,6 +42,11 @@ type Shell struct {
 	theme               Theme
 	status              StatusInfo
 	bridge              *EventBridge
+	broker              *Broker
+	approvals           *ApprovalsView
+	nowFn               func() time.Time
+	inputGuard          time.Duration
+	brokerListening     bool
 	views               map[ViewID]View
 	viewOrder           []ViewID
 	activeView          ViewID
@@ -57,6 +67,14 @@ func New(opts Options) *Shell {
 	if bridge == nil {
 		bridge = NewEventBridge(0, 0)
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	guard := opts.InputGuard
+	if guard <= 0 {
+		guard = DefaultInputGuard
+	}
 	w, h := max(opts.Width, 0), max(opts.Height, 0)
 	if w == 0 {
 		w = 80
@@ -68,13 +86,20 @@ func New(opts Options) *Shell {
 	for _, n := range opts.InitialNotices {
 		chat.AppendNotice(n)
 	}
+	var sources []ApprovalSource
+	if opts.Broker != nil {
+		sources = append(sources, opts.Broker)
+	}
+	sources = append(sources, opts.ApprovalSources...)
+	approvals := NewApprovalsView(theme, nowFn, sources...)
 	s := &Shell{
-		opts: opts, theme: theme, status: opts.Status, bridge: bridge,
+		opts: opts, theme: theme, status: opts.Status, bridge: bridge, broker: opts.Broker,
+		approvals: approvals, nowFn: nowFn, inputGuard: guard,
 		viewOrder: append([]ViewID(nil), DefaultViewOrder...), activeView: ViewChat,
 		chat: chat, width: w, height: h,
 		views: map[ViewID]View{
 			ViewChat:      chat,
-			ViewApprovals: NewPlaceholderView(ViewApprovals, "Approvals", "Approvals — structured Effect Card approval view arrives in a later build.", theme),
+			ViewApprovals: approvals,
 			ViewJobs:      NewPlaceholderView(ViewJobs, "Jobs", "Jobs, Runs & Recovery — scheduled jobs and recovery view arrives in a later build.", theme),
 			ViewConfig:    NewPlaceholderView(ViewConfig, "Config", "Config & Doctor — settings and live diagnostics view arrives in a later build.", theme),
 		},
@@ -96,11 +121,12 @@ func (s *Shell) SetView(v View) {
 	}
 }
 
-func (s *Shell) ActiveView() ViewID      { return s.activeView }
-func (s *Shell) Chat() *ChatView         { return s.chat }
-func (s *Shell) Status() StatusInfo      { return s.status }
-func (s *Shell) SetStatus(st StatusInfo) { s.status = st }
-func (s *Shell) HasModal() bool          { return len(s.modals) > 0 }
+func (s *Shell) ActiveView() ViewID        { return s.activeView }
+func (s *Shell) Chat() *ChatView           { return s.chat }
+func (s *Shell) Approvals() *ApprovalsView { return s.approvals }
+func (s *Shell) Status() StatusInfo        { return s.status }
+func (s *Shell) SetStatus(st StatusInfo)   { s.status = st }
+func (s *Shell) HasModal() bool            { return len(s.modals) > 0 }
 func (s *Shell) PushModal(m Modal) {
 	if m != nil {
 		s.modals = append(s.modals, m)
@@ -112,16 +138,25 @@ func (s *Shell) PopModal() {
 	}
 }
 
-// Close cancels any running turn and closes the event bridge.
+// Close cancels any running turn, shuts down the approval broker, and closes
+// the event bridge.
 func (s *Shell) Close() {
 	if s.turnCancel != nil {
 		s.turnCancel()
+	}
+	if s.broker != nil {
+		s.broker.Close()
 	}
 	s.bridge.Close()
 }
 
 func (s *Shell) Init() tea.Cmd {
 	var cmds []tea.Cmd
+	if s.broker != nil {
+		s.broker.Start()
+		s.brokerListening = true
+		cmds = append(cmds, s.broker.WaitCmd())
+	}
 	for _, id := range s.viewOrder {
 		if v := s.views[id]; v != nil {
 			if cmd := v.Init(); cmd != nil {
@@ -157,6 +192,27 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case SwitchViewMsg:
 		if _, ok := s.views[m.ID]; ok {
 			s.activeView = m.ID
+		}
+		return s, nil
+	case ApprovalRequestMsg:
+		s.chat.MarkApprovalWaiting(m.Pending.Request)
+		tickCmd := s.openApprovalModal(m.Pending, m.Seq)
+		return s, tea.Batch(tickCmd, s.waitBrokerCmd())
+	case ApprovalWithdrawnMsg:
+		s.closeApprovalModal(m.Seq, m.RequestID)
+		s.chat.MarkApprovalOutcome(m.RequestID, "", m.Reason)
+		return s, s.waitBrokerCmd()
+	case OpenApprovalMsg:
+		return s, s.openApprovalModal(m.Pending, 0)
+	case approvalTickMsg:
+		if len(s.modals) > 0 {
+			next, closed, cmd := s.modals[len(s.modals)-1].Update(m)
+			if closed {
+				s.PopModal()
+			} else if next != nil {
+				s.modals[len(s.modals)-1] = next
+			}
+			return s, cmd
 		}
 		return s, nil
 	case AgentEventsMsg:
@@ -265,13 +321,75 @@ func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
 	s.running, s.cancelling, s.turnCancel = true, false, cancel
 	s.bridge.ResetForTurn()
 	spinCmd := s.chat.SetRunning(true, false)
+	cmds := []tea.Cmd{spinCmd, s.bridge.WaitCmd()}
+	if s.broker != nil {
+		s.broker.Start()
+		if !s.brokerListening {
+			s.brokerListening = true
+			cmds = append(cmds, s.broker.WaitCmd())
+		}
+	}
 	runner, bridge := s.opts.Runner, s.bridge
 	go func() {
 		defer cancel()
 		res, err := runner.Run(ctx, prompt)
 		bridge.Finish(res, err, runner.Taint())
 	}()
-	return s, tea.Batch(spinCmd, bridge.WaitCmd())
+	return s, tea.Batch(cmds...)
+}
+
+func (s *Shell) waitBrokerCmd() tea.Cmd {
+	if s.broker == nil || s.broker.unavailableNote() != "" {
+		return nil
+	}
+	return s.broker.WaitCmd()
+}
+
+func (s *Shell) openApprovalModal(pending PendingApproval, seq uint64) tea.Cmd {
+	for _, existing := range s.modals {
+		if am, ok := existing.(*ApprovalModal); ok {
+			if (seq != 0 && am.Seq() == seq) || (pending.ID != "" && am.RequestID() == pending.ID) {
+				return nil
+			}
+		}
+	}
+	modal := NewApprovalModal(pending, seq, s.theme, s.nowFn, s.inputGuard, func(dec approval.Decision, err error) {
+		if pending.Resolve != nil {
+			pending.Resolve(dec, err)
+		}
+		s.chat.MarkApprovalOutcome(pending.ID, pending.Request.Card.Action, approvalOutcomeText(dec, err))
+		if errors.Is(err, approval.ErrOperatorCancelled) && pending.Source == "session" && s.running {
+			s.cancelTurn()
+		}
+	})
+	s.PushModal(modal)
+	return modal.Init()
+}
+
+func (s *Shell) closeApprovalModal(seq uint64, reqID string) {
+	kept := s.modals[:0]
+	for _, m := range s.modals {
+		if am, ok := m.(*ApprovalModal); ok {
+			if (seq != 0 && am.Seq() == seq) || (reqID != "" && am.RequestID() == reqID) {
+				continue
+			}
+		}
+		kept = append(kept, m)
+	}
+	s.modals = kept
+}
+
+func approvalOutcomeText(dec approval.Decision, err error) string {
+	switch {
+	case errors.Is(err, approval.ErrOperatorCancelled) || dec.Outcome == approval.Cancelled:
+		return "cancelled"
+	case dec.Outcome == approval.Approved:
+		return "approved once"
+	case strings.Contains(strings.ToLower(dec.Note), "expired"):
+		return "expired"
+	default:
+		return "rejected"
+	}
 }
 
 func (s *Shell) cancelTurn() tea.Cmd {

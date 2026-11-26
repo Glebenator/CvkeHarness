@@ -74,14 +74,15 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	}
 
 	bridge := tui.NewEventBridge(0, 0)
-	sess, status, err := openTUISession(ctx, o, bridge, tui.NewPlaceholderBroker(bridge))
+	broker := tui.NewBroker()
+	sess, status, err := openTUISession(ctx, o, bridge, broker)
 	if err != nil {
 		return err
 	}
 	defer sess.close()
 
 	shell := tui.New(tui.Options{
-		Runner: sess.agent, Events: bridge, Status: status, InitialNotices: sess.notices,
+		Runner: sess.agent, Events: bridge, Broker: broker, Status: status, InitialNotices: sess.notices,
 		Plain: tui.PlainEnvironment(), TurnContext: ctx,
 		FormatError: func(err error) string { return turnError(err, o.maxSteps).Error() },
 		OnTurnEnd:   sess.collectAuditFailures,
