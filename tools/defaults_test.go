@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -39,7 +40,7 @@ func TestNewDefaultRegistry(t *testing.T) {
 		}
 		return reg.Names()
 	}
-	base := []string{"file_read", "file_search", "log_inspect", "service_inspect", "shell"}
+	base := []string{"file_read", "file_search", "log_inspect", "package_manage", "service_inspect", "service_manage", "shell"}
 	if got := build(); !slices.Equal(got, base) {
 		t.Fatalf("without a Tavily key: %v", got)
 	}
@@ -53,5 +54,43 @@ func TestNewDefaultRegistry(t *testing.T) {
 	}
 	if _, err := NewDefaultRegistry(t.Context(), DefaultsConfig{Config: cfg}); err == nil {
 		t.Fatal("missing Authority accepted")
+	}
+}
+
+func TestDefaultRegistryOutputCapReachesTheShell(t *testing.T) {
+	requireSystem(t, "printf")
+	home := t.TempDir()
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		home = real
+	}
+	cfg := config.DefaultConfig()
+	cfg.Sandbox = config.SandboxRequired
+	policy, err := cfg.EffectiveSecurity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	auth, err := authority.New(t.Context(), store, authority.Options{Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewDefaultRegistry(t.Context(), DefaultsConfig{
+		Config: cfg, Authority: auth, Sandbox: shellTestRunner{available: true}, Home: home, WorkDir: home,
+		Principal: "operator", OutputBytes: 600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, _ := reg.Get("shell")
+	res, err := sh.Run(t.Context(), json.RawMessage(`{"command":"printf %0900d 0"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Output) > 600+200 || !res.Truncated {
+		t.Fatalf("shell output %d bytes (truncated %v) with OutputBytes 600", len(res.Output), res.Truncated)
 	}
 }

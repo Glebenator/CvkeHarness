@@ -151,7 +151,9 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		a.revoke(ctx, grant.ID)
 		return a.finish(ev, ToolError, "not run: the approval grant could not be consumed (the policy or the action changed after the review)"), nil
 	}
-	return a.runTool(ctx, tool, args, ev)
+	// The marker tells tools that gate their own unconfined steps on an
+	// approval (log_inspect, service_inspect) that this call was approved.
+	return a.runTool(tools.WithGrantRequired(ctx), tool, args, ev)
 }
 
 // dispatchShell follows tools.ShellTool's contract: Preflight, then either
