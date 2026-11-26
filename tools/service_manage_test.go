@@ -573,8 +573,8 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 		"------------------------------------------------------------------------",
 		"Target:        web-01.internal · unknown env (unverified)",
 		"Reversibility: Reversible (can be undone directly)",
-		"Action:        service_manage — Restart nginx.service (system scope; undo:",
-		"               restart or stop it)",
+		"Undo:          Start or stop the unit to restore its prior running state",
+		"Action:        service_manage — Restart nginx.service (system scope)",
 		"Reason:        policy setting system.service_changes requires approval",
 		"",
 		"Command:",
@@ -600,7 +600,7 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Review(stop): %v", err)
 	}
-	if stopCard.Reversibility != approval.Recoverable || stopCard.Tier != approval.Tier1 || stopCard.SalientTarget != "nginx.service" {
+	if stopCard.Reversibility != approval.Reversible || stopCard.Tier != approval.Tier1 || stopCard.SalientTarget != "nginx.service" {
 		t.Errorf("stop card rev=%q tier=%v salient=%q", stopCard.Reversibility, stopCard.Tier, stopCard.SalientTarget)
 	}
 	if wantCmd := sysBin + " stop --no-pager --no-ask-password -- nginx.service"; stopCard.Command != wantCmd {
@@ -621,9 +621,9 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 		"APPROVAL REQUIRED  [Tier 1 · Single-use]",
 		"------------------------------------------------------------------------",
 		"Target:        web-01.internal · unknown env (unverified)",
-		"Reversibility: Recoverable (snapshotted / journaled for rollback)",
-		"Action:        service_manage — Stop nginx.service (system scope; undo: start it",
-		"               again)",
+		"Reversibility: Reversible (can be undone directly)",
+		"Undo:          Start the unit again to restore its running state",
+		"Action:        service_manage — Stop nginx.service (system scope)",
 		"Reason:        policy setting system.service_changes requires approval",
 		"",
 		"Command:",

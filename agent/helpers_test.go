@@ -284,6 +284,7 @@ func reversibleCard(name string) *approval.EffectCard {
 }
 
 type fixture struct {
+	store      *state.Store
 	home, work string
 	auth       *recordingAuthority
 	reg        *tools.Registry
@@ -349,7 +350,7 @@ func newFixture(t *testing.T, fc fixtureConfig, steps ...step) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{
-		home: home, work: work, auth: auth, reg: reg, runner: runner,
+		store: store, home: home, work: work, auth: auth, reg: reg, runner: runner,
 		model: &scriptedProvider{steps: steps}, broker: &scriptedBroker{},
 	}
 	set := protected.New(home)

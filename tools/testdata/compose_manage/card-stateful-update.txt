@@ -3,23 +3,28 @@
 ========================================================================
 Target:        lab1 · unknown env (unverified)
 Reversibility: Irreversible (cannot be undone)
+Undo:          On failure use the reported rollback command to restore prior images. Restore volume
+               data separately from backup.
 Why Tier 2:    stateful change, irreversible action
+Targets:       shop/db (re-type)
 Action:        compose_manage — Update 1 service in project shop. db has writable data volume
-               pgdata; a failed upgrade will NOT be rolled back automatically. On failure the result
-               gives the prior digest and the exact manual rollback command
+               pgdata; a failed upgrade will NOT be rolled back automatically. The reviewed Compose
+               config is passed on standard input.
+Plan SHA-256:  <reviewed digest>
 
 Command:
-  /usr/bin/docker compose --project-directory /srv/shop -f /srv/shop/compose.yaml -f
+  /usr/bin/docker compose --project-directory /srv/shop --env-file /dev/null -f - -f
   ↳ /var/lib/cvkeharness/compose-journal/shop-<plan>.pin.json up -d --wait --wait-timeout 30
   ↳ --no-deps -- db
 
 Changes:
-  - [container] update db (STATEFUL)
-    postgres@sha256:333333333333 -> postgres@sha256:444444444444
+  1. [container] update shop/db (STATEFUL)
+     running on postgres@sha256:3333333333333333333333333333333333333333333333333333333333333333 ->
+       running on postgres@sha256:4444444444444444444444444444444444444444444444444444444444444444
 
 Effects:
-  - remote.container_changes: update service in compose project shop (db)
-  - network.outbound: resolve image digests from their registries and pull the pinned images (shop)
+  1. remote.container_changes: up service (see change 1)
+  2. network.outbound: resolve image digests from their registries and pull the pinned images
 
-Scope:         Single-use exact match
+Scope:         Single-use approval.
 ========================================================================

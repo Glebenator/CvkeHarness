@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"runtime/debug"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/cases"
@@ -109,7 +110,7 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	}
 
 	// A Reviewer may bind its Run to what Review computed (package_manage
-	// records its plan), so review on every path; on allow the card is
+	// binds its plan), so review on allow and ask; on allow the card is
 	// simply not shown.
 	var reviewed *approval.EffectCard
 	if r, ok := tool.(tools.Reviewer); ok {
@@ -119,14 +120,22 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		}
 		reviewed = &card
 	}
+	card := a.genericCard(tool, display, reviewed, effects)
+	runCtx := ctx
+	if card.PlanDigest != "" {
+		runCtx = tools.WithReviewedPlan(ctx, args, card.PlanDigest, time.Now().Add(approvalWindow))
+	}
 	if decision == sp.DecisionAllow {
-		return a.runTool(ctx, tool, args, ev)
+		return a.runTool(runCtx, tool, args, ev)
 	}
 
-	card := a.genericCard(tool.Name(), display, reviewed, effects)
 	scope := a.genericScope(tool.Name(), args, effects)
-	if status, detail := a.approve(ctx, ev, display, card, scope, reason); status != ToolOK {
-		return a.finish(ev, status, detail), nil
+	if card.PlanDigest != "" {
+		scope.EffectDigest = plannedEffectDigest(scope.EffectDigest, card.PlanDigest)
+	}
+	digest, status, detail := a.approve(ctx, ev, display, card, scope, reason)
+	if status != ToolOK {
+		return a.finish(ev, status, detail), approvalStop(status)
 	}
 	// Derive the action again before anything is minted: if what the
 	// effects describe changed while the operator decided, the approval
@@ -135,7 +144,7 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	if err != nil {
 		return a.refuse(ctx, ev, display, err), nil
 	}
-	if effectDigest(fresh) != scope.EffectDigest {
+	if effectDigest(fresh) != effectDigest(effects) {
 		return a.finish(ev, ToolError, "not run: what the action would do changed after it was reviewed; it needs a fresh approval"), nil
 	}
 	if d, why := a.decide(ctx, tool.Name(), args, fresh); d != sp.DecisionAllow && d != sp.DecisionAsk {
@@ -146,6 +155,10 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	if err != nil {
 		return a.finish(ev, ToolError, "could not record the approval grant: "+err.Error()), nil
 	}
+	if grant.Digest != digest {
+		a.revoke(ctx, grant.ID)
+		return a.finish(ev, ToolError, "not run: the policy changed after approval"), nil
+	}
 	consumed, err := a.opts.Authority.ConsumeGrant(ctx, scope)
 	if err != nil || !consumed {
 		a.revoke(ctx, grant.ID)
@@ -153,7 +166,7 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	}
 	// The marker tells tools that gate their own unconfined steps on an
 	// approval (log_inspect, service_inspect) that this call was approved.
-	return a.runTool(tools.WithGrantRequired(ctx), tool, args, ev)
+	return a.runTool(tools.WithGrantRequired(runCtx), tool, args, ev)
 }
 
 // dispatchShell follows tools.ShellTool's contract: Preflight, then either
@@ -206,8 +219,10 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 			a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(decision), reason)
 			return a.finish(ev, ToolDenied, reason), nil
 		}
-		if status, detail := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason); status != ToolOK {
-			return a.finish(ev, status, detail), nil
+		review.Card.Operation = nil
+		digest, status, detail := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason)
+		if status != ToolOK {
+			return a.finish(ev, status, detail), approvalStop(status)
 		}
 		fresh, err := sh.Preflight(args)
 		if err != nil {
@@ -222,6 +237,10 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 		grant, err := a.opts.Authority.MintGrant(ctx, review.Scope, a.opts.GrantTTL)
 		if err != nil {
 			return a.finish(ev, ToolError, "could not record the approval grant: "+err.Error()), nil
+		}
+		if grant.Digest != digest {
+			a.revoke(ctx, grant.ID)
+			return a.finish(ev, ToolError, "not run: the policy changed after approval"), nil
 		}
 		res, err := a.execute(tools.WithGrantRequired(ctx), tool, args)
 		// A no-op when Run consumed it; otherwise the grant must not
@@ -298,10 +317,10 @@ func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, e
 // approve asks the broker about card and audits the answer. It returns
 // ToolOK only for an approval given at (at least) the tier the card
 // requires.
-func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string) (ToolStatus, string) {
+func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string) (string, ToolStatus, string) {
 	digest, err := a.opts.Authority.ScopeDigest(ctx, scope)
 	if err != nil {
-		return ToolError, "could not bind the approval to this action: " + err.Error()
+		return digest, ToolError, "could not bind the approval to this action: " + err.Error()
 	}
 	req := approval.Request{
 		ID: newID(), Card: card, Reason: oneLine(reason, 1024), GrantDigest: digest,
@@ -311,7 +330,9 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	req.Advice = a.advise(ctx, card, req.Reason)
 	a.emit(Event{Kind: EventApprovalRequested, Approval: &ApprovalEvent{CallID: ev.CallID, Request: req}})
 	dec, err := a.opts.Broker.Decide(ctx, req)
-	if err != nil && dec.Outcome == approval.Approved {
+	if errors.Is(err, approval.ErrOperatorCancelled) {
+		dec.Outcome = approval.Cancelled
+	} else if err != nil && dec.Outcome == approval.Approved {
 		dec.Outcome = approval.Rejected
 	}
 	if dec.Outcome == "" {
@@ -330,10 +351,10 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 		Tier: dec.Tier.String(), Channel: dec.Channel,
 	})
 	switch {
-	case ctx.Err() != nil:
-		return ToolCancelled, "the turn was cancelled while waiting for approval"
+	case ctx.Err() != nil || dec.Outcome == approval.Cancelled:
+		return digest, ToolCancelled, "the turn was cancelled while waiting for approval"
 	case dec.Outcome == approval.Deferred:
-		return ToolDeferred, "this action requires operator approval and no operator is present"
+		return digest, ToolDeferred, "this action requires operator approval and no operator is present"
 	case dec.Outcome != approval.Approved:
 		detail := "rejected by the operator"
 		if dec.Note != "" {
@@ -342,13 +363,20 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 		if err != nil {
 			detail += ": " + err.Error()
 		}
-		return ToolRejected, detail
+		return digest, ToolRejected, detail
 	case underTier:
-		return ToolError, fmt.Sprintf("not run: the approval was given at Tier %d but this action requires Tier %d", dec.Tier, required)
+		return digest, ToolError, fmt.Sprintf("not run: the approval was given at Tier %d but this action requires Tier %d", dec.Tier, required)
 	case auditErr != nil:
-		return ToolError, "not run: the approval could not be recorded in the audit log"
+		return digest, ToolError, "not run: the approval could not be recorded in the audit log"
 	}
-	return ToolOK, ""
+	return digest, ToolOK, ""
+}
+
+func approvalStop(status ToolStatus) error {
+	if status == ToolCancelled {
+		return approval.ErrOperatorCancelled
+	}
+	return nil
 }
 
 // genericCard builds the card for a generic tool: the tool's own Reviewer
@@ -357,7 +385,8 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 // target verification are cleared: the loop cannot verify them for these
 // tools. A tool's dry-run claim survives only when every effect is
 // read-class, which is what Tier 0 requires anyway.
-func (a *Agent) genericCard(name, display string, reviewed *approval.EffectCard, effects []sp.Effect) approval.EffectCard {
+func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.EffectCard, effects []sp.Effect) approval.EffectCard {
+	name := tool.Name()
 	var card approval.EffectCard
 	if reviewed != nil {
 		card = *reviewed
@@ -372,8 +401,10 @@ func (a *Agent) genericCard(name, display string, reviewed *approval.EffectCard,
 	card.DryRun = card.DryRun && readOnly(effects)
 	// Show exactly the effects the grant binds.
 	card.Effects = effects
-	if card.Target.Host == "" {
-		card.Target.Host = a.opts.Host
+	switch tool.(type) {
+	case *tools.RecoveryManageTool, *tools.RecoveryFleetTool:
+	default:
+		card.Operation = nil
 	}
 	return a.finalizeCard(card)
 }
@@ -393,6 +424,7 @@ func readOnly(effects []sp.Effect) bool {
 // finalizeCard attaches the session taint and fixes the tier: an ask always
 // prompts (at least Tier 1), and the plan 2.7 floor applies.
 func (a *Agent) finalizeCard(card approval.EffectCard) approval.EffectCard {
+	card.Target = approval.Target{Host: a.opts.Host, Environment: a.opts.Environment}
 	card.Taint = a.taint.snapshot()
 	card.Tier = max(card.Tier, approval.Tier1)
 	if card.SalientTarget == "" {
@@ -416,6 +448,11 @@ func (a *Agent) genericScope(name string, args json.RawMessage, effects []sp.Eff
 
 // effectDigest hashes the canonical JSON encoding of effects (struct field
 // order is fixed, so equal effect lists hash equally).
+func plannedEffectDigest(effects, plan string) string {
+	sum := sha256.Sum256([]byte("reviewed-plan/v1:" + effects + ":" + plan))
+	return hex.EncodeToString(sum[:])
+}
+
 func effectDigest(effects []sp.Effect) string {
 	data, _ := json.Marshal(effects)
 	sum := sha256.Sum256(data)

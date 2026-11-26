@@ -134,6 +134,7 @@ func bundle(decisions map[string]Decision, l limits) map[string]string {
 	for id, decision := range decisions {
 		out[id] = string(decision)
 	}
+	out[SettingMemoryWrite] = out[SettingFileOverwrite]
 	out[SettingRememberApprovals] = strconv.FormatBool(l.remember)
 	out[SettingProtectCritical] = strconv.FormatBool(l.protectCritical)
 	out[SettingProtectCredentials] = strconv.FormatBool(l.protectCredentials)

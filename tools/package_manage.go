@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
@@ -39,6 +38,8 @@ type PackageManageConfig struct {
 	GOOS        string
 	Host        string
 	Snapshotter Snapshotter
+	// SudoArgv optionally supplies a trusted elevation adapter.
+	SudoArgv func(proc.Tier, []string) ([]string, error)
 }
 
 type packageManageTool struct {
@@ -48,9 +49,8 @@ type packageManageTool struct {
 	euid        func() int
 	btrfsRoot   func() bool
 
-	mu      sync.Mutex
-	reviews map[[sha256.Size]byte]packageReview
-	apply   chan struct{}
+	planReviews
+	apply chan struct{}
 }
 
 const (
@@ -131,8 +131,11 @@ func NewPackageManage(cfg PackageManageConfig) Tool {
 	}
 	cfg.OutputBytes = min(max(512, cfg.OutputBytes), 1<<20)
 	cfg.TrustedPath = slices.Clone(cfg.TrustedPath)
-	return &packageManageTool{cfg: cfg, resolveSudo: proc.SudoArgv, euid: os.Geteuid,
-		btrfsRoot: packageBtrfsRoot, reviews: make(map[[sha256.Size]byte]packageReview), apply: make(chan struct{}, 1)}
+	if cfg.SudoArgv == nil {
+		cfg.SudoArgv = proc.SudoArgv
+	}
+	return &packageManageTool{cfg: cfg, resolveSudo: cfg.SudoArgv, euid: os.Geteuid,
+		btrfsRoot: packageBtrfsRoot, apply: make(chan struct{}, 1)}
 }
 
 var (
@@ -300,11 +303,11 @@ func (a packageOperation) effects() []securitypolicy.Effect {
 	}
 	effects := make([]securitypolicy.Effect, 0, len(targets)+1)
 	for _, target := range targets {
-		effects = append(effects, securitypolicy.Effect{Setting: setting, Target: target, Detail: a.Action + " with " + a.Manager})
+		effects = append(effects, securitypolicy.Effect{Setting: setting, Target: a.Manager + "/" + target, Detail: a.Action + " with " + a.Manager})
 	}
 	if a.Action != "plan" && a.Manager != "brew" {
 		effects = append(effects, securitypolicy.Effect{Setting: securitypolicy.SettingPrivilegeEscalation,
-			Target: a.Manager, Detail: "run the system package transaction with administrative privileges"})
+			Detail: "run the system package transaction with administrative privileges"})
 	}
 	return effects
 }
@@ -589,60 +592,7 @@ func (t *packageManageTool) applyArgv(a packageOperation) ([]string, error) {
 	return argv, nil
 }
 
-// Review records the plan the operator was shown; Run applies only that
-// plan. The record is keyed by the SHA-256 of the exact argument bytes and
-// nothing else: the dispatcher calls Review and then Run with the same
-// json.RawMessage for every call (allow or ask) and handles one call at a
-// time. A record is single-use (Run consumes it before it does anything
-// else), expires after packageReviewTTL (the approval window plus a short
-// margin) and the table is bounded (the oldest record is evicted). A newer
-// Review of the same bytes replaces the older record, so the plan applied
-// is always the one the most recent card showed; Run still re-derives the
-// plan and refuses with errPackageDrift if it changed since that review.
-// Authority still owns the separate execution grant.
-type packageReview struct {
-	digest  [sha256.Size]byte
-	expires time.Time
-}
-
-// packageMaxReviews bounds the pending review table.
-const packageMaxReviews = 64
-
-// errPackageUnreviewed is Run's refusal when no current review of these
-// exact argument bytes exists.
-var errPackageUnreviewed = errors.New("package_manage refused: no current review of these exact arguments (Review must run first, and each review allows one Run); nothing was changed")
-
-func (t *packageManageTool) recordReview(raw json.RawMessage, digest [sha256.Size]byte) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	now := time.Now()
-	for key, review := range t.reviews {
-		if !now.Before(review.expires) {
-			delete(t.reviews, key)
-		}
-	}
-	key := sha256.Sum256(raw)
-	if _, exists := t.reviews[key]; !exists && len(t.reviews) >= packageMaxReviews {
-		var oldest [sha256.Size]byte
-		first := true
-		for k, r := range t.reviews {
-			if first || r.expires.Before(t.reviews[oldest].expires) {
-				oldest, first = k, false
-			}
-		}
-		delete(t.reviews, oldest)
-	}
-	t.reviews[key] = packageReview{digest, now.Add(packageReviewTTL)}
-}
-
-func (t *packageManageTool) takeReview(raw json.RawMessage) (packageReview, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	key := sha256.Sum256(raw)
-	review, ok := t.reviews[key]
-	delete(t.reviews, key)
-	return review, ok && time.Now().Before(review.expires)
-}
+var errPackageUnreviewed = errors.New("package_manage refused: no current review of these exact arguments; nothing was changed")
 
 func packageDigest(m packageManifest, argv []string) [sha256.Size]byte {
 	b, _ := json.Marshal(struct {
@@ -679,7 +629,7 @@ func (t *packageManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	}
 	digest := packageDigest(m, argv)
 	if !dry {
-		t.recordReview(raw, digest)
+		t.recordReview(raw, digest, time.Now().Add(packageReviewTTL))
 	}
 
 	verb := map[string]string{"plan": "Preview", "upgrade": "Upgrade", "install": "Install", "remove": "Remove"}[a.Action]
@@ -708,38 +658,40 @@ func (t *packageManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	if packageRestartWarning(m) {
 		summary += " Expect a reboot or service restarts after core package updates."
 	}
-	const maxChanges = 12
-	if extra := len(m.Packages) - maxChanges; extra > 0 {
-		summary += fmt.Sprintf(" +%d more package changes.", extra)
-	}
 	card := approval.EffectCard{
 		Action: t.Name(), Summary: summary, Command: secrets.Mask(packageDisplayArgv(argv)),
 		DryRun: dry, Target: approval.Target{Host: t.cfg.Host}, Effects: a.effects(),
 		Reversibility: reversibility, SalientTarget: t.cfg.Host,
 	}
-	for _, p := range m.Packages[:min(maxChanges, len(m.Packages))] {
-		subject := p.Name
+	for _, p := range m.Packages {
+		subject := a.Manager + "/" + p.Name
 		if p.Arch != "" {
 			subject += ":" + p.Arch
 		}
 		card.Changes = append(card.Changes, approval.Change{
 			Kind: approval.ChangePackage, Subject: subject, Action: p.Action,
-			Before: secrets.Mask(p.Before), After: secrets.Mask(p.After),
+			Before: secrets.Mask(absentVersion(p.Before)), After: secrets.Mask(absentVersion(p.After)),
 		})
 	}
-	if len(card.Changes) == 1 {
-		card.SalientTarget = card.Changes[0].Subject
+	if !dry {
+		card.PlanDigest = fmt.Sprintf("%x", digest)
+		card.Undo = "Remove newly installed packages, reinstall prior versions from a trusted archive, and restore configuration or data from backup."
+		if a.Snapshot {
+			card.Undo = "Use the returned pre-change Btrfs snapshot path for operator-led root restoration."
+		} else if t.cfg.Snapshotter == nil || !t.btrfsRoot() {
+			card.Undo = "Snapshot unavailable. " + card.Undo
+		}
 	}
 	card.SalientTarget = approval.SalientTarget(card)
-	if !dry {
-		// The renderer clips long summaries. Keep the full digest in a
-		// dedicated row so every rendered card visibly binds its plan.
-		card.Changes = append(card.Changes, approval.Change{
-			Kind: approval.ChangeOther, Subject: t.cfg.Host, Action: "plan SHA-256", After: fmt.Sprintf("%x", digest),
-		})
-	}
 	card.Tier = approval.MinimumTier(card)
 	return card, nil
+}
+
+func absentVersion(version string) string {
+	if version == "" {
+		return "absent"
+	}
+	return version
 }
 
 func packageDisplayArgv(argv []string) string {
@@ -789,7 +741,7 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 		return t.result(a.Manager, "", string(data), false), nil
 	}
 
-	review, ok := t.takeReview(raw)
+	review, ok := t.takeReview(ctx, raw)
 	if !ok {
 		return Result{}, errPackageUnreviewed
 	}

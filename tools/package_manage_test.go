@@ -412,21 +412,21 @@ func TestPackageReviewBinding(t *testing.T) {
 	// The table is bounded: the oldest pending review is evicted.
 	first := json.RawMessage(`{"action":"upgrade","packages":["nginx"],"manager":"apt"}`)
 	packageReviewFor(t, f.tool, first)
-	for i := range packageMaxReviews {
-		f.tool.recordReview(json.RawMessage(fmt.Sprintf(`{"n":%d}`, i)), [32]byte{})
+	for i := range maxPendingPlanReviews {
+		f.tool.recordReview(json.RawMessage(fmt.Sprintf(`{"n":%d}`, i)), [32]byte{}, time.Now().Add(packageReviewTTL))
 	}
 	if _, err := f.tool.Run(ctx, first); !errors.Is(err, errPackageUnreviewed) {
 		t.Fatalf("evicted review still applies: %v", err)
 	}
-	if n := len(f.tool.reviews); n > packageMaxReviews {
+	if n := len(f.tool.reviews); n > maxPendingPlanReviews {
 		t.Fatalf("%d pending reviews", n)
 	}
-	f.tool.reviews = map[[32]byte]packageReview{}
+	f.tool.reviews = map[[32]byte]planReview{}
 
 	// An expired review is refused.
 	packageReviewFor(t, f.tool, old)
 	key := sha256.Sum256(old)
-	f.tool.reviews[key] = packageReview{f.tool.reviews[key].digest, time.Now().Add(-time.Second)}
+	f.tool.reviews[key] = planReview{f.tool.reviews[key].digest, time.Now().Add(-time.Second)}
 	if _, err := f.tool.Run(ctx, old); !errors.Is(err, errPackageUnreviewed) {
 		t.Fatalf("expired review = %v", err)
 	}
@@ -528,7 +528,7 @@ func TestPackageBrewAndDnfApply(t *testing.T) {
 			"else\n printf 'Applied with NONINTERACTIVE=%s\\n' \"$NONINTERACTIVE\"\nfi")
 		raw := json.RawMessage(`{"action":"install","packages":["hello"]}`)
 		card := packageReviewFor(t, f.tool, raw)
-		if len(card.Changes) != 3 || len(card.Effects) != 1 || !strings.HasSuffix(card.Command, "brew install --formula hello") {
+		if len(card.Changes) != 2 || len(card.Effects) != 1 || !strings.HasSuffix(card.Command, "brew install --formula hello") {
 			t.Fatalf("card = %+v", card)
 		}
 		res := runPackageTest(t, f.tool, raw)
@@ -546,7 +546,7 @@ func TestPackageBrewAndDnfApply(t *testing.T) {
 		f.binary(t, "rpm", "printf 'openssl.x86_64\\t1:3.2.2-1.fc40\\n'")
 		raw := json.RawMessage(`{"action":"upgrade","all":true}`)
 		card := packageReviewFor(t, f.tool, raw)
-		if len(card.Changes) != 5 || !strings.Contains(card.Summary, "Download 69 k") {
+		if len(card.Changes) != 4 || !strings.Contains(card.Summary, "Download 69 k") {
 			t.Fatalf("card = %+v", card)
 		}
 		res := runPackageTest(t, f.tool, raw)
@@ -604,12 +604,11 @@ func TestPackageCards(t *testing.T) {
 			argv := cmd.argv(false)
 			digest := packageDigest(manifest, argv)
 			argv[0] = "/usr/bin/apt-get"
-			binding := &card.Changes[len(card.Changes)-1]
-			if binding.After != fmtDigest(digest) {
-				t.Fatalf("card binding = %+v, want %x", binding, digest)
+			if card.PlanDigest != fmtDigest(digest) {
+				t.Fatalf("card binding = %q, want %x", card.PlanDigest, digest)
 			}
-			binding.After = fmtDigest(packageDigest(manifest, argv))
-			card.Command = strings.Replace(card.Command, f.dir+"/apt-get", argv[0], 1)
+			card.PlanDigest = fmtDigest(packageDigest(manifest, argv))
+			card.Command = strings.Replace(card.Command, cmd.binary, argv[0], 1)
 			got := approval.FormatCard(approval.Request{Card: card}, approval.FormatOptions{Width: 100})
 			if os.Getenv("CVKE_UPDATE_PACKAGE_GOLDENS") == "1" {
 				if err := os.WriteFile(filepath.Join("testdata", "package_manage", c.name), []byte(got), 0o644); err != nil {

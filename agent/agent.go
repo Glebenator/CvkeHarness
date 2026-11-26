@@ -77,6 +77,8 @@ type Options struct {
 	// use the same label everywhere it names the host (status header,
 	// typed tools). Default "localhost".
 	Host string
+	// Environment is the operator-configured target environment.
+	Environment string
 	// WorkDir is the working directory tools resolve relative paths from
 	// (it is bound into every grant). Default os.Getwd.
 	WorkDir string
@@ -84,6 +86,8 @@ type Options struct {
 	Principal string
 	// SystemPrompt overrides the generated system prompt.
 	SystemPrompt string
+	// Reference retrieves a bounded historical reference block for the current turn.
+	Reference func(context.Context) (string, error)
 	// Unattended tells the TaintLock no operator is present.
 	Unattended bool
 
@@ -286,6 +290,7 @@ func (a *Agent) Run(ctx context.Context, userText string) (TurnResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var res TurnResult
+	a.refreshReference(ctx)
 	a.messages = append(a.messages, provider.Message{Role: provider.RoleUser, Content: secrets.Mask(userText)})
 	userIdx := len(a.messages) - 1
 	for {
@@ -345,8 +350,15 @@ func (a *Agent) Run(ctx context.Context, userText string) (TurnResult, error) {
 			content, stop := a.dispatch(ctx, call)
 			a.answer(call, content)
 			if stop != nil {
+				status, detail := ToolSkipped, "an earlier tool in this turn crashed"
+				if errors.Is(stop, approval.ErrOperatorCancelled) {
+					status, detail = ToolCancelled, "the operator cancelled the turn"
+					if ctx.Err() != nil {
+						stop = ctx.Err()
+					}
+				}
 				for _, rest := range calls[i+1:] {
-					a.answer(rest, a.synthetic(rest, ToolSkipped, "an earlier tool in this turn crashed"))
+					a.answer(rest, a.synthetic(rest, status, detail))
 				}
 				return res, stop
 			}

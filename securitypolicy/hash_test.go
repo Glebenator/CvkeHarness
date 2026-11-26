@@ -123,3 +123,33 @@ func TestPolicyHashTracksBundleRevision(t *testing.T) {
 		t.Fatal("a shipped-default revision bump must trip the policy hash")
 	}
 }
+
+func TestComposeListsAndMemoryWriteAreOptInHashInputs(t *testing.T) {
+	base := DefaultSelection()
+	want := mustResolve(t, base).Hash
+	for _, id := range []string{ListComposePrivileged, ListComposeHostNamespaces, ListComposeCapAdd, ListComposeHostMounts, ListComposeDevices} {
+		s := base.Clone()
+		s.Lists = map[string][]string{id: nil}
+		if got := mustResolve(t, s).Hash; got != want {
+			t.Errorf("empty list %s changed the hash to %s", id, got)
+		}
+		s.Lists[id] = []string{"fixture"}
+		if got := mustResolve(t, s).Hash; got == want {
+			t.Errorf("configured list %s did not change the hash", id)
+		}
+	}
+	if err := base.SetOverride(SettingFileOverwrite, string(DecisionDeny)); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustResolve(t, base).Decision(SettingMemoryWrite); got != DecisionDeny {
+		t.Fatalf("default memory.write = %s", got)
+	}
+	before := mustResolve(t, base).Hash
+	if err := base.SetOverride(SettingMemoryWrite, string(DecisionAsk)); err != nil {
+		t.Fatal(err)
+	}
+	policy := mustResolve(t, base)
+	if policy.Hash == before || policy.Decision(SettingMemoryWrite) != DecisionAsk {
+		t.Fatal("memory.write override did not change the policy and hash")
+	}
+}

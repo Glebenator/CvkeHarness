@@ -77,6 +77,7 @@ const (
 	SettingDatabaseDestructive = "remote.database_destructive"
 	SettingScheduledChanges    = "autonomy.scheduled_changes"
 	SettingCredentialAccess    = "data.credential_access"
+	SettingMemoryWrite         = "memory.write"
 	SettingRememberApprovals   = "approval.reuse_this_session"
 	SettingProtectCritical     = "filesystem.protect_critical_paths"
 	SettingProtectCredentials  = "filesystem.protect_credential_paths"
@@ -128,6 +129,7 @@ var settings = []Setting{
 	{SettingDatabaseDestructive, "Network and remote", "Destructive database", "DROP, TRUNCATE, and unbounded DELETE operations", KindDecision, 0, 0},
 	{SettingScheduledChanges, "Autonomy", "Scheduled changes", "Cron, at, timers, and durable background-job mutations", KindDecision, 0, 0},
 	{SettingCredentialAccess, "Data", "Credential access", "Read or expose secret-bearing files, environment, or process data", KindDecision, 0, 0},
+	{SettingMemoryWrite, "Data", "Record operational memory", "Write target-scoped reference data", KindDecision, 0, 0},
 	{SettingRememberApprovals, "Approvals", "Reuse approvals", "Reuse an exact human-approved action during this process only", KindBool, 0, 0},
 	{SettingMaxCommandBytes, "Limits", "Command bytes", "Maximum UTF-8 command size before execution", KindInt, 256, 65536},
 	{SettingMaxSegments, "Limits", "Command segments", "Maximum commands in one chained shell action", KindInt, 1, 64},
@@ -139,8 +141,13 @@ var settings = []Setting{
 // duplicates are not significant. A deny entry always beats an allow entry
 // in the consuming tool.
 const (
-	ListServiceAllow = "services.allow"
-	ListServiceDeny  = "services.deny"
+	ListServiceAllow          = "services.allow"
+	ListServiceDeny           = "services.deny"
+	ListComposePrivileged     = "compose.allow_privileged"
+	ListComposeHostNamespaces = "compose.allow_host_namespaces"
+	ListComposeCapAdd         = "compose.allow_cap_add"
+	ListComposeHostMounts     = "compose.allow_host_mounts"
+	ListComposeDevices        = "compose.allow_devices"
 )
 
 // ListSpec describes one operator list.
@@ -153,6 +160,11 @@ type ListSpec struct {
 var lists = []ListSpec{
 	{ListServiceAllow, "Allowed units", "Service units service_manage may act on (glob patterns)"},
 	{ListServiceDeny, "Denied units", "Service units service_manage must never act on (glob patterns)"},
+	{ListComposePrivileged, "Privileged services", "Exact Compose services allowed to disable container confinement"},
+	{ListComposeHostNamespaces, "Host namespaces", "Exact Compose services allowed to use host namespaces"},
+	{ListComposeCapAdd, "Container capabilities", "Exact Linux capability names allowed in Compose cap_add"},
+	{ListComposeHostMounts, "Container host mounts", "Exact critical host paths allowed as Compose mount sources"},
+	{ListComposeDevices, "Container devices", "Exact host devices allowed in Compose devices"},
 }
 
 const (
@@ -407,6 +419,10 @@ func Resolve(selection *Selection) (EffectivePolicy, error) {
 	for key, value := range selection.Overrides {
 		effective.values[key] = value
 		effective.origins[key] = OriginOverride
+	}
+	if _, set := selection.Overrides[SettingMemoryWrite]; !set {
+		effective.values[SettingMemoryWrite] = effective.values[SettingFileOverwrite]
+		effective.origins[SettingMemoryWrite] = effective.origins[SettingFileOverwrite]
 	}
 	effective.Hash = policyHash(selection)
 	return effective, nil

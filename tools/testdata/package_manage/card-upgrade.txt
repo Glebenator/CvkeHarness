@@ -3,25 +3,25 @@
 ========================================================================
 Target:        debian-lab · unknown env (unverified)
 Reversibility: Cannot be undone automatically
+Undo:          Snapshot unavailable. Remove newly installed packages, reinstall prior versions from
+               a trusted archive, and restore configuration or data from backup.
 Why Tier 2:    cannot be undone automatically
-Targets:       nginx (re-type), debian-lab, apt
+Targets:       apt/nginx (re-type)
 Action:        package_manage — Upgrade 1 package with apt (0 install, 1 upgrade, 0 remove). Package
                changes are not automatically reversible.
+Plan SHA-256:  6b3580675bbceefd219ad0b418930873f836754a0949c8656637bfb3ad6f84d6
 
 Command:
   /usr/bin/apt-get -y -o Dpkg::Options::=--force-confold -o APT::Get::allow-remove-essential=false
   ↳ --only-upgrade install nginx
 
 Changes:
-  1. [package] upgrade nginx
+  1. [package] upgrade apt/nginx
      1.26.2 -> 1.26.3
-  2. [other] plan SHA-256 debian-lab
-     after: 6b3580675bbceefd219ad0b418930873f836754a0949c8656637bfb3ad6f84d6
 
 Effects:
-  1. system.package_changes: upgrade with apt (nginx)
+  1. system.package_changes: upgrade with apt (see change 1)
   2. system.privilege_escalation: run the system package transaction with administrative privileges
-     (apt)
 
 Scope:         Single-use approval.
 ========================================================================

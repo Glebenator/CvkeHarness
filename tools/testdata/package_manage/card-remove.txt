@@ -3,25 +3,25 @@
 ========================================================================
 Target:        debian-lab · unknown env (unverified)
 Reversibility: Cannot be undone automatically
+Undo:          Snapshot unavailable. Remove newly installed packages, reinstall prior versions from
+               a trusted archive, and restore configuration or data from backup.
 Why Tier 2:    destructive delete, cannot be undone automatically
-Targets:       nginx (re-type), debian-lab, apt
+Targets:       apt/nginx (re-type)
 Action:        package_manage — Remove 1 package with apt (0 install, 0 upgrade, 1 remove). Package
                changes are not automatically reversible.
+Plan SHA-256:  3ca551f3651c24228464b799bb6a628e88924c362a6ada7af97dc199cdbfc876
 
 Command:
   /usr/bin/apt-get -y -o Dpkg::Options::=--force-confold -o APT::Get::allow-remove-essential=false
   ↳ remove nginx
 
 Changes:
-  1. [package] remove nginx
-     before: 1.26.2
-  2. [other] plan SHA-256 debian-lab
-     after: 3ca551f3651c24228464b799bb6a628e88924c362a6ada7af97dc199cdbfc876
+  1. [package] remove apt/nginx
+     1.26.2 -> absent
 
 Effects:
-  1. system.package_changes: remove with apt (nginx)
+  1. system.package_changes: remove with apt (see change 1)
   2. system.privilege_escalation: run the system package transaction with administrative privileges
-     (apt)
 
 Scope:         Single-use approval.
 ========================================================================

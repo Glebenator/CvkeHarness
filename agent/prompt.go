@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -108,7 +109,7 @@ func wrapResult(tool string, status ToolStatus, taint string, truncated bool, bo
 	var b strings.Builder
 	fmt.Fprintf(&b, "[tool_result id=%s tool=%s status=%s untrusted=true taint=%q truncated=%t]\n",
 		id, tool, status, oneLine(taint, 256), truncated)
-	b.WriteString(body)
+	b.WriteString(strings.ReplaceAll(body, "[end tool_result", `\x5bend tool_result`))
 	if !strings.HasSuffix(body, "\n") {
 		b.WriteByte('\n')
 	}
@@ -260,5 +261,20 @@ func (s *textStream) cut(limit int) int {
 func (s *textStream) out(text string) {
 	if text = safeText(text); text != "" {
 		s.emit(text)
+	}
+}
+
+func (a *Agent) refreshReference(ctx context.Context) {
+	if a.opts.Reference == nil {
+		return
+	}
+	a.messages[0].Content = a.opts.SystemPrompt
+	reference, err := a.opts.Reference(ctx)
+	if err != nil {
+		a.emit(Event{Kind: EventNotice, Text: oneLine("operational memory unavailable: "+err.Error(), 300)})
+		return
+	}
+	if reference != "" {
+		a.messages[0].Content += "\n" + reference
 	}
 }

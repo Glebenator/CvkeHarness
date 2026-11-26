@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/securitypolicy"
@@ -81,7 +82,8 @@ func newComposeFake(t *testing.T) *composeFake {
 	for name, body := range map[string]string{
 		"ps-healthy.json": composeFixture(t, "ps-healthy.json"), "ps-unhealthy.json": composeFixture(t, "ps-unhealthy.json"),
 		"ps-stopped.json": composeFixture(t, "ps-stopped.json"),
-		"id-web":          idWeb + "\n", "id-db": idDB + "\n",
+		"hash":            strings.Repeat("a", 64) + "\n", "hash-web": "web " + strings.Repeat("a", 64) + "\n", "hash-db": "db " + strings.Repeat("a", 64) + "\n",
+		"id-web": idWeb + "\n", "id-db": idDB + "\n",
 		"rd-web": `["nginx@` + dWebOld + `"]` + "\n", "rd-db": `["postgres@` + dDBOld + `"]` + "\n",
 		"reg-web": `"` + dWebNew + `"` + "\n", "reg-db": `"` + dDBNew + `"` + "\n",
 		"up-ok":   "Container shop-web-1 Recreated\nContainer shop-web-1 Healthy\n",
@@ -92,6 +94,15 @@ func newComposeFake(t *testing.T) *composeFake {
 	}
 	f.flush()
 	return f
+}
+
+func realComposeBinary(t *testing.T, f *composeFake) string {
+	t.Helper()
+	path, err := filepath.EvalSymlinks(filepath.Join(f.bin, "docker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func composeFixture(t *testing.T, name string) string {
@@ -126,6 +137,9 @@ func (f *composeFake) flush() {
 	rules := append(append([]string(nil), f.overrides...),
 		"*|compose * config --format json|0|config.json|",
 		"0|compose * ps --all --format json|0|ps-healthy.json|",
+		`*|inspect --format {{index .Config.Labels "com.docker.compose.config-hash"}} -- *|0|hash|`,
+		"*|compose * config --hash web|0|hash-web|",
+		"*|compose * config --hash db|0|hash-db|",
 		"*|inspect --format {{.Image}} -- c0ffee00web1|0|id-web|",
 		"*|inspect --format {{.Image}} -- c0ffee000db1|0|id-db|",
 		"*|image inspect --format {{json .RepoDigests}} -- "+idWeb+"|0|rd-web|",
@@ -246,6 +260,9 @@ func TestComposeManageGate(t *testing.T) {
 		want  string
 		allow ComposeAllowlist
 	}{
+		{"volumes_from", func(f *composeFake) { f.service("web")["volumes_from"] = []string{"db"} }, "volumes_from is unsupported", ComposeAllowlist{}},
+		{"sysctls", func(f *composeFake) { f.service("web")["sysctls"] = map[string]string{"net.core.somaxconn": "2048"} }, "sysctls require", ComposeAllowlist{HostNamespaces: []string{"web"}}},
+		{"cgroup_parent", func(f *composeFake) { f.service("web")["cgroup_parent"] = "system.slice" }, "cgroup_parent requires", ComposeAllowlist{HostNamespaces: []string{"web"}}},
 		{"privileged", func(f *composeFake) { f.service("web")["privileged"] = true }, "service web: privileged: true", ComposeAllowlist{Privileged: []string{"web"}}},
 		{"pid host", func(f *composeFake) { f.service("web")["pid"] = "host" }, "service web: pid: host", ComposeAllowlist{HostNamespaces: []string{"web"}}},
 		{"network host", func(f *composeFake) { f.service("web")["network_mode"] = "host" }, "service web: network_mode: host", ComposeAllowlist{HostNamespaces: []string{"web"}}},
@@ -332,6 +349,51 @@ func bindEdit(src string) func(*composeFake) {
 	}
 }
 
+func TestComposeManageRejectsNonImageDrift(t *testing.T) {
+	f := newComposeFake(t)
+	f.service("web")["environment"] = map[string]string{"CHANGED": "true"}
+	f.write(filepath.Join(f.bin, "hash-web"), "web "+strings.Repeat("b", 64))
+	f.flush()
+	_, err := f.tool(ComposeAllowlist{}).Review(t.Context(), f.args(`"action":"up","services":["web"]`))
+	if !errors.Is(err, ErrNotApprovable) || !strings.Contains(err.Error(), "non-image service configuration changed") {
+		t.Fatalf("configuration drift should refuse: %v", err)
+	}
+	if strings.Contains(f.calls(), " up ") {
+		t.Fatal("Compose ran a mutation during the preview")
+	}
+}
+
+func TestComposeManagePrunesJournals(t *testing.T) {
+	f := newComposeFake(t)
+	tool := f.tool(ComposeAllowlist{})
+	if err := os.MkdirAll(tool.journalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	expired := filepath.Join(tool.journalDir, "shop-111111111111.rollback.json")
+	recent := filepath.Join(tool.journalDir, "shop-222222222222.rollback.json")
+	unrelated := filepath.Join(tool.journalDir, "notes.json")
+	for _, path := range []string{expired, recent, unrelated} {
+		f.write(path, "{}")
+	}
+	old := time.Now().Add(-31 * 24 * time.Hour)
+	for _, path := range []string{expired, unrelated} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tool.Run(t.Context(), f.args(`"action":"plan"`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(expired); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired journal remains: %v", err)
+	}
+	for _, path := range []string{recent, unrelated} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestComposeManageSpecCap(t *testing.T) {
 	f := newComposeFake(t)
 	f.config["x-pad"] = strings.Repeat("a", composeSpecCap)
@@ -396,8 +458,8 @@ func TestComposeManageEffects(t *testing.T) {
 	for _, e := range eff {
 		got[e.Setting+" "+e.Target]++
 	}
-	want := map[string]int{securitypolicy.SettingContainerChanges + " web": 1, securitypolicy.SettingContainerChanges + " db": 1,
-		securitypolicy.SettingContainerChanges + " shop": 1, securitypolicy.SettingNetworkAccess + " shop": 1}
+	want := map[string]int{securitypolicy.SettingContainerChanges + " shop/web": 1, securitypolicy.SettingContainerChanges + " shop/db": 1,
+		securitypolicy.SettingNetworkAccess + " ": 1}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("effects = %v", got)
 	}
@@ -426,9 +488,9 @@ func TestComposeManageUpPinsDigestsAndJournals(t *testing.T) {
 		t.Fatalf("journals = %v", journals)
 	}
 	pin := strings.TrimSuffix(journals[0], ".rollback.json") + ".pin.json"
-	wantUp := fmt.Sprintf("compose --project-directory %s -f %s -f %s up -d --wait --wait-timeout 30 --no-deps -- db web",
-		f.real, filepath.Join(f.real, "compose.yaml"), pin)
-	if !strings.Contains(f.calls(), wantUp+"\n") || card.Command != filepath.Join(f.bin, "docker")+" "+wantUp {
+	wantUp := fmt.Sprintf("compose --project-directory %s --env-file /dev/null -f - -f %s up -d --wait --wait-timeout 30 --no-deps -- db web",
+		f.real, pin)
+	if !strings.Contains(f.calls(), wantUp+"\n") || card.Command != realComposeBinary(t, f)+" "+wantUp {
 		t.Fatalf("up argv missing\nwant %s\ncalls:\n%s\ncard: %s", wantUp, f.calls(), card.Command)
 	}
 	pinned := f.seen("pin")
@@ -506,12 +568,16 @@ func TestComposeManageCards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.name == "card-stateful-update.txt" && (approval.SalientTarget(card) != "shop" || card.Reversibility != approval.Irreversible) {
+			if c.name == "card-stateful-update.txt" && (approval.SalientTarget(card) != "shop/db" || card.Reversibility != approval.Irreversible) {
 				t.Fatalf("stateful card = %+v", card)
 			}
-			r := strings.NewReplacer(filepath.Join(f.bin, "docker"), "/usr/bin/docker", f.real, "/srv/shop",
+			r := strings.NewReplacer(realComposeBinary(t, f), "/usr/bin/docker", f.real, "/srv/shop",
 				filepath.Join(f.home, ".cvkeharness"), "/var/lib/cvkeharness")
 			card.Command = composeGoldenDigest.ReplaceAllString(r.Replace(card.Command), "shop-<plan>.")
+			if len(card.PlanDigest) != 64 {
+				t.Fatalf("invalid plan digest %q", card.PlanDigest)
+			}
+			card.PlanDigest = "<reviewed digest>"
 			got := approval.FormatCard(approval.Request{Card: card}, approval.FormatOptions{Width: 100})
 			if os.Getenv("CVKE_UPDATE_COMPOSE_GOLDENS") == "1" {
 				f.write(filepath.Join("testdata", "compose_manage", c.name), got)
@@ -564,8 +630,8 @@ func TestComposeManageStatelessRollback(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	journals, _ := filepath.Glob(filepath.Join(f.home, ".cvkeharness", "compose-journal", "shop-*.rollback.json"))
-	want := fmt.Sprintf("compose --project-directory %s -f %s -f %s up -d --wait --wait-timeout 30 --no-deps -- web\n",
-		f.real, filepath.Join(f.real, "compose.yaml"), journals[0])
+	want := fmt.Sprintf("compose --project-directory %s --env-file /dev/null -f - -f %s up -d --wait --wait-timeout 30 --no-deps -- web\n",
+		f.real, journals[0])
 	if !strings.Contains(f.calls(), want) {
 		t.Fatalf("rollback argv missing\nwant %s\ncalls:\n%s", want, f.calls())
 	}
@@ -582,7 +648,7 @@ func TestComposeManageStatefulHaltAndNotify(t *testing.T) {
 		t.Fatalf("card = %+v", card)
 	}
 	journals, _ := filepath.Glob(filepath.Join(f.home, ".cvkeharness", "compose-journal", "shop-*.rollback.json"))
-	manual := shellJoin([]string{filepath.Join(f.bin, "docker"), "compose", "--project-directory", f.real, "-f", filepath.Join(f.real, "compose.yaml"),
+	manual := shellJoin([]string{realComposeBinary(t, f), "compose", "--project-directory", f.real, "-f", filepath.Join(f.real, "compose.yaml"),
 		"-f", journals[0], "up", "-d", "--wait", "--wait-timeout", "30", "--no-deps", "--", "db"})
 	if !res.Failed || !strings.Contains(res.FailDetail, "halted without rollback: db") || !strings.Contains(res.Output, "HALTED, not rolled back") ||
 		!strings.Contains(res.Output, "manual rollback: "+manual) || !strings.Contains(res.Output, "prior digest: postgres@"+dDBOld) {
@@ -618,7 +684,7 @@ func TestComposeManageRestartAndStop(t *testing.T) {
 	f.rule("0|compose * stop|0|stop-ok|1")
 	f.rule("1|compose * ps --all --format json|0|ps-stopped.json|")
 	_, res = reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"stop"`))
-	if res.Failed || !strings.Contains(f.calls(), "-f "+filepath.Join(f.real, "compose.yaml")+" stop\n") {
+	if res.Failed || !strings.Contains(f.calls(), "--env-file /dev/null -f - stop\n") {
 		t.Fatalf("stop = %+v\n%s", res, f.calls())
 	}
 	f.write(filepath.Join(f.bin, "phase"), "0")

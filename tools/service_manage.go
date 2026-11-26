@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/securitypolicy"
@@ -39,6 +40,7 @@ var (
 // exact names without a unit-type suffix also match ".service"), and limits.
 type ServiceManageConfig struct {
 	Policy         securitypolicy.EffectivePolicy
+	Authority      authority.Authority // when set, takes precedence over Policy
 	OutputBytes    int
 	CommandTimeout time.Duration
 	VerifyTimeout  time.Duration
@@ -46,7 +48,9 @@ type ServiceManageConfig struct {
 	SelfUnit       string   // refused for stop/disable/restart; default cvkeharness.service
 	Host           string   // Effect Card host override; default os.Hostname()
 	TrustedPath    []string // fixed binary search dirs; empty uses proc.Resolve
-	GOOS           string   // backend selector (linux, darwin, windows); default runtime.GOOS
+	// SudoArgv optionally supplies a trusted elevation adapter.
+	SudoArgv func(proc.Tier, []string) ([]string, error)
+	GOOS     string // backend selector (linux, darwin, windows); default runtime.GOOS
 }
 
 type serviceManageArgs struct {
@@ -57,7 +61,8 @@ type serviceManageArgs struct {
 
 type serviceManageTool struct {
 	constructed               bool
-	allow, deny, trustedPath  []string
+	trustedPath               []string
+	policy                    func() securitypolicy.EffectivePolicy
 	selfUnit, host, goos      string
 	outputBytes               int
 	cmdTimeout, verifyTimeout time.Duration
@@ -81,13 +86,19 @@ func NewServiceManage(cfg ServiceManageConfig) (Tool, error) {
 			return nil, fmt.Errorf("service_manage: trusted path entry %q must be absolute", dir)
 		}
 	}
+	policy := func() securitypolicy.EffectivePolicy { return cfg.Policy }
+	if cfg.Authority != nil {
+		policy = cfg.Authority.Policy
+	}
+	if cfg.SudoArgv == nil {
+		cfg.SudoArgv = proc.SudoArgv
+	}
 	t := &serviceManageTool{
-		constructed: true, allow: cfg.Policy.List(securitypolicy.ListServiceAllow),
-		deny: cfg.Policy.List(securitypolicy.ListServiceDeny), trustedPath: slices.Clone(cfg.TrustedPath),
+		constructed: true, policy: policy, trustedPath: slices.Clone(cfg.TrustedPath),
 		selfUnit: strings.TrimSpace(cfg.SelfUnit), host: strings.TrimSpace(cfg.Host), goos: strings.TrimSpace(cfg.GOOS),
 		outputBytes: cfg.OutputBytes, cmdTimeout: cfg.CommandTimeout,
 		verifyTimeout: cfg.VerifyTimeout, verifyInterval: cfg.VerifyInterval,
-		geteuid: os.Geteuid, getuid: os.Getuid, sudoArgvFn: proc.SudoArgv,
+		geteuid: os.Geteuid, getuid: os.Getuid, sudoArgvFn: cfg.SudoArgv,
 	}
 	if t.goos == "" {
 		t.goos = runtime.GOOS
@@ -103,14 +114,14 @@ func NewServiceManage(cfg ServiceManageConfig) (Tool, error) {
 		}
 	}
 	if t.outputBytes <= 0 {
-		t.outputBytes = cfg.Policy.Int(securitypolicy.SettingMaxOutputBytes)
+		t.outputBytes = policy().Int(securitypolicy.SettingMaxOutputBytes)
 	}
 	if t.outputBytes <= 0 {
 		t.outputBytes = 8192
 	}
 	t.outputBytes = min(max(t.outputBytes, 512), 1<<20)
 	if t.cmdTimeout <= 0 {
-		if secs := cfg.Policy.Int(securitypolicy.SettingTimeoutSeconds); secs > 0 {
+		if secs := policy().Int(securitypolicy.SettingTimeoutSeconds); secs > 0 {
 			t.cmdTimeout = time.Duration(secs) * time.Second
 		} else {
 			t.cmdTimeout = 30 * time.Second
@@ -147,13 +158,13 @@ type actionInfo struct {
 }
 
 var serviceActionMeta = map[string]actionInfo{
-	"restart":       {"Restart", "restart or stop it", "active (running)", "state=running", []string{"kickstart", "-k"}, approval.Reversible},
-	"reload":        {"Reload", "reload again", "active (running)", "", nil, approval.Reversible},
+	"restart":       {"Restart", "Start or stop the unit to restore its prior running state", "active (running)", "state=running", []string{"kickstart", "-k"}, approval.Reversible},
+	"reload":        {"Reload", "Restore the previous configuration, then reload the unit", "active (running)", "", nil, approval.Reversible},
 	"start":         {"Start", "stop it again", "active (running)", "state=running", []string{"kickstart"}, approval.Reversible},
-	"stop":          {"Stop", "start it again", "inactive (dead)", "state=not running", []string{"kill", "SIGTERM"}, approval.Recoverable},
+	"stop":          {"Stop", "Start the unit again to restore its running state", "inactive (dead)", "state=not running", []string{"kill", "SIGTERM"}, approval.Reversible},
 	"enable":        {"Enable", "disable it again", "enabled", "enabled", []string{"enable"}, approval.Reversible},
 	"disable":       {"Disable", "re-enable it", "disabled", "disabled", []string{"disable"}, approval.Reversible},
-	"daemon-reload": {"Reload", "", "manager configuration reloaded", "", nil, approval.Reversible},
+	"daemon-reload": {"Reload", "Restore the previous unit definitions and reload the manager again", "manager configuration reloaded", "", nil, approval.Reversible},
 }
 
 func (t *serviceManageTool) parse(raw json.RawMessage) (serviceManageArgs, error) {
@@ -213,10 +224,11 @@ func (t *serviceManageTool) Precheck(raw json.RawMessage) error {
 	if reason := t.builtinRefusal(a); reason != "" {
 		return refuse(reason, errServiceRefused)
 	}
-	if matchesServiceDeny(a.Unit, t.deny, t.goos) {
+	policy := t.policy()
+	if matchesServiceDeny(a.Unit, policy.List(securitypolicy.ListServiceDeny), t.goos) {
 		return refuse(a.Unit+" is matched by services.deny", errServiceRefused)
 	}
-	if len(t.allow) > 0 && !matchesServiceList(a.Unit, t.allow, t.goos) {
+	if allow := policy.List(securitypolicy.ListServiceAllow); len(allow) > 0 && !matchesServiceList(a.Unit, allow, t.goos) {
 		return refuse(a.Unit+" is not in services.allow", errServiceRefused)
 	}
 	return nil
@@ -347,10 +359,7 @@ func matchesServiceList(unit string, patterns []string, goos string) bool {
 }
 
 func (t *serviceManageTool) effects(a serviceManageArgs) []securitypolicy.Effect {
-	target := a.Unit
-	if target == "" {
-		target = "systemd"
-	}
+	target := t.serviceSubject(a)
 	eff := []securitypolicy.Effect{{Setting: securitypolicy.SettingServiceChanges, Detail: fmt.Sprintf("%s service (%s scope)", a.Action, a.Scope), Target: target}}
 	if t.needsSudo(a) {
 		eff = append(eff, securitypolicy.Effect{Setting: securitypolicy.SettingPrivilegeEscalation, Detail: "elevate via sudo -n for system service manager", Target: target})
@@ -378,11 +387,10 @@ func (t *serviceManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 		return approval.EffectCard{}, err
 	}
 	meta := serviceActionMeta[a.Action]
-	target, before, summary := a.Unit, "current unit definitions on disk", fmt.Sprintf("Reload systemd unit definitions (%s scope; reversible)", a.Scope)
-	if target == "" {
-		target = "systemd"
-	} else {
-		summary = fmt.Sprintf("%s %s (%s scope; undo: %s)", meta.verb, a.Unit, a.Scope, meta.undo)
+	target := t.serviceSubject(a)
+	before, summary := "current unit definitions on disk", fmt.Sprintf("Reload systemd unit definitions (%s scope)", a.Scope)
+	if a.Unit != "" {
+		summary = fmt.Sprintf("%s %s (%s scope)", meta.verb, a.Unit, a.Scope)
 		before = "unknown"
 		qctx, cancel := context.WithTimeout(ctx, reviewQueryTimeout)
 		var extraEnv []string
@@ -402,7 +410,7 @@ func (t *serviceManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 		after = meta.darwinAfter
 	}
 	card := approval.EffectCard{
-		Action: serviceManageName, Summary: summary, Command: strings.Join(argv, " "),
+		Action: serviceManageName, Summary: summary, Command: shellJoin(argv), Undo: meta.undo,
 		Target:  approval.Target{Host: t.host},
 		Changes: []approval.Change{{Kind: approval.ChangeService, Subject: target, Action: a.Action, Before: before, After: after}},
 		Effects: t.effects(a), Reversibility: meta.rev, SalientTarget: target,
@@ -412,6 +420,21 @@ func (t *serviceManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	}
 	card.Tier = approval.EffectiveTier(card)
 	return card, nil
+}
+
+func (t *serviceManageTool) serviceSubject(a serviceManageArgs) string {
+	if a.Unit == "" {
+		return "systemd/" + a.Scope
+	}
+	if t.goos == "darwin" {
+		return t.launchdTarget(a)
+	}
+	for _, suffix := range systemdUnitSuffixes {
+		if strings.HasSuffix(a.Unit, suffix) {
+			return a.Unit
+		}
+	}
+	return a.Unit + ".service"
 }
 
 // resolveBinary finds name with proc.Resolve and returns the real path that
