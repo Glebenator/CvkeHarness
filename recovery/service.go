@@ -37,6 +37,14 @@ import (
 //   - log_directories: access/error log directories, under /var/log.
 //   - upstream_sockets: exact unix sockets proxy_pass/fastcgi_pass/upstream
 //     servers may use; container engine sockets are always refused.
+//
+// Each reference is also resolved through symlinks when a plan is prepared
+// and again before nginx -t and reload (see resolveReference): it must stay
+// inside the resolved directories of its list, every directory from there
+// down must be owned by root or the executor and not group- or
+// world-writable, and certificate files must not be group- or
+// world-writable. Let's Encrypt's live/ entries are symlinks into
+// archive/, so list both (or /etc/letsencrypt itself).
 type NGINXService struct {
 	ResourceLimits NGINXResourceLimits `json:"resource_limits,omitzero" yaml:"resource_limits,omitempty"`
 	Name           string              `json:"name" yaml:"name"`
@@ -77,6 +85,9 @@ type ServicePlan struct {
 	Master      ServiceProcess     `json:"master"`
 	Directories []ServiceDirectory `json:"directories"`
 	Includes    []ServiceInclude   `json:"includes,omitempty"`
+	// References are the resolved certificate, content, log and socket
+	// references of both configs, rechecked before validation and reload.
+	References []ServiceReference `json:"references,omitempty"`
 }
 
 type ServiceDirectory struct {
@@ -279,7 +290,11 @@ func (e *Engine) prepareService(name string, op Operation, original, candidates 
 	if err != nil {
 		return nil, err
 	}
-	p := &ServicePlan{Adapter: "nginx-standalone-v1", Config: s, Binary: b, Master: master, Resources: candidate.Resources, Includes: includes}
+	refs, err := resolveReferences(s, candidate.refs)
+	if err != nil {
+		return nil, err
+	}
+	p := &ServicePlan{Adapter: "nginx-standalone-v1", Config: s, Binary: b, Master: master, Resources: candidate.Resources, Includes: includes, References: refs}
 	if err := validateNGINXResourceBudget(p.Resources, s.ResourceLimits.effective()); err != nil {
 		return nil, err
 	}
@@ -360,6 +375,9 @@ func verifyServiceIdentity(p ServicePlan) error {
 		return fmt.Errorf("service master changed or restarted; manual service reconciliation required")
 	}
 	if err := verifyIncludes(p.Includes); err != nil {
+		return err
+	}
+	if err := verifyReferences(p.Config, p.References); err != nil {
 		return err
 	}
 	if len(p.Directories) != len(nginxTempDirectories) {

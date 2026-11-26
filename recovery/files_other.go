@@ -38,5 +38,6 @@ func platformMachineID(fixedCommand) ([]byte, error)        { return nil, ErrUns
 type fileKey struct{ dev, ino uint64 }
 
 func keyOfInfo(os.FileInfo) fileKey              { return fileKey{} }
+func ownerOf(os.FileInfo) (uint32, bool)         { return 0, false }
 func ancestorIDs(*safefs.Dir) ([]fileKey, error) { return nil, ErrUnsupportedPlatform }
 func handleRealPath(*safefs.Dir) string          { return "" }

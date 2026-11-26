@@ -375,10 +375,33 @@ http {
 			t.Fatalf("reload did not take effect: %q", got)
 		}
 
-		// Passes the grammar, fails nginx -t: the installed config is never
-		// touched and the service keeps serving.
-		badCert := prepare(proxy("9001", plainHealth, "\n  ssl_trusted_certificate tls/missing-chain.pem;"))
-		_, out, err := apply(badCert)
+		// References resolve at prepare: a missing certificate is refused
+		// before any plan exists.
+		missing, _ := json.Marshal(recovery.Request{Service: svc.Name, Changes: []recovery.Change{{Action: "replace", Path: svc.ConfigPath, Content: proxy("9001", plainHealth, "\n  ssl_trusted_certificate tls/missing-chain.pem;")}}})
+		copyText("/request.json", missing)
+		if _, out, err := run("", "prepare", "--request", "/request.json"); err == nil || !strings.Contains(string(out), "does not exist") {
+			t.Fatalf("missing certificate reference prepared: %v\n%s", err, out)
+		}
+		// A reviewed certificate swapped for a symlink out of the prefix
+		// after prepare: the resolved reference no longer matches, so
+		// neither nginx -t nor reload runs.
+		swapped := prepare(proxyA)
+		must("exec", container, "sh", "-c", "mv /lab/tls/cert.pem /lab/tls/cert.pem.saved && ln -s /etc/ssl/cert.pem /lab/tls/cert.pem")
+		_, out, err := apply(swapped)
+		must("exec", container, "sh", "-c", "rm /lab/tls/cert.pem && mv /lab/tls/cert.pem.saved /lab/tls/cert.pem")
+		if err == nil || !strings.Contains(string(out), "changed since review") {
+			t.Fatalf("swapped certificate reference applied: %v\n%s", err, out)
+		}
+		if got := must("exec", container, "cat", svc.ConfigPath); string(got) != proxyB {
+			t.Fatal("config changed after a reference swap")
+		}
+		assertNoStaging()
+
+		// Passes the grammar and reference checks, fails nginx -t: the
+		// installed config is never touched and the service keeps serving.
+		copyText("/lab/tls/garbage-chain.pem", []byte("not a certificate\n"))
+		badCert := prepare(proxy("9001", plainHealth, "\n  ssl_trusted_certificate tls/garbage-chain.pem;"))
+		_, out, err = apply(badCert)
 		if err == nil || !strings.Contains(string(out), "NGINX syntax validation failed") {
 			t.Fatalf("nginx -t failure not reported: %v\n%s", err, out)
 		}

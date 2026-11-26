@@ -105,6 +105,9 @@ type nginxConfig struct {
 	Includes  []ServiceInclude
 	pinned    []string
 	tree      []*nginxDirective
+	// refs are the file, directory and socket references the grammar
+	// admitted lexically; resolveReferences verifies what they resolve to.
+	refs []nginxRef
 }
 
 // validateNGINXChange parses the installed and candidate configs and checks
@@ -131,6 +134,8 @@ func validateNGINXChange(s NGINXService, before, after []byte, include nginxIncl
 		}
 	}
 	sort.Slice(includes, func(i, j int) bool { return includes[i].Pattern < includes[j].Pattern })
+	// Rollback reloads the original: both configs' references are bound.
+	b.refs = append(slices.Clone(a.refs), b.refs...)
 	return b, includes, nil
 }
 
@@ -866,6 +871,7 @@ func (w *nginxWalk) logTarget(arg string, errorLog bool) error {
 	if !insideAny(p, w.s.LogDirectories) {
 		return fmt.Errorf("log path %s is outside the configured log_directories", p)
 	}
+	w.cfg.refs = append(w.cfg.refs, nginxRef{refLog, p})
 	return nil
 }
 
@@ -890,6 +896,7 @@ func checkKeyRef(w *nginxWalk, d *nginxDirective) error {
 	if _, denied := recoveryProtected.Contains(p); denied && !insideAny(p, w.s.CertificateDirectories) {
 		return fmt.Errorf("file %s is protected", p)
 	}
+	w.cfg.refs = append(w.cfg.refs, nginxRef{refCertificate, p})
 	return nil
 }
 
@@ -906,6 +913,7 @@ func checkContentRef(w *nginxWalk, d *nginxDirective) error {
 	if !slices.Contains(w.s.ContentDirectories, p) && !insideAny(p, w.s.ContentDirectories) {
 		return fmt.Errorf("directory %s is outside the configured content_directories", p)
 	}
+	w.cfg.refs = append(w.cfg.refs, nginxRef{refContent, p})
 	return nil
 }
 
@@ -1080,6 +1088,7 @@ func (w *nginxWalk) socket(p string) error {
 	if !slices.Contains(w.s.UpstreamSockets, p) || engineSocket(p) {
 		return fmt.Errorf("unix socket %q is not in the configured upstream_sockets (container engine sockets are never allowed)", short(p))
 	}
+	w.cfg.refs = append(w.cfg.refs, nginxRef{refSocket, p})
 	return nil
 }
 

@@ -325,6 +325,15 @@ func keyOfInfo(fi os.FileInfo) fileKey {
 	return fileKey{uint64(s.Dev), uint64(s.Ino)}
 }
 
+// ownerOf is the owning uid of fi.
+func ownerOf(fi os.FileInfo) (uint32, bool) {
+	s, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return s.Uid, true
+}
+
 func keyOfStat(s *unix.Stat_t) fileKey { return fileKey{uint64(s.Dev), uint64(s.Ino)} }
 
 // maxAncestors bounds the walk to the filesystem root (PATH_MAX / 2).
