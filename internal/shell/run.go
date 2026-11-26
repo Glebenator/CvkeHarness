@@ -29,6 +29,16 @@ type Engine struct {
 	AllowUnconfined bool
 	Env             proc.EnvOptions
 	ReadRoots       []string
+	// Resolve finds direct-exec executables on the trusted PATH; nil means
+	// proc.Resolve. Tests replace it to simulate a missing executable.
+	Resolve func(name string) (proc.Resolved, error)
+}
+
+func (engine *Engine) resolve(name string) (proc.Resolved, error) {
+	if engine.Resolve != nil {
+		return engine.Resolve(name)
+	}
+	return proc.Resolve(name)
 }
 
 type executionMode string
@@ -205,14 +215,14 @@ func (x *Execution) direct() error {
 	for i := range stages {
 		arg := stages[i].Argv[0]
 		base := filepath.Base(arg)
-		r, err := proc.Resolve(base)
+		r, err := x.engine.resolve(base)
 		if err != nil {
 			x.addRuntimeEffect(sp.SettingUnknownCommands, "allowlisted command is unavailable on the trusted PATH", arg)
 			return fmt.Errorf("%w: %s", proc.ErrNotFound, secrets.Mask(base))
 		}
 		match := r.SystemOwned && filepath.Base(r.RealPath) == base && !proc.IsPrivilegeLauncher(r.RealPath)
 		if arg != base {
-			qualified, err := proc.Resolve(arg)
+			qualified, err := x.engine.resolve(arg)
 			match = match && err == nil && qualified.RealPath == r.RealPath
 		}
 		if !match {

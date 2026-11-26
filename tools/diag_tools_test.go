@@ -352,7 +352,7 @@ func TestDiagnosticTimeoutKillsDescendants(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
+	for processLive(pid) {
 		if time.Now().After(deadline) {
 			syscall.Kill(pid, syscall.SIGKILL)
 			t.Fatalf("grandchild %d survived the timeout", pid)

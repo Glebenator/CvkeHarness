@@ -154,14 +154,38 @@ func TestSeatbeltProfileHostilePathsDoNotAlterSBPL(t *testing.T) {
 	}
 }
 
+// Each denial test pairs the confined attempt with an unconfined control
+// that succeeds, and checks an outcome only a denial produces, so a broken
+// binary, a missing GUI session or a typo cannot make it pass.
+
 func TestDarwinTierABlocksOpenLaunchServices(t *testing.T) {
-	res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, "/usr/bin/open", "/tmp")
+	// -g -j: launch hidden in the background; Finder is already running,
+	// so the unconfined control has no visible effect.
+	argv := []string{"/usr/bin/open", "-g", "-j", "-b", "com.apple.finder"}
+	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+		t.Skipf("unconfined control failed (no GUI session?): %v %s", err, out)
+	}
+	res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, argv...)
 	if res.ExitCode() == 0 {
-		t.Fatalf("open /tmp unexpectedly succeeded under Tier A: stdout=%q stderr=%q", res.Stdout, res.Stderr)
+		t.Fatalf("open unexpectedly succeeded under Tier A: stdout=%q stderr=%q", res.Stdout, res.Stderr)
+	}
+	// The LaunchServices lookup itself is denied.
+	if !strings.Contains(string(res.Stderr), "LSCopyApplicationURLsForBundleIdentifier") {
+		t.Fatalf("open failed for another reason: exit=%d stderr=%q", res.ExitCode(), res.Stderr)
 	}
 }
 
 func TestDarwinTierABlocksOsascriptFinder(t *testing.T) {
+	// An unconfined AppleEvent to Finder would raise a TCC Automation
+	// prompt, so the controls are: Finder is running, and osascript itself
+	// works under Tier A.
+	if err := exec.Command("/usr/bin/pgrep", "-x", "Finder").Run(); err != nil {
+		t.Skip("Finder is not running (no GUI session)")
+	}
+	if res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, "/usr/bin/osascript", "-e", "return 1"); res.ExitCode() != 0 ||
+		strings.TrimSpace(string(res.Stdout)) != "1" {
+		t.Fatalf("osascript control failed under Tier A: exit=%d stdout=%q stderr=%q", res.ExitCode(), res.Stdout, res.Stderr)
+	}
 	// Asking Finder to count windows requires sending a real AppleEvent (unlike
 	// "get name", which AppleScript resolves from the local dictionary).
 	res, _ := runTierA(t, "", tierAEnv(t, nil), 30*time.Second,
@@ -169,16 +193,39 @@ func TestDarwinTierABlocksOsascriptFinder(t *testing.T) {
 	if res.ExitCode() == 0 {
 		t.Fatalf("osascript Finder AppleEvent unexpectedly succeeded under Tier A: stdout=%q stderr=%q", res.Stdout, res.Stderr)
 	}
+	// The running Finder is reported as not running (-600): the sandbox
+	// hid it from the client.
+	if !strings.Contains(string(res.Stderr), "(-600)") {
+		t.Fatalf("osascript failed for another reason: stderr=%q", res.Stderr)
+	}
 }
 
 func TestDarwinTierABlocksLaunchctlSubmit(t *testing.T) {
-	label := "com.cvkeharness.test.seatbelt." + strconv.FormatInt(time.Now().UnixNano(), 10)
-	res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second,
-		"/bin/launchctl", "submit", "-l", label, "--", "/usr/bin/true")
-	if res.ExitCode() == 0 {
-		// Clean up in case it somehow succeeded.
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
+	submit := func(label string) []string {
+		return []string{"/bin/launchctl", "submit", "-l", label, "--", "/usr/bin/true"}
+	}
+	listed := func(label string) bool { return exec.Command("/bin/launchctl", "list", label).Run() == nil }
+
+	// Control: the same submission works unconfined and creates the job.
+	control := "com.cvkeharness.test.control." + stamp
+	argv := submit(control)
+	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+		t.Skipf("unconfined control failed: %v %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("/bin/launchctl", "remove", control).Run() })
+	if !listed(control) {
+		t.Skip("unconfined control job is not listed; cannot tell a denial from a no-op")
+	}
+
+	label := "com.cvkeharness.test.seatbelt." + stamp
+	res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, submit(label)...)
+	created := listed(label)
+	if created {
 		_ = exec.Command("/bin/launchctl", "remove", label).Run()
-		t.Fatalf("launchctl submit unexpectedly succeeded under Tier A: stdout=%q stderr=%q", res.Stdout, res.Stderr)
+	}
+	if res.ExitCode() == 0 || created {
+		t.Fatalf("launchctl submit took effect under Tier A: exit=%d created=%v stdout=%q stderr=%q", res.ExitCode(), created, res.Stdout, res.Stderr)
 	}
 }
 

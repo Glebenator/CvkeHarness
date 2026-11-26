@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -353,16 +354,21 @@ func TestShellToolRefusalsNeverReachACard(t *testing.T) {
 		{f.tool, `{"command":"sudo id; true"}`, shell.ErrDenied},
 		{makeShellTool(t, config.SandboxRequired, false), `{"command":"cat f"}`, sandbox.ErrUnavailable},
 	}
-	for _, name := range []string{"free", "rg x"} {
-		if _, err := proc.Resolve(strings.Fields(name)[0]); errors.Is(err, proc.ErrNotFound) {
-			refused = append(refused, struct {
-				tool  *ShellTool
-				args  string
-				cause error
-			}{f.tool, `{"command":"` + name + `"}`, proc.ErrNotFound})
-			break
+	// An allowlisted direct-exec command missing from the trusted PATH is a
+	// final refusal. The lookup is injected so the case is real on every
+	// host (uname exists everywhere).
+	missing := newShellFixture(t, config.SandboxRequired, true, nil).tool
+	missing.engine.Resolve = func(name string) (proc.Resolved, error) {
+		if name == "uname" {
+			return proc.Resolved{}, fmt.Errorf("%w: %s", proc.ErrNotFound, name)
 		}
+		return proc.Resolve(name)
 	}
+	refused = append(refused, struct {
+		tool  *ShellTool
+		args  string
+		cause error
+	}{missing, `{"command":"uname -a"}`, proc.ErrNotFound})
 	for _, tc := range refused {
 		args := json.RawMessage(tc.args)
 		err := tc.tool.Precheck(args)
@@ -380,6 +386,12 @@ func TestShellToolRefusalsNeverReachACard(t *testing.T) {
 	// Needing approval is not a refusal.
 	if err := f.tool.Precheck(json.RawMessage(`{"command":"rm f"}`)); err != nil {
 		t.Errorf("approvable command refused: %v", err)
+	}
+	// rg is not direct-exec (recursive search belongs in file_search): it
+	// needs approval, whether or not it is installed, and is never refused
+	// for a failed lookup.
+	if review, err := f.tool.Preflight(json.RawMessage(`{"command":"rg x"}`)); err != nil || !review.NeedsApproval || review.Card.Confined {
+		t.Errorf("rg: %+v %v, want an approvable unconfined command", review.Card, err)
 	}
 	if err := f.tool.Precheck(json.RawMessage(`{"command":1}`)); err == nil || errors.Is(err, ErrNotApprovable) {
 		t.Errorf("argument error: %v", err)
