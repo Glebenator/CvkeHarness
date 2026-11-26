@@ -339,15 +339,7 @@ func decodeFile(path string, limit int64, v any) error {
 	if int64(len(b)) > limit {
 		return fmt.Errorf("request exceeds %d bytes", limit)
 	}
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err = d.Decode(v); err != nil {
-		return err
-	}
-	if err = d.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("unexpected trailing request data")
-	}
-	return nil
+	return recovery.DecodeStrict(b, v)
 }
 
 func newRecoveryCommand() *cobra.Command {

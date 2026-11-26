@@ -202,3 +202,45 @@ func TestFleetServiceDiagnosticParsing(t *testing.T) {
 		}
 	}
 }
+
+// encoding/json keeps the last of two equal keys and matches field names
+// case-insensitively, so a duplicate (in any spelling) could make a check
+// and the engine read different plans. The target refuses the payload.
+func TestFleetServePrepareRefusesDuplicateKeys(t *testing.T) {
+	f := makeFleet(t, 1)
+	e := f.targets[0]
+	path := f.paths[0]
+	for _, payload := range []string{
+		`{"changes":[{"action":"replace","path":"` + path + `","content":"a","content":"b"}]}`,
+		`{"changes":[{"action":"replace","path":"` + path + `","Path":"/etc/passwd","content":"a"}]}`,
+		`{"changes":[],"changes":[{"action":"replace","path":"` + path + `","content":"a"}]}`,
+		`{"changes":[{"action":"replace","path":"` + path + `","content":"a"}],"CHANGES":[]}`,
+	} {
+		r := e.ServeFleet(context.Background(), FleetCommand{Verb: FleetPrepare, Target: e.target}, strings.NewReader(payload), nil)
+		if r.Status != FleetRefused || r.Code != CodeBadPayload || r.Operation != nil {
+			t.Errorf("%s: %+v", payload, r)
+		}
+	}
+	ops, err := e.List(context.Background())
+	if err != nil || len(ops) != 1 { // the fixture's own prepared operation
+		t.Fatalf("a duplicate-key payload was prepared: %d %v", len(ops), err)
+	}
+}
+
+func TestDecodeStrict(t *testing.T) {
+	type inner struct{ A, B, K string }
+	var v struct {
+		X inner   `json:"x"`
+		L []inner `json:"l"`
+	}
+	for _, ok := range []string{`{"x":{"A":"1","B":"2"},"l":[{"A":"1"},{"A":"2"}]}`, ` {"x":{}} `} {
+		if err := DecodeStrict([]byte(ok), &v); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{`{"x":{"A":"1","a":"2"}}`, `{"x":{},"X":{}}`, `{"l":[{"A":"1","A":"2"}]}`, `{"x":{}} {}`, `{"y":1}`, `{"x":{"K":"1","K":"2"}}`} {
+		if err := DecodeStrict([]byte(bad), &v); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

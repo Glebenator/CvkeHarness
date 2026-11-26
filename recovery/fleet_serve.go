@@ -1,9 +1,7 @@
 package recovery
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"unicode/utf8"
 
@@ -60,9 +58,7 @@ func (e *Engine) servePrepare(ctx context.Context, payload io.Reader) FleetRespo
 		return FleetRefusal(FleetRefused, CodePayloadTooLarge)
 	}
 	var req Request
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF {
+	if DecodeStrict(b, &req) != nil {
 		return FleetRefusal(FleetRefused, CodeBadPayload)
 	}
 	if req.SSHService != "" {

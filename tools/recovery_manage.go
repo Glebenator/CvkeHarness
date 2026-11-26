@@ -152,61 +152,9 @@ func decodeRecoveryStrict(raw json.RawMessage, limit int, v any) error {
 	return nil
 }
 
-// noDuplicateKeys walks the token stream of one JSON value and refuses an
-// object that names a key twice (encoding/json keeps the last one).
-func noDuplicateKeys(raw []byte) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	type frame struct {
-		object bool
-		keys   map[string]bool
-		key    bool // the next token in this object is a key
-	}
-	var stack []*frame
-	for {
-		tok, err := d.Token()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		var top *frame
-		if len(stack) > 0 {
-			top = stack[len(stack)-1]
-		}
-		if top != nil && top.object && top.key {
-			if delim, ok := tok.(json.Delim); ok && delim == '}' {
-				stack = stack[:len(stack)-1]
-				if len(stack) > 0 && stack[len(stack)-1].object {
-					stack[len(stack)-1].key = true
-				}
-				continue
-			}
-			name, _ := tok.(string)
-			if top.keys[name] {
-				return fmt.Errorf("duplicate JSON key %q", name)
-			}
-			top.keys[name] = true
-			top.key = false
-			continue
-		}
-		switch tok {
-		case json.Delim('{'):
-			stack = append(stack, &frame{object: true, keys: map[string]bool{}, key: true})
-			continue
-		case json.Delim('['):
-			stack = append(stack, &frame{})
-			continue
-		case json.Delim(']'):
-			stack = stack[:len(stack)-1]
-		}
-		// A value completed inside an object: the next token is a key.
-		if len(stack) > 0 && stack[len(stack)-1].object {
-			stack[len(stack)-1].key = true
-		}
-	}
-}
+// noDuplicateKeys refuses an object that names a key twice, in any
+// letter case (encoding/json keeps the last one).
+func noDuplicateKeys(raw []byte) error { return recovery.NoDuplicateKeys(raw) }
 
 func hexString(s string, n int) bool {
 	return len(s) == n && strings.Trim(s, "0123456789abcdef") == ""
