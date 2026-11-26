@@ -135,13 +135,15 @@ func TestFleetSoakGateUncertainOrUnhealthyServiceHalts(t *testing.T) {
 		cancel  bool
 		want    string
 	}{
-		"inactive":    {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "inactive", SubState: "dead"}, want: HealthFailed},
-		"failed":      {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "failed", SubState: "failed", Result: "exit-code"}, want: HealthFailed},
-		"not found":   {service: &ServiceDiagnostic{LoadState: "not-found", ActiveState: "inactive", SubState: "dead"}, want: HealthFailed},
-		"activating":  {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "activating", SubState: "start"}, want: HealthUncertain},
-		"unsupported": {want: HealthUncertain},
-		"unreachable": {probe: context.DeadlineExceeded, want: HealthUncertain},
-		"cancelled":   {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "active", SubState: "running"}, cancel: true, want: HealthUncertain},
+		"inactive":   {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "inactive", SubState: "dead"}, want: HealthFailed},
+		"failed":     {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "failed", SubState: "failed", Result: "exit-code"}, want: HealthFailed},
+		"not found":  {service: &ServiceDiagnostic{LoadState: "not-found", ActiveState: "inactive", SubState: "dead"}, want: HealthFailed},
+		"activating": {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "activating", SubState: "start"}, want: HealthUncertain},
+		// A sub-state this harness does not know is shown, never trusted.
+		"unknown sub-state": {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "active", SubState: "future-state"}, want: HealthUncertain},
+		"unsupported":       {want: HealthUncertain},
+		"unreachable":       {probe: context.DeadlineExceeded, want: HealthUncertain},
+		"cancelled":         {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "active", SubState: "running"}, cancel: true, want: HealthUncertain},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := makeGatedFleet(t, 2)

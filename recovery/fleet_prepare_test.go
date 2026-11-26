@@ -244,3 +244,60 @@ func TestDecodeStrict(t *testing.T) {
 		}
 	}
 }
+
+// systemd grows sub-states and results; an unknown but well-formed one is
+// shown (flagged), while the load and active states the health gate reads
+// stay a closed set.
+func TestFleetServiceDiagnosticUnknownSubStates(t *testing.T) {
+	d, err := parseServiceShow("app.service", []byte("LoadState=loaded\nActiveState=inactive\nSubState=dead-resources-pinned\nResult=success\n"))
+	if err != nil || d.SubState != "dead-resources-pinned" || len(d.Unrecognized) != 0 {
+		t.Fatalf("known upstream sub-state: %+v %v", d, err)
+	}
+	d, err = parseServiceShow("app.service", []byte("LoadState=loaded\nActiveState=active\nSubState=future-state\nResult=new-result\n"))
+	if err != nil || d.SubState != "future-state" || d.Result != "new-result" || strings.Join(d.Unrecognized, ",") != "sub_state,result" {
+		t.Fatalf("unknown sub-state for display: %+v %v", d, err)
+	}
+	for _, bad := range []string{
+		"LoadState=loaded\nActiveState=active\nSubState=Running Now\n",
+		"LoadState=loaded\nActiveState=active\nSubState=" + strings.Repeat("a", 65) + "\n",
+		"LoadState=loaded\nActiveState=active\nSubState=\x1b[31m\n",
+		"LoadState=weird\nActiveState=active\nSubState=running\n",
+	} {
+		if d, err := parseServiceShow("app.service", []byte(bad)); err == nil {
+			t.Fatalf("accepted %q as %+v", bad, d)
+		}
+	}
+}
+
+// The journal is read as structured records: a multi-line message is one
+// entry, so continuations cannot use up the requested count.
+func TestFleetJournalRecords(t *testing.T) {
+	out := strings.Join([]string{
+		`{"__REALTIME_TIMESTAMP":"1795600800000000","SYSLOG_IDENTIFIER":"app","_PID":"42","MESSAGE":"panic: boom\n\tgoroutine 1\n\tmain.main()"}`,
+		`{"__REALTIME_TIMESTAMP":"1795600801000000","SYSLOG_IDENTIFIER":"app","_PID":"42","MESSAGE":[104,105,27,91,51,49,109]}`,
+		`{"__REALTIME_TIMESTAMP":"1795600802000000","MESSAGE":null}`,
+		`{"__REALTIME_TIMESTAMP":"1795600803000000","SYSLOG_IDENTIFIER":"app","MESSAGE":"token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"}`,
+	}, "\n") + "\n"
+	d, err := parseJournal("app.service", []byte(out), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Lines) != 4 {
+		t.Fatalf("%d records: %q", len(d.Lines), d.Lines)
+	}
+	if !strings.HasPrefix(d.Lines[0], "2026-11-25T10:00:00Z app[42]: panic: boom") || !strings.Contains(d.Lines[0], "goroutine 1") || strings.ContainsAny(d.Lines[0], "\n\t") {
+		t.Fatalf("multi-line record %q", d.Lines[0])
+	}
+	if strings.Contains(d.Lines[1], "\x1b") || !strings.Contains(d.Lines[1], "app[42]: hi") {
+		t.Fatalf("binary record %q", d.Lines[1])
+	}
+	// The newest records are kept when there are more than asked for.
+	if d, err = parseJournal("app.service", []byte(out), 1); err != nil || len(d.Lines) != 1 || strings.Contains(d.Lines[0], "ghp_abcdefghijklmnopqrstuvwxyz0123456789") {
+		t.Fatalf("newest record unmasked or missing: %q %v", d.Lines, err)
+	}
+	for _, bad := range []string{"not json\n", `{"MESSAGE":"x"}` + "\n", `{"__REALTIME_TIMESTAMP":"x","MESSAGE":"x"}` + "\n"} {
+		if _, err := parseJournal("app.service", []byte(bad), 5); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

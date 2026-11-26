@@ -187,7 +187,7 @@ func (e *Engine) healthGate(ctx context.Context, r FleetRollout, en FleetEntry) 
 			return HealthUncertain
 		case d.Service.ActiveState == "failed" || d.Service.ActiveState == "inactive" || d.Service.LoadState != "loaded":
 			return HealthFailed
-		case d.Service.ActiveState != "active":
+		case d.Service.ActiveState != "active" || len(d.Service.Unrecognized) > 0:
 			return HealthUncertain
 		}
 	}

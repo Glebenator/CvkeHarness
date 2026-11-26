@@ -1,11 +1,14 @@
 package recovery
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -30,6 +33,11 @@ type ServiceDiagnostic struct {
 	// SinceUnix is when the unit last entered the active state (0: never
 	// or unknown).
 	SinceUnix int64 `json:"since_unix,omitempty"`
+	// Unrecognized names the fields ("sub_state", "result") holding a
+	// well-formed value this harness does not know (a newer systemd), shown
+	// for display. Load and active states, which the health gate reads, are
+	// always from the known set.
+	Unrecognized []string `json:"unrecognized,omitempty"`
 }
 
 // LogDiagnostic is a bounded tail of a unit's system journal. Lines are
@@ -82,9 +90,23 @@ func closedSet(words string) map[string]bool {
 var (
 	loadStates   = closedSet("loaded not-found bad-setting error merged masked stub")
 	activeStates = closedSet("active reloading inactive failed activating deactivating maintenance refreshing")
-	subStates    = closedSet("dead condition start-pre start start-post running exited reload reload-signal reload-notify stop stop-watchdog stop-sigterm stop-sigkill stop-post final-watchdog final-sigterm final-sigkill failed auto-restart auto-restart-queued cleaning listening waiting elapsed plugged mounted active")
-	unitResults  = closedSet("success protocol timeout exit-code signal core-dump watchdog start-limit-hit resources oom-kill exec-condition condition-failed trigger-limit-hit")
+	subStates    = closedSet("dead condition start-pre start start-post running exited reload reload-signal reload-notify reload-post refresh-extensions stop stop-watchdog stop-sigterm stop-sigkill stop-post final-watchdog final-sigterm final-sigkill failed dead-before-auto-restart failed-before-auto-restart dead-resources-pinned auto-restart auto-restart-queued cleaning listening waiting elapsed plugged mounted active tentative mounting mounting-done remounting unmounting remounting-sigterm remounting-sigkill unmounting-sigterm unmounting-sigkill abandoned running start-chown")
+	unitResults  = closedSet("success protocol timeout exit-code signal core-dump watchdog start-limit-hit resources oom-kill exec-condition condition-failed trigger-limit-hit skipped")
 )
+
+// systemdWord is the bounded class an unrecognized sub-state or result must
+// match to be shown: lowercase letters, digits and '-', at most 64 bytes.
+func systemdWord(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !(s[i] >= 'a' && s[i] <= 'z' || s[i] >= '0' && s[i] <= '9' || s[i] == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // systemdTool is the first existing fixed path of a systemd utility.
 func systemdTool(name string) string {
@@ -180,22 +202,80 @@ func parseServiceShow(unit string, out []byte) (*ServiceDiagnostic, error) {
 }
 
 func (d *ServiceDiagnostic) validate(unit string) error {
-	if d == nil || d.Unit != unit || !loadStates[d.LoadState] || !activeStates[d.ActiveState] || !subStates[d.SubState] || (d.Result != "" && !unitResults[d.Result]) || d.SinceUnix < 0 {
+	if d == nil || d.Unit != unit || !loadStates[d.LoadState] || !activeStates[d.ActiveState] || !systemdWord(d.SubState) || (d.Result != "" && !systemdWord(d.Result)) || d.SinceUnix < 0 {
 		return fmt.Errorf("service state outside the diagnostic protocol")
+	}
+	// Recomputed here: the target's opinion of what is unknown is not used.
+	d.Unrecognized = nil
+	if !subStates[d.SubState] {
+		d.Unrecognized = append(d.Unrecognized, "sub_state")
+	}
+	if d.Result != "" && !unitResults[d.Result] {
+		d.Unrecognized = append(d.Unrecognized, "result")
 	}
 	return nil
 }
 
 func (e *Engine) diagnoseLogs(ctx context.Context, unit string, lines int) (*LogDiagnostic, error) {
-	out, err := e.diagRun(ctx, "journalctl", 1<<20, "--system", "--no-pager", "--quiet", "--output=short-iso", fmt.Sprintf("--lines=%d", lines), "--unit="+unit)
+	out, err := e.diagRun(ctx, "journalctl", 4<<20, "--system", "--no-pager", "--quiet", "--output=json", "--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_PID", fmt.Sprintf("--lines=%d", lines), "--unit="+unit)
 	if err != nil {
 		return nil, err
 	}
+	return parseJournal(unit, out, lines)
+}
+
+// parseJournal reads "journalctl --output=json": one JSON object per
+// record, so a multi-line message is one entry and continuations never use
+// up the count. It keeps the newest lines records, each rendered as
+// "<UTC time> <identifier>[<pid>]: <message>" and bounded by logLine.
+// MESSAGE may be a string, a byte array (binary or invalid UTF-8) or null.
+func parseJournal(unit string, out []byte, lines int) (*LogDiagnostic, error) {
 	d := &LogDiagnostic{Unit: unit, Lines: []string{}}
-	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		if line != "" && len(d.Lines) < lines {
-			d.Lines = append(d.Lines, logLine(line))
+	for _, raw := range bytes.Split(bytes.TrimRight(out, "\n"), []byte("\n")) {
+		if len(raw) == 0 {
+			continue
 		}
+		var rec map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return nil, fmt.Errorf("unexpected journalctl output")
+		}
+		field := func(name string) string {
+			v, ok := rec[name]
+			if !ok {
+				return ""
+			}
+			var text string
+			if json.Unmarshal(v, &text) == nil {
+				return text
+			}
+			var data []byte
+			var nums []int
+			if json.Unmarshal(v, &nums) == nil {
+				for _, n := range nums {
+					if n >= 0 && n < 256 {
+						data = append(data, byte(n))
+					}
+				}
+			}
+			return string(data)
+		}
+		usec, err := strconv.ParseInt(field("__REALTIME_TIMESTAMP"), 10, 64)
+		if err != nil || usec < 0 {
+			return nil, fmt.Errorf("unexpected journalctl record timestamp")
+		}
+		line := time.UnixMicro(usec).UTC().Format(time.RFC3339)
+		if ident := field("SYSLOG_IDENTIFIER"); ident != "" {
+			line += " " + ident
+			if pid := field("_PID"); pid != "" {
+				line += "[" + pid + "]"
+			}
+			line += ":"
+		}
+		line += " " + strings.Join(strings.Fields(field("MESSAGE")), " ")
+		d.Lines = append(d.Lines, logLine(line))
+	}
+	if len(d.Lines) > lines {
+		d.Lines = d.Lines[len(d.Lines)-lines:]
 	}
 	return d, nil
 }
