@@ -8,4 +8,4 @@ import "os"
 // reaps the leader (see the package doc for the residual pgid-reuse window).
 func (platform) waitExit(*os.Process) bool { return false }
 
-func groupOnlyZombies(int) bool { return false }
+func groupOnlyExiting(int) bool { return false }

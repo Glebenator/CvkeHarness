@@ -322,17 +322,26 @@ func TestPipelineStdin(t *testing.T) {
 }
 
 func TestPipelineKilledAsUnit(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	// fork writes the grandchild pid into the pipe; cat stages never see EOF
-	// because the grandchild holds the write end.
-	res, err := Run(ctx, Options{Tier: TierA},
-		helperCmd(context.Background(), t, "fork"),
-		helperCmd(context.Background(), t, "cat"),
-		helperCmd(context.Background(), t, "cat"))
-	if err != nil {
-		t.Fatal(err)
+	var res *Result
+	var start time.Time
+	for attempt := 0; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		start = time.Now()
+		// fork writes the grandchild pid into the pipe; cat stages never
+		// see EOF because the grandchild holds the write end.
+		var err error
+		res, err = Run(ctx, Options{Tier: TierA},
+			helperCmd(context.Background(), t, "fork"),
+			helperCmd(context.Background(), t, "cat"),
+			helperCmd(context.Background(), t, "cat"))
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !tsanForkCrash(res) || attempt == 3 {
+			break
+		}
+		t.Log("race runtime crashed a forked child; retrying")
 	}
 	if !res.Canceled || res.TimedOut {
 		t.Fatalf("res = %+v", res)

@@ -109,9 +109,13 @@ func TestPolicyAskForReadsNeedsApproval(t *testing.T) {
 
 func TestApprovedShellDialect(t *testing.T) {
 	e, _ := executionEngine(t, "printf")
+	sh, err := proc.Resolve("/bin/sh")
+	if err != nil {
+		t.Skip(err)
+	}
 	x, err := e.Preflight("printf a; printf b")
-	if err != nil || x.Interpreter() == "" || filepath.Base(x.Interpreter()) != "sh" && x.Interpreter() != "/bin/sh" {
-		t.Fatalf("POSIX command interpreter %q: %v", x.Interpreter(), err)
+	if err != nil || x.Interpreter() != sh.RealPath {
+		t.Fatalf("POSIX command interpreter %q, want %q: %v", x.Interpreter(), sh.RealPath, err)
 	}
 	if out, err := x.Run(t.Context(), approveOnce(x.Digest())); err != nil || !strings.HasSuffix(out.Text, "ab") {
 		t.Fatalf("POSIX run: %+v %v", out, err)
@@ -212,10 +216,16 @@ func TestOutputAnnotatesPostExitProblems(t *testing.T) {
 	x := &Execution{mode: confined, assessment: Assessment{Host: "localhost"}}
 	r := &proc.Result{
 		Stdout: []byte("done\n"), StdoutTotal: 5,
-		Stages: []proc.Stage{{ExitCode: 0, Cleanup: errors.New("proc: kill process group 7: operation not permitted")}, {ExitCode: 0}},
+		Stages: []proc.Stage{
+			{ExitCode: 0, Cleanup: errors.New("proc: kill process group 7: operation not permitted")},
+			{ExitCode: -1, Signal: "broken pipe"},
+			{ExitCode: -1, Signal: "segmentation fault"},
+		},
 	}
 	out := x.output(r, 4096, 0)
-	if !strings.Contains(out.Text, "done\n") || !strings.Contains(out.Text, "stage 1: process group cleanup") || out.Truncated {
+	if !strings.Contains(out.Text, "done\n") || !strings.Contains(out.Text, "stage 1: process group cleanup") ||
+		!strings.Contains(out.Text, "[stage 3 was killed by signal: segmentation fault]") ||
+		strings.Contains(out.Text, "broken pipe") || out.Truncated || out.ExitCode != -1 {
 		t.Fatalf("%+v", out)
 	}
 }

@@ -69,6 +69,9 @@ func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Out
 		notes = append(notes, "[canceled; every stage was killed]")
 	}
 	for i, st := range r.Stages {
+		if st.Signal != "" && st.Signal != "broken pipe" && !r.TimedOut && !r.Canceled {
+			notes = append(notes, fmt.Sprintf("[stage %d was killed by signal: %s]", i+1, st.Signal))
+		}
 		if errors.Is(st.Err, exec.ErrWaitDelay) {
 			notes = append(notes, fmt.Sprintf("[stage %d: a background process kept the output open; output may be incomplete]", i+1))
 		}
@@ -83,16 +86,17 @@ func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Out
 		}
 		text += strings.Join(notes, "\n") + "\n"
 	}
+	truncated := outOmitted+errOmitted > 0
 	if len(text) > limit {
 		// Everything here is already masked, so a hard clip is safe.
-		text = clipRunes(text, limit)
+		text, truncated = clipRunes(text, limit), true
 	}
 	taint := "shell:localhost"
 	if x.assessment.Host != "localhost" {
 		taint = "shell:ssh:" + secrets.Mask(x.assessment.Host)
 	}
 	return Output{
-		Text: text, Truncated: outOmitted+errOmitted > 0, Taint: taint, Confined: x.Confined(),
+		Text: text, Truncated: truncated, Taint: taint, Confined: x.Confined(),
 		ExitCode: exit, StageExitCodes: codes,
 	}
 }

@@ -23,6 +23,6 @@ func (platform) waitExit(p *os.Process) bool {
 	}
 }
 
-// groupOnlyZombies is not needed on Linux: kill(2) on a group holding only
+// groupOnlyExiting is not needed on Linux: kill(2) on a group holding only
 // a zombie succeeds.
-func groupOnlyZombies(int) bool { return false }
+func groupOnlyExiting(int) bool { return false }

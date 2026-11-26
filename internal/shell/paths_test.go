@@ -82,9 +82,19 @@ func TestAlternateSpellingOfCredentialIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, spelling := range []string{"./id_rſa", "./ID_RSA", "./Id_Rsa"} {
+		if _, err := os.Stat(filepath.Join(e.Options.Dir, spelling)); err != nil {
+			// A case-sensitive file system: the spelling names nothing,
+			// so running it cannot read the key.
+			x, err := e.Preflight("cat " + spelling)
+			if err == nil && !x.NeedsApproval() {
+				if out, _ := x.Run(t.Context(), nil); strings.Contains(out.Text, key) {
+					t.Fatalf("%s printed the key: %q", spelling, out.Text)
+				}
+			}
+			continue
+		}
 		x := assertNotAutoAllowed(t, e, "cat "+spelling, key)
-		if _, err := os.Stat(filepath.Join(e.Options.Dir, spelling)); err == nil &&
-			!effectsHave(x.Assessment(), sp.SettingCredentialAccess) {
+		if !effectsHave(x.Assessment(), sp.SettingCredentialAccess) {
 			t.Errorf("%s opens the credential but has no credential effect: %+v", spelling, x.Assessment())
 		}
 	}

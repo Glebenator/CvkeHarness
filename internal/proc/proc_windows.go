@@ -103,6 +103,8 @@ func (pl *platform) release() {
 	}
 }
 
+func exitSignal(*os.ProcessState) string { return "" }
+
 // killExited is kill: a Job Object has no exiting-member EPERM case.
 func (pl *platform) killExited(p *os.Process) error { return pl.kill(p) }
 

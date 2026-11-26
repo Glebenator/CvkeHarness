@@ -5,9 +5,28 @@ package proc
 import (
 	"context"
 	"os/exec"
+	"runtime"
 	"testing"
 	"time"
 )
+
+// tsanForkCrash reports a stage that died of SIGSEGV under the race
+// detector on macOS. Go's race runtime can crash a freshly forked child
+// before it execs (ThreadSanitizer's TraceSwitchPart inside
+// syscall.forkAndExecInChild; the crash report names the test binary, not
+// the target), most often under CPU load. That is a toolchain fault, not a
+// proc one, so tests retry such a run.
+func tsanForkCrash(res *Result) bool {
+	if !raceEnabled || runtime.GOOS != "darwin" || res == nil {
+		return false
+	}
+	for _, st := range res.Stages {
+		if st.Signal == "segmentation fault" {
+			return true
+		}
+	}
+	return false
+}
 
 // TestPipelineStressNoSpuriousCleanupErrors runs a short multi-stage
 // pipeline of system tools many times. Once a stage's leader has exited,
@@ -15,8 +34,11 @@ import (
 // into an error (XNU's killpg reports EPERM for such a group).
 func TestPipelineStressNoSpuriousCleanupErrors(t *testing.T) {
 	iterations := 200
-	if testing.Short() {
-		iterations = 40
+	if testing.Short() || raceEnabled && runtime.GOOS == "darwin" {
+		// The darwin race runtime occasionally crashes or hangs a forked
+		// child before it execs (see tsanForkCrash); keep the exposure
+		// small there. The full count runs in every non-race build.
+		iterations = 25
 	}
 	var bins []string
 	for _, name := range []string{"printf", "cat", "head", "wc"} {
@@ -27,7 +49,8 @@ func TestPipelineStressNoSpuriousCleanupErrors(t *testing.T) {
 		bins = append(bins, r.RealPath)
 	}
 	ctx := context.Background()
-	for i := range iterations {
+	retries := 0
+	for i := 0; i < iterations; i++ {
 		cmds := []*exec.Cmd{
 			exec.CommandContext(ctx, bins[0], "a\nb\nc\nd\n"),
 			exec.CommandContext(ctx, bins[1]),
@@ -40,6 +63,12 @@ func TestPipelineStressNoSpuriousCleanupErrors(t *testing.T) {
 		res, err := Run(ctx, Options{Tier: TierA, Timeout: time.Minute}, cmds...)
 		if err != nil {
 			t.Fatalf("iteration %d: %v", i, err)
+		}
+		if tsanForkCrash(res) && retries < 10 {
+			retries++
+			t.Logf("iteration %d: race runtime crashed a forked child; retrying", i)
+			i--
+			continue
 		}
 		for j, st := range res.Stages {
 			if st.Err != nil || st.Cleanup != nil {

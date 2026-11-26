@@ -306,6 +306,9 @@ type Stage struct {
 	// kill or after the leader exited). The stage itself ran to the
 	// reported status; a member may have outlived it.
 	Cleanup error
+	// Signal names the signal that terminated the stage ("" if it exited,
+	// and always on Windows).
+	Signal string
 }
 
 // Result is the outcome of Run.
@@ -461,6 +464,7 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 		st := Stage{ExitCode: -1, Cleanup: kerr}
 		if ps := p.Cmd.ProcessState; ps != nil {
 			st.ExitCode = ps.ExitCode()
+			st.Signal = exitSignal(ps)
 		}
 		var ee *exec.ExitError
 		if err != nil && !errors.As(err, &ee) {

@@ -85,13 +85,20 @@ func killGroup(pgid int, sig syscall.Signal) error {
 	switch {
 	case err == nil, errors.Is(err, syscall.ESRCH):
 		return nil
-	case errors.Is(err, syscall.EPERM) && groupOnlyZombies(pgid):
+	case errors.Is(err, syscall.EPERM) && groupOnlyExiting(pgid):
 		return nil
 	}
 	return fmt.Errorf("proc: kill process group %d: %w", pgid, err)
 }
 
 func checkEnvPlatform([]string) error { return nil }
+
+func exitSignal(ps *os.ProcessState) string {
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return ws.Signal().String()
+	}
+	return ""
+}
 
 var (
 	unixSystemPath = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin", "/usr/local/sbin", "/usr/local/bin"}

@@ -46,19 +46,23 @@ func (platform) waitExit(p *os.Process) bool {
 	}
 }
 
-const szomb = 5 // SZOMB in <sys/proc.h>
+const (
+	szomb  = 5          // SZOMB in <sys/proc.h>
+	pWexit = 0x00002000 // P_WEXIT: kinfo_proc reports P_LEXIT as this flag
+)
 
-// groupOnlyZombies reports whether every remaining member of pgid is a
-// zombie. XNU's killpg returns EPERM when no member could be signalled,
-// which is the normal state right after the leader exited and before it is
-// reaped; that EPERM is not a failure.
-func groupOnlyZombies(pgid int) bool {
+// groupOnlyExiting reports whether every remaining member of pgid is a
+// zombie or already exiting. XNU's killpg skips both and returns EPERM when
+// it signalled nobody, which is the normal state right after the leader
+// exited (or was killed) and before it is reaped; that EPERM is not a
+// failure.
+func groupOnlyExiting(pgid int) bool {
 	kps, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid)
 	if err != nil {
 		return false
 	}
 	for _, kp := range kps {
-		if kp.Proc.P_stat != szomb {
+		if kp.Proc.P_stat != szomb && kp.Proc.P_flag&pWexit == 0 {
 			return false
 		}
 	}
