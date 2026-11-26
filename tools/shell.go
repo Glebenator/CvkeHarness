@@ -48,6 +48,9 @@ type ShellConfig struct {
 	// Principal is the identity grants are bound to (GrantScope.Principal).
 	// Empty means the current OS user name.
 	Principal string
+	// OutputBytes, when positive, caps Result.Output below the policy's
+	// own output limit.
+	OutputBytes int
 }
 
 // ShellTool runs shell commands under the operator's policy.
@@ -92,6 +95,7 @@ type ShellTool struct {
 	engine    shell.Engine
 	authority authority.Authority
 	principal string
+	outputCap int
 }
 
 var _ Tool = (*ShellTool)(nil)
@@ -141,6 +145,7 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 		},
 		authority: cfg.Authority,
 		principal: cfg.Principal,
+		outputCap: cfg.OutputBytes,
 	}, nil
 }
 
@@ -495,5 +500,9 @@ func (t *ShellTool) Run(ctx context.Context, args json.RawMessage) (Result, erro
 	out, err := x.Run(ctx, func(ctx context.Context, digest [32]byte) (bool, error) {
 		return t.authority.ConsumeGrant(ctx, t.scope(args, host, digest))
 	})
-	return Result{Output: out.Text, Truncated: out.Truncated, Taint: out.Taint, Failed: out.Failed, FailDetail: out.FailDetail}, err
+	text, truncated := out.Text, out.Truncated
+	if t.outputCap > 0 && len(text) > t.outputCap {
+		text, truncated = clipHead(text, t.outputCap), true
+	}
+	return Result{Output: text, Truncated: truncated, Taint: out.Taint, Failed: out.Failed, FailDetail: out.FailDetail}, err
 }

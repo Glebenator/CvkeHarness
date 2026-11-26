@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,9 @@ type ReadConfig struct {
 	// service_inspect command always takes the unavailable path. In-process
 	// reads (file_read, file_search, log files) are not affected.
 	Mode config.SandboxMode
+	// Scrub names environment variables that hold secrets (the env:// refs
+	// in the config). They never reach a diagnostic subprocess.
+	Scrub []string
 }
 
 // readEnv is a ReadConfig with defaults applied.
@@ -97,6 +101,7 @@ type readEnv struct {
 	timeout                     time.Duration
 	sandbox                     sandbox.Runner
 	mode                        config.SandboxMode
+	scrub                       []string
 	// defaultPath is set when trustedPath is the built-in system list:
 	// binaries found there must then be system-owned (proc.Resolve).
 	defaultPath bool
@@ -105,7 +110,7 @@ type readEnv struct {
 func newReadEnv(cfg ReadConfig) (*readEnv, error) {
 	e := &readEnv{home: cfg.Home, workDir: cfg.WorkDir, logDir: cfg.LogDir, goos: cfg.GOOS,
 		outputBytes: cfg.OutputBytes, trustedPath: cfg.TrustedPath, timeout: cfg.CommandTimeout, sandbox: cfg.Sandbox,
-		mode: cfg.Mode}
+		mode: cfg.Mode, scrub: slices.Clone(cfg.Scrub)}
 	if e.home == "" {
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {
@@ -820,7 +825,7 @@ func (e *readEnv) runDiagnostic(ctx context.Context, tool string, extraEnv []str
 	if err != nil {
 		return diagnostic{}, err
 	}
-	env, err := proc.Env(proc.TierA, proc.EnvOptions{})
+	env, err := proc.Env(proc.TierA, proc.EnvOptions{Scrub: e.scrub})
 	if err != nil {
 		return diagnostic{}, err
 	}
