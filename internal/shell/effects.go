@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/secrets"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -27,12 +28,20 @@ func under(name, root string) bool {
 	return name == root || strings.HasPrefix(name, strings.TrimSuffix(root, "/")+"/")
 }
 
+// pathKey is the comparison form of a cleaned path: secrets.PathKey with
+// slash separators, so case and Unicode variants and the macOS
+// /System/Volumes/Data and /private aliases compare equal.
+func pathKey(name string) string { return secrets.PathKey(filepath.ToSlash(name)) }
+
+func keyUnder(name, root string) bool { return under(pathKey(name), pathKey(root)) }
+
 func rawPath(name string) bool {
-	return under(filepath.ToSlash(name), "/dev") || under(filepath.ToSlash(name), "/private/dev")
+	k := pathKey(name)
+	return under(k, "/dev") || under(k, "/private/dev")
 }
 
 func startupPath(name string) bool {
-	s := "/" + strings.Trim(strings.ToLower(filepath.ToSlash(name)), "/") + "/"
+	s := "/" + strings.Trim(secrets.FoldName(filepath.ToSlash(name)), "/") + "/"
 	for _, special := range []string{
 		"/.git/", "/.bashrc/", "/.bash_profile/", "/.bash_login/", "/.zshrc/", "/.zshenv/",
 		"/.zprofile/", "/.zlogin/", "/.profile/", "/.config/systemd/user/", "/.local/bin/",
@@ -45,11 +54,11 @@ func startupPath(name string) bool {
 }
 
 func criticalMutation(name, home string) bool {
-	s := filepath.ToSlash(name)
-	if s == "/" || name == home || strings.ContainsAny(s, "*?[{}") {
+	s := pathKey(name)
+	if s == "/" || (home != "" && s == pathKey(home)) || strings.ContainsAny(s, "*?[{}") {
 		return true
 	}
-	for _, root := range []string{"/etc", "/private/etc", "/System", "/Library", "/Applications", "/bin", "/sbin", "/usr", "/var", "/private/var", "/boot", "/Volumes", "/proc", "/sys"} {
+	for _, root := range []string{"/etc", "/system", "/library", "/applications", "/bin", "/sbin", "/usr", "/var", "/boot", "/volumes", "/proc", "/sys"} {
 		if under(s, root) {
 			return true
 		}
@@ -58,7 +67,7 @@ func criticalMutation(name, home string) bool {
 }
 
 func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
-	target := cleanTarget(a.opts.Dir, value, remote)
+	target := cleanTarget(a.opts.Dir, shown(value), remote)
 	a.add(setting, detail, target)
 	a.inspectPath(value, remote)
 	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) && criticalMutation(target, a.opts.Home) {
@@ -66,13 +75,20 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	}
 }
 
+// inspectPath applies the path checks to one possible path. A dynamic part
+// is read as "*", so a static protected or /dev prefix still decides.
 func (a *analyzer) inspectPath(value string, remote bool) {
+	dynamic := strings.Contains(value, dynMark)
+	value = shown(value)
 	target := cleanTarget(a.opts.Dir, value, remote)
 	if target == "" {
 		return
 	}
-	if !remote {
+	if !remote && !dynamic {
 		a.result.paths = append(a.result.paths, value)
+	}
+	if secrets.Confusable(value) {
+		a.add(sp.SettingUnknownCommands, "path contains characters that a case-insensitive filesystem may fold to a different name", target)
 	}
 	if rawPath(target) {
 		a.add(sp.SettingRawDeviceAccess, "raw-device target", target)
@@ -85,9 +101,30 @@ func (a *analyzer) inspectPath(value string, remote bool) {
 	}
 }
 
+// inspectArg inspects an argv word that may be a path, and the value of an
+// option or name=value word that does (dd of=/dev/disk0, --file=~/x).
+func (a *analyzer) inspectArg(arg string, remote bool) {
+	if !strings.HasPrefix(arg, "-") {
+		a.inspectPath(arg, remote)
+	}
+	if k, v, ok := strings.Cut(arg, "="); ok && k != "" && pathLike(v) {
+		if strings.HasPrefix(v, "~/") && a.opts.Home != "" && !remote {
+			v = a.opts.Home + v[1:]
+		}
+		a.inspectPath(v, remote)
+	}
+}
+
+func (a *analyzer) inspectArgs(args []string, remote bool) {
+	for _, arg := range args {
+		a.inspectArg(arg, remote)
+	}
+}
+
 func deniedPath(target string, opts Options, protectCritical bool) bool {
 	// procfs includes environment, memory and inherited descriptor aliases.
-	if under(filepath.ToSlash(target), "/proc") || under(filepath.ToSlash(target), "/sys") {
+	k := pathKey(target)
+	if under(k, "/proc") || under(k, "/sys") {
 		return true
 	}
 	if protectCritical && startupPath(target) {
@@ -98,12 +135,35 @@ func deniedPath(target string, opts Options, protectCritical bool) bool {
 	return denied
 }
 
+// commandKey is the name a command is dispatched on: case-insensitive
+// volumes run /bin/SH as sh, and Windows adds .exe.
+func commandKey(base string) string {
+	k := secrets.FoldName(base)
+	for _, ext := range []string{".exe", ".com"} {
+		k = strings.TrimSuffix(k, ext)
+	}
+	return k
+}
+
 func (a *analyzer) command(argv []string, remote bool, depth int) (bool, bool) {
-	if len(argv) == 0 || argv[0] == "" || depth > 6 {
+	if a.work++; a.work > maxWork {
+		a.block("command is too complex to classify")
+		return false, false
+	}
+	if len(argv) == 0 || argv[0] == "" || depth > maxDepth {
 		a.unknown("unresolved command or wrapper target")
 		return false, false
 	}
+	if strings.Contains(argv[0], dynMark) {
+		a.unknown("command name is only known at run time")
+		a.inspectArgs(argv[1:], remote)
+		// An unquoted expansion may be empty, making the next word the
+		// command.
+		a.nested(argv[1:], remote, depth)
+		return false, false
+	}
 	base := baseName(argv[0], remote)
+	key := commandKey(base)
 	args := argv[1:]
 	if !remote {
 		a.result.executables = append(a.result.executables, argv[0])
@@ -113,20 +173,37 @@ func (a *analyzer) command(argv []string, remote bool, depth int) (bool, bool) {
 		if !remote {
 			a.result.localPrivilege = true
 		}
-		a.add(sp.SettingPrivilegeEscalation, base+" privilege launcher", "")
-		a.wrapper(base, args, remote, depth)
+		a.add(sp.SettingPrivilegeEscalation, key+" privilege launcher", "")
+		a.launcherEffects(key, args, remote, depth)
+		a.inspectArgs(args, remote)
 		return false, false
 	}
 	if base == "ssh" && !remote {
 		return a.ssh(args, depth), true
 	}
 	if operands, ok := readOperands(base, args); ok {
+		// Commands that default to the working directory read it.
+		targets, roots := operands, operands
+		switch base {
+		case "ls", "du":
+			if len(targets) == 0 {
+				targets, roots = []string{"."}, []string{"."}
+			}
+		case "git":
+			// Git reads the repository around the working directory.
+			targets, roots = append(slices.Clone(operands), "."), []string{"."}
+		}
 		if !remote {
-			if len(operands) == 0 {
+			if len(targets) == 0 {
 				a.add(sp.SettingReadCommands, base+" read", "")
 			}
-			for _, operand := range operands {
-				a.pathEffect(sp.SettingReadCommands, base+" read", operand, false)
+			for _, target := range targets {
+				a.pathEffect(sp.SettingReadCommands, base+" read", target, false)
+			}
+			a.enumerationRules(base, args, roots)
+			if base == "ps" && a.opts.GOOS == "darwin" {
+				a.unknown("ps cannot run in the macOS sandbox; approve to run it unconfined")
+				return false, false
 			}
 		} else {
 			for _, operand := range operands {
@@ -139,105 +216,187 @@ func (a *analyzer) command(argv []string, remote bool, depth int) (bool, bool) {
 		}
 		return true, false
 	}
-	a.otherCommand(base, args, remote, depth)
+	a.otherCommand(key, args, remote, depth)
 	return false, false
 }
 
-func (a *analyzer) otherCommand(base string, args []string, remote bool, depth int) {
+// enumerationRules escalates admitted reads that would print protected
+// names even though they read no protected file:
+//
+//   - find, du without -s (and du -a), and git (which reads the repository
+//     around the working directory) walk their roots recursively. A root
+//     that is $HOME, an ancestor of it, or an ancestor of any protected
+//     entry (/, /etc, /run...) asks; recursive search belongs in file_search.
+//   - ls lists the children of each operand (the working directory when
+//     there is none) unless -d is given. At or beneath $HOME it asks when a
+//     protected entry would be among the names shown: any of them for a
+//     non-dot entry (ls ~/Library shows Keychains), the dot entries only
+//     with -a or -A (ls -a ~ shows .ssh, plain ls ~ does not). System
+//     directories are not covered: their protected names are fixed public
+//     knowledge and ls /etc is a routine diagnostic.
+//
+// Reads inside a protected path are already denied by inspectPath.
+func (a *analyzer) enumerationRules(base string, args, roots []string) {
+	recursive := false
+	switch base {
+	case "find", "git":
+		recursive = true
+	case "du":
+		recursive = !shortFlag(args, 's') && !slices.Contains(args, "--summarize") ||
+			shortFlag(args, 'a') || slices.Contains(args, "--all")
+	case "ls":
+		if shortFlag(args, 'd') || slices.Contains(args, "--directory") {
+			return
+		}
+		dot := shortFlag(args, 'a') || shortFlag(args, 'A') || slices.Contains(args, "--all") || slices.Contains(args, "--almost-all")
+		for _, root := range roots {
+			if dir := cleanTarget(a.opts.Dir, root, false); a.listsProtected(dir, dot) {
+				a.add(sp.SettingUnknownCommands, "listing would show protected entry names; name a narrower directory", dir)
+			}
+		}
+		return
+	}
+	if !recursive {
+		return
+	}
+	for _, root := range roots {
+		if dir := cleanTarget(a.opts.Dir, root, false); a.walksProtected(dir) {
+			a.add(sp.SettingUnknownCommands, base+" rooted at or above $HOME or a protected path can list protected names; use the file_search tool or a narrower directory", dir)
+		}
+	}
+}
+
+func (a *analyzer) walksProtected(dir string) bool {
+	return a.opts.Protected.Overlaps(dir) || (a.opts.Home != "" && keyUnder(a.opts.Home, dir))
+}
+
+func (a *analyzer) listsProtected(dir string, dot bool) bool {
+	home := a.opts.Home
+	if home == "" || !keyUnder(dir, home) {
+		return false
+	}
+	if dot && pathKey(dir) == pathKey(home) {
+		return true
+	}
+	for _, name := range a.opts.Protected.ChildNames(dir) {
+		if dot || !strings.HasPrefix(name, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+// shortFlag reports whether a short option cluster before "--" contains c.
+func shortFlag(args []string, c byte) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if len(arg) > 1 && arg[0] == '-' && arg[1] != '-' && strings.IndexByte(arg[1:], c) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *analyzer) otherCommand(key string, args []string, remote bool, depth int) {
 	targets := looseOperands(args)
 	first := ""
 	if len(targets) > 0 {
 		first = targets[0]
 	}
-	switch base {
+	switch key {
 	case "find":
 		a.findEffects(args, remote, depth)
 	case "sort":
-		if value, ok := optionTarget(args, "-o", "--output"); ok {
-			a.writeEffect("sort output file", value, remote)
-		} else {
-			a.unknown("unrecognized sort options")
+		a.sortEffects(args, remote)
+	case "uniq":
+		a.uniqEffects(args, remote)
+	case "rg":
+		a.unknown("rg searches directories recursively and honours ignore files; use the file_search tool for recursive search")
+		roots := targets
+		if len(roots) == 0 {
+			roots = []string{"."}
 		}
+		a.pathEffects(sp.SettingReadCommands, "rg searches paths", roots, remote)
 	case "git":
 		a.gitEffects(args, remote)
 	case "rm", "unlink", "rmdir", "shred":
-		a.pathEffects(sp.SettingFileDelete, base+" deletion", targets, remote)
+		a.pathEffects(sp.SettingFileDelete, key+" deletion", targets, remote)
 	case "cp", "mv", "install", "ln", "tee", "touch", "mkdir", "truncate":
-		if value, ok := optionTarget(args, "-t", "--target-directory"); ok {
-			targets = append(targets, value)
-		}
+		targets = append(targets, optionTargets(args, "-t", "--target-directory")...)
 		for i, value := range targets {
-			if base == "mv" && i < len(targets)-1 {
+			if key == "mv" && i < len(targets)-1 {
 				a.pathEffect(sp.SettingFileDelete, "move removes source path", value, remote)
 			}
 			a.inspectPath(value, remote)
-			if base == "cp" && len(targets) > 1 && i < len(targets)-1 {
+			if key == "cp" && len(targets) > 1 && i < len(targets)-1 {
 				a.pathEffect(sp.SettingReadCommands, "copy source", value, remote)
 			}
 		}
 		setting := sp.SettingFileOverwrite
-		if base == "tee" && slices.ContainsFunc(args, func(s string) bool { return s == "-a" || s == "--append" }) {
+		if key == "tee" && slices.ContainsFunc(args, func(s string) bool { return s == "-a" || s == "--append" }) {
 			setting = sp.SettingFileAppend
 		}
-		if base == "mkdir" {
+		if key == "mkdir" {
 			setting = sp.SettingFileCreate
 		}
-		if base == "cp" && len(targets) > 1 {
+		if key == "cp" && len(targets) > 1 {
 			targets = targets[len(targets)-1:]
 		}
-		a.pathEffects(setting, base+" filesystem change", targets, remote)
+		a.pathEffects(setting, key+" filesystem change", targets, remote)
 		if setting != sp.SettingFileCreate {
-			a.pathEffects(sp.SettingFileCreate, base+" may create a file", targets, remote)
+			a.pathEffects(sp.SettingFileCreate, key+" may create a file", targets, remote)
 		}
 	case "dd":
 		for _, arg := range args {
-			key, value, ok := strings.Cut(arg, "=")
-			if ok && key == "of" {
+			k, value, ok := strings.Cut(arg, "=")
+			if ok && k == "of" {
 				a.writeEffect("dd output", value, remote)
 			}
-			if ok && key == "if" {
+			if ok && k == "if" {
 				a.pathEffect(sp.SettingReadCommands, "dd input", value, remote)
 			}
 		}
 		a.unknown("dd requires operator review")
 	case "mount", "umount", "mkfs", "wipefs", "fdisk", "parted":
-		a.add(sp.SettingRawDeviceAccess, base+" device operation", first)
+		a.add(sp.SettingRawDeviceAccess, key+" device operation", first)
 	case "chmod", "chown", "chgrp", "setfacl", "dscl", "useradd", "userdel", "usermod":
-		a.pathEffects(sp.SettingPrivilegeEscalation, base+" permission or identity change", targets, remote)
+		a.pathEffects(sp.SettingPrivilegeEscalation, key+" permission or identity change", targets, remote)
 	case "systemctl", "journalctl", "service", "launchctl":
 		a.add(sp.SettingServiceChanges, "service or journal operation", first)
 		if slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--vacuum") }) {
 			a.add(sp.SettingFileDelete, "journal retention deletion", "")
 		}
 	case "apt", "apt-get", "dnf", "yum", "apk", "brew", "pip", "pip3", "npm", "pnpm", "yarn", "gem", "cargo":
-		a.add(sp.SettingPackageChanges, base+" package operation", first)
+		a.add(sp.SettingPackageChanges, key+" package operation", first)
 		a.add(sp.SettingNetworkAccess, "package registry access", "")
 	case "curl", "wget", "ping", "traceroute", "dig", "nslookup", "nc", "ncat", "telnet":
-		a.add(sp.SettingNetworkAccess, base+" outbound access", "")
-		if base == "curl" || base == "wget" {
-			a.add(sp.SettingRemoteMutation, base+" may issue a mutating request", "")
-			if v, ok := optionTarget(args, "-o", "--output"); ok {
+		a.add(sp.SettingNetworkAccess, key+" outbound access", "")
+		if key == "curl" || key == "wget" {
+			a.add(sp.SettingRemoteMutation, key+" may issue a mutating request", "")
+			for _, v := range optionTargets(args, "-o", "--output") {
 				a.writeEffect("download output", v, remote)
 			}
 		}
 	case "ssh", "scp", "sftp", "rsync":
-		a.add(sp.SettingRemoteMutation, base+" remote transport", first)
-		if base == "rsync" && slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--delete") }) {
+		a.add(sp.SettingRemoteMutation, key+" remote transport", first)
+		if key == "rsync" && slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--delete") }) {
 			a.add(sp.SettingFileDelete, "rsync deletes destination entries", "")
 		}
 	case "aws", "az", "gcloud", "terraform", "tofu", "kubectl", "helm":
 		a.add(sp.SettingNetworkAccess, "remote control-plane operation", "")
-		a.add(sp.SettingCloudChanges, base+" may change cloud state", first)
-		if base == "kubectl" || base == "helm" {
+		a.add(sp.SettingCloudChanges, key+" may change cloud state", first)
+		if key == "kubectl" || key == "helm" {
 			a.add(sp.SettingContainerChanges, "cluster workload operation", first)
 		}
 	case "docker", "podman", "nerdctl":
-		a.add(sp.SettingContainerChanges, base+" container operation", first)
+		a.add(sp.SettingContainerChanges, key+" container operation", first)
 		if slices.ContainsFunc(args, func(s string) bool { return s == "rm" || s == "rmi" || s == "prune" }) {
 			a.add(sp.SettingFileDelete, "container storage deletion", "")
 		}
 	case "psql", "mysql", "sqlite3":
-		a.add(sp.SettingScriptExecution, base+" database interpreter", "")
+		a.add(sp.SettingScriptExecution, key+" database interpreter", "")
 		q := strings.ToLower(strings.Join(args, " "))
 		for _, verb := range []string{"drop ", "delete ", "truncate ", "alter "} {
 			if strings.Contains(q, verb) {
@@ -247,25 +406,29 @@ func (a *analyzer) otherCommand(base string, args []string, remote bool, depth i
 		}
 	case "crontab", "at", "atq", "atrm", "systemd-run":
 		a.add(sp.SettingScheduledChanges, "scheduled-work operation", "")
-	case "env", "command", "exec", "nohup", "xargs", "busybox", "toybox", "time", "nice":
-		a.wrapper(base, args, remote, depth)
-	case "sh", "bash", "dash", "ksh", "zsh", "fish":
-		a.add(sp.SettingScriptExecution, "shell interpreter", "")
-		if body, ok := optionTarget(args, "-c", "--command"); ok {
-			a.source(body, remote, depth+1)
-		} else {
-			a.unknown("opaque shell code")
+	case "sh", "bash", "dash", "ksh", "mksh", "zsh", "fish", "ash", "yash", "posh", "csh", "tcsh":
+		a.shellEffects(args, remote, depth)
+	case "eval":
+		a.add(sp.SettingScriptExecution, "eval runs its arguments as shell code", "")
+		a.sourceDynamic(strings.Join(args, " "), remote, depth)
+	case "source", ".":
+		if len(args) > 0 {
+			a.pathEffect(sp.SettingReadCommands, "sourced script", args[0], remote)
 		}
+		a.opaqueCode("a sourced script runs in the shell")
 	default:
-		a.unknown("unclassified command or options for " + base)
-		if base == "sed" || base == "awk" || base == "perl" || base == "ruby" || base == "node" || strings.HasPrefix(base, "python") {
-			a.add(sp.SettingScriptExecution, base+" interpreter", "")
+		if a.wrapperEffects(key, args, remote, depth) {
+			break
+		}
+		a.unknown("unclassified command or options for " + key)
+		if key == "sed" || key == "awk" || key == "perl" || key == "ruby" || key == "node" || strings.HasPrefix(key, "python") {
+			a.add(sp.SettingScriptExecution, key+" interpreter", "")
 			for _, marker := range []string{"os.remove", "os.unlink", "shutil.rmtree", "fs.unlink", "fs.rmSync", "unlink("} {
 				if strings.Contains(strings.Join(args, " "), marker) {
 					a.add(sp.SettingFileDelete, "script includes deletion primitive", "")
 				}
 			}
-			if base == "sed" && slices.ContainsFunc(args, func(s string) bool {
+			if key == "sed" && slices.ContainsFunc(args, func(s string) bool {
 				return strings.HasPrefix(s, "-i") || strings.HasPrefix(s, "--in-place")
 			}) {
 				a.pathEffects(sp.SettingFileOverwrite, "sed in-place edit", targets, remote)
@@ -280,7 +443,7 @@ func (a *analyzer) otherCommand(base string, args []string, remote bool, depth i
 				a.inspectPath(value, remote)
 			}
 		} else {
-			a.inspectPath(arg, remote)
+			a.inspectArg(arg, remote)
 		}
 	}
 }
@@ -314,26 +477,52 @@ func looseOperands(args []string) []string {
 	return out
 }
 
-func optionTarget(args []string, short, long string) (string, bool) {
-	for i, arg := range args {
+// optionTargets returns the value of every occurrence of an option, so a
+// later -o cannot hide behind an earlier benign one.
+func optionTargets(args []string, short, long string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch {
 		case arg == "--":
-			return "", false
+			return out
 		case arg == short || arg == long:
 			if i+1 < len(args) {
-				return args[i+1], true
+				out = append(out, args[i+1])
+				i++
 			}
 		case strings.HasPrefix(arg, long+"="):
-			return arg[len(long)+1:], true
+			out = append(out, arg[len(long)+1:])
 		case strings.HasPrefix(arg, short) && len(arg) > len(short):
-			return arg[len(short):], true
+			out = append(out, arg[len(short):])
 		}
 	}
-	return "", false
+	return out
 }
 
+// findEffects accumulates every predicate's effects (no else-if shadowing).
 func (a *analyzer) findEffects(args []string, remote bool, depth int) {
 	var roots []string
+	// BSD (-H -L -P -E -X -d -s -x, -f path) and GNU (-D opts, -Olevel)
+	// options precede the starting points.
+	for len(args) > 0 {
+		arg := args[0]
+		switch {
+		case arg == "--":
+			args = args[1:]
+		case arg == "-f" && len(args) > 1:
+			roots = append(roots, args[1])
+			args = args[2:]
+			continue
+		case arg == "-D" && len(args) > 1:
+			args = args[2:]
+			continue
+		case strings.HasPrefix(arg, "-O") || len(arg) > 1 && arg[0] == '-' && strings.Trim(arg[1:], "HLPEXdsx") == "":
+			args = args[1:]
+			continue
+		}
+		break
+	}
 	for len(args) > 0 && !strings.HasPrefix(args[0], "-") && args[0] != "(" && args[0] != "!" {
 		roots = append(roots, args[0])
 		args = args[1:]
@@ -361,7 +550,12 @@ func (a *analyzer) findEffects(args []string, remote bool, depth int) {
 			for j < len(args) && args[j] != ";" && args[j] != "+" {
 				j++
 			}
-			a.command(args[i+1:j], remote, depth+1)
+			// {} is a path find supplies at run time.
+			inner := make([]string, 0, j-i-1)
+			for _, arg := range args[i+1 : j] {
+				inner = append(inner, strings.ReplaceAll(arg, "{}", dynMark))
+			}
+			a.command(inner, remote, depth+1)
 			i = j
 		case "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-maxdepth", "-mindepth":
 			i++
@@ -369,65 +563,69 @@ func (a *analyzer) findEffects(args []string, remote bool, depth int) {
 	}
 }
 
-func (a *analyzer) wrapper(base string, args []string, remote bool, depth int) {
-	a.unknown(base + " wraps a command")
-	if depth > 6 {
-		return
-	}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			a.command(args[i+1:], remote, depth+1)
-			return
-		}
-		if (base == "su" || base == "runuser") && (arg == "-c" || arg == "--command") && i+1 < len(args) {
-			a.source(args[i+1], remote, depth+1)
-			return
-		}
-		if strings.HasPrefix(arg, "-") {
-			if wrapperValue(base, arg) && i+1 < len(args) {
-				i++
+var sortGrammar = optGrammar{value: "koTtS", long: map[string]optKind{
+	"key": optValue, "output": optValue, "field-separator": optValue, "temporary-directory": optValue,
+	"buffer-size": optValue, "compress-program": optValue, "files0-from": optValue, "random-source": optValue,
+	"parallel": optValue, "batch-size": optValue, "sort": optValue,
+}}
+
+// sortEffects covers sort forms outside the read rule: every -o output, a
+// temporary directory, input lists and the --compress-program helper.
+func (a *analyzer) sortEffects(args []string, remote bool) {
+	opts, operands := scanPermuted(sortGrammar, args)
+	readRule := readRules["sort"]
+	for _, o := range opts {
+		switch o.name {
+		case "o", "--output":
+			a.writeEffect("sort output file", o.value, remote)
+		case "T", "--temporary-directory":
+			a.pathEffect(sp.SettingFileCreate, "sort temporary files", o.value, remote)
+		case "--compress-program":
+			a.add(sp.SettingScriptExecution, "sort runs a compression program", o.value)
+			a.unknown("sort --compress-program runs a helper program")
+			a.inspectPath(o.value, remote)
+		case "--files0-from", "--random-source":
+			a.pathEffect(sp.SettingReadCommands, "sort reads a named file", o.value, remote)
+		default:
+			_, long := readRule.long[strings.TrimPrefix(o.name, "--")]
+			if strings.HasPrefix(o.name, "--") && !long || !strings.HasPrefix(o.name, "--") && !strings.Contains(readRule.short, o.name) {
+				a.unknown("unrecognized sort options")
 			}
-			continue
 		}
-		if (base == "env" || base == "sudo") && strings.Contains(arg, "=") {
-			continue
-		}
-		if base == "su" || base == "runuser" {
-			// su may take a username before the command option.
-			continue
-		}
-		if base == "xargs" {
-			a.add(sp.SettingScriptExecution, "xargs launches a nested command", "")
-		}
-		a.command(args[i:], remote, depth+1)
-		return
 	}
+	a.pathEffects(sp.SettingReadCommands, "sort input", operands, remote)
 }
 
-func wrapperValue(base, arg string) bool {
-	switch base {
-	case "sudo", "doas":
-		return slices.Contains([]string{"-u", "-g", "-C", "-D", "-R", "-T", "-U", "-p", "-h", "--user", "--group", "--chdir", "--chroot", "--host", "--prompt"}, arg)
-	case "env":
-		return slices.Contains([]string{"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}, arg)
-	case "xargs":
-		return slices.Contains([]string{"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars"}, arg)
-	case "nice":
-		return arg == "-n" || arg == "--adjustment"
-	case "exec":
-		return arg == "-a"
-	default:
-		return false
+var uniqGrammar = optGrammar{value: "fsw", long: map[string]optKind{
+	"skip-fields": optValue, "skip-chars": optValue, "check-chars": optValue,
+	"group": optOptional, "all-repeated": optOptional,
+}}
+
+// uniqEffects: uniq's second operand is its output file.
+func (a *analyzer) uniqEffects(args []string, remote bool) {
+	opts, operands := scanPermuted(uniqGrammar, args)
+	for _, o := range opts {
+		if !strings.Contains("cdiufsw", o.name) || strings.HasPrefix(o.name, "--") {
+			a.unknown("unrecognized uniq options")
+		}
+	}
+	if len(operands) > 0 {
+		a.pathEffect(sp.SettingReadCommands, "uniq input", operands[0], remote)
+	}
+	if len(operands) > 1 {
+		a.writeEffect("uniq output file", operands[1], remote)
+	}
+	if len(operands) > 2 {
+		a.unknown("uniq takes at most two operands")
 	}
 }
 
 func (a *analyzer) gitEffects(args []string, remote bool) {
 	a.unknown("Git verb or options are outside the hermetic read subset")
-	if v, ok := optionTarget(args, "-C", "--directory"); ok {
+	for _, v := range optionTargets(args, "-C", "--directory") {
 		a.inspectPath(v, remote)
 	}
-	if v, ok := optionTarget(args, "-o", "--output"); ok {
+	for _, v := range optionTargets(args, "-o", "--output") {
 		a.writeEffect("Git output file", v, remote)
 	}
 	for _, arg := range args {

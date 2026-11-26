@@ -1,12 +1,16 @@
 // Package shell classifies shell requests without launching anything. Its only
-// assessment-time filesystem operation is the caller-injectable glob expansion.
-// Executable trust and local symlink checks belong to execution preflight.
+// assessment-time filesystem operations are the caller-injectable glob
+// expansion and, in the default glob, resolving the directories it is about
+// to read. Executable trust and local symlink checks belong to execution
+// preflight.
 package shell
 
 import (
-	"fmt"
+	"errors"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -20,7 +24,7 @@ import (
 )
 
 // AnalyzerVersion should be pinned in Authority grants.
-const AnalyzerVersion = "shell-ast-v1"
+const AnalyzerVersion = "shell-ast-v2"
 
 // Options is the host snapshot used in assessment. Dir and Home should be
 // absolute. Callers normally construct Protected once with protected.Host.
@@ -28,7 +32,9 @@ type Options struct {
 	Dir, Home string
 	Protected protected.Set
 	// Glob returns matches in the spelling the command should receive (relative
-	// to dir for relative patterns). Nil uses bounded filesystem globbing.
+	// to dir for relative patterns). Nil uses bounded filesystem globbing,
+	// which refuses to read any protected directory. A caller-supplied Glob
+	// is checked on its pattern's literal prefix and on every result.
 	Glob func(dir, pattern string) ([]string, error)
 	// GOOS is the platform the command will run on; empty means
 	// runtime.GOOS.
@@ -84,8 +90,8 @@ type Assessment struct {
 func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options) Assessment {
 	a := analyzer{opts: opts, policy: policy, seen: make(map[sp.Effect]bool)}
 	a.result.Host = "localhost"
-	if opts.Glob == nil {
-		a.opts.Glob = glob
+	if a.opts.GOOS == "" {
+		a.opts.GOOS = runtime.GOOS
 	}
 	limit := policy.Int(sp.SettingMaxCommandBytes)
 	switch {
@@ -119,6 +125,14 @@ func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options)
 	return r
 }
 
+// maxDepth bounds nested shells, wrappers and launchers; maxWork bounds the
+// commands classified for one assessment, which over-approximation (both
+// parse readings, watch's two readings, xargs items) can multiply.
+const (
+	maxDepth = 6
+	maxWork  = 4096
+)
+
 type analyzer struct {
 	opts     Options
 	policy   sp.EffectivePolicy
@@ -126,15 +140,35 @@ type analyzer struct {
 	seen     map[sp.Effect]bool
 	segments int
 	expanded int
+	work     int
+	// stdin is what the command being classified reads on standard input.
+	stdin stdinInfo
+	// vars are prefix and env assignments visible to the command being
+	// classified and the code it runs.
+	vars map[string]string
 }
 
+// stdinInfo describes a command's standard input: literal texts known
+// statically (a here-document, a here-string, the arguments of an echo or
+// printf piped into it) and whether other, unknown data may arrive. The
+// zero value is inherited input, which is unknown.
+type stdinInfo struct {
+	texts  []string
+	opaque bool
+}
+
+func (in stdinInfo) unknown() bool { return in.opaque || len(in.texts) == 0 }
+
 func (a *analyzer) add(setting, detail, target string) {
-	e := sp.Effect{Setting: setting, Detail: secrets.Mask(detail), Target: secrets.Mask(target)}
+	e := sp.Effect{Setting: setting, Detail: secrets.Mask(shown(detail)), Target: secrets.Mask(shown(target))}
 	if !a.seen[e] {
 		a.seen[e] = true
 		a.result.Effects = append(a.result.Effects, e)
 	}
 }
+
+// shown renders dynMark for effect cards and reasons.
+func shown(s string) string { return strings.ReplaceAll(s, dynMark, "*") }
 
 func (a *analyzer) unknown(reason string) {
 	a.add(sp.SettingUnknownCommands, reason, "")
@@ -163,35 +197,51 @@ func parse(s string, lang syntax.LangVariant) (*syntax.File, error) {
 }
 
 func (a *analyzer) source(command string, remote bool, depth int) *Plan {
-	if depth > 6 || !displayable(command) {
+	if depth > maxDepth || !displayable(command) {
 		a.unknown("unclassifiable nested command")
 		return nil
 	}
-	bash, err := parse(command, syntax.LangBash)
-	if err != nil {
+	bash, bashErr := parse(command, syntax.LangBash)
+	posix, posixErr := parse(command, syntax.LangPOSIX)
+	// files are the readings whose effects count. Where Bash and POSIX
+	// disagree, the shell that runs the text decides which applies, so both
+	// are classified (a nested sh reads ((cat - x)) as two subshells, Bash
+	// as arithmetic).
+	var files []*syntax.File
+	portable := false
+	switch {
+	case bashErr != nil && posixErr != nil:
 		if depth == 0 {
 			a.block("command could not be parsed")
 		} else {
 			a.unknown("nested command could not be parsed")
 		}
 		return nil
-	}
-	portable := false
-	posix, err := parse(command, syntax.LangPOSIX)
-	switch {
-	case err != nil:
+	case bashErr != nil:
+		// Never run directly, but a POSIX sh would run it, so its effects
+		// still count.
+		if depth == 0 {
+			a.block("command parses only as POSIX shell")
+		} else {
+			a.unknown("nested command parses only as POSIX shell")
+		}
+		files = []*syntax.File{posix}
+	case posixErr != nil:
 		if depth == 0 {
 			a.result.bashOnly = true
 		}
 		a.unknown("command uses non-POSIX syntax")
+		files = []*syntax.File{bash}
 	case !reflect.DeepEqual(bash, posix):
 		if depth == 0 {
 			a.block("Bash and POSIX parse the command differently")
 		} else {
 			a.unknown("nested command differs between Bash and POSIX")
 		}
+		files = []*syntax.File{bash, posix}
 	default:
 		portable = true
+		files = []*syntax.File{bash}
 	}
 
 	// Walk compound syntax for effects even when it is unsuitable for direct
@@ -200,26 +250,16 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 	calls := make(map[*syntax.CallExpr]Stage)
 	redirs := make(map[*syntax.Redirect]Redirect)
 	sshStages := make(map[*syntax.CallExpr]bool)
-	syntax.Walk(bash, func(n syntax.Node) bool {
-		switch n := n.(type) {
-		case *syntax.CallExpr:
-			a.segments++
-			if a.segments > a.policy.Int(sp.SettingMaxSegments) {
-				a.block("command exceeds the policy segment limit")
-				return false
-			}
-			stage, safe, ssh := a.call(n, remote, depth)
-			if safe {
-				calls[n] = stage
-				sshStages[n] = ssh
-			}
-		case *syntax.Redirect:
-			redirs[n] = a.redirect(n, remote)
+	for i, file := range files {
+		if !a.walk(file, remote, depth, i == 0, calls, redirs, sshStages) {
+			return nil
 		}
-		return true
-	})
+	}
 	if a.segments == before {
 		a.unknown("no simple command")
+	}
+	if bashErr != nil {
+		return nil
 	}
 	if len(bash.Stmts) != 1 || len(bash.Last) != 0 || strings.Contains(command, "\\\n") {
 		if depth == 0 {
@@ -245,6 +285,161 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 		return nil
 	}
 	return plan
+}
+
+// walk classifies every simple command, redirection and assignment of one
+// reading. primary is false for the second reading of a parse differential,
+// which neither counts segments again nor contributes plan stages. It
+// reports false when the segment limit stopped the walk.
+func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
+	calls map[*syntax.CallExpr]Stage, redirs map[*syntax.Redirect]Redirect, sshStages map[*syntax.CallExpr]bool) bool {
+	inputs := a.stdinMap(file)
+	ok := true
+	syntax.Walk(file, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.CallExpr:
+			if primary {
+				a.segments++
+				if a.segments > a.policy.Int(sp.SettingMaxSegments) {
+					a.block("command exceeds the policy segment limit")
+					ok = false
+					return false
+				}
+			}
+			stage, safe, ssh := a.call(n, remote, depth, inputs[n])
+			if safe && primary {
+				calls[n] = stage
+				sshStages[n] = ssh
+			}
+		case *syntax.Redirect:
+			r := a.redirect(n, remote)
+			if primary {
+				redirs[n] = r
+			}
+		case *syntax.Assign:
+			a.assignment(n, remote)
+		}
+		return true
+	})
+	return ok
+}
+
+// stdinMap records the standard input of every simple command in file:
+// redirected input, here-documents and here-strings, and the output of the
+// left side of a pipe. Compound commands pass their input to every command
+// inside them.
+func (a *analyzer) stdinMap(file *syntax.File) map[*syntax.CallExpr]stdinInfo {
+	m := make(map[*syntax.CallExpr]stdinInfo)
+	mark := func(node syntax.Node, in stdinInfo) {
+		if node == nil || reflect.ValueOf(node).IsNil() {
+			return
+		}
+		syntax.Walk(node, func(n syntax.Node) bool {
+			if c, ok := n.(*syntax.CallExpr); ok {
+				cur := m[c]
+				cur.texts = append(cur.texts, in.texts...)
+				cur.opaque = cur.opaque || in.opaque
+				m[c] = cur
+			}
+			return true
+		})
+	}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.Stmt:
+			if in, ok := a.redirectedInput(n.Redirs); ok {
+				mark(n.Cmd, in)
+			}
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				mark(n.Y, a.pipeOutput(n.X))
+			}
+		}
+		return true
+	})
+	return m
+}
+
+func (a *analyzer) redirectedInput(redirs []*syntax.Redirect) (stdinInfo, bool) {
+	var in stdinInfo
+	found := false
+	for _, r := range redirs {
+		if r.N != nil && r.N.Value != "0" {
+			continue
+		}
+		switch r.Op {
+		case syntax.RdrIn, syntax.DplIn, syntax.RdrInOut:
+			in.opaque, found = true, true
+		case syntax.Hdoc, syntax.DashHdoc:
+			found = true
+			if r.Hdoc == nil {
+				continue
+			}
+			text, dynamic := a.heredocText(r.Hdoc)
+			in.texts = append(in.texts, text)
+			in.opaque = in.opaque || dynamic
+		case syntax.WordHdoc:
+			found = true
+			w := a.decodeWord(r.Word)
+			in.texts = append(in.texts, w.text+"\n")
+			in.opaque = in.opaque || w.dynamic
+		}
+	}
+	return in, found
+}
+
+// pipeOutput is what the left side of a pipe writes: the arguments of a
+// plain echo or printf (each one, all of them joined, and for printf the
+// arguments after the format joined), or unknown data.
+func (a *analyzer) pipeOutput(stmt *syntax.Stmt) stdinInfo {
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return stdinInfo{opaque: true}
+	}
+	name := a.decodeWord(call.Args[0])
+	if base := baseName(name.text, false); name.dynamic || (base != "echo" && base != "printf") {
+		return stdinInfo{opaque: true}
+	}
+	var in stdinInfo
+	var args []string
+	for _, w := range call.Args[1:] {
+		d := a.decodeWord(w)
+		in.opaque = in.opaque || d.dynamic || d.pattern != ""
+		args = append(args, a.tildeText(d))
+	}
+	in.texts = append(slices.Clone(args), strings.Join(args, " "))
+	if baseName(name.text, false) == "printf" && len(args) > 1 {
+		in.texts = append(in.texts, strings.Join(args[1:], " "))
+	}
+	return in
+}
+
+// tildeText is the inspection text of a decoded word with a leading ~ or ~/
+// replaced by the operator's home.
+func (a *analyzer) tildeText(d decodedWord) string {
+	if d.tilde && a.opts.Home != "" && (d.text == "~" || strings.HasPrefix(d.text, "~/")) {
+		return a.opts.Home + d.text[1:]
+	}
+	return d.text
+}
+
+// assignment inspects an assignment's value (with Bash's tilde expansion)
+// as a possible path: X=/dev/disk0 sh -c 'dd of="$X"' writes the device.
+func (a *analyzer) assignment(as *syntax.Assign, remote bool) {
+	var words []*syntax.Word
+	if as.Value != nil {
+		words = append(words, as.Value)
+	}
+	if as.Array != nil {
+		for _, e := range as.Array.Elems {
+			if e.Value != nil {
+				words = append(words, e.Value)
+			}
+		}
+	}
+	for _, w := range words {
+		a.inspectArg(a.tildeText(a.decodeWord(w)), remote)
+	}
 }
 
 func collect(stmt *syntax.Stmt, calls map[*syntax.CallExpr]Stage, ssh map[*syntax.CallExpr]bool, redirs map[*syntax.Redirect]Redirect, plan *Plan) bool {
@@ -287,36 +482,70 @@ func plainCall(stmt *syntax.Stmt) bool {
 	return ok && !hasStatementControl(stmt) && len(stmt.Redirs) == 0
 }
 
-func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int) (Stage, bool, bool) {
+func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinInfo) (Stage, bool, bool) {
+	// Prefix assignments are visible to the command and to code it runs.
+	savedVars, savedIn := a.vars, a.stdin
+	defer func() { a.vars, a.stdin = savedVars, savedIn }()
+	a.stdin = in
+	if len(call.Assigns) != 0 {
+		a.vars = maps.Clone(a.vars)
+		if a.vars == nil {
+			a.vars = make(map[string]string)
+		}
+		for _, as := range call.Assigns {
+			if as.Name != nil && as.Value != nil {
+				a.vars[as.Name.Value] = a.tildeText(a.decodeWord(as.Value))
+			}
+		}
+	}
 	if len(call.Args) == 0 {
 		return Stage{}, false, false
 	}
 	var argv []string
+	var expanded []bool
 	safe := len(call.Assigns) == 0
 	for i, w := range call.Args {
-		word, ok := decodeWord(w)
-		if !ok {
-			// Preserve the position so a dynamic operand cannot become an
-			// option or make the next word look like a command name.
-			argv = append(argv, "")
+		// Bash expands braces, a POSIX sh does not: classify both readings.
+		words := []*syntax.Word{w}
+		if alts, braced := braceWords(w); braced {
 			safe = false
-			continue
+			if alts == nil {
+				a.unknown("brace expansion exceeds its limit")
+			}
+			words = append(words, alts...)
 		}
-		values, ok := a.expand(word, i > 0, remote)
-		safe = safe && ok
-		argv = append(argv, values...)
-		a.expanded += len(values)
-		if a.expanded > maxExpandedArgs {
-			a.block("command expansion exceeds the argument limit")
-			return Stage{}, false, false
+		for _, word := range words {
+			d := a.decodeWord(word)
+			safe = safe && !d.dynamic
+			values, ok := a.expand(d, i > 0, remote)
+			safe = safe && ok
+			for _, v := range values {
+				argv = append(argv, v)
+				expanded = append(expanded, d.tilde || d.pattern != "")
+			}
+			a.expanded += len(values)
+			if a.expanded > maxExpandedArgs {
+				a.block("command expansion exceeds the argument limit")
+				return Stage{}, false, false
+			}
 		}
 	}
 	if len(argv) > 0 && secrets.PolicyTrigger(strings.Join(argv, " ")) {
 		a.add(sp.SettingCredentialAccess, "literal credential in decoded arguments", "")
 	}
+	// Plan 2.1: evaluate the final expanded argv and inspect all path
+	// targets, whatever position a command's rule gives a word. SSH
+	// inspects its own path options; its other words are remote.
+	if remote || baseName(argv[0], false) != "ssh" {
+		for i, arg := range argv {
+			if expanded[i] || pathLike(arg) {
+				a.inspectArg(arg, remote)
+			}
+		}
+	}
 	read, ssh := a.command(argv, remote, depth)
 	if read && !remote && !trustedSpelling(argv[0]) {
-		a.add(sp.SettingUnknownCommands, "executable path is outside the trusted search directories", argv[0])
+		a.add(sp.SettingUnknownCommands, "executable path is outside the root-owned system directories", argv[0])
 		read = false
 	}
 	if len(call.Assigns) == 0 && safe && len(argv) != 0 && !remote && depth == 0 &&
@@ -326,24 +555,44 @@ func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int) (Stage, b
 	return Stage{Argv: argv}, safe && read, ssh
 }
 
-// Bare names are resolved against TrustedPath at preflight. Restrict
-// qualified candidates lexically here, then require the same SystemOwned
-// realpath at preflight. Both checks preserve the command's other effects.
+// pathLike reports whether a word looks like a path: plan 2.1 inspects such
+// words in every argv position.
+func pathLike(s string) bool {
+	return strings.ContainsAny(s, `/\`) || strings.HasPrefix(s, "~") || strings.HasPrefix(s, ".")
+}
+
+// Bare names are resolved against TrustedPath at preflight. A qualified
+// spelling qualifies from the pure seam only in a root-owned system
+// directory; /usr/local and the Homebrew prefixes are usually writable by the
+// operator, so commands there keep their effects but always need the
+// preflight's SystemOwned check, which this seam cannot make.
 func trustedSpelling(arg string) bool {
 	if filepath.Base(arg) == arg {
 		return true
 	}
+	dir := filepath.Dir(arg)
 	return filepath.IsAbs(arg) && filepath.Clean(arg) == arg &&
-		slices.Contains(proc.TrustedPath(), filepath.Dir(arg))
+		slices.Contains(proc.TrustedPath(), dir) && !userWritablePrefix(dir)
+}
+
+func userWritablePrefix(dir string) bool {
+	s := filepath.ToSlash(dir)
+	return under(s, "/usr/local") || under(s, "/opt")
 }
 
 func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {
-	w, literal := decodeWord(r.Word)
+	switch r.Op {
+	case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
+		// The body is data; a shell reading it is classified by its stdin.
+		a.add(sp.SettingScriptExecution, "here-document or here-string", "")
+		return ""
+	}
+	w := a.decodeWord(r.Word)
 	n := ""
 	if r.N != nil {
 		n = r.N.Value
 	}
-	if literal && r.Hdoc == nil && w.pattern == "" && !w.tilde {
+	if !w.dynamic && w.pattern == "" && !w.tilde {
 		switch {
 		case r.Op == syntax.DplOut && n == "2" && w.text == "1":
 			return StderrToStdout
@@ -354,10 +603,7 @@ func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {
 			return ""
 		}
 	}
-	var values []string
-	if literal {
-		values, _ = a.expand(w, true, remote)
-	}
+	values, _ := a.expand(w, true, remote)
 	if len(values) == 0 {
 		values = []string{""}
 	}
@@ -368,8 +614,6 @@ func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {
 		case syntax.AppOut, syntax.AppAll:
 			a.pathEffect(sp.SettingFileAppend, "output append", value, remote)
 			a.pathEffect(sp.SettingFileCreate, "output redirection may create a file", value, remote)
-		case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
-			a.add(sp.SettingScriptExecution, "here-document or here-string", "")
 		case syntax.RdrInOut:
 			a.pathEffect(sp.SettingReadCommands, "input/output redirection", value, remote)
 			a.pathEffect(sp.SettingFileOverwrite, "input/output redirection", value, remote)
@@ -406,6 +650,9 @@ func (a *analyzer) expand(w decodedWord, allow bool, remote bool) ([]string, boo
 			w.pattern = quoteGlob(a.opts.Home) + w.pattern[1:]
 		}
 	}
+	if w.dynamic {
+		return []string{w.text}, false
+	}
 	if w.pattern == "" {
 		return []string{w.text}, true
 	}
@@ -418,7 +665,12 @@ func (a *analyzer) expand(w decodedWord, allow bool, remote bool) ([]string, boo
 		a.unknown("glob expansion is unavailable for this operand")
 		return []string{w.text}, false
 	}
-	matches, err := a.opts.Glob(a.opts.Dir, w.pattern)
+	matches, err := a.glob(w.pattern)
+	if errors.Is(err, errProtectedGlob) {
+		// The pattern, never a match, names what was refused.
+		a.add(sp.SettingCredentialAccess, "glob expansion would enumerate a protected directory", cleanTarget(a.opts.Dir, w.text, false))
+		return []string{w.text}, false
+	}
 	if err != nil || len(matches) > maxExpandedArgs {
 		a.unknown("glob expansion failed or exceeded its limit")
 		return []string{w.text}, false
@@ -433,9 +685,44 @@ func (a *analyzer) expand(w decodedWord, allow bool, remote bool) ([]string, boo
 			matches[i] = "./" + match
 		}
 		if !displayable(match) {
-			a.block(fmt.Sprintf("glob result %q contains hidden bytes", match))
+			a.block("glob result contains hidden bytes")
 			return []string{w.text}, false
 		}
 	}
 	return matches, true
+}
+
+// glob expands pattern in the working directory without ever opening or
+// statting a protected or credential-bearing directory or name (also through
+// a symlink, for the default walker). Protected names therefore never reach
+// argv, effect targets or reasons.
+func (a *analyzer) glob(pattern string) ([]string, error) {
+	if a.opts.Glob == nil {
+		return globChecked(a.opts.Dir, pattern, func(name string) bool { return a.globDenied(name, true) })
+	}
+	if prefix := literalGlobPrefix(pattern); prefix != "" && a.globDenied(absoluteGlobPath(a.opts.Dir, prefix), false) {
+		return nil, errProtectedGlob
+	}
+	matches, err := a.opts.Glob(a.opts.Dir, pattern)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range matches {
+		if a.globDenied(cleanTarget(a.opts.Dir, m, false), false) {
+			return nil, errProtectedGlob
+		}
+	}
+	return matches, nil
+}
+
+func (a *analyzer) globDenied(name string, resolve bool) bool {
+	protect := a.policy.Bool(sp.SettingProtectCritical)
+	if deniedPath(filepath.Clean(name), a.opts, protect) {
+		return true
+	}
+	if !resolve {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(name)
+	return err == nil && deniedPath(real, a.opts, protect)
 }

@@ -26,6 +26,11 @@ type readRule struct {
 	pattern bool
 }
 
+// readRules is the direct-exec table. Every flag must mean the same,
+// read-only thing in GNU and BSD userlands. rg is deliberately absent: with
+// no operand it searches the working directory recursively, it honours
+// .ignore/.rgignore un-ignores, and -L means --follow there (S1-09 review);
+// recursive search is the file_search tool's job.
 var readRules = map[string]readRule{
 	"ls":       {short: "1aAdFlhinqrStU", long: flags("all", "almost-all", "directory", "human-readable", "reverse")},
 	"cat":      {short: "benstuv", long: flags("number", "number-nonblank", "squeeze-blank")},
@@ -33,7 +38,6 @@ var readRules = map[string]readRule{
 	"tail":     {short: "qv", values: map[byte]flagValue{'n': number, 'c': number}, long: sizes("lines", "bytes")},
 	"wc":       {short: "clmwL", long: flags("bytes", "chars", "lines", "words", "max-line-length")},
 	"grep":     {short: "EFGivnclLqswxHh", values: map[byte]flagValue{'e': text, 'm': number}, long: grepLong(), pattern: true},
-	"rg":       {short: "FivnclLqswxHh", values: map[byte]flagValue{'e': text, 'm': number}, long: grepLong(), pattern: true},
 	"df":       {short: "ahHikmP", long: flags("all", "human-readable", "si", "inodes", "portability")},
 	"du":       {short: "shakmx", values: map[byte]flagValue{'d': number}, long: duLong()},
 	"stat":     {short: "L", min: 1},

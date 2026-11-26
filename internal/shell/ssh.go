@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"os"
 	"strconv"
 	"strings"
 
@@ -68,13 +69,30 @@ func (a *analyzer) sshOptions(args []string, depth int) (int, bool) {
 				switch key {
 				case "localcommand", "proxycommand", "knownhostscommand":
 					a.add(sp.SettingScriptExecution, "SSH can launch a local program", "")
-					a.source(value, false, depth+1)
+					a.sourceDynamic(value, false, depth)
+				case "match":
+					// Match [!]exec "command" runs the command locally while
+					// the configuration is evaluated.
+					for _, command := range sshMatchExec(value) {
+						a.add(sp.SettingScriptExecution, "SSH Match exec launches a local program", "")
+						a.sourceDynamic(command, false, depth)
+					}
+				case "pkcs11provider", "securitykeyprovider":
+					a.add(sp.SettingScriptExecution, "SSH loads a local library", value)
+					a.inspectPath(value, false)
 				}
 			}
-			if flag == 'E' {
+			switch {
+			case flag == 'E':
 				a.pathEffect(sp.SettingFileAppend, "SSH appends to a log file", value, false)
 				a.pathEffect(sp.SettingFileCreate, "SSH may create a log file", value, false)
-			} else if strings.ContainsRune("iFIS", rune(flag)) {
+			case flag == 'I':
+				a.add(sp.SettingScriptExecution, "SSH loads a local library", value)
+				a.inspectPath(value, false)
+			case flag == 'F' && value != "none" && value != os.DevNull:
+				a.inspectPath(value, false)
+				a.opaqueCode("an SSH configuration file can launch local programs")
+			case strings.ContainsRune("iS", rune(flag)):
 				a.inspectPath(value, false)
 			}
 			safe = safe && sshReadOption(flag, value)
@@ -84,15 +102,59 @@ func (a *analyzer) sshOptions(args []string, depth int) (int, bool) {
 	return len(args), safe
 }
 
+// sshConfigOption splits a -o argument as OpenSSH does: the keyword ends at
+// the first space, tab or "=", and one "=" may separate it from the value.
+// An "=" inside the value (Match exec "dd of=/dev/x") belongs to the value.
 func sshConfigOption(option string) (string, string) {
-	key, value, found := strings.Cut(strings.TrimSpace(option), "=")
-	if !found {
-		i := strings.IndexAny(key, " \t")
-		if i >= 0 {
-			key, value = key[:i], key[i+1:]
+	s := strings.TrimSpace(option)
+	i := strings.IndexAny(s, " \t=")
+	if i < 0 {
+		return strings.ToLower(s), ""
+	}
+	key, rest := s[:i], strings.TrimLeft(s[i:], " \t")
+	if strings.HasPrefix(rest, "=") {
+		rest = strings.TrimLeft(rest[1:], " \t")
+	}
+	return strings.ToLower(key), strings.TrimSpace(rest)
+}
+
+// sshMatchExec returns the commands of the exec and !exec criteria of a
+// Match line, split as ssh splits configuration arguments.
+func sshMatchExec(value string) []string {
+	var tokens []string
+	var b strings.Builder
+	inToken, quoted := false, false
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c == '\\' && i+1 < len(value):
+			i++
+			b.WriteByte(value[i])
+			inToken = true
+		case c == '"':
+			quoted, inToken = !quoted, true
+		case !quoted && (c == ' ' || c == '\t'):
+			if inToken {
+				tokens = append(tokens, b.String())
+				b.Reset()
+				inToken = false
+			}
+		default:
+			b.WriteByte(c)
+			inToken = true
 		}
 	}
-	return strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(value)
+	if inToken {
+		tokens = append(tokens, b.String())
+	}
+	var out []string
+	for i := 0; i+1 < len(tokens); i++ {
+		if t := strings.ToLower(tokens[i]); t == "exec" || t == "!exec" {
+			out = append(out, tokens[i+1])
+			i++
+		}
+	}
+	return out
 }
 
 func sshReadOption(flag byte, value string) bool {

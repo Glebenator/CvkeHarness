@@ -25,10 +25,17 @@ func policyFor(t testing.TB, profile sp.Profile) sp.EffectivePolicy {
 	return p
 }
 
+// assessmentOptions uses a project directory inside a fake home, as an
+// operator's shell normally would. Listing or walking the home itself is
+// escalated (TestReviewI3WorkingDirectoryAndHomeRoots).
 func assessmentOptions(t testing.TB) Options {
 	t.Helper()
-	dir := t.TempDir()
-	return Options{Dir: dir, Home: dir, Protected: protected.New(dir)}
+	home := t.TempDir()
+	dir := filepath.Join(home, "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return Options{Dir: dir, Home: home, Protected: protected.New(home), GOOS: "linux"}
 }
 
 func effectsHave(a Assessment, setting string) bool {
@@ -203,6 +210,8 @@ func TestAuditBypassesA1ThroughA9(t *testing.T) {
 	cases := []struct{ name, command, setting, target string }{
 		// v1 tools/shell.go ParseShellCommand and shell_test.go parser regressions.
 		{"A1_ParserDesynchronization", "cat\x00 /tmp/test", sp.SettingUnknownCommands, ""},
+		// Bash reads ((...)) as arithmetic; POSIX sh runs cat in nested subshells.
+		{"A1_BashPOSIXDifferential", "((cat - /tmp/test))", sp.SettingUnknownCommands, ""},
 		// v1 tools/shell_policy.go classifyShellEffects admitted "set" as a read.
 		{"A2_SetPositionalParameters", "set -- ls", sp.SettingUnknownCommands, ""},
 		// v1 tools/shell_policy.go classifyShellEffects shadowed later predicates.
@@ -227,6 +236,19 @@ func TestAuditBypassesA1ThroughA9(t *testing.T) {
 				t.Fatal(a)
 			}
 		})
+	}
+	// The differential is a hard stop, and the POSIX reading's read of the
+	// operand is still classified.
+	if a := AssessShellCommand("((cat - /tmp/test))", p, opts); !a.Blocked || !targetHas(a, sp.SettingReadCommands, "/tmp/test") {
+		t.Errorf("parse differential: %+v", a)
+	}
+	// A3: no find predicate shadows another; all three effects are on one
+	// assessment, including the nested -exec command's own effect.
+	a := AssessShellCommand("find / -name x -delete -exec touch /tmp/marker \\; -fprint /tmp/list", p, opts)
+	if !targetHas(a, sp.SettingFileDelete, "/") || !effectsHave(a, sp.SettingScriptExecution) ||
+		!targetHas(a, sp.SettingFileOverwrite, "/tmp/marker") || !targetHas(a, sp.SettingFileOverwrite, "/tmp/list") ||
+		!targetHas(a, sp.SettingFileCreate, "/tmp/list") {
+		t.Errorf("find predicates shadowed each other: %+v", a.Effects)
 	}
 }
 
@@ -291,7 +313,8 @@ func FuzzAssessShellCommand(f *testing.F) {
 	opts.Glob = func(_, _ string) ([]string, error) { return []string{"-flag", "ordinary"}, nil }
 	for _, s := range []string{"ls -la", "cat x | wc", "ps -eww", "git diff --cached",
 		"ssh -p 2222 edge.test 'head -n 3 log'", "find . -delete -exec rm x \\;", "printf '%s' 'a\nb'",
-		"echo $(ls)", "cat /dev/../dev/*", "cat\x00 a", "cat '$HOME'"} {
+		"echo $(ls)", "cat /dev/../dev/*", "cat\x00 a", "cat '$HOME'", "printf '%s' ./.ssh/x", "id ./id_r\u017fa",
+		"sh -c 'cat ~/.ssh/x'", "env -S 'rm x' ls", "ls -a ~", "git show HEAD", "find . -name x | sort"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -306,6 +329,18 @@ func FuzzAssessShellCommand(f *testing.F) {
 			name := filepath.Base(stage.Argv[0])
 			if _, ok := readRules[name]; !ok && name != "find" && name != "git" && name != "ssh" {
 				t.Fatalf("unknown direct-exec command: %q", stage.Argv)
+			}
+			if a.Plan.Mode == RemoteRead {
+				continue
+			}
+			for _, arg := range stage.Argv {
+				target := filepath.Join(opts.Dir, arg)
+				if filepath.IsAbs(arg) {
+					target = filepath.Clean(arg)
+				}
+				if _, denied := opts.Protected.Denied(target); denied {
+					t.Fatalf("direct-exec argv element %q is protected: %+v", arg, a)
+				}
 			}
 		}
 		for _, e := range a.Effects {
