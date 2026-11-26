@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -49,9 +50,16 @@ Rules:
 }
 
 // oneLine masks and sanitizes s to one terminal-safe line of at most max
-// bytes.
+// bytes. It masks before and after sanitizing: a secret split by an escape
+// sequence is whole once the sequence is stripped.
 func oneLine(s string, max int) string {
-	return clip(termui.SanitizeLine(secrets.Mask(s)), max)
+	return clip(secrets.Mask(termui.SanitizeLine(secrets.Mask(s))), max)
+}
+
+// safeText is oneLine for multi-line text: masked, sanitized (newlines and
+// tabs kept), masked again.
+func safeText(s string) string {
+	return secrets.Mask(termui.Sanitize(secrets.Mask(s)))
 }
 
 // clip cuts s to at most max bytes at a rune boundary, marking the cut.
@@ -108,43 +116,149 @@ func wrapResult(tool string, status ToolStatus, taint string, truncated bool, bo
 	return b.String()
 }
 
-// textStream turns streamed deltas into masked, sanitized chunks that end
-// at line boundaries, so a secret or an escape sequence split across deltas
-// is masked or stripped whole. A line longer than maxPending is flushed at
-// its last space.
+// textStream turns streamed deltas into masked, sanitized chunks, so a
+// secret or an escape sequence split across deltas is masked or stripped
+// whole:
+//
+//   - Text is emitted at line boundaries, and only where masking the
+//     emitted part alone gives the same text as masking everything
+//     buffered (no secret straddles the cut).
+//   - An open "-----BEGIN ...-----" block is held until its END marker, so
+//     a multi-line key is masked as one record. A block still open after
+//     maxHeldBlock bytes, or at the end of the stream, is withheld and
+//     replaced with a marker.
+//   - A line longer than maxPending is cut at its last space before a
+//     holdback margin at least as long as the longest registered secret
+//     (secrets.MaxLiteralLen), so a literal arriving across deltas is never
+//     split. Past maxHeldLine the buffered text is emitted regardless.
 type textStream struct {
-	pending strings.Builder
-	emit    func(string)
+	buf  string
+	emit func(string)
+	// skipping is the label of a withheld block whose END is still awaited.
+	skipping string
 }
 
-const maxPending = 4096
+const (
+	maxPending    = 4096
+	maxHeldLine   = 64 << 10
+	maxHeldBlock  = 64 << 10
+	minHoldback   = 256
+	withheldBlock = "\n[a -----BEGIN block was withheld by the harness: it did not end within the stream]\n"
+)
+
+var beginMarker = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]{1,64})-----`)
 
 func (s *textStream) write(delta string) {
-	s.pending.WriteString(delta)
-	buf := s.pending.String()
-	cut := strings.LastIndexByte(buf, '\n') + 1
-	if cut == 0 && len(buf) > maxPending {
-		cut = strings.LastIndexByte(buf, ' ') + 1
-		if cut == 0 {
-			cut = len(buf)
-		}
-	}
-	if cut == 0 {
-		return
-	}
-	s.pending.Reset()
-	s.pending.WriteString(buf[cut:])
-	s.out(buf[:cut])
+	s.buf += delta
+	s.drain(false)
 }
 
-func (s *textStream) flush() {
-	buf := s.pending.String()
-	s.pending.Reset()
-	s.out(buf)
+func (s *textStream) flush() { s.drain(true) }
+
+func (s *textStream) drain(final bool) {
+	for {
+		if s.skipping != "" {
+			end := "-----END " + s.skipping + "-----"
+			i := strings.Index(s.buf, end)
+			if i < 0 {
+				// Keep only what could still begin the END marker.
+				if keep := len(end) - 1; !final && len(s.buf) > keep {
+					s.buf = s.buf[len(s.buf)-keep:]
+				} else if final {
+					s.buf = ""
+				}
+				return
+			}
+			s.buf = s.buf[i+len(end):]
+			s.skipping = ""
+			continue
+		}
+		open, label := openBlock(s.buf)
+		limit := len(s.buf)
+		if open >= 0 {
+			if final || len(s.buf)-open > maxHeldBlock {
+				s.out(s.buf[:open])
+				s.emit(withheldBlock)
+				s.buf = s.buf[open:]
+				if final {
+					s.buf = ""
+					return
+				}
+				s.skipping = label
+				continue
+			}
+			limit = open
+		} else if final {
+			s.out(s.buf)
+			s.buf = ""
+			return
+		}
+		cut := s.cut(limit)
+		if cut <= 0 {
+			return
+		}
+		s.out(s.buf[:cut])
+		s.buf = s.buf[cut:]
+		return
+	}
+}
+
+// openBlock returns the offset and label of the first BEGIN marker in buf
+// whose matching END marker has not arrived, or -1.
+func openBlock(buf string) (int, string) {
+	from := 0
+	for {
+		m := beginMarker.FindStringSubmatchIndex(buf[from:])
+		if m == nil {
+			return -1, ""
+		}
+		start, label := from+m[0], buf[from+m[2]:from+m[3]]
+		end := strings.Index(buf[from+m[1]:], "-----END "+label+"-----")
+		if end < 0 {
+			return start, label
+		}
+		from += m[1] + end + len("-----END "+label+"-----")
+	}
+}
+
+// cut returns how many leading bytes of s.buf[:limit] can be emitted now
+// (0: wait for more).
+func (s *textStream) cut(limit int) int {
+	full := safeText(s.buf)
+	safe := func(c int) bool { return c > 0 && strings.HasPrefix(full, safeText(s.buf[:c])) }
+	head := s.buf[:limit]
+	for i := strings.LastIndexByte(head, '\n'); i >= 0; i = strings.LastIndexByte(head[:i], '\n') {
+		if safe(i + 1) {
+			return i + 1
+		}
+	}
+	if len(s.buf) <= maxPending {
+		return 0
+	}
+	margin := max(secrets.MaxLiteralLen(), minHoldback)
+	end := min(limit, len(s.buf)-margin)
+	for i := strings.LastIndexByte(head[:max(end, 0)], ' '); i >= 0; i = strings.LastIndexByte(head[:i], ' ') {
+		if safe(i + 1) {
+			return i + 1
+		}
+	}
+	if end > 0 {
+		c := end
+		for c > 0 && !utf8.RuneStart(s.buf[c]) {
+			c--
+		}
+		if safe(c) {
+			return c
+		}
+	}
+	if len(s.buf) > maxHeldLine {
+		return limit
+	}
+	return 0
 }
 
 func (s *textStream) out(text string) {
-	if text = termui.Sanitize(secrets.Mask(text)); text != "" {
+	if text = safeText(text); text != "" {
 		s.emit(text)
 	}
 }

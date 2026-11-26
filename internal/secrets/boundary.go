@@ -16,6 +16,8 @@ type literalSet struct {
 	originals map[string]struct{}
 	values    map[string]struct{}
 	replacer  *strings.Replacer
+	// maxLen is the byte length of the longest registered form.
+	maxLen int
 }
 
 func (l *literalSet) contains(s string) bool {
@@ -71,8 +73,19 @@ func RegisterLiteral(value string) bool {
 	for _, value := range values {
 		pairs = append(pairs, value, redacted)
 	}
-	literals.Store(&literalSet{originals: originals, values: registered, replacer: strings.NewReplacer(pairs...)})
+	literals.Store(&literalSet{originals: originals, values: registered, replacer: strings.NewReplacer(pairs...), maxLen: len(values[0])})
 	return true
+}
+
+// MaxLiteralLen returns the byte length of the longest registered literal
+// form (0 when none is registered). A streaming writer that emits text in
+// pieces must hold back at least this many trailing bytes, so a literal
+// arriving across two pieces is masked whole.
+func MaxLiteralLen() int {
+	if l := literals.Load(); l != nil {
+		return l.maxLen
+	}
+	return 0
 }
 
 // WriteMasked masks and writes one complete record, such as a prompt dump.

@@ -8,7 +8,6 @@ import (
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/internal/secrets"
-	"github.com/glebenator/cvkeharness/internal/termui"
 	"github.com/glebenator/cvkeharness/provider"
 )
 
@@ -35,17 +34,19 @@ func (a *Agent) advise(ctx context.Context, card approval.EffectCard, reason str
 	if err != nil {
 		return ""
 	}
-	resp, err := m.Provider.Chat(ctx, provider.Request{
+	req := provider.Request{
 		Model: m.ID,
 		Messages: []provider.Message{
 			{Role: provider.RoleSystem, Content: advisorPrompt},
 			{Role: provider.RoleUser, Content: secrets.Mask(string(desc))},
 		},
 		MaxTokens: 200,
-	}, nil)
+	}
+	resp, err := m.Provider.Chat(ctx, req, nil)
+	a.dumpRecord("advisor", m.Provider.Name(), req, resp, err)
 	if err != nil || ctx.Err() != nil {
 		return ""
 	}
-	note := strings.TrimSpace(termui.Sanitize(secrets.Mask(resp.Message.Content)))
+	note := strings.TrimSpace(safeText(resp.Message.Content))
 	return clip(note, maxAdviceBytes)
 }

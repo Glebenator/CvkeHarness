@@ -9,7 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"reflect"
+	"runtime/debug"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/cases"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
@@ -23,12 +29,17 @@ import (
 // GenericAnalyzerVersion is GrantScope.AnalyzerVersion for tools without
 // their own grant contract: their effects come from Tool.Effects, and a
 // change to how the loop binds them must invalidate outstanding grants.
-const GenericAnalyzerVersion = "agent-generic/1"
+const GenericAnalyzerVersion = "agent-generic/2"
 
 const (
 	maxArgsBytes     = 256 << 10
+	maxArgsDepth     = 64
 	maxDetailToModel = 2048
 )
+
+// ErrToolCrashed ends a turn whose tool panicked: what it did on the host
+// is unknown, so the loop neither continues nor retries.
+var ErrToolCrashed = errors.New("agent: a tool crashed; its outcome is unknown")
 
 // shellContract is the shell tool's own review-and-grant contract (see
 // tools.ShellTool): the loop reviews and mints, Run consumes.
@@ -37,84 +48,133 @@ type shellContract interface {
 }
 
 // dispatch authorizes and runs one tool call and returns the tool message
-// content for the model. This file is the only code in the process that
-// calls Tool.Run (enforced by TestOnlyDispatcherRunsTools), and it only
-// does so through execute, after one of these paths:
+// content for the model, plus a non-nil error when the turn must end (a
+// tool crashed). This file is the only code in the process that calls
+// Tool.Run (enforced by TestOnlyDispatcherRunsTools), and only through
+// execute, after one of these paths:
 //
-//   - Precheck (when implemented) refused nothing, Effects succeeded, and
-//     the policy verdict (made stricter by the TaintLock) is allow; or
-//   - the verdict is ask, the broker approved, and the Authority minted and
-//     consumed a single-use grant for a freshly re-derived scope (generic
-//     tools), or minted one that the shell tool's Run consumes itself.
-func (a *Agent) dispatch(ctx context.Context, call provider.ToolCall) string {
+//   - Precheck (when implemented) refused nothing, Effects succeeded, the
+//     policy verdict (made stricter by the TaintLock) is allow, and a
+//     tools.Reviewer reviewed the call (its card is not shown); or
+//   - the verdict is ask, the broker approved at the card's tier, the
+//     action was re-derived unchanged, and the Authority minted a
+//     single-use grant for exactly that scope, which is consumed before the
+//     run (generic tools here, the shell tool inside its Run, which the
+//     loop marks with tools.WithGrantRequired). A minted grant the run did
+//     not consume is revoked.
+//
+// Every call emits exactly one EventToolStarted followed by exactly one
+// EventToolFinished.
+func (a *Agent) dispatch(ctx context.Context, call provider.ToolCall) (string, error) {
 	ev := &ToolEvent{CallID: oneLine(call.ID, 128), Name: oneLine(call.Name, 64)}
 	tool, ok := a.opts.Registry.Get(call.Name)
 	if !ok {
 		a.emitTool(EventToolStarted, ev)
 		a.audit(ctx, authority.AuditToolDenied, call.Name, "", "refused", "unknown tool")
-		return a.finish(ev, ToolError, fmt.Sprintf("unknown tool %q; available tools: %s", ev.Name, strings.Join(a.opts.Registry.Names(), ", ")))
+		return a.finish(ev, ToolError, fmt.Sprintf("unknown tool %q; available tools: %s", ev.Name, strings.Join(a.opts.Registry.Names(), ", "))), nil
 	}
 	args, err := normalizeArgs(call.Arguments)
 	if err != nil {
 		a.emitTool(EventToolStarted, ev)
-		return a.finish(ev, ToolError, "invalid arguments: "+err.Error())
+		return a.finish(ev, ToolError, "invalid arguments: "+err.Error()), nil
 	}
-	ev.Summary = summarize(args)
+	display := describeArgs(args)
+	ev.Summary = oneLine(display, 200)
 	if sh, ok := tool.(shellContract); ok {
-		return a.dispatchShell(ctx, call.ID, tool, sh, args, ev)
+		return a.dispatchShell(ctx, tool, sh, args, display, ev)
 	}
-	a.emitTool(EventToolStarted, ev)
+	return a.dispatchGeneric(ctx, tool, args, display, ev)
+}
 
+func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.RawMessage, display string, ev *ToolEvent) (string, error) {
 	if pc, ok := tool.(tools.Prechecker); ok {
 		if err := pc.Precheck(args); err != nil {
-			return a.refuse(ctx, ev, err)
+			a.emitTool(EventToolStarted, ev)
+			return a.refuse(ctx, ev, display, err), nil
 		}
 	}
 	effects, err := tool.Effects(args)
 	if err != nil {
-		return a.refuse(ctx, ev, err)
+		a.emitTool(EventToolStarted, ev)
+		return a.refuse(ctx, ev, display, err), nil
 	}
 	decision, reason := a.decide(ctx, tool.Name(), args, effects)
 	ev.Decision = string(decision)
+	a.emitTool(EventToolStarted, ev)
 	switch decision {
-	case sp.DecisionAllow:
-		return a.runTool(ctx, tool, args, ev)
-	case sp.DecisionAsk:
+	case sp.DecisionAllow, sp.DecisionAsk:
 	default:
-		a.audit(ctx, authority.AuditToolDenied, tool.Name(), ev.Summary, string(decision), reason)
-		return a.finish(ev, ToolDenied, reason)
+		a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(decision), reason)
+		return a.finish(ev, ToolDenied, reason), nil
 	}
 
-	card, err := a.reviewCard(ctx, tool, args, effects)
-	if err != nil {
-		return a.finish(ev, ToolError, "could not build the approval preview: "+err.Error())
+	// A Reviewer may bind its Run to what Review computed (package_manage
+	// records its plan), so review on every path; on allow the card is
+	// simply not shown.
+	var reviewed *approval.EffectCard
+	if r, ok := tool.(tools.Reviewer); ok {
+		card, err := r.Review(ctx, args)
+		if err != nil {
+			return a.refuse(ctx, ev, display, err), nil
+		}
+		reviewed = &card
 	}
+	if decision == sp.DecisionAllow {
+		return a.runTool(ctx, tool, args, ev)
+	}
+
+	card := a.genericCard(tool.Name(), display, reviewed, effects)
 	scope := a.genericScope(tool.Name(), args, effects)
-	if status, detail := a.approve(ctx, call.ID, ev, card, scope, reason); status != ToolOK {
-		return a.finish(ev, status, detail)
+	if status, detail := a.approve(ctx, ev, display, card, scope, reason); status != ToolOK {
+		return a.finish(ev, status, detail), nil
 	}
-	if _, err := a.opts.Authority.MintGrant(ctx, scope, a.opts.GrantTTL); err != nil {
-		return a.finish(ev, ToolError, "could not record the approval grant: "+err.Error())
-	}
-	// Consume against a scope derived again from the arguments: if what
-	// the effects describe changed since the review, the scopes differ,
-	// nothing is consumed and nothing runs.
+	// Derive the action again before anything is minted: if what the
+	// effects describe changed while the operator decided, the approval
+	// does not cover it.
 	fresh, err := tool.Effects(args)
 	if err != nil {
-		return a.refuse(ctx, ev, err)
+		return a.refuse(ctx, ev, display, err), nil
 	}
-	consumed, err := a.opts.Authority.ConsumeGrant(ctx, a.genericScope(tool.Name(), args, fresh))
+	if effectDigest(fresh) != scope.EffectDigest {
+		return a.finish(ev, ToolError, "not run: what the action would do changed after it was reviewed; it needs a fresh approval"), nil
+	}
+	if d, why := a.decide(ctx, tool.Name(), args, fresh); d != sp.DecisionAllow && d != sp.DecisionAsk {
+		a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(d), why)
+		return a.finish(ev, ToolDenied, why), nil
+	}
+	grant, err := a.opts.Authority.MintGrant(ctx, scope, a.opts.GrantTTL)
+	if err != nil {
+		return a.finish(ev, ToolError, "could not record the approval grant: "+err.Error()), nil
+	}
+	consumed, err := a.opts.Authority.ConsumeGrant(ctx, scope)
 	if err != nil || !consumed {
-		return a.finish(ev, ToolError, "not run: the approved action changed after it was reviewed or its grant could not be consumed")
+		a.revoke(ctx, grant.ID)
+		return a.finish(ev, ToolError, "not run: the approval grant could not be consumed (the policy or the action changed after the review)"), nil
 	}
 	return a.runTool(ctx, tool, args, ev)
 }
 
 // dispatchShell follows tools.ShellTool's contract: Preflight, then either
-// Run directly (confined read the policy allows) or card, broker, MintGrant
-// and Run, which consumes the grant itself. shell.ErrApprovalRequired means
-// the reviewed state drifted: review again, at most once automatically.
-func (a *Agent) dispatchShell(ctx context.Context, callID string, tool tools.Tool, sh shellContract, args json.RawMessage, ev *ToolEvent) string {
+// Run directly (a confined read the policy allows) or card, broker, a fresh
+// Preflight compared with the reviewed one, MintGrant and Run marked with
+// tools.WithGrantRequired, which consumes the grant itself whatever its
+// own preflight says. shell.ErrApprovalRequired means the reviewed state
+// drifted: review again, at most once automatically.
+func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellContract, args json.RawMessage, display string, ev *ToolEvent) (string, error) {
+	started := false
+	start := func() {
+		if !started {
+			started = true
+			a.emitTool(EventToolStarted, ev)
+		}
+	}
+	drifted := func(attempt int) bool {
+		if attempt > 0 {
+			return false
+		}
+		a.emit(Event{Kind: EventNotice, Text: "the command's reviewed state changed before it ran; asking again"})
+		return true
+	}
 	for attempt := 0; ; attempt++ {
 		review, err := sh.Preflight(args)
 		if review.Card.Confined {
@@ -122,39 +182,62 @@ func (a *Agent) dispatchShell(ctx context.Context, callID string, tool tools.Too
 		} else {
 			ev.Confinement = "unconfined"
 		}
-		if attempt == 0 {
-			a.emitTool(EventToolStarted, ev)
-		}
 		if err != nil {
-			return a.refuse(ctx, ev, err)
+			start()
+			return a.refuse(ctx, ev, display, err), nil
 		}
 		decision, reason := a.decide(ctx, tool.Name(), args, review.Assessment.Effects)
 		if review.NeedsApproval && decision == sp.DecisionAllow {
 			decision, reason = sp.DecisionAsk, "the command needs approval to run ("+review.Card.Summary+")"
 		}
 		ev.Decision = string(decision)
+		start()
 		switch decision {
 		case sp.DecisionAllow:
-			return a.runTool(ctx, tool, args, ev)
+			res, err := a.execute(ctx, tool, args)
+			if errors.Is(err, shell.ErrApprovalRequired) && drifted(attempt) {
+				continue
+			}
+			return a.finishRun(ctx, ev, tool.Name(), res, err)
 		case sp.DecisionAsk:
 		default:
-			a.audit(ctx, authority.AuditToolDenied, tool.Name(), ev.Summary, string(decision), reason)
-			return a.finish(ev, ToolDenied, reason)
+			a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(decision), reason)
+			return a.finish(ev, ToolDenied, reason), nil
 		}
-		if status, detail := a.approve(ctx, callID, ev, a.finalizeCard(review.Card), review.Scope, reason); status != ToolOK {
-			return a.finish(ev, status, detail)
+		if status, detail := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason); status != ToolOK {
+			return a.finish(ev, status, detail), nil
 		}
-		if review.NeedsApproval {
-			if _, err := a.opts.Authority.MintGrant(ctx, review.Scope, a.opts.GrantTTL); err != nil {
-				return a.finish(ev, ToolError, "could not record the approval grant: "+err.Error())
+		fresh, err := sh.Preflight(args)
+		if err != nil {
+			return a.refuse(ctx, ev, display, err), nil
+		}
+		if !reflect.DeepEqual(fresh.Scope, review.Scope) {
+			if drifted(attempt) {
+				continue
 			}
+			return a.finish(ev, ToolError, "not run: the command's reviewed state changed again after it was approved; it needs a fresh approval"), nil
 		}
-		res, err := a.execute(ctx, tool, args)
-		if errors.Is(err, shell.ErrApprovalRequired) && attempt == 0 {
-			a.emit(Event{Kind: EventNotice, Text: "the command's reviewed state changed before it ran; asking again"})
+		grant, err := a.opts.Authority.MintGrant(ctx, review.Scope, a.opts.GrantTTL)
+		if err != nil {
+			return a.finish(ev, ToolError, "could not record the approval grant: "+err.Error()), nil
+		}
+		res, err := a.execute(tools.WithGrantRequired(ctx), tool, args)
+		// A no-op when Run consumed it; otherwise the grant must not
+		// outlive the run it was minted for.
+		a.revoke(ctx, grant.ID)
+		if errors.Is(err, shell.ErrApprovalRequired) && drifted(attempt) {
 			continue
 		}
 		return a.finishRun(ctx, ev, tool.Name(), res, err)
+	}
+}
+
+func (a *Agent) revoke(ctx context.Context, grantID string) {
+	if grantID == "" {
+		return
+	}
+	if err := a.opts.Authority.RevokeGrant(context.WithoutCancel(ctx), grantID); err != nil {
+		a.emit(Event{Kind: EventNotice, Text: oneLine("an unused approval grant could not be revoked: "+err.Error(), 300)})
 	}
 }
 
@@ -164,14 +247,28 @@ func (a *Agent) emitTool(kind EventKind, ev *ToolEvent) {
 	a.emit(Event{Kind: kind, Tool: &c})
 }
 
-// execute is the single call site of Tool.Run.
-func (a *Agent) execute(ctx context.Context, tool tools.Tool, args json.RawMessage) (tools.Result, error) {
+// panicError is what execute returns when Tool.Run panicked.
+type panicError struct {
+	value any
+	stack []byte
+}
+
+func (e *panicError) Error() string { return "the tool crashed; its outcome is unknown" }
+
+// execute is the single call site of Tool.Run. A panic inside the tool is
+// recovered and reported as a *panicError.
+func (a *Agent) execute(ctx context.Context, tool tools.Tool, args json.RawMessage) (res tools.Result, err error) {
 	ctx, cancel := context.WithTimeout(ctx, a.opts.ToolTimeout)
 	defer cancel()
+	defer func() {
+		if p := recover(); p != nil {
+			res, err = tools.Result{}, &panicError{value: p, stack: debug.Stack()}
+		}
+	}()
 	return tool.Run(ctx, args)
 }
 
-func (a *Agent) runTool(ctx context.Context, tool tools.Tool, args json.RawMessage, ev *ToolEvent) string {
+func (a *Agent) runTool(ctx context.Context, tool tools.Tool, args json.RawMessage, ev *ToolEvent) (string, error) {
 	res, err := a.execute(ctx, tool, args)
 	return a.finishRun(ctx, ev, tool.Name(), res, err)
 }
@@ -197,8 +294,9 @@ func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, e
 }
 
 // approve asks the broker about card and audits the answer. It returns
-// ToolOK only for an approval.
-func (a *Agent) approve(ctx context.Context, callID string, ev *ToolEvent, card approval.EffectCard, scope authority.GrantScope, reason string) (ToolStatus, string) {
+// ToolOK only for an approval given at (at least) the tier the card
+// requires.
+func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string) (ToolStatus, string) {
 	digest, err := a.opts.Authority.ScopeDigest(ctx, scope)
 	if err != nil {
 		return ToolError, "could not bind the approval to this action: " + err.Error()
@@ -217,16 +315,23 @@ func (a *Agent) approve(ctx context.Context, callID string, ev *ToolEvent, card 
 	if dec.Outcome == "" {
 		dec.Outcome = approval.Rejected
 	}
+	required := max(approval.EffectiveTier(req.Card), approval.Tier1)
+	underTier := dec.Outcome == approval.Approved && dec.Tier < required
 	a.emit(Event{Kind: EventApprovalDecided, Approval: &ApprovalEvent{CallID: ev.CallID, Request: req, Decision: dec}})
+	auditReason := req.Reason
+	if underTier {
+		auditReason = fmt.Sprintf("refused: approval at Tier %d is below the required Tier %d; %s", dec.Tier, required, auditReason)
+	}
 	auditErr := a.opts.Authority.Audit(context.WithoutCancel(ctx), authority.AuditEvent{
 		Time: a.opts.Now(), Kind: authority.AuditApprovalDecided, ActionKind: card.Action,
-		Target: ev.Summary, Decision: string(dec.Outcome), Reason: req.Reason,
+		Target: target, Decision: string(dec.Outcome), Reason: auditReason,
+		Tier: dec.Tier.String(), Channel: dec.Channel,
 	})
 	switch {
 	case ctx.Err() != nil:
 		return ToolCancelled, "the turn was cancelled while waiting for approval"
 	case dec.Outcome == approval.Deferred:
-		return ToolDeferred, "queued for operator approval"
+		return ToolDeferred, "this action requires operator approval and no operator is present"
 	case dec.Outcome != approval.Approved:
 		detail := "rejected by the operator"
 		if dec.Note != "" {
@@ -236,38 +341,51 @@ func (a *Agent) approve(ctx context.Context, callID string, ev *ToolEvent, card 
 			detail += ": " + err.Error()
 		}
 		return ToolRejected, detail
+	case underTier:
+		return ToolError, fmt.Sprintf("not run: the approval was given at Tier %d but this action requires Tier %d", dec.Tier, required)
 	case auditErr != nil:
 		return ToolError, "not run: the approval could not be recorded in the audit log"
 	}
 	return ToolOK, ""
 }
 
-// reviewCard builds the card for a generic tool: the tool's own Reviewer
+// genericCard builds the card for a generic tool: the tool's own Reviewer
 // card when it has one, otherwise a conservative card (unknown
-// reversibility, hence Tier 2). Confinement and dry-run evidence and target
-// verification are cleared: the loop cannot verify them for these tools.
-func (a *Agent) reviewCard(ctx context.Context, tool tools.Tool, args json.RawMessage, effects []sp.Effect) (approval.EffectCard, error) {
+// reversibility, hence Tier 2) showing the full arguments. Confinement and
+// target verification are cleared: the loop cannot verify them for these
+// tools. A tool's dry-run claim survives only when every effect is
+// read-class, which is what Tier 0 requires anyway.
+func (a *Agent) genericCard(name, display string, reviewed *approval.EffectCard, effects []sp.Effect) approval.EffectCard {
 	var card approval.EffectCard
-	if r, ok := tool.(tools.Reviewer); ok {
-		c, err := r.Review(ctx, args)
-		if err != nil {
-			return card, err
-		}
-		card = c
+	if reviewed != nil {
+		card = *reviewed
 	} else {
 		card = approval.EffectCard{
-			Summary: tool.Name() + " (no structured preview available)",
-			Command: summarize(args),
+			Summary: name + " (no structured preview available)",
+			Command: secrets.Mask(display),
 		}
 	}
-	card.Action = tool.Name()
-	card.Confined, card.DryRun, card.Target.Verified = false, false, false
+	card.Action = name
+	card.Confined, card.Target.Verified = false, false
+	card.DryRun = card.DryRun && readOnly(effects)
 	// Show exactly the effects the grant binds.
 	card.Effects = effects
 	if card.Target.Host == "" {
 		card.Target.Host = a.opts.Host
 	}
-	return a.finalizeCard(card), nil
+	return a.finalizeCard(card)
+}
+
+func readOnly(effects []sp.Effect) bool {
+	if len(effects) == 0 {
+		return false
+	}
+	for _, e := range effects {
+		if e.Setting != sp.SettingReadCommands {
+			return false
+		}
+	}
+	return true
 }
 
 // finalizeCard attaches the session taint and fixes the tier: an ask always
@@ -302,12 +420,12 @@ func effectDigest(effects []sp.Effect) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// refuse reports a Precheck/Preflight/Effects failure: a refusal wrapping
-// tools.ErrNotApprovable is final; anything else is an argument error.
-// Neither reaches an approval card.
-func (a *Agent) refuse(ctx context.Context, ev *ToolEvent, err error) string {
+// refuse reports a Precheck/Preflight/Effects/Review failure: a refusal
+// wrapping tools.ErrNotApprovable is final; anything else is an argument
+// error. Neither reaches an approval card.
+func (a *Agent) refuse(ctx context.Context, ev *ToolEvent, target string, err error) string {
 	if errors.Is(err, tools.ErrNotApprovable) {
-		a.audit(ctx, authority.AuditToolDenied, ev.Name, ev.Summary, "refused", err.Error())
+		a.audit(ctx, authority.AuditToolDenied, ev.Name, target, "refused", err.Error())
 		return a.finish(ev, ToolRefused, err.Error())
 	}
 	return a.finish(ev, ToolError, "invalid arguments: "+err.Error())
@@ -337,8 +455,8 @@ func (a *Agent) finish(ev *ToolEvent, status ToolStatus, detail string) string {
 	case ToolRejected:
 		body = "not run: " + detail + "."
 	case ToolDeferred:
-		body = "not run: queued for operator approval. Tell the user the action is waiting for approval."
-	case ToolCancelled:
+		body = "not run: this action requires operator approval and no operator is present. Nothing was queued. Tell the user the action was skipped and needs an attended run."
+	case ToolCancelled, ToolSkipped:
 		body = "not run: " + detail
 	default:
 		body = "error: " + detail
@@ -346,9 +464,29 @@ func (a *Agent) finish(ev *ToolEvent, status ToolStatus, detail string) string {
 	return wrapResult(ev.Name, status, "", false, body)
 }
 
+// synthetic answers a call the loop will not dispatch (the turn was
+// cancelled, a limit was reached, an earlier tool crashed), with the same
+// started/finished event pair every call gets.
+func (a *Agent) synthetic(call provider.ToolCall, status ToolStatus, detail string) string {
+	ev := &ToolEvent{CallID: oneLine(call.ID, 128), Name: oneLine(call.Name, 64)}
+	if args, err := normalizeArgs(call.Arguments); err == nil {
+		ev.Summary = oneLine(describeArgs(args), 200)
+	}
+	a.emitTool(EventToolStarted, ev)
+	return a.finish(ev, status, detail)
+}
+
 // finishRun records a tool's result: masked, bounded, framed, and its taint
-// added to the session record.
-func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res tools.Result, err error) string {
+// added to the session record. A crashed tool is audited and ends the turn.
+func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res tools.Result, err error) (string, error) {
+	var crash *panicError
+	if errors.As(err, &crash) {
+		a.audit(ctx, authority.AuditToolCrashed, name, ev.Summary, "crashed", fmt.Sprintf("panic: %v", crash.value))
+		ev.Status, ev.Detail = ToolCrashed, crash.Error()
+		a.emitTool(EventToolFinished, ev)
+		body := "error: the tool crashed; its outcome is unknown. Do not retry it; tell the user what was attempted and that its effect must be checked."
+		return wrapResult(name, ToolCrashed, "", false, body), ErrToolCrashed
+	}
 	if res.Taint != "" {
 		a.taint.add(res.Taint, a.opts.Now())
 	}
@@ -356,6 +494,18 @@ func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res t
 	ev.Bytes, ev.Lines, ev.Truncated = len(out), countLines(out), cut || res.Truncated
 	ev.Taint = oneLine(res.Taint, 256)
 	status := ToolOK
+	if res.Failed {
+		status = ToolFailed
+		detail := res.FailDetail
+		if strings.TrimSpace(detail) == "" {
+			detail = "the action did not succeed"
+		}
+		ev.Detail = oneLine(detail, 300)
+		if out != "" && !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		out += "[the action ran but did not succeed: " + clip(secrets.Mask(detail), 300) + "]"
+	}
 	if err != nil {
 		status = ToolError
 		switch {
@@ -372,7 +522,7 @@ func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res t
 	}
 	ev.Status = status
 	a.emitTool(EventToolFinished, ev)
-	return wrapResult(name, status, res.Taint, ev.Truncated, out)
+	return wrapResult(name, status, res.Taint, ev.Truncated, out), nil
 }
 
 func countLines(s string) int {
@@ -386,8 +536,11 @@ func countLines(s string) int {
 	return n
 }
 
-// normalizeArgs accepts one JSON object; an empty argument string (sent by
-// some providers for tools without parameters) means {}.
+// normalizeArgs accepts exactly one JSON object and returns it trimmed; an
+// empty argument string (sent by some providers for tools without
+// parameters) means {}. It rejects what parsers disagree about: duplicate
+// keys at any depth, keys in one object that differ only by case, invalid
+// UTF-8 and data after the object.
 func normalizeArgs(raw json.RawMessage) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	switch {
@@ -395,27 +548,108 @@ func normalizeArgs(raw json.RawMessage) (json.RawMessage, error) {
 		return json.RawMessage(`{}`), nil
 	case len(trimmed) > maxArgsBytes:
 		return nil, fmt.Errorf("arguments larger than %d bytes", maxArgsBytes)
-	case trimmed[0] != '{' || !json.Valid(trimmed):
+	case !utf8.Valid(trimmed):
+		return nil, errors.New("arguments are not valid UTF-8")
+	case trimmed[0] != '{':
 		return nil, errors.New("arguments must be a single JSON object")
 	}
-	return raw, nil
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	fold := cases.Fold()
+	if _, err := dec.Token(); err != nil {
+		return nil, errors.New("arguments must be a single JSON object")
+	}
+	if err := checkObject(dec, fold, 1); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("arguments must be a single JSON object with nothing after it")
+	}
+	return json.RawMessage(trimmed), nil
 }
 
-// summarize renders arguments as one short display line: the command for
-// shell-like tools, compact JSON otherwise.
-func summarize(args json.RawMessage) string {
+// checkObject walks the members of an object whose '{' was just read.
+func checkObject(dec *json.Decoder, fold cases.Caser, depth int) error {
+	if depth > maxArgsDepth {
+		return fmt.Errorf("arguments nest deeper than %d levels", maxArgsDepth)
+	}
+	seen := map[string]string{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return errors.New("arguments must be a single JSON object")
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return errors.New("arguments must be a single JSON object")
+		}
+		folded := fold.String(key)
+		if prev, dup := seen[folded]; dup {
+			if prev == key {
+				return fmt.Errorf("duplicate key %q", clip(key, 64))
+			}
+			return fmt.Errorf("keys %q and %q differ only by case", clip(prev, 64), clip(key, 64))
+		}
+		seen[folded] = key
+		if err := checkValue(dec, fold, depth); err != nil {
+			return err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return errors.New("arguments must be a single JSON object")
+	}
+	return nil
+}
+
+func checkValue(dec *json.Decoder, fold cases.Caser, depth int) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return errors.New("arguments must be a single JSON object")
+	}
+	switch tok {
+	case json.Delim('{'):
+		return checkObject(dec, fold, depth+1)
+	case json.Delim('['):
+		if depth+1 > maxArgsDepth {
+			return fmt.Errorf("arguments nest deeper than %d levels", maxArgsDepth)
+		}
+		for dec.More() {
+			if err := checkValue(dec, fold, depth+1); err != nil {
+				return err
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return errors.New("arguments must be a single JSON object")
+		}
+	}
+	return nil
+}
+
+// rejectedArgs is the placeholder kept in history for a call whose
+// arguments were refused, so an oversized payload does not keep filling the
+// context. It stays a valid JSON object for every provider's wire format.
+func rejectedArgs(raw json.RawMessage, err error) json.RawMessage {
+	note, _ := json.Marshal(map[string]string{
+		"harness_note": clip(fmt.Sprintf("arguments removed by the harness (%d bytes): %v", len(raw), err), 300),
+	})
+	return note
+}
+
+// describeArgs renders arguments in full for cards and audit records: the
+// command for shell-like tools, compact JSON otherwise.
+func describeArgs(args json.RawMessage) string {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(args, &fields) == nil && len(fields) == 1 {
 		var command string
 		if raw, ok := fields["command"]; ok && json.Unmarshal(raw, &command) == nil {
-			return oneLine(command, 200)
+			return command
 		}
 	}
 	var compact bytes.Buffer
 	if json.Compact(&compact, args) != nil {
 		return ""
 	}
-	return oneLine(compact.String(), 200)
+	return compact.String()
 }
 
 func newID() string {

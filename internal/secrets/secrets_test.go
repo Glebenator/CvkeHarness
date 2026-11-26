@@ -234,3 +234,14 @@ func BenchmarkMaskLargeInput(b *testing.B) {
 		Mask(input)
 	}
 }
+
+func TestMaxLiteralLen(t *testing.T) {
+	before := MaxLiteralLen()
+	value := strings.Repeat("q", before+40) + "-max-literal-len"
+	if !RegisterLiteral(value) {
+		t.Fatal("not registered")
+	}
+	if got := MaxLiteralLen(); got < len(value) {
+		t.Fatalf("MaxLiteralLen() = %d, want at least %d", got, len(value))
+	}
+}

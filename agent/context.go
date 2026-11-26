@@ -34,7 +34,8 @@ func totalBytes(msgs []provider.Message) int {
 // and provider-native items). msgs[0] is the system prompt and
 // msgs[userIdx] the latest user message; neither is ever removed. The rule:
 //
-//  1. Replace tool results with a short "elided" note, oldest first.
+//  1. Replace tool results with a short "elided" note, oldest first (only
+//     results longer than the note).
 //  2. Then drop whole older turns, oldest first: a turn is a user message
 //     and everything up to the next user message, so an assistant tool
 //     call is never separated from its results.
@@ -54,6 +55,9 @@ func trimContext(msgs []provider.Message, userIdx, budget int) (trimResult, bool
 		}
 		if out[i].Role != provider.RoleTool || out[i].Content == elidedResult {
 			continue
+		}
+		if len(out[i].Content) <= len(elidedResult) {
+			continue // eliding would not make it smaller
 		}
 		before := messageBytes(out[i])
 		out[i].Content = elidedResult

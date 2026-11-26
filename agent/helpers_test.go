@@ -16,6 +16,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/provider"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -119,8 +120,14 @@ type recordingAuthority struct {
 	authority.Authority
 	mu       sync.Mutex
 	minted   []authority.GrantScope
+	grants   []authority.Grant
+	ttls     []time.Duration
 	consumed []bool
+	revoked  []string
 	events   []authority.AuditEvent
+	// afterMint runs after each successful MintGrant (tests use it to
+	// change the host between minting and running).
+	afterMint func()
 }
 
 func (r *recordingAuthority) MintGrant(ctx context.Context, s authority.GrantScope, ttl time.Duration) (authority.Grant, error) {
@@ -128,9 +135,28 @@ func (r *recordingAuthority) MintGrant(ctx context.Context, s authority.GrantSco
 	if err == nil {
 		r.mu.Lock()
 		r.minted = append(r.minted, s)
+		r.grants = append(r.grants, g)
+		r.ttls = append(r.ttls, ttl)
+		hook := r.afterMint
 		r.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 	}
 	return g, err
+}
+
+func (r *recordingAuthority) RevokeGrant(ctx context.Context, id string) error {
+	r.mu.Lock()
+	r.revoked = append(r.revoked, id)
+	r.mu.Unlock()
+	return r.Authority.RevokeGrant(ctx, id)
+}
+
+func (r *recordingAuthority) revokedIDs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.revoked...)
 }
 
 func (r *recordingAuthority) ConsumeGrant(ctx context.Context, s authority.GrantScope) (bool, error) {
@@ -203,12 +229,14 @@ func (r *fakeRunner) launches() []sandbox.Spec {
 type fakeTool struct {
 	name    string
 	effects []sp.Effect
-	effErr  error
-	card    *approval.EffectCard
-	result  tools.Result
-	run     func(ctx context.Context) (tools.Result, error)
-	mu      sync.Mutex
-	runs    int
+	// effectsFn, when set, replaces effects (tests that change them).
+	effectsFn func() []sp.Effect
+	effErr    error
+	card      *approval.EffectCard
+	result    tools.Result
+	run       func(ctx context.Context) (tools.Result, error)
+	mu        sync.Mutex
+	runs      int
 }
 
 func (f *fakeTool) Name() string            { return f.name }
@@ -216,6 +244,9 @@ func (f *fakeTool) Description() string     { return "Test tool " + f.name + "."
 func (f *fakeTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
 
 func (f *fakeTool) Effects(json.RawMessage) ([]sp.Effect, error) {
+	if f.effectsFn != nil {
+		return f.effectsFn(), f.effErr
+	}
 	return f.effects, f.effErr
 }
 
@@ -321,8 +352,9 @@ func newFixture(t *testing.T, fc fixtureConfig, steps ...step) *fixture {
 		home: home, work: work, auth: auth, reg: reg, runner: runner,
 		model: &scriptedProvider{steps: steps}, broker: &scriptedBroker{},
 	}
+	set := protected.New(home)
 	f.opts = Options{
-		Registry: reg, Authority: auth, Broker: f.broker, WorkDir: work, Principal: "operator",
+		Registry: reg, Authority: auth, Broker: f.broker, WorkDir: work, Principal: "operator", Protected: &set,
 		Observer: ObserverFunc(func(e Event) {
 			f.evMu.Lock()
 			f.events = append(f.events, e)

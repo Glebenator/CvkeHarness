@@ -11,8 +11,14 @@ type EventKind string
 const (
 	// EventText carries assistant text in Event.Text.
 	EventText EventKind = "text"
-	// EventToolStarted announces a tool call in Event.Tool, after it was
-	// classified and before it is authorized.
+	// EventToolStarted announces a tool call in Event.Tool, before it is
+	// approved or run. When the call could be classified, the event comes
+	// after classification and the policy decision, and Decision (and,
+	// for the shell, Confinement) is set; for a call that cannot be
+	// classified (unknown tool, invalid arguments, a refusal) or that the
+	// loop answers itself (cancelled turn, a limit reached) they are empty.
+	// Every call gets exactly one EventToolStarted followed by exactly one
+	// EventToolFinished.
 	EventToolStarted EventKind = "tool_started"
 	// EventToolFinished reports how a tool call ended in Event.Tool.
 	EventToolFinished EventKind = "tool_finished"
@@ -34,12 +40,15 @@ type ToolStatus string
 
 const (
 	ToolOK        ToolStatus = "ok"
-	ToolError     ToolStatus = "error"     // the tool ran and failed, or its arguments were invalid
+	ToolFailed    ToolStatus = "failed"    // the action ran but did not succeed (tools.Result.Failed)
+	ToolError     ToolStatus = "error"     // the tool returned an error, its arguments were invalid, or authorization failed
 	ToolRefused   ToolStatus = "refused"   // a final refusal no approval can lift (Precheck)
 	ToolDenied    ToolStatus = "denied"    // the policy denied it
 	ToolRejected  ToolStatus = "rejected"  // the operator (or a non-interactive broker) declined
-	ToolDeferred  ToolStatus = "deferred"  // queued for operator approval
+	ToolDeferred  ToolStatus = "deferred"  // needs approval and no operator is present (not run, nothing queued)
 	ToolCancelled ToolStatus = "cancelled" // the turn was cancelled
+	ToolSkipped   ToolStatus = "skipped"   // not dispatched: a per-turn limit was reached or an earlier tool crashed
+	ToolCrashed   ToolStatus = "crashed"   // the tool panicked; its outcome is unknown
 )
 
 // ToolEvent describes one tool call. Every string field is masked and
@@ -59,7 +68,8 @@ type ToolEvent struct {
 
 	// The fields below are set on EventToolFinished only.
 	Status ToolStatus
-	// Detail explains a non-OK status.
+	// Detail explains a non-OK status (for ToolFailed, the tool's
+	// FailDetail such as "exit status 1").
 	Detail    string
 	Bytes     int
 	Lines     int

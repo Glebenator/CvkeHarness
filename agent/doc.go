@@ -5,16 +5,23 @@
 //
 // Authorization (dispatch.go, the only caller of tools.Tool.Run):
 //
-//  1. Arguments must be one JSON object; Precheck (tools.Prechecker) may
-//     refuse outright, Effects must classify the call (errors fail closed).
+//  1. Arguments must be exactly one JSON object (no duplicate or
+//     case-colliding keys, valid UTF-8, nothing after it); Precheck
+//     (tools.Prechecker) may refuse outright, Effects must classify the
+//     call (errors fail closed). The same argument value goes to Effects,
+//     Review and Run.
 //  2. securitypolicy.EffectivePolicy.Evaluate decides; the TaintLock seam
 //     (S3-06) may only make that stricter.
 //  3. deny: the model is told and a tool.denied audit event is written.
-//     allow: the tool runs. ask: an approval.EffectCard (the tool's
-//     Reviewer card, or a conservative Tier 2 card) carrying the session's
-//     taint goes to the approval.Broker with the Authority scope digest;
-//     on approval a single-use grant is minted and consumed (the shell
-//     tool consumes its own, see tools.ShellTool) before Run.
+//     A tools.Reviewer is reviewed on every other path. allow: the tool
+//     runs. ask: an approval.EffectCard (the tool's Reviewer card, or a
+//     conservative Tier 2 card) carrying the session's taint goes to the
+//     approval.Broker with the Authority scope digest; an approval given
+//     below the card's tier is refused. The action is then derived again
+//     and must match what was reviewed; only then is a single-use grant
+//     minted, and it is consumed before Run (the shell tool consumes its
+//     own inside Run, see tools.ShellTool and tools.WithGrantRequired). A
+//     minted grant the run did not consume is revoked.
 //
 // Bounds: model calls and tool calls per turn, a byte cap per tool result,
 // a context budget (see trimContext), per-call timeouts and ctx

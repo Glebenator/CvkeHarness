@@ -107,7 +107,7 @@ func TestAskRejectedAndDeferredDoNotRun(t *testing.T) {
 		say    string
 	}{
 		{"rejected", nil, ToolRejected, "not run: rejected by the operator"},
-		{"deferred", approval.NewDeferredBroker(), ToolDeferred, "queued for operator approval"},
+		{"deferred", approval.NewDeferredBroker(), ToolDeferred, "requires operator approval and no operator is present"},
 		{"non-interactive cli", approval.NewCLIBroker(strings.NewReader("a\n"), &strings.Builder{}), ToolRejected, "input is not a terminal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,9 +319,10 @@ func TestShellApprovalGrantContractWithDriftRetry(t *testing.T) {
 		t.Fatal("drifted review reused the old digest")
 	}
 	minted, consumed := f.auth.counts()
-	// Two grants minted; the first never matched (drift), the second was
-	// consumed exactly once by the shell tool.
-	if minted != 2 || len(consumed) != 2 || consumed[0] || !consumed[1] {
+	// The drift is caught by the fresh preflight before anything is
+	// minted; the second approval's grant is consumed exactly once by the
+	// shell tool.
+	if minted != 1 || len(consumed) != 1 || !consumed[0] {
 		t.Fatalf("grants: minted %d consumed %v", minted, consumed)
 	}
 	out := lastToolResult(t, f.model.requests()[1])
@@ -556,7 +557,7 @@ func TestMaxStepsBound(t *testing.T) {
 	f.opts.MaxToolCalls = 3
 	a = f.agent(t)
 	res, err = a.Run(t.Context(), "fan out")
-	if !errors.Is(err, ErrStepLimit) || noop.runCount() != 3 || res.ToolCalls != 3 {
+	if !errors.Is(err, ErrToolCallLimit) || noop.runCount() != 3 || res.ToolCalls != 3 {
 		t.Fatalf("tool call bound: %+v runs %d %v", res, noop.runCount(), err)
 	}
 	// Every requested call was answered, so the conversation stays valid.

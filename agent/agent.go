@@ -8,11 +8,14 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/provider"
 	"github.com/glebenator/cvkeharness/tools"
@@ -26,18 +29,30 @@ const (
 	DefaultMaxContextBytes = 512 << 10
 	DefaultToolTimeout     = 5 * time.Minute
 	DefaultModelTimeout    = 5 * time.Minute
-	DefaultGrantTTL        = 2 * time.Minute
+	// DefaultGrantTTL is short because a grant is minted only after the
+	// operator decided and is consumed immediately; the thinking time is
+	// before minting.
+	DefaultGrantTTL = 10 * time.Second
 	// approvalWindow is how long an approval request stays answerable.
 	approvalWindow = authority.MaxGrantTTL
 )
 
-// ErrStepLimit is returned when a turn used Options.MaxSteps model calls
-// or Options.MaxToolCalls tool calls without finishing.
-var ErrStepLimit = errors.New("agent: step limit reached")
+// ErrStepLimit is returned when a turn used Options.MaxSteps primary model
+// requests without finishing.
+var ErrStepLimit = errors.New("reached the model-step limit")
+
+// ErrToolCallLimit is returned when a turn requested more than
+// Options.MaxToolCalls tool calls.
+var ErrToolCallLimit = errors.New("reached the tool-call limit")
 
 // ErrContextBudget is returned when the conversation cannot be trimmed to
 // Options.MaxContextBytes.
 var ErrContextBudget = errors.New("agent: conversation exceeds the context budget")
+
+// ErrIncompleteAnswer is returned when the model's final answer stopped for
+// a reason other than finishing ("length", "content_filter", ...). The
+// partial text is in TurnResult.Text.
+var ErrIncompleteAnswer = errors.New("incomplete answer")
 
 // Options configures an Agent. Registry, Authority, Broker and Model are
 // required.
@@ -57,8 +72,10 @@ type Options struct {
 	// TaintLock is the S3-06 post-taint seam; nil means none.
 	TaintLock TaintLock
 
-	// Host labels the target host in the system prompt and on generic
-	// approval cards. Default "localhost".
+	// Host is the session's host label, used in the system prompt, on
+	// generic approval cards and in generic grant scopes. The caller should
+	// use the same label everywhere it names the host (status header,
+	// typed tools). Default "localhost".
 	Host string
 	// WorkDir is the working directory tools resolve relative paths from
 	// (it is bound into every grant). Default os.Getwd.
@@ -70,8 +87,9 @@ type Options struct {
 	// Unattended tells the TaintLock no operator is present.
 	Unattended bool
 
-	// MaxSteps bounds model calls per turn; MaxToolCalls bounds tool calls
-	// per turn.
+	// MaxSteps bounds primary model requests per turn (advisor calls and
+	// HTTP retries are not counted); MaxToolCalls bounds tool calls per
+	// turn.
 	MaxSteps, MaxToolCalls int
 	// MaxOutputBytes caps each tool result handed to the model (after the
 	// tool's own cap). Pass the policy's limits.output_bytes.
@@ -87,9 +105,15 @@ type Options struct {
 	// consumed immediately. At most authority.MaxGrantTTL.
 	GrantTTL time.Duration
 
-	// PromptDumpPath, when set, appends one masked JSON line per model call
-	// (request, response or error) to that file (created 0600).
+	// PromptDumpPath, when set, appends one masked JSON line per model call,
+	// primary and advisor (request, response or error), to that file. The
+	// file is opened without following symlinks and must be a regular file
+	// owned by the user with mode 0600 (it is created so); it may not be
+	// inside WorkDir or a protected location.
 	PromptDumpPath string
+	// Protected is the deny list the prompt dump path is checked against.
+	// Default protected.Host().
+	Protected *protected.Set
 
 	// Now is the clock; default time.Now.
 	Now func() time.Time
@@ -181,7 +205,12 @@ func New(opts Options) (*Agent, error) {
 	}
 	a.messages = []provider.Message{{Role: provider.RoleSystem, Content: opts.SystemPrompt}}
 	if opts.PromptDumpPath != "" {
-		f, err := openDump(opts.PromptDumpPath)
+		set := opts.Protected
+		if set == nil {
+			host := protected.Host()
+			set = &host
+		}
+		f, err := openDump(opts.PromptDumpPath, opts.WorkDir, *set)
 		if err != nil {
 			return nil, err
 		}
@@ -190,15 +219,43 @@ func New(opts Options) (*Agent, error) {
 	return a, nil
 }
 
-func openDump(path string) (*os.File, error) {
-	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("agent: prompt dump %s is not a regular file", path)
-	}
-	f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+// openDump opens the prompt dump for appending. The dump holds whole
+// conversations, so it must stay private and out of the tools' reach.
+func openDump(path, workDir string, set protected.Set) (*os.File, error) {
+	abs, err := filepath.Abs(path)
 	if err != nil {
-		return nil, fmt.Errorf("agent: open prompt dump: %w", err)
+		return nil, fmt.Errorf("agent: prompt dump: %w", err)
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return nil, fmt.Errorf("agent: prompt dump directory: %w", err)
+	}
+	full := filepath.Join(dir, filepath.Base(abs))
+	if wd, err := filepath.EvalSymlinks(workDir); err == nil {
+		workDir = wd
+	}
+	for _, p := range []string{abs, full} {
+		if within(p, workDir) {
+			return nil, fmt.Errorf("agent: prompt dump %s is inside the working directory %s, where tools could read it back; choose a path outside it", abs, workDir)
+		}
+		if reason, denied := set.Denied(p); denied {
+			return nil, fmt.Errorf("agent: prompt dump %s is in a protected location (%s); choose another path", abs, reason)
+		}
+	}
+	f, err := openPrivateAppend(full)
+	if err != nil {
+		return nil, fmt.Errorf("agent: prompt dump: %w", err)
 	}
 	return f, nil
+}
+
+// within reports whether p is dir or lies beneath it.
+func within(p, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // Close releases the prompt dump file.
@@ -221,9 +278,10 @@ func (a *Agent) emit(e Event) { a.opts.Observer.OnEvent(e) }
 
 // Run adds userText to the conversation and runs the loop until the model
 // answers without tool calls, a bound is hit (ErrStepLimit,
-// ErrContextBudget) or ctx ends. Cancelling ctx stops the provider stream
-// and kills running tools. The conversation keeps whatever completed, so a
-// later Run continues it.
+// ErrToolCallLimit, ErrContextBudget), the answer is cut off
+// (ErrIncompleteAnswer), a tool crashes (ErrToolCrashed) or ctx ends.
+// Cancelling ctx stops the provider stream and kills running tools. The
+// conversation keeps whatever completed, so a later Run continues it.
 func (a *Agent) Run(ctx context.Context, userText string) (TurnResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -235,7 +293,7 @@ func (a *Agent) Run(ctx context.Context, userText string) (TurnResult, error) {
 			return res, err
 		}
 		if res.Steps >= a.opts.MaxSteps {
-			return res, fmt.Errorf("%w: %d model calls this turn", ErrStepLimit, res.Steps)
+			return res, fmt.Errorf("%w after %d requests", ErrStepLimit, res.Steps)
 		}
 		trimmed, ok := trimContext(a.messages, userIdx, a.opts.MaxContextBytes)
 		if !ok {
@@ -260,30 +318,58 @@ func (a *Agent) Run(ctx context.Context, userText string) (TurnResult, error) {
 		msg := resp.Message
 		msg.Role = provider.RoleAssistant
 		msg.Content = secrets.Mask(msg.Content)
-		a.messages = append(a.messages, msg)
-		if len(msg.ToolCalls) == 0 {
-			res.Text = msg.Content
-			return res, nil
-		}
+		calls := slices.Clone(msg.ToolCalls)
+		// Rejected arguments stay out of history: the call ID is kept so
+		// its answer still matches, the payload becomes a short note.
+		msg.ToolCalls = slices.Clone(msg.ToolCalls)
 		for i, call := range msg.ToolCalls {
+			if _, err := normalizeArgs(call.Arguments); err != nil {
+				msg.ToolCalls[i].Arguments = rejectedArgs(call.Arguments, err)
+			}
+		}
+		a.messages = append(a.messages, msg)
+		if len(calls) == 0 {
+			res.Text = msg.Content
+			return res, incomplete(resp.FinishReason)
+		}
+		for i, call := range calls {
 			if res.ToolCalls >= a.opts.MaxToolCalls {
 				// Every requested call needs an answer for the next request
 				// to be well formed.
-				for _, rest := range msg.ToolCalls[i:] {
-					a.answer(rest, wrapResult(rest.Name, ToolRejected, "", false, "not run: the per-turn tool call limit was reached"))
+				for _, rest := range calls[i:] {
+					a.answer(rest, a.synthetic(rest, ToolSkipped, "the per-turn tool call limit was reached"))
 				}
-				return res, fmt.Errorf("%w: %d tool calls this turn", ErrStepLimit, res.ToolCalls)
+				return res, fmt.Errorf("%w after %d calls", ErrToolCallLimit, res.ToolCalls)
 			}
 			res.ToolCalls++
-			content := a.dispatch(ctx, call)
+			content, stop := a.dispatch(ctx, call)
 			a.answer(call, content)
+			if stop != nil {
+				for _, rest := range calls[i+1:] {
+					a.answer(rest, a.synthetic(rest, ToolSkipped, "an earlier tool in this turn crashed"))
+				}
+				return res, stop
+			}
 			if err := ctx.Err(); err != nil {
-				for _, rest := range msg.ToolCalls[i+1:] {
-					a.answer(rest, wrapResult(rest.Name, ToolCancelled, "", false, "not run: the turn was cancelled"))
+				for _, rest := range calls[i+1:] {
+					a.answer(rest, a.synthetic(rest, ToolCancelled, "the turn was cancelled"))
 				}
 				return res, err
 			}
 		}
+	}
+}
+
+// incomplete reports a final answer that did not end normally. An empty
+// reason (some local servers omit it) counts as finished.
+func incomplete(reason string) error {
+	switch reason {
+	case "", "stop", "end_turn", "tool_calls":
+		return nil
+	case "length", "max_tokens":
+		return fmt.Errorf("%w: the model's answer was cut off at the output limit", ErrIncompleteAnswer)
+	default:
+		return fmt.Errorf("%w: the model stopped before finishing (finish reason %q)", ErrIncompleteAnswer, oneLine(reason, 64))
 	}
 }
 
@@ -306,15 +392,16 @@ func (a *Agent) chat(ctx context.Context) (provider.Response, error) {
 		}
 	})
 	stream.flush()
-	a.dumpRecord(req, resp, err)
+	a.dumpRecord("primary", a.opts.Model.Provider.Name(), req, resp, err)
 	if err != nil {
 		return resp, fmt.Errorf("model %s: %w", a.opts.Model.ID, err)
 	}
 	return resp, nil
 }
 
-// dumpRecord appends one complete, masked record per model call.
-func (a *Agent) dumpRecord(req provider.Request, resp provider.Response, callErr error) {
+// dumpRecord appends one complete, masked record per model call; role is
+// "primary" or "advisor".
+func (a *Agent) dumpRecord(role, providerName string, req provider.Request, resp provider.Response, callErr error) {
 	a.dumpMu.Lock()
 	defer a.dumpMu.Unlock()
 	if a.dump == nil {
@@ -322,11 +409,12 @@ func (a *Agent) dumpRecord(req provider.Request, resp provider.Response, callErr
 	}
 	rec := struct {
 		Time     time.Time          `json:"time"`
+		Role     string             `json:"role"`
 		Provider string             `json:"provider"`
 		Request  provider.Request   `json:"request"`
 		Response *provider.Response `json:"response,omitempty"`
 		Error    string             `json:"error,omitempty"`
-	}{Time: a.opts.Now().UTC(), Provider: a.opts.Model.Provider.Name(), Request: req}
+	}{Time: a.opts.Now().UTC(), Role: role, Provider: providerName, Request: req}
 	if callErr != nil {
 		rec.Error = callErr.Error()
 	} else {
