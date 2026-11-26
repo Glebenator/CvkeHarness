@@ -150,7 +150,7 @@ var wrapperGrammars = map[string]optGrammar{
 // nested classifies a wrapped command one level deeper.
 func (a *analyzer) nested(argv []string, remote bool, depth int) {
 	if len(argv) != 0 {
-		a.command(argv, remote, depth+1)
+		a.command(argv, nil, remote, depth+1)
 	}
 }
 

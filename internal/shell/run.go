@@ -123,6 +123,9 @@ func (engine *Engine) Preflight(command string) (*Execution, error) {
 		assessment: AssessShellCommand(command, snapshot.Policy, snapshot.Options),
 	}
 	a := &x.assessment
+	if len(a.sudo) == 0 && (a.localPrivilege || slices.ContainsFunc(a.executables, x.isLauncher)) {
+		return x, fmt.Errorf("%w: run sudo as the first word of the command (sudo -n <command>); wrappers around sudo are not supported", ErrDenied)
+	}
 	if a.Blocked || a.Decision == sp.DecisionDeny {
 		return x, ErrDenied
 	}
@@ -162,6 +165,7 @@ func (engine *Engine) Preflight(command string) (*Execution, error) {
 
 func (x *Execution) addRuntimeEffect(setting, detail, target string) {
 	a := &x.assessment
+	detail = secrets.Mask(detail)
 	a.Effects = append(a.Effects, sp.Effect{Setting: setting, Detail: detail, Target: secrets.Mask(target)})
 	a.Verdict = x.engine.Policy.Evaluate(a.Effects)
 	a.Plan = nil
@@ -239,9 +243,6 @@ func (x *Execution) approved(command string) error {
 		x.mode = approvedSudo
 		x.stages = []Stage{{Argv: argv}}
 		return nil
-	}
-	if a.localPrivilege || slices.ContainsFunc(a.executables, x.isLauncher) {
-		return fmt.Errorf("%w: a privilege launcher requires a standalone proc.SudoArgv invocation", ErrDenied)
 	}
 	if !a.bashOnly {
 		r, err := proc.Resolve("/bin/sh")

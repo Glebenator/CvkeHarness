@@ -1,8 +1,14 @@
-// Package shell classifies shell requests without launching anything. Its only
-// assessment-time filesystem operations are the caller-injectable glob
-// expansion and, in the default glob, resolving the directories it is about
-// to read. Executable trust and local symlink checks belong to execution
-// preflight.
+// Package shell assesses and executes model-proposed shell commands.
+// Assessment uses assess.go for the AST walk, effects.go and targets.go for
+// policy effects, wrappers.go for nested commands, reads.go for the direct
+// execution subset, and words.go for decoding and bounded expansion. The
+// assessment can expand globs and inspect the directories they would read.
+//
+// childenv.go builds the hermetic child environment. ssh.go handles remote
+// reads. run.go preflights and executes commands, paths.go verifies local
+// paths, and output.go bounds and masks child output. Approved commands
+// with identical POSIX and Bash parses run under /bin/sh. Bash-only syntax
+// requires a system-owned Bash version 4 or newer.
 package shell
 
 import (
@@ -533,17 +539,7 @@ func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinI
 	if len(argv) > 0 && secrets.PolicyTrigger(strings.Join(argv, " ")) {
 		a.add(sp.SettingCredentialAccess, "literal credential in decoded arguments", "")
 	}
-	// Plan 2.1: evaluate the final expanded argv and inspect all path
-	// targets, whatever position a command's rule gives a word. SSH
-	// inspects its own path options; its other words are remote.
-	if remote || baseName(argv[0], false) != "ssh" {
-		for i, arg := range argv {
-			if expanded[i] || pathLike(arg) {
-				a.inspectArg(arg, remote)
-			}
-		}
-	}
-	read, ssh := a.command(argv, remote, depth)
+	read, ssh := a.command(argv, expanded, remote, depth)
 	if read && !remote && !trustedSpelling(argv[0]) {
 		a.add(sp.SettingUnknownCommands, "executable path is outside the root-owned system directories", argv[0])
 		read = false
@@ -555,8 +551,7 @@ func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinI
 	return Stage{Argv: argv}, safe && read, ssh
 }
 
-// pathLike reports whether a word looks like a path: plan 2.1 inspects such
-// words in every argv position.
+// pathLike reports whether an unclassified word looks like a path.
 func pathLike(s string) bool {
 	return strings.ContainsAny(s, `/\`) || strings.HasPrefix(s, "~") || strings.HasPrefix(s, ".")
 }

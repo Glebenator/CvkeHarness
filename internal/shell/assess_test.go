@@ -2,6 +2,7 @@ package shell
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -317,6 +318,7 @@ func FuzzAssessShellCommand(f *testing.F) {
 		"sh -c 'cat ~/.ssh/x'", "env -S 'rm x' ls", "ls -a ~", "git show HEAD", "find . -name x | sort"} {
 		f.Add(s)
 	}
+	f.Add("grep .env README")
 	f.Fuzz(func(t *testing.T, s string) {
 		a := AssessShellCommand(s, p, opts)
 		if a.Plan == nil {
@@ -333,11 +335,22 @@ func FuzzAssessShellCommand(f *testing.F) {
 			if a.Plan.Mode == RemoteRead {
 				continue
 			}
-			for _, arg := range stage.Argv {
-				target := filepath.Join(opts.Dir, arg)
-				if filepath.IsAbs(arg) {
-					target = filepath.Clean(arg)
+			attached := make(map[int]string)
+			args := stage.Argv[1:]
+			paths, ok := readOperands(name, args, attached)
+			if !ok {
+				t.Fatalf("direct-exec argv outside the read grammar: %q", stage.Argv)
+			}
+			for i, arg := range args {
+				if value, ok := attached[i]; ok {
+					arg = value
 				}
+				if strings.ContainsRune(arg, '/') {
+					paths = append(paths, arg)
+				}
+			}
+			for _, arg := range paths {
+				target := cleanTarget(opts.Dir, arg, false)
 				if _, denied := opts.Protected.Denied(target); denied {
 					t.Fatalf("direct-exec argv element %q is protected: %+v", arg, a)
 				}
@@ -349,4 +362,83 @@ func FuzzAssessShellCommand(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestReadLiteralOperands(t *testing.T) {
+	opts := assessmentOptions(t)
+	p := policyFor(t, sp.ProfileReasonable)
+	for _, name := range []string{"README", ".gitignore", "notes.txt", "x"} {
+		if err := os.WriteFile(filepath.Join(opts.Dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, command := range []string{
+		"grep .env README", "grep .git x", "grep -n TODO .gitignore", "grep -c . notes.txt",
+		"grep -e .ssh notes.txt", "grep -ne.env notes.txt", "grep --regexp=.env notes.txt",
+		"printf '%s\\n' .hidden", "printf x /dev/null", "cat /dev/null", "grep -e/dev/null notes.txt",
+		"ls -la", "cat README | grep -i .md", "tr .git x", "cut -d .env -f 1 README",
+		"id .env", "date +.env", "find . -name .git -iname .env",
+	} {
+		a := AssessShellCommand(command, p, opts)
+		if a.Plan == nil || a.Decision != sp.DecisionAllow {
+			t.Errorf("%q is not direct-exec eligible: %+v", command, a)
+		}
+	}
+	for _, command := range []string{
+		"cat ./id_rsa", "cat ./id_rſa", "grep -e .env .ssh", "grep --regexp=./id_rsa README",
+		"grep -ne./id_rsa README", "printf '%s' ./id_rsa", "grep -e./.ssh/config README",
+	} {
+		assertEscalated(t, opts, command, sp.DecisionDeny, sp.SettingCredentialAccess)
+	}
+}
+
+func TestOperationEffectTargets(t *testing.T) {
+	opts := assessmentOptions(t)
+	p := policyFor(t, sp.ProfileReasonable)
+	for _, tc := range []struct {
+		command, setting string
+		targets          []string
+	}{
+		{"systemctl restart nginx redis", sp.SettingServiceChanges, []string{"nginx", "redis"}},
+		{"systemctl daemon-reload", sp.SettingServiceChanges, []string{""}},
+		{"systemctl --host edge restart nginx", sp.SettingServiceChanges, []string{"nginx"}},
+		{"launchctl kickstart -k gui/501/com.example.agent", sp.SettingServiceChanges, []string{"gui/501/com.example.agent"}},
+		{"launchctl bootstrap gui/501 /tmp/com.example.plist", sp.SettingServiceChanges, []string{"/tmp/com.example.plist"}},
+		{"service nginx restart", sp.SettingServiceChanges, []string{"nginx"}},
+		{"service --status-all", sp.SettingServiceChanges, []string{""}},
+		{"apt-get install -y curl", sp.SettingPackageChanges, []string{"curl"}},
+		{"apt update", sp.SettingPackageChanges, []string{""}},
+		{"dnf --releasever 41 upgrade ripgrep jq", sp.SettingPackageChanges, []string{"ripgrep", "jq"}},
+		{"yum remove curl", sp.SettingPackageChanges, []string{"curl"}},
+		{"brew upgrade jq", sp.SettingPackageChanges, []string{"jq"}},
+		{"docker restart --time 3 web", sp.SettingContainerChanges, []string{"web"}},
+		{"docker container stop web worker", sp.SettingContainerChanges, []string{"web", "worker"}},
+		{"docker compose -f stack.yaml up -d api", sp.SettingContainerChanges, []string{"api"}},
+		{"docker compose down", sp.SettingContainerChanges, []string{""}},
+		{"docker exec -u root web ls -l", sp.SettingContainerChanges, []string{"web"}},
+		{"kubectl -n dev rollout restart deployment/web", sp.SettingContainerChanges, []string{"deployment/web"}},
+		{"kubectl delete pods web worker --grace-period 5", sp.SettingContainerChanges, []string{"pods/web", "pods/worker"}},
+		{"kubectl scale --replicas 2 deployment web", sp.SettingCloudChanges, []string{"deployment/web"}},
+		{"kubectl delete pods -l app=web", sp.SettingContainerChanges, []string{""}},
+		{"kubectl apply -f manifest.yaml", sp.SettingContainerChanges, []string{""}},
+	} {
+		a := AssessShellCommand(tc.command, p, opts)
+		var got []string
+		for _, e := range a.Effects {
+			if e.Setting == tc.setting {
+				got = append(got, e.Target)
+			}
+		}
+		if !slices.Equal(got, tc.targets) {
+			t.Errorf("%q targets = %q, want %q", tc.command, got, tc.targets)
+		}
+	}
+	command := "systemctl start"
+	for i := range 100 {
+		command += fmt.Sprintf(" unit%d", i)
+	}
+	a := AssessShellCommand(command, p, opts)
+	if len(a.Effects) <= 1 || len(a.Effects) >= 100 {
+		t.Errorf("expected a bounded list of distinct effects, got %d", len(a.Effects))
+	}
 }

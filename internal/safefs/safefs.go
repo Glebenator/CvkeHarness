@@ -80,6 +80,23 @@ var (
 	ErrPseudoFS = errors.New("safefs: kernel pseudo-filesystem")
 )
 
+type protectedError struct {
+	entry, detail string
+}
+
+func (e *protectedError) Error() string { return ErrProtected.Error() + ": " + e.detail }
+func (e *protectedError) Unwrap() error { return ErrProtected }
+
+// ProtectedEntry returns the configured entry that caused a refusal, when
+// one matched. It never returns the resolved descendant or glob match.
+func ProtectedEntry(err error) string {
+	var refusal *protectedError
+	if errors.As(err, &refusal) {
+		return refusal.entry
+	}
+	return ""
+}
+
 // Options configures an FS. Exactly one of Protected and Unguarded must be
 // set.
 type Options struct {
@@ -242,17 +259,17 @@ func (fsys *FS) newGuard() (*guard, error) {
 		return nil, ErrNoGuard
 	}
 	g.ids = map[fileID]string{}
-	for _, entry := range g.set.Entries() {
-		matches := []string{entry}
-		if strings.ContainsAny(entry, "*?[") {
-			matches, _ = filepath.Glob(entry)
+	for _, entry := range g.set.List() {
+		matches := []string{entry.Path}
+		if entry.Pattern {
+			matches, _ = filepath.Glob(entry.Path)
 			if len(matches) > maxGlobMatches {
 				matches = matches[:maxGlobMatches]
 			}
 		}
 		for _, m := range matches {
 			if id, ok := statID(m); ok {
-				g.ids[id] = m
+				g.ids[id] = entry.Path
 			}
 		}
 	}
@@ -264,14 +281,15 @@ func (g *guard) checkPath(real string) error {
 		return nil
 	}
 	if reason, denied := g.set.Denied(real); denied {
-		return fmt.Errorf("%w: %s (%s)", ErrProtected, real, reason)
+		entry, _ := g.set.Contains(real)
+		return &protectedError{entry: entry, detail: fmt.Sprintf("%s (%s)", real, reason)}
 	}
 	return nil
 }
 
 func (g *guard) checkID(id fileID, real string) error {
 	if entry, ok := g.ids[id]; ok {
-		return fmt.Errorf("%w: %s is the same file as %s", ErrProtected, real, entry)
+		return &protectedError{entry: entry, detail: fmt.Sprintf("%s matches the identity of protected entry %s", real, entry)}
 	}
 	return nil
 }

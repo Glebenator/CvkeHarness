@@ -143,3 +143,32 @@ func TestNewRequiresGuard(t *testing.T) {
 		t.Errorf("zero FS err = %v, want ErrNoGuard", err)
 	}
 }
+
+func TestGlobCharactersInHomeStayLiteral(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "team[ops]")
+	store := filepath.Join(home, ".ssh")
+	target := filepath.Join(store, "x")
+	write(t, target, "fixture")
+	set := protected.New(home)
+	fsys, err := New(Options{Protected: &set})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := fsys.OpenFile(target); !errors.Is(err, ErrProtected) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("OpenFile(%q) = %v, want ErrProtected", target, err)
+	}
+	g, err := fsys.newGuard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ok := statID(store)
+	if !ok {
+		t.Fatal("cannot stat protected fixture")
+	}
+	if err := g.checkID(id, filepath.Join(home, "alias")); !errors.Is(err, ErrProtected) {
+		t.Errorf("guard lost the literal entry's identity: %v", err)
+	}
+}

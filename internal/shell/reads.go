@@ -101,7 +101,8 @@ func validValue(kind flagValue, value string) bool {
 
 // scanRead consumes only the declared options and their exact values. Keep
 // flags before operands to avoid BSD and GNU option-permutation differences.
-func scanRead(rule readRule, args []string) ([]string, bool) {
+// When requested, record attached values by their option word index.
+func scanRead(rule readRule, args []string, attachedValues map[int]string) ([]string, bool) {
 	var operands []string
 	afterDash, hasPattern := false, false
 	for i := 0; i < len(args); i++ {
@@ -126,6 +127,8 @@ func scanRead(rule readRule, args []string) ([]string, bool) {
 						return nil, false
 					}
 					value = args[i]
+				} else if attachedValues != nil {
+					attachedValues[i] = value
 				}
 				if !validValue(kind, value) {
 					return nil, false
@@ -150,6 +153,8 @@ func scanRead(rule readRule, args []string) ([]string, bool) {
 						return nil, false
 					}
 					value = args[i]
+				} else if attachedValues != nil {
+					attachedValues[i] = value
 				}
 				if !validValue(kind, value) {
 					return nil, false
@@ -176,7 +181,7 @@ func scanRead(rule readRule, args []string) ([]string, bool) {
 	}
 }
 
-func readOperands(command string, args []string) ([]string, bool) {
+func readOperands(command string, args []string, attachedValues map[int]string) ([]string, bool) {
 	switch command {
 	case "date":
 		// Bare numeric operands set the time on both BSD and GNU date.
@@ -204,12 +209,12 @@ func readOperands(command string, args []string) ([]string, bool) {
 		if !ok {
 			return nil, false
 		}
-		return scanRead(rule, args)
+		return scanRead(rule, args, attachedValues)
 	}
 }
 
 func scanOnly(command string, args []string) bool {
-	_, ok := scanRead(readRules[command], args)
+	_, ok := scanRead(readRules[command], args, nil)
 	return ok
 }
 
@@ -251,7 +256,7 @@ func gitReads(args []string) ([]string, bool) {
 	case "rev-parse":
 		return nil, len(args) == 1 && slices.Contains([]string{"HEAD", "--show-toplevel", "--is-inside-work-tree"}, args[0])
 	case "ls-files":
-		return scanRead(readRule{short: "z", long: flags("cached", "stage", "full-name")}, args)
+		return scanRead(readRule{short: "z", long: flags("cached", "stage", "full-name")}, args, nil)
 	case "log":
 		return nil, scanOnlyGitLog(args)
 	case "show":
@@ -261,7 +266,7 @@ func gitReads(args []string) ([]string, bool) {
 		if len(args) == 0 || args[0] != "--cached" {
 			return nil, false
 		}
-		return scanRead(readRule{long: flags("stat", "name-only", "name-status", "no-ext-diff", "no-textconv")}, args[1:])
+		return scanRead(readRule{long: flags("stat", "name-only", "name-status", "no-ext-diff", "no-textconv")}, args[1:], nil)
 	default:
 		return nil, false
 	}
@@ -279,6 +284,6 @@ func scanOnlyGitLog(args []string) bool {
 		args = args[:len(args)-1]
 	}
 	_, ok := scanRead(readRule{short: "", values: map[byte]flagValue{'n': number},
-		long: map[string]flagValue{"oneline": noValue, "max-count": number}, skip: -1}, args)
+		long: map[string]flagValue{"oneline": noValue, "max-count": number}, skip: -1}, args, nil)
 	return ok
 }

@@ -81,7 +81,7 @@ func (a *analyzer) inspectPath(value string, remote bool) {
 	dynamic := strings.Contains(value, dynMark)
 	value = shown(value)
 	target := cleanTarget(a.opts.Dir, value, remote)
-	if target == "" {
+	if target == "" || value == "/dev/null" {
 		return
 	}
 	if !remote && !dynamic {
@@ -107,6 +107,10 @@ func (a *analyzer) inspectArg(arg string, remote bool) {
 	if !strings.HasPrefix(arg, "-") {
 		a.inspectPath(arg, remote)
 	}
+	a.inspectAssignedPath(arg, remote)
+}
+
+func (a *analyzer) inspectAssignedPath(arg string, remote bool) {
 	if k, v, ok := strings.Cut(arg, "="); ok && k != "" && pathLike(v) {
 		if strings.HasPrefix(v, "~/") && a.opts.Home != "" && !remote {
 			v = a.opts.Home + v[1:]
@@ -145,7 +149,7 @@ func commandKey(base string) string {
 	return k
 }
 
-func (a *analyzer) command(argv []string, remote bool, depth int) (bool, bool) {
+func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth int) (bool, bool) {
 	if a.work++; a.work > maxWork {
 		a.block("command is too complex to classify")
 		return false, false
@@ -153,6 +157,11 @@ func (a *analyzer) command(argv []string, remote bool, depth int) (bool, bool) {
 	if len(argv) == 0 || argv[0] == "" || depth > maxDepth {
 		a.unknown("unresolved command or wrapper target")
 		return false, false
+	}
+	if remote || baseName(argv[0], false) != "ssh" {
+		if pathLike(argv[0]) || (len(expanded) != 0 && expanded[0]) {
+			a.inspectArg(argv[0], remote)
+		}
 	}
 	if strings.Contains(argv[0], dynMark) {
 		a.unknown("command name is only known at run time")
@@ -181,7 +190,22 @@ func (a *analyzer) command(argv []string, remote bool, depth int) (bool, bool) {
 	if base == "ssh" && !remote {
 		return a.ssh(args, depth), true
 	}
-	if operands, ok := readOperands(base, args); ok {
+	// The read grammar identifies strict path operands. The remaining
+	// words are possible paths only when expanded or slash-bearing.
+	attached := make(map[int]string)
+	if operands, ok := readOperands(base, args, attached); ok {
+		for i, arg := range args {
+			if value, ok := attached[i]; ok {
+				arg = value
+			}
+			wasExpanded := i+1 < len(expanded) && expanded[i+1]
+			if wasExpanded || strings.ContainsRune(arg, '/') {
+				a.inspectPath(arg, remote)
+				if _, value, ok := strings.Cut(arg, "="); ok && (wasExpanded || strings.ContainsRune(value, '/')) {
+					a.inspectAssignedPath(arg, remote)
+				}
+			}
+		}
 		// Commands that default to the working directory read it.
 		targets, roots := operands, operands
 		switch base {
@@ -215,6 +239,11 @@ func (a *analyzer) command(argv []string, remote bool, depth int) (bool, bool) {
 			return false, false
 		}
 		return true, false
+	}
+	for i, arg := range args {
+		if i+1 < len(expanded) && expanded[i+1] || pathLike(arg) {
+			a.inspectArg(arg, remote)
+		}
 	}
 	a.otherCommand(key, args, remote, depth)
 	return false, false
@@ -364,12 +393,12 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 	case "chmod", "chown", "chgrp", "setfacl", "dscl", "useradd", "userdel", "usermod":
 		a.pathEffects(sp.SettingPrivilegeEscalation, key+" permission or identity change", targets, remote)
 	case "systemctl", "journalctl", "service", "launchctl":
-		a.add(sp.SettingServiceChanges, "service or journal operation", first)
+		a.operationEffects(sp.SettingServiceChanges, "service or journal operation", serviceTargets(key, args))
 		if slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--vacuum") }) {
 			a.add(sp.SettingFileDelete, "journal retention deletion", "")
 		}
 	case "apt", "apt-get", "dnf", "yum", "apk", "brew", "pip", "pip3", "npm", "pnpm", "yarn", "gem", "cargo":
-		a.add(sp.SettingPackageChanges, key+" package operation", first)
+		a.operationEffects(sp.SettingPackageChanges, key+" package operation", packageTargets(key, args))
 		a.add(sp.SettingNetworkAccess, "package registry access", "")
 	case "curl", "wget", "ping", "traceroute", "dig", "nslookup", "nc", "ncat", "telnet":
 		a.add(sp.SettingNetworkAccess, key+" outbound access", "")
@@ -384,16 +413,22 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		if key == "rsync" && slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--delete") }) {
 			a.add(sp.SettingFileDelete, "rsync deletes destination entries", "")
 		}
-	case "aws", "az", "gcloud", "terraform", "tofu", "kubectl", "helm":
+	case "kubectl":
+		names := clusterTargets(args)
+		a.add(sp.SettingNetworkAccess, "remote control-plane operation", "")
+		a.operationEffects(sp.SettingCloudChanges, key+" may change cloud state", names)
+		a.operationEffects(sp.SettingContainerChanges, "cluster workload operation", names)
+	case "aws", "az", "gcloud", "terraform", "tofu", "helm":
 		a.add(sp.SettingNetworkAccess, "remote control-plane operation", "")
 		a.add(sp.SettingCloudChanges, key+" may change cloud state", first)
-		if key == "kubectl" || key == "helm" {
+		if key == "helm" {
 			a.add(sp.SettingContainerChanges, "cluster workload operation", first)
 		}
 	case "docker", "podman", "nerdctl":
-		a.add(sp.SettingContainerChanges, key+" container operation", first)
+		names := containerTargets(args)
+		a.operationEffects(sp.SettingContainerChanges, key+" container operation", names)
 		if slices.ContainsFunc(args, func(s string) bool { return s == "rm" || s == "rmi" || s == "prune" }) {
-			a.add(sp.SettingFileDelete, "container storage deletion", "")
+			a.operationEffects(sp.SettingFileDelete, ContainerStorageDeletion, names)
 		}
 	case "psql", "mysql", "sqlite3":
 		a.add(sp.SettingScriptExecution, key+" database interpreter", "")
@@ -555,7 +590,7 @@ func (a *analyzer) findEffects(args []string, remote bool, depth int) {
 			for _, arg := range args[i+1 : j] {
 				inner = append(inner, strings.ReplaceAll(arg, "{}", dynMark))
 			}
-			a.command(inner, remote, depth+1)
+			a.command(inner, nil, remote, depth+1)
 			i = j
 		case "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-maxdepth", "-mindepth":
 			i++

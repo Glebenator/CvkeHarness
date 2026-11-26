@@ -40,7 +40,7 @@ func TestSudoFailure(t *testing.T) {
 
 func TestIsPrivilegeLauncherNames(t *testing.T) {
 	for _, n := range []string{"sudo", "/usr/bin/sudo", "SUDO", "sudo.exe", "Sudo.EXE", "sudoedit",
-		"doas", "/usr/bin/su", "pkexec", "run0", "runas.exe"} {
+		"doas", "/usr/bin/su", "pkexec", "run0", "runas.exe", "runuser", "sg", "newgrp", "ksu", "pfexec"} {
 		if !IsPrivilegeLauncher(n) {
 			t.Errorf("IsPrivilegeLauncher(%q) = false", n)
 		}

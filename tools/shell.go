@@ -285,7 +285,7 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, err 
 	}
 	readOnly := len(a.Effects) != 0
 	for _, effect := range a.Effects {
-		kind, action := changeFromEffect(effect.Setting)
+		kind, action := changeFromEffect(effect)
 		if effect.Setting != sp.SettingReadCommands && effect.Setting != sp.SettingRemoteRead {
 			readOnly = false
 		}
@@ -366,8 +366,8 @@ func shortPath(p, dir string) string {
 	return tail
 }
 
-func changeFromEffect(setting string) (approval.ChangeKind, string) {
-	switch setting {
+func changeFromEffect(effect sp.Effect) (approval.ChangeKind, string) {
+	switch effect.Setting {
 	case sp.SettingFileCreate:
 		return approval.ChangeFile, "create"
 	case sp.SettingFileOverwrite:
@@ -375,6 +375,9 @@ func changeFromEffect(setting string) (approval.ChangeKind, string) {
 	case sp.SettingFileAppend:
 		return approval.ChangeFile, "append"
 	case sp.SettingFileDelete:
+		if effect.Detail == shell.ContainerStorageDeletion {
+			return approval.ChangeContainer, "delete"
+		}
 		return approval.ChangeFile, "delete"
 	case sp.SettingRemoteMutation, sp.SettingCloudChanges:
 		return approval.ChangeRemote, "change"

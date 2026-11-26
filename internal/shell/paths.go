@@ -67,15 +67,14 @@ func (x *Execution) checkPaths() []string {
 		}
 		res, err := resolveOperand(fsys, abs)
 		if err != nil {
-			x.addRuntimeEffect(sp.SettingUnknownCommands,
-				fmt.Sprintf("%s: %s", errUnverifiable, secrets.Mask(err.Error())), lexical)
+			x.addRuntimeEffect(sp.SettingUnknownCommands, errUnverifiable.Error(), p)
 			bindings = append(bindings, abs, "unverifiable")
 			continue
 		}
 		if res.refused != nil {
 			if !lexicalDenied && !(errors.Is(res.refused, safefs.ErrPseudoFS) && rawPath(lexical)) {
-				x.addRuntimeEffect(sp.SettingCredentialAccess,
-					"path resolves to a protected or credential-bearing path", lexical)
+				entry := safefs.ProtectedEntry(res.refused)
+				x.addRuntimeEffect(sp.SettingCredentialAccess, protectedResolutionDetail(entry, opts.Home), p)
 			}
 			bindings = append(bindings, abs, "refused")
 			continue
@@ -83,19 +82,32 @@ func (x *Execution) checkPaths() []string {
 		real := res.real
 		bindings = append(bindings, abs, real)
 		if !rawPath(lexical) && (rawPath(real) || res.device) {
-			x.addRuntimeEffect(sp.SettingRawDeviceAccess, "path resolves to a raw device", real)
+			x.addRuntimeEffect(sp.SettingRawDeviceAccess, "path resolves to a raw device", p)
 		}
 		if deniedPath(real, opts, protectCritical) && !lexicalDenied {
-			x.addRuntimeEffect(sp.SettingCredentialAccess, "path resolves to a protected or credential-bearing path", real)
+			entry, _ := opts.Protected.Contains(real)
+			x.addRuntimeEffect(sp.SettingCredentialAccess, protectedResolutionDetail(entry, opts.Home), p)
 		}
 		if protectCritical && criticalMutation(real, opts.Home) && !criticalMutation(lexical, opts.Home) &&
 			slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
 				return e.Target == secrets.Mask(lexical) && filesystemChange(e.Setting)
 			}) {
-			x.addRuntimeEffect(sp.SettingUnknownCommands, "mutation resolves to a critical path", real)
+			x.addRuntimeEffect(sp.SettingUnknownCommands, "mutation resolves to a critical path", p)
 		}
 	}
 	return bindings
+}
+
+func protectedResolutionDetail(entry, home string) string {
+	if entry == "" {
+		return "path resolves to a protected or credential-bearing path"
+	}
+	if home != "" {
+		if rel, err := filepath.Rel(home, entry); err == nil && filepath.IsLocal(rel) {
+			entry = "~/" + filepath.ToSlash(rel)
+		}
+	}
+	return "path resolves into " + entry
 }
 
 func filesystemChange(setting string) bool {

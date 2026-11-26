@@ -429,3 +429,86 @@ func TestShellToolChangeSubjects(t *testing.T) {
 		t.Fatalf("outside path subject: %+v", review.Card.Changes)
 	}
 }
+
+func TestShellToolProtectedSymlinkRedaction(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks may require elevated privileges")
+	}
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	const leaf = "fixture-private-filename"
+	for _, tc := range []struct{ store, detail string }{
+		{".ssh", "path resolves into ~/.ssh"},
+		// Startup paths are checked by shell after safefs resolves them.
+		{".git", "path resolves to a protected or credential-bearing path"},
+	} {
+		t.Run(tc.store, func(t *testing.T) {
+			store := filepath.Join(f.dir, tc.store)
+			if err := os.Mkdir(store, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(store, leaf)
+			if err := os.WriteFile(target, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			alias := "innocent-" + strings.TrimPrefix(tc.store, ".")
+			if err := os.Symlink(target, filepath.Join(f.dir, alias)); err != nil {
+				t.Fatal(err)
+			}
+			operand := "./" + alias
+			args, _ := json.Marshal(map[string]string{"command": "cat " + operand})
+			review, err := f.tool.Preflight(args)
+			if !errors.Is(err, ErrNotApprovable) || !errors.Is(err, shell.ErrDenied) {
+				t.Fatalf("protected symlink: %v", err)
+			}
+			if card, _ := json.Marshal(review.Card); strings.Contains(string(card), leaf) {
+				t.Errorf("card leaked the resolved filename: %s", card)
+			}
+			if strings.Contains(strings.Join(review.Assessment.Reasons, "\n"), leaf) {
+				t.Errorf("reasons leaked the resolved filename: %v", review.Assessment.Reasons)
+			}
+			for _, e := range review.Assessment.Effects {
+				if e.Setting == sp.SettingCredentialAccess && e.Target == operand && e.Detail == tc.detail {
+					return
+				}
+			}
+			t.Errorf("missing the lexical operand and protected reason: %+v", review.Assessment.Effects)
+		})
+	}
+}
+
+func TestShellToolWrappedLauncherRefusal(t *testing.T) {
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	const guidance = "run sudo as the first word of the command (sudo -n <command>); wrappers around sudo are not supported"
+	for _, command := range []string{
+		"timeout 5 sudo systemctl restart nginx", "xargs sudo id", "sh <<'EOF'\nsudo id\nEOF",
+	} {
+		args, _ := json.Marshal(map[string]string{"command": command})
+		err := f.tool.Precheck(args)
+		var refusal *RefusalError
+		if !errors.Is(err, ErrNotApprovable) || !errors.Is(err, shell.ErrDenied) ||
+			!errors.As(err, &refusal) || !strings.Contains(refusal.Reason, guidance) {
+			t.Errorf("%q precheck = %v, want final refusal with standalone sudo guidance", command, err)
+		}
+	}
+}
+
+func TestShellToolOperationSubjects(t *testing.T) {
+	f := newShellFixture(t, config.SandboxPreferred, false, nil)
+	for _, tc := range []struct{ command, subject, salient string }{
+		{"systemctl restart nginx", "nginx", "nginx"},
+		{"brew upgrade jq", "jq", "localhost"}, // jq is shorter than the broker's minimum.
+		{"apt-get install -y curl", "curl", "curl"},
+		{"docker restart web", "web", "web"},
+		{"docker rm web", "web", "web"},
+		{"docker compose up -d api", "api", "api"},
+		{"kubectl rollout restart deployment/web", "deployment/web", "deployment/web"},
+	} {
+		args, _ := json.Marshal(map[string]string{"command": tc.command})
+		review, _ := f.tool.Preflight(args)
+		card := review.Card
+		if len(card.Changes) == 0 || card.Changes[0].Subject != tc.subject || card.SalientTarget != tc.salient ||
+			card.Tier != approval.Tier2 || approval.SalientTarget(card) != tc.salient {
+			t.Errorf("%q: %+v", tc.command, card)
+		}
+	}
+}
