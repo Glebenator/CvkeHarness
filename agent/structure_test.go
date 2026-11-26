@@ -2,26 +2,27 @@ package agent
 
 import (
 	"go/ast"
-	"go/build"
-	"go/importer"
-	"go/parser"
-	"go/token"
 	"go/types"
-	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 )
 
 const modulePath = "github.com/glebenator/cvkeharness"
 
 // TestOnlyDispatcherRunsTools type-checks every production package of the
-// module (for linux, darwin and windows) and fails if anything other than
-// agent/dispatch.go selects the Run method of a value whose type implements
-// tools.Tool, so no code path can run a tool without the loop's
-// authorization. The shell tool's own grant consumption is the second lock.
+// module with the real toolchain (for linux, darwin and windows; no type
+// error is tolerated) and fails if anything other than agent/dispatch.go
+// calls, or takes a method value of, a method named Run with the tool
+// signature (context.Context, json.RawMessage) (tools.Result, error),
+// whatever interface or concrete type declares it. That is how a tool
+// runs, so no code path can run one without the loop's authorization. It
+// also confines shell.Execution.Run, the shell engine's executor, to the
+// shell tool and the engine itself: the shell tool's own grant consumption
+// is the second lock.
 func TestOnlyDispatcherRunsTools(t *testing.T) {
 	if testing.Short() {
 		t.Skip("type-checks the whole module")
@@ -33,129 +34,136 @@ func TestOnlyDispatcherRunsTools(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatal("module root not found")
 	}
-	var dirs []string
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && p != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "docs") {
-			return filepath.SkipDir
-		}
-		if d.IsDir() {
-			dirs = append(dirs, p)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	std := importer.ForCompiler(fset, "source", nil)
 	for _, goos := range []string{"linux", "darwin", "windows"} {
-		ctx := build.Default
-		ctx.GOOS, ctx.CgoEnabled = goos, false
-		l := &moduleLoader{t: t, fset: fset, ctx: ctx, root: root, std: std, pkgs: map[string]*loaded{}}
-		toolsPkg := l.load(modulePath + "/tools")
-		obj := toolsPkg.pkg.Scope().Lookup("Tool")
-		if obj == nil {
-			t.Fatal("tools.Tool not found")
-		}
-		iface := obj.Type().Underlying().(*types.Interface)
-		sites := 0
-		for _, dir := range dirs {
-			rel, _ := filepath.Rel(root, dir)
-			ip := modulePath
-			if rel != "." {
-				ip += "/" + filepath.ToSlash(rel)
+		t.Run(goos, func(t *testing.T) {
+			cfg := &packages.Config{
+				Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes |
+					packages.NeedTypesInfo | packages.NeedImports,
+				Dir: root,
+				Env: append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0", "GOFLAGS=-mod=readonly"),
 			}
-			p := l.load(ip)
-			if p == nil {
-				continue
+			pkgs, err := packages.Load(cfg, "./...")
+			if err != nil {
+				t.Fatal(err)
 			}
-			for sel, s := range p.info.Selections {
-				if s.Obj().Name() != "Run" || (s.Kind() != types.MethodVal && s.Kind() != types.MethodExpr) {
+			var toolsPkg *packages.Package
+			for _, p := range pkgs {
+				for _, e := range p.Errors {
+					t.Errorf("%s: %v", p.PkgPath, e)
+				}
+				for _, e := range p.TypeErrors {
+					t.Errorf("%s: type error: %v", p.PkgPath, e)
+				}
+				if p.PkgPath == modulePath+"/tools" {
+					toolsPkg = p
+				}
+			}
+			if t.Failed() {
+				t.Fatal("the module must type-check cleanly for this check to mean anything")
+			}
+			if toolsPkg == nil || toolsPkg.Types.Scope().Lookup("Result") == nil {
+				t.Fatal("tools.Result not found")
+			}
+			sig := runSignature{
+				ctx:    lookupType(t, toolsPkg, "context", "Context"),
+				raw:    lookupType(t, toolsPkg, "encoding/json", "RawMessage"),
+				result: toolsPkg.Types.Scope().Lookup("Result").Type(),
+			}
+			sites := 0
+			for _, p := range pkgs {
+				if p.PkgPath != modulePath && !strings.HasPrefix(p.PkgPath, modulePath+"/") {
 					continue
 				}
-				recv := s.Recv()
-				if !types.Implements(recv, iface) && !types.Implements(types.NewPointer(recv), iface) {
-					continue
+				for _, file := range p.Syntax {
+					rel, _ := filepath.Rel(root, p.Fset.Position(file.Pos()).Filename)
+					rel = filepath.ToSlash(rel)
+					ast.Inspect(file, func(n ast.Node) bool {
+						se, ok := n.(*ast.SelectorExpr)
+						if !ok {
+							return true
+						}
+						obj := p.TypesInfo.Uses[se.Sel]
+						fn, ok := obj.(*types.Func)
+						if !ok || fn.Name() != "Run" {
+							return true
+						}
+						pos := p.Fset.Position(se.Sel.Pos())
+						if isShellExecutionRun(fn) {
+							if rel != "tools/shell.go" && !strings.HasPrefix(rel, "internal/shell/") {
+								t.Errorf("%s: shell.Execution.Run used outside tools/shell.go and internal/shell", pos)
+							}
+							return true
+						}
+						if !sig.matches(fn.Type().(*types.Signature)) {
+							return true
+						}
+						if rel != "agent/dispatch.go" {
+							t.Errorf("%s: a tool Run method is called or taken as a value outside the agent dispatcher", pos)
+							return true
+						}
+						sites++
+						return true
+					})
 				}
-				pos := fset.Position(sel.Pos())
-				relFile, _ := filepath.Rel(root, pos.Filename)
-				if filepath.ToSlash(relFile) != "agent/dispatch.go" {
-					t.Errorf("%s: %s: Tool.Run selected outside the agent dispatcher (%s)", goos, pos, recv)
-					continue
-				}
-				sites++
 			}
-		}
-		if sites != 1 {
-			t.Errorf("%s: want exactly one Tool.Run call site in agent/dispatch.go, found %d", goos, sites)
-		}
+			if sites != 1 {
+				t.Errorf("want exactly one tool Run call site in agent/dispatch.go, found %d", sites)
+			}
+		})
 	}
 }
 
-type loaded struct {
-	pkg  *types.Package
-	info *types.Info
+type runSignature struct{ ctx, raw, result types.Type }
+
+func (s runSignature) matches(sig *types.Signature) bool {
+	params, results := sig.Params(), sig.Results()
+	return params.Len() == 2 && results.Len() == 2 && !sig.Variadic() &&
+		types.Identical(params.At(0).Type(), s.ctx) &&
+		types.Identical(params.At(1).Type(), s.raw) &&
+		types.Identical(results.At(0).Type(), s.result) &&
+		types.Identical(results.At(1).Type(), types.Universe.Lookup("error").Type())
 }
 
-// moduleLoader type-checks module packages from source for one GOOS.
-// Standard library packages come from the source importer; third-party
-// packages are stubbed (errors are ignored), which leaves every type that
-// tools.Tool and its implementations are built from intact.
-type moduleLoader struct {
-	t    *testing.T
-	fset *token.FileSet
-	ctx  build.Context
-	root string
-	std  types.Importer
-	pkgs map[string]*loaded
-}
-
-func (l *moduleLoader) Import(ip string) (*types.Package, error) {
-	switch {
-	case ip == modulePath || strings.HasPrefix(ip, modulePath+"/"):
-		if p := l.load(ip); p != nil {
-			return p.pkg, nil
-		}
-		return types.NewPackage(ip, path.Base(ip)), nil
-	case !strings.Contains(strings.SplitN(ip, "/", 2)[0], "."):
-		return l.std.Import(ip)
-	default:
-		name := path.Base(ip)
-		if strings.HasPrefix(name, "v") && strings.Contains(ip, "/") {
-			name = path.Base(path.Dir(ip))
-		}
-		name, _, _ = strings.Cut(name, ".")
-		p := types.NewPackage(ip, name)
-		p.MarkComplete()
-		return p, nil
+func isShellExecutionRun(fn *types.Func) bool {
+	recv := fn.Type().(*types.Signature).Recv()
+	if recv == nil {
+		return false
 	}
+	t := recv.Type()
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Name() == "Execution" && named.Obj().Pkg() != nil &&
+		named.Obj().Pkg().Path() == modulePath+"/internal/shell"
 }
 
-func (l *moduleLoader) load(ip string) *loaded {
-	if p, ok := l.pkgs[ip]; ok {
-		return p
-	}
-	l.pkgs[ip] = nil
-	dir := filepath.Join(l.root, filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(ip, modulePath), "/")))
-	bp, err := l.ctx.ImportDir(dir, 0)
-	if err != nil || len(bp.GoFiles) == 0 {
+// lookupType finds a named type in a package that from imports (directly
+// or transitively).
+func lookupType(t *testing.T, from *packages.Package, path, name string) types.Type {
+	t.Helper()
+	seen := map[*types.Package]bool{}
+	var find func(*types.Package) types.Type
+	find = func(p *types.Package) types.Type {
+		if seen[p] {
+			return nil
+		}
+		seen[p] = true
+		if p.Path() == path {
+			if obj := p.Scope().Lookup(name); obj != nil {
+				return obj.Type()
+			}
+		}
+		for _, imp := range p.Imports() {
+			if typ := find(imp); typ != nil {
+				return typ
+			}
+		}
 		return nil
 	}
-	var files []*ast.File
-	for _, name := range bp.GoFiles {
-		f, err := parser.ParseFile(l.fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			l.t.Fatalf("parse %s: %v", name, err)
-		}
-		files = append(files, f)
+	typ := find(from.Types)
+	if typ == nil {
+		t.Fatalf("%s.%s not found", path, name)
 	}
-	info := &types.Info{Selections: map[*ast.SelectorExpr]*types.Selection{}}
-	conf := types.Config{Importer: l, Error: func(error) {}, GoVersion: "go1.26", FakeImportC: true}
-	pkg, _ := conf.Check(ip, l.fset, files, info)
-	p := &loaded{pkg: pkg, info: info}
-	l.pkgs[ip] = p
-	return p
+	return typ
 }
