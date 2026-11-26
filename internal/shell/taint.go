@@ -19,7 +19,7 @@ import (
 //
 //	source                                         tainted   label kind
 //	web_search / web_fetch results                 yes       web
-//	the systemd journal, systemctl status          yes       journal
+//	the systemd journal or service status          yes       journal
 //	a file under a log directory (/var/log,         yes       log
 //	  /private/var/log, /Library/Logs, the
 //	  configured log_inspect root)

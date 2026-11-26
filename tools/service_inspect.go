@@ -241,8 +241,8 @@ func (t *serviceInspectTool) run(ctx context.Context, raw json.RawMessage) (Resu
 		header = "UNCONFINED\n" + header
 	}
 	res := d.mark(finish(header, body, d.truncated, false, t.env.outputBytes))
-	if t.env.goos == "linux" && a.Action == "status" {
-		// systemctl status embeds recent journal lines.
+	if a.Action == "status" {
+		// Both systemctl and launchctl status can carry service-controlled text.
 		res.Taint = "service_inspect:status:" + a.Unit
 	}
 	return res, nil

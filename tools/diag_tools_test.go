@@ -443,16 +443,20 @@ func TestLaunchdOutputAllowlisted(t *testing.T) {
 	for _, tc := range []struct {
 		raw, header string
 		has         []string
+		wantTaint   string
 	}{
-		{`{"action":"status","unit":"com.example.agent"}`, "$ launchctl print system/com.example.agent", []string{"state = running", "pid = 4242", "last exit code = 0", "program = /usr/local/bin/agent", "type = LaunchDaemon"}},
-		{`{"action":"show","unit":"com.example.agent"}`, "$ launchctl print system/com.example.agent", []string{"state = running"}},
-		{`{"action":"is_active","unit":"com.example.agent"}`, "$ launchctl print system/com.example.agent", []string{"state = running"}},
-		{`{"action":"list_units"}`, "$ launchctl print system", []string{"123", "com.example.agent", "com.example.other"}},
-		{`{"action":"list_units","scope":"user"}`, "$ launchctl list", []string{"com.example.agent", "com.example.other"}},
+		{`{"action":"status","unit":"com.example.agent"}`, "$ launchctl print system/com.example.agent", []string{"state = running", "pid = 4242", "last exit code = 0", "program = /usr/local/bin/agent", "type = LaunchDaemon"}, "service_inspect:status:com.example.agent"},
+		{`{"action":"show","unit":"com.example.agent"}`, "$ launchctl print system/com.example.agent", []string{"state = running"}, ""},
+		{`{"action":"is_active","unit":"com.example.agent"}`, "$ launchctl print system/com.example.agent", []string{"state = running"}, ""},
+		{`{"action":"list_units"}`, "$ launchctl print system", []string{"123", "com.example.agent", "com.example.other"}, ""},
+		{`{"action":"list_units","scope":"user"}`, "$ launchctl list", []string{"com.example.agent", "com.example.other"}, ""},
 	} {
 		res, err := tool.Run(approved(), json.RawMessage(tc.raw))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.raw, err)
+		}
+		if res.Taint != tc.wantTaint {
+			t.Errorf("%s: taint = %q, want %q", tc.raw, res.Taint, tc.wantTaint)
 		}
 		if !strings.HasPrefix(res.Output, "UNCONFINED\n"+tc.header+"\n") {
 			t.Errorf("%s: header:\n%s", tc.raw, res.Output)

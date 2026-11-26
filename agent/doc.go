@@ -62,9 +62,9 @@
 // through a source the rule treats as trusted and so taints nothing:
 // ordinary local files read by file_read, file_search or a direct shell
 // command (a repository, /etc, a home directory), local system-state
-// commands (ps, df, uname ...), service_inspect other than systemctl
-// status on Linux, service_manage output other than its journal excerpt,
-// system_cron_manage listings, recovery_manage previews and results,
+// commands (ps, df, uname ...), service_inspect actions other than status,
+// service_manage output other than its journal excerpt, system_cron_manage
+// listings, recovery_manage previews and results,
 // memory_recall, and the user's own prompt. Content planted in those
 // places reaches the model untainted and is limited only by the policy
 // itself.
