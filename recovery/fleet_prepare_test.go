@@ -181,3 +181,24 @@ func TestFleetDiagnosticsRevalidateRemoteAnswers(t *testing.T) {
 		t.Fatal("fingerprint of another path accepted")
 	}
 }
+
+func TestFleetServiceDiagnosticParsing(t *testing.T) {
+	d, err := parseServiceShow("nginx.service", []byte("LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nActiveEnterTimestamp=Wed 2026-11-25 10:00:00 UTC\n"))
+	if err != nil || d.ActiveState != "active" || d.SubState != "running" || d.Result != "success" || d.SinceUnix != 1795600800 {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if d, err = parseServiceShow("gone.service", []byte("LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\nActiveEnterTimestamp=\n")); err != nil || d.LoadState != "not-found" || d.SinceUnix != 0 {
+		t.Fatalf("%+v %v", d, err)
+	}
+	for _, bad := range []string{
+		"LoadState=loaded\nActiveState=pwned\nSubState=running\n",
+		"LoadState=loaded\nActiveState=active\nActiveState=failed\nSubState=running\n",
+		"LoadState=loaded\nActiveState=active\nSubState=running\nEnvironment=SECRET=1\n",
+		"LoadState=loaded\nActiveState=active\nSubState=running\nActiveEnterTimestamp=Wed 2026-11-25 10:00:00 CET\n",
+		"garbage",
+	} {
+		if d, err := parseServiceShow("nginx.service", []byte(bad)); err == nil {
+			t.Fatalf("accepted %q as %+v", bad, d)
+		}
+	}
+}

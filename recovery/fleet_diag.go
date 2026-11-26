@@ -141,6 +141,12 @@ func (e *Engine) diagnoseService(ctx context.Context, unit string) (*ServiceDiag
 	if err != nil {
 		return nil, err
 	}
+	return parseServiceShow(unit, out)
+}
+
+// parseServiceShow reads the fixed properties of "systemctl show" (run in
+// UTC and the C locale), each exactly once.
+func parseServiceShow(unit string, out []byte) (*ServiceDiagnostic, error) {
 	d := &ServiceDiagnostic{Unit: unit}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
