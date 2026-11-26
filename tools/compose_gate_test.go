@@ -1,0 +1,181 @@
+package tools
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The local half of the gate inspects the raw compose file and every file
+// it would make compose read, before any process runs.
+func TestComposeManageRawSources(t *testing.T) {
+	for _, c := range []struct {
+		name, compose, want string
+		setup               func(f *composeFake)
+	}{
+		{name: ".env symlinked to a protected file", compose: "services: {web: {image: nginx}}\n", want: "project_dir has a .env file",
+			setup: func(f *composeFake) {
+				secret := filepath.Join(f.home, ".aws", "credentials")
+				must(f.t, os.MkdirAll(filepath.Dir(secret), 0o700))
+				f.write(secret, "aws_secret_access_key=x\n")
+				must(f.t, os.Symlink(secret, filepath.Join(f.proj, ".env")))
+			}},
+		{name: "plain .env", compose: "services: {web: {image: nginx}}\n", want: "project_dir has a .env file",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env"), "TAG=1\n") }},
+		{name: "env_file at a protected file", want: "service web: env_file",
+			setup: func(f *composeFake) {
+				token := filepath.Join(f.home, ".cvkeharness", "secrets", "api_token")
+				must(f.t, os.MkdirAll(filepath.Dir(token), 0o700))
+				f.write(token, "secret\n")
+				f.write(filepath.Join(f.proj, "compose.yaml"), "services:\n  web:\n    image: nginx\n    env_file: "+token+"\n")
+			}},
+		{name: "env_file escaping the project", compose: "services:\n  web:\n    image: nginx\n    env_file: [../../home/.ssh/id_ed25519]\n",
+			want: "service web: env_file ../../home/.ssh/id_ed25519 is outside the project directory"},
+		{name: "env_file credential name inside the project", compose: "services:\n  web:\n    image: nginx\n    env_file: .env.production\n",
+			want:  "service web: env_file .env.production is a protected or credential file",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env.production"), "A=1\n") }},
+		{name: "env_file through a symlink", compose: "services:\n  web:\n    image: nginx\n    env_file: [{path: conf/web.env}]\n",
+			want: "service web: env_file conf/web.env is reached through a symlink",
+			setup: func(f *composeFake) {
+				must(f.t, os.Mkdir(filepath.Join(f.proj, "conf"), 0o700))
+				f.write(filepath.Join(f.home, "web.env"), "A=1\n")
+				must(f.t, os.Symlink(filepath.Join(f.home, "web.env"), filepath.Join(f.proj, "conf", "web.env")))
+			}},
+		{name: "env_file with a variable", compose: "services:\n  web:\n    image: nginx\n    env_file: ${HOME}/.ssh/id_ed25519\n",
+			want: "service web: env_file ${HOME}/.ssh/id_ed25519 uses a variable"},
+		{name: "label_file outside", compose: "services:\n  web:\n    image: nginx\n    label_file: /etc/passwd\n",
+			want: "service web: label_file /etc/passwd is outside the project directory"},
+		{name: "include outside", compose: "include:\n  - ../other/compose.yaml\nservices: {}\n",
+			want: "include: file ../other/compose.yaml is outside the project directory"},
+		{name: "include env_file outside", compose: "include:\n  - path: base.yaml\n    env_file: /etc/environment\nservices: {}\n",
+			want:  "include: env_file /etc/environment is outside the project directory",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, "base.yaml"), "services: {}\n") }},
+		{name: "include project_directory", compose: "include:\n  - path: base.yaml\n    project_directory: /\nservices: {}\n",
+			want:  "include: project_directory is not supported",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, "base.yaml"), "services: {}\n") }},
+		{name: "nested include reaching out", compose: "include: [sub/base.yaml]\nservices: {}\n",
+			want: "service api: env_file ../../secret.env is outside the project directory",
+			setup: func(f *composeFake) {
+				must(f.t, os.Mkdir(filepath.Join(f.proj, "sub"), 0o700))
+				f.write(filepath.Join(f.proj, "sub", "base.yaml"), "services:\n  api:\n    image: nginx\n    env_file: ../../secret.env\n")
+			}},
+		{name: "extends outside", compose: "services:\n  web:\n    extends: {file: /etc/compose.yaml, service: x}\n",
+			want: "service web: extends: file /etc/compose.yaml is outside the project directory"},
+		{name: "interpolated project name", compose: "name: ${PROJECT}\nservices: {}\n", want: "use a literal lowercase project name"},
+		{name: "in-project references are fine", compose: "include: [base.yaml]\nservices:\n  web:\n    image: nginx\n    env_file: [conf/web.env, {path: missing.env, required: false}]\n    extends: {file: base.yaml, service: common}\n",
+			setup: func(f *composeFake) {
+				must(f.t, os.Mkdir(filepath.Join(f.proj, "conf"), 0o700))
+				f.write(filepath.Join(f.proj, "conf", "web.env"), "A=1\n")
+				f.write(filepath.Join(f.proj, "base.yaml"), "services:\n  common:\n    image: nginx\n")
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newComposeFake(t)
+			if c.compose != "" {
+				f.write(filepath.Join(f.proj, "compose.yaml"), c.compose)
+			}
+			if c.setup != nil {
+				c.setup(f)
+			}
+			tl := f.tool(ComposeAllowlist{})
+			err := tl.Precheck(f.args(`"action":"up"`))
+			_, effErr := tl.Effects(f.args(`"action":"up"`))
+			if c.want == "" {
+				if err != nil || effErr != nil {
+					t.Fatalf("Precheck = %v, Effects = %v", err, effErr)
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), c.want) || !errors.Is(err, ErrNotApprovable) {
+					t.Fatalf("Precheck = %v, want a refusal containing %q", err, c.want)
+				}
+				if effErr == nil {
+					t.Fatal("Effects classified an unsafe project")
+				}
+				if strings.Contains(err.Error(), "secret\n") || strings.Contains(err.Error(), "aws_secret") {
+					t.Fatalf("refusal leaked file content: %v", err)
+				}
+			}
+			if calls := f.calls(); calls != "" {
+				t.Fatalf("Precheck or Effects started a process:\n%s", calls)
+			}
+		})
+	}
+}
+
+// What compose reads after the check must be what was checked.
+func TestComposeManageReferencedFileSwapped(t *testing.T) {
+	f := newComposeFake(t)
+	env := filepath.Join(f.proj, "web.env")
+	f.write(env, "A=1\n")
+	f.write(filepath.Join(f.proj, "compose.yaml"), "services:\n  web:\n    image: nginx\n    env_file: web.env\n")
+	tl := f.tool(ComposeAllowlist{})
+	src, err := tl.source(composeManageArgs{Action: "plan", ProjectDir: f.proj})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tl.unchanged(src); err != nil {
+		t.Fatal(err)
+	}
+	must(t, os.Remove(env))
+	must(t, os.Symlink(filepath.Join(f.home, "anything"), env))
+	if err := tl.unchanged(src); err == nil || !errors.Is(err, errComposeRefused) {
+		t.Fatalf("a swapped env_file passed: %v", err)
+	}
+}
+
+// The resolved project name must be the one the effects and the operator's
+// confirmation name (M2): a model-chosen name: cannot steer the prefix.
+func TestComposeManageProjectName(t *testing.T) {
+	f := newComposeFake(t)
+	f.config["name"] = "prod"
+	f.flush()
+	tl := f.tool(ComposeAllowlist{})
+	eff, err := tl.Effects(f.args(`"action":"restart","services":["web"]`))
+	if err != nil || eff[0].Target != "shop/web" {
+		t.Fatalf("effects = %+v, %v", eff, err)
+	}
+	if _, err := tl.Review(t.Context(), f.args(`"action":"restart","services":["web"]`)); err == nil ||
+		!strings.Contains(err.Error(), `resolved project name "prod", but the reviewed project is "shop"`) {
+		t.Fatalf("Review = %v", err)
+	}
+	// A literal name: in the compose file is the project, for effects too.
+	f.write(filepath.Join(f.proj, "compose.yaml"), "name: prod\nservices: {}\n")
+	if eff, err = tl.Effects(f.args(`"action":"restart","services":["web"]`)); err != nil || eff[0].Target != "prod/web" {
+		t.Fatalf("effects = %+v, %v", eff, err)
+	}
+	if _, err := tl.Review(t.Context(), f.args(`"action":"restart","services":["web"]`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := composeDirProject("/srv/My.Shop_1"); got != "myshop_1" {
+		t.Fatalf("composeDirProject = %q", got)
+	}
+}
+
+func TestComposeResolveExisting(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "sym_etc")
+	must(t, os.Symlink("/etc", link))
+	etc, err := filepath.EvalSymlinks("/etc")
+	must(t, err)
+	if got, ok := resolveExisting(filepath.Join(link, "nonexistent", "leaf")); !ok || got != filepath.Join(etc, "nonexistent", "leaf") {
+		t.Fatalf("resolveExisting = %q, %t", got, ok)
+	}
+	dangling := filepath.Join(dir, "dangling")
+	must(t, os.Symlink(filepath.Join(dir, "missing"), dangling))
+	if _, ok := resolveExisting(dangling); ok {
+		t.Fatal("a dangling symlink resolved")
+	}
+	tl := newComposeFake(t).tool(ComposeAllowlist{})
+	if !tl.hostCritical(filepath.Join(link, "nonexistent")) {
+		t.Fatal("a missing leaf under a symlink to /etc is not critical")
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

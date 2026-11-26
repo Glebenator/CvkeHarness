@@ -276,9 +276,63 @@ func TestComposeManageGate(t *testing.T) {
 			f.service("web")["devices"] = []any{map[string]any{"source": "/dev/kmsg", "target": "/dev/kmsg", "permissions": "rwm"}}
 		}, "service web: devices /dev/kmsg", ComposeAllowlist{Devices: []string{"/dev/kmsg"}}},
 		{"devices short syntax", func(f *composeFake) { f.service("web")["devices"] = []string{"/dev/fuse:/dev/fuse"} }, "service web: devices /dev/fuse", ComposeAllowlist{Devices: []string{"/dev/fuse"}}},
-		{"seccomp unconfined", func(f *composeFake) { f.service("web")["security_opt"] = []string{"seccomp:unconfined"} }, "service web: security_opt seccomp:unconfined disables confinement", ComposeAllowlist{Privileged: []string{"web"}}},
-		{"apparmor unconfined", func(f *composeFake) { f.service("web")["security_opt"] = []string{"apparmor=unconfined"} }, "security_opt apparmor=unconfined", ComposeAllowlist{Privileged: []string{"web"}}},
-		{"no-new-privileges false", func(f *composeFake) { f.service("web")["security_opt"] = []string{"no-new-privileges:false"} }, "security_opt no-new-privileges:false", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"seccomp unconfined", func(f *composeFake) { f.service("web")["security_opt"] = []string{"seccomp:unconfined"} }, `service web: security_opt "seccomp:unconfined" is not allowed`, ComposeAllowlist{Privileged: []string{"web"}}},
+		{"seccomp unconfined with a space", func(f *composeFake) { f.service("web")["security_opt"] = []string{"seccomp: unconfined"} }, `service web: security_opt "seccomp: unconfined" is not allowed`, ComposeAllowlist{Privileged: []string{"web"}}},
+		{"seccomp custom profile", func(f *composeFake) { f.service("web")["security_opt"] = []string{"seccomp=/srv/allow-all.json"} }, `service web: security_opt "seccomp=/srv/allow-all.json" is not allowed`, ComposeAllowlist{Privileged: []string{"web"}}},
+		{"label spc_t", func(f *composeFake) { f.service("web")["security_opt"] = []string{"label=type:spc_t"} }, `service web: security_opt "label=type:spc_t" is not allowed`, ComposeAllowlist{Privileged: []string{"web"}}},
+		{"apparmor unconfined", func(f *composeFake) { f.service("web")["security_opt"] = []string{"apparmor=unconfined"} }, `security_opt "apparmor=unconfined"`, ComposeAllowlist{Privileged: []string{"web"}}},
+		{"no-new-privileges false", func(f *composeFake) { f.service("web")["security_opt"] = []string{"no-new-privileges:false"} }, `security_opt "no-new-privileges:false"`, ComposeAllowlist{Privileged: []string{"web"}}},
+		{"device_cgroup_rules", func(f *composeFake) { f.service("web")["device_cgroup_rules"] = []string{"a *:* rwm"} }, "service web: device_cgroup_rules", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"gpus", func(f *composeFake) {
+			f.service("web")["gpus"] = []any{map[string]any{"driver": "nvidia", "count": -1}}
+		}, "service web: gpus", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"runtime", func(f *composeFake) { f.service("web")["runtime"] = "nvidia" }, "service web: runtime nvidia", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"device reservations", func(f *composeFake) {
+			f.service("web")["deploy"] = map[string]any{"resources": map[string]any{"reservations": map[string]any{"devices": []any{map[string]any{"capabilities": []string{"gpu"}}}}}}
+		}, "service web: deploy.resources.reservations.devices", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"use_api_socket", func(f *composeFake) { f.service("web")["use_api_socket"] = true }, "service web: use_api_socket", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"privileged hook", func(f *composeFake) {
+			f.service("web")["post_start"] = []any{map[string]any{"command": "id", "privileged": true}}
+		}, "service web: post_start/pre_stop hook runs privileged", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"unknown field", func(f *composeFake) { f.service("web")["future_host_access"] = true }, "service web: field future_host_access is not supported", ComposeAllowlist{}},
+		{"unknown top-level", func(f *composeFake) { f.config["models"] = map[string]any{"m": map[string]any{}} }, "top-level models is not supported", ComposeAllowlist{}},
+		{"pid container", func(f *composeFake) { f.service("web")["pid"] = "container:c0ffee000db1" }, "service web: pid container:c0ffee000db1 shares another container's namespace", ComposeAllowlist{HostNamespaces: []string{"web"}}},
+		{"pid service", func(f *composeFake) { f.service("web")["pid"] = "service:db" }, "service web: pid service:db shares", ComposeAllowlist{HostNamespaces: []string{"web"}}},
+		{"network container", func(f *composeFake) { f.service("web")["network_mode"] = "container:c0ffee000db1" }, "service web: network_mode container:c0ffee000db1 shares", ComposeAllowlist{HostNamespaces: []string{"web"}}},
+		{"network service", func(f *composeFake) { f.service("web")["network_mode"] = "service:db" }, "service web: network_mode service:db shares", ComposeAllowlist{HostNamespaces: []string{"web"}}},
+		{"ipc container", func(f *composeFake) { f.service("db")["ipc"] = "container:c0ffee00web1" }, "service db: ipc container:c0ffee00web1 shares", ComposeAllowlist{HostNamespaces: []string{"db"}}},
+		{"ipc service", func(f *composeFake) { f.service("db")["ipc"] = "service:web" }, "service db: ipc service:web shares", ComposeAllowlist{HostNamespaces: []string{"db"}}},
+		{"cap outside the allowlist", func(f *composeFake) { f.service("web")["cap_add"] = []string{"PERFMON"} }, "service web: cap_add PERFMON is not in the allowed capability set", ComposeAllowlist{CapAdd: []string{"PERFMON"}}},
+		{"cap LINUX_IMMUTABLE", func(f *composeFake) { f.service("web")["cap_add"] = []string{"LINUX_IMMUTABLE"} }, "service web: cap_add LINUX_IMMUTABLE", ComposeAllowlist{CapAdd: []string{"LINUX_IMMUTABLE"}}},
+		{"cap MAC_OVERRIDE", func(f *composeFake) { f.service("web")["cap_add"] = []string{"MAC_OVERRIDE"} }, "service web: cap_add MAC_OVERRIDE", ComposeAllowlist{CapAdd: []string{"MAC_OVERRIDE"}}},
+		{"cap SYSLOG", func(f *composeFake) { f.service("web")["cap_add"] = []string{"SYSLOG"} }, "service web: cap_add SYSLOG", ComposeAllowlist{CapAdd: []string{"SYSLOG"}}},
+		{"bind usr", bindEdit("/usr"), "service web: volumes mounts host path /usr", ComposeAllowlist{HostMounts: []string{"/usr"}}},
+		{"bind var lib docker", bindEdit("/var/lib/docker"), "service web: volumes mounts host path /var/lib/docker", ComposeAllowlist{HostMounts: []string{"/var/lib/docker"}}},
+		{"bind var spool cron", bindEdit("/var/spool/cron"), "service web: volumes mounts host path /var/spool/cron", ComposeAllowlist{HostMounts: []string{"/var/spool/cron"}}},
+		{"bind opt", bindEdit("/opt"), "service web: volumes mounts host path /opt", ComposeAllowlist{HostMounts: []string{"/opt"}}},
+		{"bind other home rc file", bindEdit("/home/bob/.bashrc"), "service web: volumes mounts host path /home/bob/.bashrc", ComposeAllowlist{HostMounts: []string{"/home/bob/.bashrc"}}},
+		{"bind other home", bindEdit("/Users/bob"), "service web: volumes mounts host path /Users/bob", ComposeAllowlist{HostMounts: []string{"/Users/bob"}}},
+		{"bind operator rc file", func(f *composeFake) { bindEdit(filepath.Join(f.home, ".zshenv"))(f) }, "mounts host path", ComposeAllowlist{}},
+		{"bind launch agents", bindEdit("/Users/bob/Library/LaunchAgents/evil.plist"), "mounts host path /Users/bob/Library/LaunchAgents/evil.plist", ComposeAllowlist{}},
+		{"bind symlinked parent, missing leaf", func(f *composeFake) {
+			link := filepath.Join(filepath.Dir(f.real), "sym_etc")
+			if err := os.Symlink("/etc", link); err != nil {
+				f.t.Fatal(err)
+			}
+			bindEdit(filepath.Join(link, "nonexistent"))(f)
+		}, "sym_etc/nonexistent", ComposeAllowlist{}},
+		{"relative volume device", func(f *composeFake) {
+			f.config["volumes"] = map[string]any{"pgdata": map[string]any{"driver_opts": map[string]any{"type": "none", "o": "bind", "device": "../../../../etc"}}}
+		}, "volume pgdata: driver_opts.device ../../../../etc must be an absolute path", ComposeAllowlist{}},
+		{"bind volume without device", func(f *composeFake) {
+			f.config["volumes"] = map[string]any{"pgdata": map[string]any{"driver_opts": map[string]any{"type": "none", "o": "bind"}}}
+		}, "volume pgdata: driver_opts.o bind without a device", ComposeAllowlist{}},
+		{"shared propagation", func(f *composeFake) {
+			f.service("web")["volumes"] = []any{map[string]any{"type": "bind", "source": "/srv/shop/data", "target": "/d", "bind": map[string]any{"propagation": "rshared"}}}
+		}, "service web: volumes /srv/shop/data uses rshared mount propagation", ComposeAllowlist{Privileged: []string{"web"}}},
+		{"secret outside the project", func(f *composeFake) {
+			f.config["secrets"] = map[string]any{"token": map[string]any{"file": "/srv/elsewhere/token"}}
+		}, "secret token: file /srv/elsewhere/token is outside the project directory", ComposeAllowlist{HostMounts: []string{"/srv/elsewhere/token"}}},
 		{"bind root", bindEdit("/"), "service web: volumes mounts host path /", ComposeAllowlist{HostMounts: []string{"/"}}},
 		{"bind etc", bindEdit("/etc"), "volumes mounts host path /etc", ComposeAllowlist{HostMounts: []string{"/etc"}}},
 		{"bind etc child", bindEdit("/etc/nginx"), "volumes mounts host path /etc/nginx", ComposeAllowlist{HostMounts: []string{"/etc/nginx"}}},
@@ -298,22 +352,30 @@ func TestComposeManageGate(t *testing.T) {
 		}, "service db: volumes mounts host path /etc", ComposeAllowlist{HostMounts: []string{"/etc"}}},
 		{"secret file", func(f *composeFake) {
 			f.config["secrets"] = map[string]any{"dbpass": map[string]any{"file": "/etc/shadow"}}
-		}, "secret dbpass: file mounts host path /etc/shadow", ComposeAllowlist{HostMounts: []string{"/etc/shadow"}}},
+		}, "secret dbpass: file /etc/shadow is outside the project directory", ComposeAllowlist{HostMounts: []string{"/etc/shadow"}}},
 		{"volume device", func(f *composeFake) {
 			f.config["volumes"] = map[string]any{"pgdata": map[string]any{"driver_opts": map[string]any{"type": "none", "o": "bind", "device": "/etc"}}}
 		}, "volume pgdata: driver_opts.device mounts host path /etc", ComposeAllowlist{HostMounts: []string{"/etc"}}},
 		{"build context", func(f *composeFake) { f.service("web")["build"] = map[string]any{"context": "/srv/shop"} }, "service web: build: local build contexts are not supported", ComposeAllowlist{}},
 		{"safe bind and capability", func(f *composeFake) {
 			bindEdit("/srv/shop/data")(f)
-			f.service("web")["cap_add"] = []string{"NET_BIND_SERVICE"}
+			f.service("web")["cap_add"] = []string{"NET_BIND_SERVICE", "CHOWN", "SETUID"}
+			f.service("web")["cap_drop"] = []string{"ALL"}
+			f.service("web")["security_opt"] = []string{"no-new-privileges:true"}
+			f.service("web")["x-notes"] = "extension fields are fine"
+			f.config["secrets"] = map[string]any{"token": map[string]any{"file": filepath.Join(f.real, "secrets", "tls.key")}}
 		}, "", ComposeAllowlist{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newComposeFake(t)
 			_ = stateDir
 			c.edit(f)
 			f.flush()
-			err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"plan"`))
+			if err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"plan"`)); err != nil {
+				t.Fatalf("Precheck is local and must not see the resolved spec: %v", err)
+			}
+			_, err := f.tool(ComposeAllowlist{}).Review(t.Context(), f.args(`"action":"plan"`))
 			if c.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -321,7 +383,7 @@ func TestComposeManageGate(t *testing.T) {
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), c.want) || !errors.Is(err, ErrNotApprovable) || !errors.Is(err, errComposeRefused) {
-				t.Fatalf("Precheck = %v, want a refusal containing %q", err, c.want)
+				t.Fatalf("Review = %v, want a refusal containing %q", err, c.want)
 			}
 			for _, raw := range []json.RawMessage{f.args(`"action":"up"`), f.args(`"action":"restart","services":["web"]`)} {
 				if _, err := f.tool(ComposeAllowlist{}).Review(context.Background(), raw); err == nil && c.name != "build context" {
@@ -329,13 +391,13 @@ func TestComposeManageGate(t *testing.T) {
 				}
 			}
 			if c.name == "build context" {
-				if err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"restart","services":["web"]`)); err != nil {
+				if _, err := f.tool(ComposeAllowlist{}).Review(t.Context(), f.args(`"action":"restart","services":["web"]`)); err != nil {
 					t.Fatalf("restart of a build service refused: %v", err)
 				}
 				return
 			}
 			if len(c.allow.Privileged)+len(c.allow.HostNamespaces)+len(c.allow.CapAdd)+len(c.allow.HostMounts)+len(c.allow.Devices) > 0 {
-				if err := f.tool(c.allow).Precheck(f.args(`"action":"plan"`)); err != nil {
+				if _, err := f.tool(c.allow).Review(t.Context(), f.args(`"action":"plan"`)); err != nil {
 					t.Fatalf("allowlisted item still refused: %v", err)
 				}
 			}
@@ -398,13 +460,13 @@ func TestComposeManageSpecCap(t *testing.T) {
 	f := newComposeFake(t)
 	f.config["x-pad"] = strings.Repeat("a", composeSpecCap)
 	f.flush()
-	err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"plan"`))
+	_, err := f.tool(ComposeAllowlist{}).Review(t.Context(), f.args(`"action":"plan"`))
 	if err == nil || !strings.Contains(err.Error(), "larger than 512 KB") || !errors.Is(err, ErrNotApprovable) {
-		t.Fatalf("Precheck = %v", err)
+		t.Fatalf("Review = %v", err)
 	}
 	f.config["x-pad"] = strings.Repeat("a", composeSpecCap-4096)
 	f.flush()
-	if err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"plan"`)); err != nil {
+	if _, err := f.tool(ComposeAllowlist{}).Review(t.Context(), f.args(`"action":"plan"`)); err != nil {
 		t.Fatalf("spec under the cap refused: %v", err)
 	}
 }
@@ -422,8 +484,8 @@ func TestComposeManageUnsupportedHosts(t *testing.T) {
 		t.Fatal("a process started on an unsupported OS")
 	}
 	f.rule("*|compose * config *|1|!nocompose|")
-	if err := f.tool(ComposeAllowlist{}).Precheck(f.args(`"action":"plan"`)); err == nil || !strings.Contains(err.Error(), "no docker compose v2") {
-		t.Fatalf("missing compose plugin Precheck = %v", err)
+	if _, err := f.tool(ComposeAllowlist{}).Review(t.Context(), f.args(`"action":"plan"`)); err == nil || !strings.Contains(err.Error(), "no docker compose v2") {
+		t.Fatalf("missing compose plugin Review = %v", err)
 	}
 	empty := t.TempDir()
 	tl, _ = NewComposeManage(ComposeManageConfig{Home: f.home, TrustedPath: []string{empty}, GOOS: "linux"})

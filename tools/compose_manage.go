@@ -24,7 +24,6 @@ import (
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/protected"
-	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
@@ -43,13 +42,6 @@ var (
 	composeImage      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$`)
 	composeDigest     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	composeFiles      = []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
-	// A bind source at, beneath or above a tree exposes the host; one at or
-	// above a root (so also "/") exposes every user's home.
-	composeTrees      = []string{"/etc", "/private/etc", "/proc", "/sys", "/dev", "/root", "/boot", "/run", "/var/run", "/private/var/run"}
-	composeRoots      = []string{"/home", "/Users"}
-	composeSockets    = []string{"docker.sock", "podman.sock", "containerd.sock", "crio.sock", "cri-dockerd.sock"}
-	composeCaps       = []string{"ALL", "SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE", "NET_ADMIN", "DAC_READ_SEARCH", "SYS_RAWIO", "SYS_BOOT", "BPF", "MAC_ADMIN"}
-	composeUnconfined = []string{"seccomp=unconfined", "apparmor=unconfined", "no-new-privileges=false", "label=disable", "systempaths=unconfined"}
 )
 
 // ComposeAllowlist names the exact items an operator lets past the safety
@@ -209,8 +201,11 @@ func (t *composeManageTool) Effects(raw json.RawMessage) ([]securitypolicy.Effec
 	if err != nil {
 		return nil, err
 	}
-	project := filepath.Base(filepath.Clean(a.ProjectDir))
-	return composeEffects(a.Action, project, a.Services), nil
+	src, err := t.source(a)
+	if err != nil {
+		return nil, err
+	}
+	return composeEffects(a.Action, src.project, a.Services), nil
 }
 
 func composeEffects(action, project string, services []string) []securitypolicy.Effect {
@@ -247,28 +242,6 @@ type composeSpec struct {
 	} `json:"volumes"`
 	Secrets map[string]composeFileRef `json:"secrets"`
 	Configs map[string]composeFileRef `json:"configs"`
-}
-
-type composeService struct {
-	Image, PID, IPC, UTS, Cgroup string
-	VolumesFrom                  []string          `json:"volumes_from"`
-	Sysctls                      json.RawMessage   `json:"sysctls"`
-	CgroupParent                 string            `json:"cgroup_parent"`
-	NetworkMode                  string            `json:"network_mode"`
-	UsernsMode                   string            `json:"userns_mode"`
-	Build                        json.RawMessage   `json:"build"`
-	Privileged                   bool              `json:"privileged"`
-	CapAdd                       []string          `json:"cap_add"`
-	Devices                      []json.RawMessage `json:"devices"`
-	SecurityOpt                  []string          `json:"security_opt"`
-	Volumes                      []struct {
-		Type, Source string
-		ReadOnly     bool `json:"read_only"`
-	} `json:"volumes"`
-	Healthcheck *struct {
-		Test    []string `json:"test"`
-		Disable bool     `json:"disable"`
-	} `json:"healthcheck"`
 }
 
 // composeServicePlan is one service's part of the plan; the exported fields
@@ -316,55 +289,24 @@ func (p *composePlan) affected() []composeServicePlan {
 	return slices.DeleteFunc(slices.Clone(p.services), func(s composeServicePlan) bool { return s.Action == "unchanged" })
 }
 
-// load validates the arguments, opens the project through safefs, resolves
-// the spec with compose itself and applies the safety gate. Precheck, Review
-// and Run all start here, so the gate is identical in each.
+// load validates the arguments, reads the project locally (source), then
+// resolves it with compose itself, from the exact bytes source inspected
+// and without any .env, and applies the gate. Only Review and Run reach it:
+// both run after the policy decision.
 func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*composePlan, error) {
 	a, err := t.parse(raw)
 	if err != nil {
 		return nil, err
 	}
-	p := &composePlan{a: a}
-	openErr := func(target string, err error) error {
-		if errors.Is(err, safefs.ErrProtected) || errors.Is(err, safefs.ErrSymlink) || errors.Is(err, safefs.ErrHardLink) {
-			return composeRefusal(target, err.Error(), err)
-		}
-		return fmt.Errorf("compose_manage: %s: %w", target, err)
-	}
-	if t.goos != "linux" && t.goos != "darwin" {
-		return nil, composeRefusal(a.ProjectDir, "compose_manage supports Linux and macOS hosts only, not "+t.goos, errors.ErrUnsupported)
-	}
-	if reason, denied := t.set.Denied(a.ProjectDir); denied {
-		return nil, composeRefusal(a.ProjectDir, "project_dir is a "+reason, safefs.ErrProtected)
-	}
-	dir, err := t.fs.OpenDir(a.ProjectDir)
+	src, err := t.source(a)
 	if err != nil {
-		return nil, openErr(a.ProjectDir, err)
+		return nil, err
 	}
-	defer dir.Close()
-	if p.dir = dir.RealPath(); p.dir == "/" || pathWithin(p.dir, t.stateDir) {
-		return nil, composeRefusal(p.dir, "project_dir is the root or inside the harness state directory", errComposeRefused)
-	}
-	names := composeFiles
-	if a.File != "" {
-		names = []string{a.File}
-	}
-	for _, name := range names {
-		if f, err := dir.OpenFile(name); err == nil {
-			p.file = f.RealPath()
-			f.Close()
-			break
-		} else if a.File != "" || !errors.Is(err, os.ErrNotExist) {
-			return nil, openErr(name, err)
-		}
-	}
-	if p.file == "" {
-		return nil, fmt.Errorf("compose_manage: no %s in %s", strings.Join(names, ", "), p.dir)
-	}
+	p := &composePlan{a: a, dir: src.dir, file: src.file}
 	if p.bin, err = t.trustedBinary("docker"); err != nil {
 		return nil, composeRefusal("docker", err.Error(), errors.ErrUnsupported)
 	}
-	pr, err := t.docker(ctx, composeReadTO, composeSpecCap+1, p.compose("", "config", "--format", "json")...)
+	pr, err := t.dockerInput(ctx, composeReadTO, composeSpecCap+1, src.raw, p.resolvedCompose("", "config", "--format", "json")...)
 	switch {
 	case err != nil:
 		return nil, err
@@ -373,9 +315,15 @@ func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*com
 	case pr.StdoutTruncated || len(pr.Stdout) > composeSpecCap:
 		return nil, composeRefusal(p.file, "the resolved compose spec is larger than 512 KB", errComposeRefused)
 	case pr.ExitCode() != 0:
+		// Every file compose could read was opened and checked by source.
 		return nil, fmt.Errorf("compose_manage: docker compose config failed (exit %d): %s", pr.ExitCode(), clipHead(secrets.Mask(string(pr.Stderr)), 1024))
 	case json.Unmarshal(pr.Stdout, &p.spec) != nil || !composeProject.MatchString(p.spec.Name) || len(p.spec.Services) == 0:
 		return nil, fmt.Errorf("compose_manage: the resolved spec is not valid JSON with a project name and services")
+	case p.spec.Name != src.project:
+		return nil, composeRefusal(p.spec.Name, fmt.Sprintf("Compose resolved project name %q, but the reviewed project is %q", p.spec.Name, src.project), errComposeRefused)
+	}
+	if err := t.unchanged(src); err != nil {
+		return nil, err
 	}
 	p.config = pr.Stdout
 	p.configHash, p.project, p.targets = sha256.Sum256(p.config), p.spec.Name, slices.Sorted(maps.Keys(p.spec.Services))
@@ -388,108 +336,6 @@ func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*com
 		}
 	}
 	return p, t.gate(p)
-}
-
-// gate refuses every unsafe item of the resolved spec that is not on the
-// operator allowlist, naming the service (volume, secret, config) and field.
-func (t *composeManageTool) gate(p *composePlan) error {
-	allow := t.allow()
-	var bad []string
-	flag := func(ok bool, format string, args ...any) {
-		if !ok {
-			bad = append(bad, fmt.Sprintf(format, args...))
-		}
-	}
-	host := func(owner, field, src string) {
-		flag(!t.hostCritical(src) || slices.Contains(allow.HostMounts, filepath.Clean(src)), "%s: %s mounts host path %s", owner, field, src)
-	}
-	for _, name := range slices.Sorted(maps.Keys(p.spec.Services)) {
-		s, owner := p.spec.Services[name], "service "+name
-		if !composeName.MatchString(name) {
-			bad = append(bad, fmt.Sprintf("service %q: invalid service name", name))
-			continue
-		}
-		flag(len(s.VolumesFrom) == 0, "%s: volumes_from is unsupported because inherited mounts cannot be reviewed", owner)
-		flag(len(s.Sysctls) == 0 || string(s.Sysctls) == "null" || string(s.Sysctls) == "{}" || string(s.Sysctls) == "[]" || slices.Contains(allow.HostNamespaces, name), "%s: sysctls require a host namespace allowlist entry", owner)
-		flag(s.CgroupParent == "" || slices.Contains(allow.HostNamespaces, name), "%s: cgroup_parent requires a host namespace allowlist entry", owner)
-		flag(!s.Privileged || slices.Contains(allow.Privileged, name), "%s: privileged: true", owner)
-		for _, ns := range [][2]string{{"pid", s.PID}, {"network_mode", s.NetworkMode}, {"ipc", s.IPC}, {"userns_mode", s.UsernsMode}, {"uts", s.UTS}, {"cgroup", s.Cgroup}} {
-			flag(!strings.EqualFold(strings.TrimSpace(ns[1]), "host") || slices.Contains(allow.HostNamespaces, name), "%s: %s: host", owner, ns[0])
-		}
-		for _, c := range s.CapAdd {
-			c = strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(c)), "CAP_")
-			flag(!slices.Contains(composeCaps, c) || slices.Contains(allow.CapAdd, c), "%s: cap_add %s", owner, c)
-		}
-		for _, d := range s.Devices {
-			var obj struct{ Source string }
-			src := string(d)
-			if json.Unmarshal(d, &src) == nil {
-				src, _, _ = strings.Cut(src, ":")
-			} else if json.Unmarshal(d, &obj) == nil && obj.Source != "" {
-				src = obj.Source
-			}
-			flag(slices.Contains(allow.Devices, src), "%s: devices %s", owner, src)
-		}
-		for _, o := range s.SecurityOpt {
-			n := strings.ToLower(strings.Replace(strings.TrimSpace(o), ":", "=", 1))
-			flag(!slices.Contains(composeUnconfined, n) || slices.Contains(allow.Privileged, name), "%s: security_opt %s disables confinement", owner, o)
-		}
-		for _, v := range s.Volumes {
-			if v.Type == "bind" || (v.Type == "" && filepath.IsAbs(v.Source)) {
-				host(owner, "volumes", v.Source)
-			}
-		}
-		if (p.a.Action == "up" || p.a.Action == "plan") && slices.Contains(p.targets, name) {
-			b := bytes.TrimSpace(s.Build)
-			flag(len(b) == 0 || string(b) == "null", "%s: build: local build contexts are not supported in v2.0; build and push the image, then reference it by tag or digest", owner)
-			flag(len(b) > 0 || composeImage.MatchString(s.Image), "%s: image %q is missing or not a plain image reference", owner, s.Image)
-		}
-	}
-	for name, v := range p.spec.Volumes {
-		if d := v.DriverOpts["device"]; filepath.IsAbs(d) {
-			host("volume "+name, "driver_opts.device", d)
-		}
-	}
-	for kind, refs := range map[string]map[string]composeFileRef{"secret": p.spec.Secrets, "config": p.spec.Configs} {
-		for name, v := range refs {
-			if v.File != "" {
-				host(kind+" "+name, "file", v.File)
-			}
-		}
-	}
-	if len(bad) == 0 {
-		return nil
-	}
-	slices.Sort(bad)
-	return composeRefusal(p.project, "the resolved compose spec is unsafe: "+strings.Join(bad, "; ")+
-		" (an operator can allowlist exact items in the compose_manage configuration)", errComposeRefused)
-}
-
-// hostCritical reports a host path whose mount would expose the host: the
-// root, system trees, engine sockets, user homes, the harness state, or
-// anything the protected set denies or contains. Symlinks are resolved too.
-func (t *composeManageTool) hostCritical(src string) bool {
-	if !filepath.IsAbs(src) {
-		return true
-	}
-	paths := []string{filepath.Clean(src)}
-	if real, err := filepath.EvalSymlinks(src); err == nil {
-		paths = append(paths, real)
-	}
-	for _, p := range paths {
-		if _, denied := t.set.Denied(p); denied || t.set.Overlaps(p) || slices.Contains(composeSockets, filepath.Base(p)) ||
-			slices.ContainsFunc(append([]string{t.stateDir}, composeTrees...), func(c string) bool { return pathWithin(p, c) || pathWithin(c, p) }) ||
-			slices.ContainsFunc(composeRoots, func(c string) bool { return pathWithin(c, p) }) {
-			return true
-		}
-	}
-	return false
-}
-
-// pathWithin reports whether p is base or lies beneath it.
-func pathWithin(p, base string) bool {
-	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(p))
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // plan resolves what the action does to each target service and the digest
@@ -691,11 +537,22 @@ func imageRepo(ref string) string {
 	return ref
 }
 
+// Precheck is local: it validates the arguments, reads the project through
+// safefs and inspects the compose file and every file it references. It
+// starts no process; compose itself runs only in Review and Run, after the
+// policy decision.
 func (t *composeManageTool) Precheck(raw json.RawMessage) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*composeReadTO)
-	defer cancel()
-	_, err := t.load(ctx, raw)
-	return err
+	a, err := t.parse(raw)
+	if err != nil {
+		return err
+	}
+	if _, err := t.source(a); err != nil {
+		return err
+	}
+	if _, err := t.trustedBinary("docker"); err != nil {
+		return composeRefusal("docker", err.Error(), errors.ErrUnsupported)
+	}
+	return nil
 }
 
 // Review builds the Effect Card and binds the plan digest to the hash of the
@@ -796,7 +653,7 @@ func (t *composeManageTool) mutationArgv(p *composePlan) []string {
 	case "restart", "stop":
 		return p.resolvedCompose("", append([]string{p.a.Action}, svcs...)...)
 	}
-	return p.compose("", "config", "--format", "json")
+	return p.resolvedCompose("", "config", "--format", "json")
 }
 
 func (t *composeManageTool) waitSecs() string { return strconv.Itoa(int(t.wait.Seconds())) }
