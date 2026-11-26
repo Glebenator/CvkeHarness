@@ -1,0 +1,26 @@
+========================================================================
+!! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!
+========================================================================
+Target:        debian-lab · unknown env (unverified)
+Reversibility: Unknown (treated as irreversible)
+Why Tier 2:    destructive delete, unknown reversibility
+Action:        package_manage — Remove 1 package with apt (0 install, 0 upgrade, 1 remove). Package
+               changes are not automatically reversible.
+
+Command:
+  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confold -o APT::Get::allow-remove-essential=false
+  ↳ remove nginx
+
+Changes:
+  - [package] remove nginx
+    before: 1.26.2
+  - [other] plan SHA-256 debian-lab
+    after: 3ca551f3651c24228464b799bb6a628e88924c362a6ada7af97dc199cdbfc876
+
+Effects:
+  - system.package_changes: remove with apt (nginx)
+  - system.privilege_escalation: run the system package transaction with administrative privileges
+    (apt)
+
+Scope:         Single-use exact match
+========================================================================

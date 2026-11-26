@@ -1,0 +1,14 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following additional packages will be installed:
+  libjq1 libonig5
+The following NEW packages will be installed:
+  jq libjq1 libonig5
+0 upgraded, 3 newly installed, 0 to remove and 67 not upgraded.
+Inst libonig5 (6.9.9-1+b1 Debian:13.8/stable [arm64])
+Inst libjq1 (1.7.1-6+deb13u4 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Inst jq (1.7.1-6+deb13u4 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Conf libonig5 (6.9.9-1+b1 Debian:13.8/stable [arm64])
+Conf libjq1 (1.7.1-6+deb13u4 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Conf jq (1.7.1-6+deb13u4 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])

@@ -1,0 +1,21 @@
+Last metadata expiration check: 0:00:03 ago on Tue Nov 25 17:00:00 2025.
+Dependencies resolved.
+========================================================================
+ Package        Arch       Version               Repository       Size
+========================================================================
+Installing:
+ fresh          x86_64     2.1-1.fc40            updates          10 k
+     replacing  old.x86_64 1.0-1.fc40
+Upgrading:
+ openssl        x86_64     1:3.2.2-3.fc40        updates          59 k
+Removing:
+ legacy         x86_64     0.1-2.fc40            @System          10 k
+
+Transaction Summary
+========================================================================
+Install  1 Package
+Upgrade  1 Package
+Remove   1 Package
+
+Total download size: 69 k
+Is this ok [y/N]:

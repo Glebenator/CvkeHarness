@@ -1,0 +1,6 @@
+==> Would install 1 formula:
+hello 2.12.3 (54.6KB)
+==> Downloading https://ghcr.io/v2/homebrew/core/hello/manifests/2.12.3-1
+Already downloaded: /Users/example/Library/Caches/Homebrew/downloads/hello.bottle_manifest.json
+==> Would install 1 dependency for hello:
+gettext 0.26

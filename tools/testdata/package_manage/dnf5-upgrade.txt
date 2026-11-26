@@ -1,0 +1,11 @@
+Package        Arch       Version               Repository        Size
+Upgrading:
+ openssl        x86_64     0:3.2.2-3.fc43        updates       850.0 KiB
+   replacing openssl x86_64 0:3.2.2-2.fc43        fedora        844.0 KiB
+
+Transaction Summary:
+ Upgrading:         1 package
+ Replacing:         1 package
+
+Total size of inbound packages is 69 KiB. Need to download 69 KiB.
+After this operation, 6 KiB extra will be used (install 850 KiB, remove 844 KiB).
