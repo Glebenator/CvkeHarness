@@ -9,9 +9,11 @@
 //
 // so tasks adding commands (config init S1-04, __sandbox-exec
 // S1-11, doctor S1-12, run S1-13, safety S1-14, ...) never edit a shared
-// file. Commands must not read os.Stdin or prompt directly; interactive
-// confirmation goes through an approval.Broker.
+// file. Commands use the command's InOrStdin/OutOrStdout/ErrOrStderr, never
+// os.Stdin/os.Stdout directly, and never prompt for confirmation
+// themselves; interactive confirmation goes through an approval.Broker.
 //
-// Exit-code mapping beyond 0/1 (for example the policy tripwire's 78) is
-// owned by S3-02.
+// Exit codes: 0 ok, 1 error, and any code an error carries through an
+// ExitCode() int method (run uses ExitUsage = 2). ExitPolicyTripwire (78) is
+// reserved for the policy tripwire, owned by S3-02.
 package cmd

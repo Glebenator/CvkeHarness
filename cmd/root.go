@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -20,10 +21,15 @@ for mutations.`,
 	},
 }
 
-// Execute runs the command tree and returns the process exit code.
+// Execute runs the command tree and returns the process exit code: 0, 1,
+// or the code an error carries through an ExitCode() int method.
 func Execute() int {
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(rootCmd.ErrOrStderr(), "Error:", err)
+		var coded interface{ ExitCode() int }
+		if errors.As(err, &coded) {
+			return coded.ExitCode()
+		}
 		return 1
 	}
 	return 0
