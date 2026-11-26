@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -20,6 +24,8 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/httputil"
+	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/provider"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -40,6 +46,16 @@ const (
 
 const maxPromptBytes = 1 << 20
 
+// sessionHost is the one label this session uses for the machine it acts
+// on: the status header, the agent's cards and grants, the typed tools'
+// cards and the shell's assessment all say it.
+const sessionHost = "localhost"
+
+// closeWait bounds how long closing a session waits for a cancelled turn
+// to unwind before it leaves the state store to process exit (a variable
+// for tests).
+var closeWait = 5 * time.Second
+
 // exitError carries a process exit code through cobra.
 type exitError struct {
 	code int
@@ -56,6 +72,9 @@ func usageError(format string, args ...any) error {
 
 // newSandboxRunner is the Tier A runner (a test seam).
 var newSandboxRunner = sandbox.Default
+
+// newRegistry builds the tool registry (a test seam).
+var newRegistry = tools.NewDefaultRegistry
 
 type runOptions struct {
 	file       string
@@ -83,8 +102,8 @@ With no prompt on a terminal it starts a simple interactive session (type
 Ctrl-C exits).
 
 Actions that need approval are shown as an Effect Card on the terminal.
-When stdin is not a terminal they are rejected, and with --unattended they
-are queued for operator approval; they are never approved automatically.`,
+When stdin is not a terminal, or with --unattended, they are skipped
+(nothing is queued for later yet); they are never approved automatically.`,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) > 1 {
 				return usageError("run takes at most one prompt argument (quote it); got %d", len(args))
@@ -101,9 +120,9 @@ are queued for operator approval; they are never approved automatically.`,
 	f := c.Flags()
 	f.StringVarP(&o.file, "file", "f", "", "read the prompt from this file")
 	f.StringVar(&o.workDir, "workdir", "", "working directory for tools (default: current directory)")
-	f.IntVar(&o.maxSteps, "max-steps", agent.DefaultMaxSteps, "maximum model calls per turn")
-	f.BoolVar(&o.unattended, "unattended", false, "no operator present: require the sandbox and queue approvals instead of prompting")
-	f.StringVar(&o.promptDump, "prompt-dump", "", "append every model request and response (masked) to this file")
+	f.IntVar(&o.maxSteps, "max-steps", agent.DefaultMaxSteps, "maximum primary model requests per turn (advisor calls and HTTP retries are not counted)")
+	f.BoolVar(&o.unattended, "unattended", false, "no operator present: require the sandbox and skip actions that need approval")
+	f.StringVar(&o.promptDump, "prompt-dump", "", "append every model request and response, primary and advisor (masked), to this private file outside the working directory")
 	return c
 }
 
@@ -161,25 +180,32 @@ func runAgent(c *cobra.Command, args []string, o runOptions) error {
 		ctx = context.Background()
 	}
 	r := newRenderer(out, errOut)
+	switch {
+	case o.unattended:
+		r.skipped = "Skipped. This action requires approval."
+	case !interactiveIn:
+		r.noTerminal = true
+	}
 	sess, err := openSession(ctx, o, in, errOut, interactiveIn, r)
 	if err != nil {
 		return err
 	}
 	defer sess.close()
 	r.status("%s", sess.header)
-	if sess.notice != "" {
-		r.notice(sess.notice)
+	for _, n := range sess.notices {
+		r.notice(n)
 	}
 
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt)
 	defer signal.Stop(sig)
 	if !repl {
-		err := runTurn(ctx, sess.agent, prompt, sig, r)
+		err := sess.runTurn(ctx, prompt, sig, r)
 		r.finish()
+		sess.reportAuditFailures(r)
 		return turnError(err, o.maxSteps)
 	}
-	return runREPL(ctx, sess.agent, in, out, sig, r, o.maxSteps)
+	return runREPL(ctx, sess, in, out, sig, r, o.maxSteps)
 }
 
 func readCapped(path string) (string, error) {
@@ -203,12 +229,15 @@ var errExit = errors.New("interrupted")
 
 // runTurn runs one turn; the first Ctrl-C cancels it, a second one returns
 // errExit without waiting longer than a moment for the turn to unwind.
-func runTurn(parent context.Context, a *agent.Agent, prompt string, sig <-chan os.Signal, r *renderer) error {
+// The turn goroutine is tracked, so closing the session waits for it.
+func (s *session) runTurn(parent context.Context, prompt string, sig <-chan os.Signal, r *renderer) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	done := make(chan error, 1)
+	s.turns.Add(1)
 	go func() {
-		_, err := a.Run(ctx, prompt)
+		defer s.turns.Done()
+		_, err := s.agent.Run(ctx, prompt)
 		done <- err
 	}()
 	for {
@@ -232,21 +261,71 @@ func runTurn(parent context.Context, a *agent.Agent, prompt string, sig <-chan o
 
 // turnError turns a loop error into what the operator should do next.
 func turnError(err error, maxSteps int) error {
+	var apiErr *provider.APIError
+	var netErr *net.OpError
+	var urlErr *url.Error
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, errExit), errors.Is(err, context.Canceled):
 		return errors.New("interrupted; the turn was cancelled")
 	case errors.Is(err, agent.ErrStepLimit):
-		return fmt.Errorf("%v; raise --max-steps (now %d) or narrow the request", err, maxSteps)
+		return fmt.Errorf("%s; raise --max-steps (now %d) or narrow the request", capitalize(err.Error()), maxSteps)
+	case errors.Is(err, agent.ErrToolCallLimit):
+		return fmt.Errorf("%s; narrow the request or split it into several turns", capitalize(err.Error()))
+	case errors.Is(err, agent.ErrIncompleteAnswer):
+		_, why, _ := strings.Cut(err.Error(), ": ")
+		return fmt.Errorf("%s; ask for a shorter answer or raise the model's output limit", capitalize(why))
+	case errors.Is(err, agent.ErrToolCrashed):
+		return errors.New("A tool crashed and the turn was stopped; its outcome is unknown, so check what it was doing before retrying")
 	case errors.Is(err, agent.ErrContextBudget):
 		return fmt.Errorf("%v; start a new session or ask for less output", err)
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("The model provider did not answer in time")
+	case errors.As(err, &apiErr):
+		return providerError(apiErr)
+	case errors.As(err, &netErr), errors.As(err, &urlErr):
+		return fmt.Errorf("Could not reach the model provider: %s; check the connection's base_url with \"cvkeharness doctor\"", safeLine(err.Error()))
 	default:
-		return fmt.Errorf("%v; check the connection's base_url, api_key and model with \"cvkeharness doctor\"", safeLine(err.Error()))
+		return errors.New(safeLine(err.Error()))
 	}
 }
 
-func runREPL(ctx context.Context, a *agent.Agent, in io.Reader, out io.Writer, sig <-chan os.Signal, r *renderer, maxSteps int) error {
+// providerError explains a provider's error response without dumping its
+// body: the status, whether it was retried, a short server message unless
+// it is markup, and a setup hint only for credential or endpoint errors.
+func providerError(e *provider.APIError) error {
+	var b strings.Builder
+	if e.Status == 0 {
+		b.WriteString("The model provider reported an error while streaming its answer.")
+	} else {
+		fmt.Fprintf(&b, "The model provider returned HTTP %d", e.Status)
+		if e.Status == http.StatusTooManyRequests || e.Status >= 500 {
+			fmt.Fprintf(&b, " after %d attempts", httputil.DefaultRetryPolicy().MaxAttempts)
+		}
+		b.WriteString(".")
+	}
+	if msg := strings.TrimSpace(e.Message); msg != "" && !strings.HasPrefix(msg, "<") && !strings.Contains(strings.ToLower(msg), "<html") &&
+		msg != "empty response body" {
+		b.WriteString(" It said: " + clipRunes(safeLine(msg), 200))
+	}
+	switch e.Status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		b.WriteString(" Check the connection's api_key with \"cvkeharness doctor\".")
+	case http.StatusNotFound:
+		b.WriteString(" Check the connection's base_url and the model name with \"cvkeharness doctor\".")
+	}
+	return errors.New(b.String())
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func runREPL(ctx context.Context, s *session, in io.Reader, out io.Writer, sig <-chan os.Signal, r *renderer, maxSteps int) error {
 	r.status("Interactive session. Type /exit or press Ctrl-D to leave; Ctrl-C cancels a turn.")
 	reader := bufio.NewReader(in)
 	type lineResult struct {
@@ -277,8 +356,9 @@ func runREPL(ctx context.Context, a *agent.Agent, in io.Reader, out io.Writer, s
 		case line == "":
 			continue
 		}
-		err := runTurn(ctx, a, line, sig, r)
+		err := s.runTurn(ctx, line, sig, r)
 		r.finish()
+		s.reportAuditFailures(r)
 		if errors.Is(err, errExit) {
 			return nil
 		}
@@ -294,19 +374,56 @@ func runREPL(ctx context.Context, a *agent.Agent, in io.Reader, out io.Writer, s
 // session is everything one run needs, opened in order and closed in
 // reverse.
 type session struct {
-	agent  *agent.Agent
-	store  *state.Store
-	header string
-	notice string
+	agent   *agent.Agent
+	store   *state.Store
+	auth    authority.Authority
+	header  string
+	notices []string
+	// turns tracks running turn goroutines; close waits for them.
+	turns sync.WaitGroup
+	// auditLost is the automatic audit failure count already reported.
+	auditLost uint64
 }
 
+// close releases the session. A turn abandoned by a second Ctrl-C may
+// still be unwinding; the agent and the state store are closed only once
+// it has returned, and otherwise left to process exit.
 func (s *session) close() {
+	finished := make(chan struct{})
+	go func() {
+		s.turns.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(closeWait):
+		return
+	}
 	if s.agent != nil {
 		_ = s.agent.Close()
 	}
 	if s.store != nil {
 		_ = s.store.Close()
 	}
+}
+
+// reportAuditFailures prints a notice when automatic audit events (grant
+// minted, consumed, revoked, tamper) were lost since the last check.
+func (s *session) reportAuditFailures(r *renderer) {
+	rep, ok := s.auth.(authority.AuditFailureReporter)
+	if !ok {
+		return
+	}
+	count, last := rep.AuditFailures()
+	if count <= s.auditLost {
+		return
+	}
+	msg := fmt.Sprintf("%d audit events could not be recorded", count-s.auditLost)
+	if last != nil {
+		msg += ": " + last.Error()
+	}
+	s.auditLost = count
+	r.notice(msg + "; run \"cvkeharness doctor\"")
 }
 
 func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writer, interactiveIn bool, obs agent.Observer) (_ *session, err error) {
@@ -318,11 +435,21 @@ func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writ
 	if err != nil {
 		return nil, fmt.Errorf("security policy: %w; fix the security: section of config.yaml", err)
 	}
+	// Refuse an unusable configuration before creating any state or the
+	// grant key.
+	if err := cfg.CheckReady(); err != nil {
+		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml and check it with \"cvkeharness doctor\"", err)
+	}
 	dir, err := config.Dir()
 	if err != nil {
 		return nil, err
 	}
-	workDir, err := resolveWorkDir(o.workDir)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("home directory: %w", err)
+	}
+	set := protected.New(home)
+	workDir, err := resolveWorkDir(o.workDir, set)
 	if err != nil {
 		return nil, err
 	}
@@ -340,13 +467,15 @@ func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writ
 	if err != nil {
 		return nil, fmt.Errorf("authority: %w; run \"cvkeharness doctor\"", err)
 	}
+	s.auth = auth
 	bindings, err := cfg.BuildProviderBindings(ctx, providerFactory(auth))
 	if err != nil {
 		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml", err)
 	}
 	runner := newSandboxRunner()
-	reg, err := tools.NewDefaultRegistry(ctx, tools.DefaultsConfig{
-		Config: cfg, Authority: auth, Sandbox: runner, Unattended: o.unattended, WorkDir: workDir,
+	reg, err := newRegistry(ctx, tools.DefaultsConfig{
+		Config: cfg, Authority: auth, Sandbox: runner, Unattended: o.unattended, Home: home, WorkDir: workDir,
+		Host: sessionHost,
 	})
 	if err != nil {
 		return nil, err
@@ -355,17 +484,20 @@ func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writ
 	switch {
 	case o.unattended:
 		broker = approval.NewDeferredBroker()
-		s.notice = "unattended: actions that need approval are queued for an operator and not run; nothing is approved automatically"
+		s.notices = append(s.notices, "unattended: actions that need approval are skipped, not queued; nothing is approved automatically")
 	default:
 		broker = approval.NewCLIBroker(in, errOut)
 		if !interactiveIn {
-			s.notice = "stdin is not a terminal: actions that need approval will be rejected, never approved automatically"
+			s.notices = append(s.notices, "stdin is not a terminal: actions that need approval are skipped, never approved automatically")
 		}
+	}
+	for _, w := range cfg.EnvPassthroughWarnings() {
+		s.notices = append(s.notices, "env_passthrough: "+w)
 	}
 	s.agent, err = agent.New(agent.Options{
 		Model: bindings.Primary, Advisor: bindings.Fast, Registry: reg, Authority: auth, Broker: broker,
-		Observer: obs, WorkDir: workDir, Unattended: o.unattended, MaxSteps: o.maxSteps,
-		MaxOutputBytes: policy.Int(sp.SettingMaxOutputBytes), PromptDumpPath: o.promptDump,
+		Observer: obs, Host: sessionHost, WorkDir: workDir, Unattended: o.unattended, MaxSteps: o.maxSteps,
+		MaxOutputBytes: policy.Int(sp.SettingMaxOutputBytes), PromptDumpPath: o.promptDump, Protected: &set,
 	})
 	if err != nil {
 		return nil, err
@@ -374,7 +506,7 @@ func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writ
 	return s, nil
 }
 
-func resolveWorkDir(dir string) (string, error) {
+func resolveWorkDir(dir string, set protected.Set) (string, error) {
 	if dir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -392,14 +524,13 @@ func resolveWorkDir(dir string) (string, error) {
 	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
 		return "", usageError("--workdir %s is not a directory", abs)
 	}
+	if reason, denied := set.Denied(abs); denied {
+		return "", usageError("--workdir %s is a protected location (%s); choose a directory the tools may read", abs, reason)
+	}
 	return abs, nil
 }
 
 func statusHeader(st sandbox.Status, mode config.SandboxMode, policy sp.EffectivePolicy, model string) string {
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		host = "localhost"
-	}
 	box := "sandbox " + st.Mechanism
 	if st.Version != "" {
 		box += " " + st.Version
@@ -412,7 +543,7 @@ func statusHeader(st sandbox.Status, mode config.SandboxMode, policy sp.Effectiv
 			box += " (reads need approval)"
 		}
 	}
-	return safeLine(fmt.Sprintf("cvkeharness run · host %s (local) · %s · profile %s · model %s", host, box, policy.Profile, model))
+	return safeLine(fmt.Sprintf("cvkeharness run · host %s (this machine) · %s · profile %s · model %s", sessionHost, box, policy.Profile, model))
 }
 
 // providerFactory builds providers for config connections, resolving API
@@ -441,8 +572,12 @@ func providerFactory(auth authority.Authority) func(context.Context, string, con
 				base = "http://localhost:1234/v1"
 			}
 			return provider.NewOpenAI(provider.OpenAIConfig{Name: "lmstudio", BaseURL: base, APIKey: key, AllowMissingDone: true}), nil
+		case "anthropic":
+			return provider.NewAnthropic(provider.AnthropicConfig{BaseURL: base, APIKey: key}), nil
+		case "codex":
+			return nil, fmt.Errorf("connection %q: the codex provider is not supported in v2; use an anthropic, openai, openrouter or lmstudio connection", id)
 		default:
-			return nil, fmt.Errorf("connection %q: provider %q is not supported by \"cvkeharness run\" yet; use an openai, openrouter or lmstudio connection", id, conn.Provider)
+			return nil, fmt.Errorf("connection %q: provider %q is not supported by \"cvkeharness run\"; use an anthropic, openai, openrouter or lmstudio connection", id, conn.Provider)
 		}
 	}
 }

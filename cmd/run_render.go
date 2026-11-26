@@ -24,6 +24,11 @@ type renderer struct {
 	errOut  io.Writer
 	color   bool
 	midLine bool // out's last byte was not a newline
+	// skipped replaces the deferred line (unattended runs).
+	skipped string
+	// noTerminal: approval prompts cannot be shown, so every rejection is
+	// a skip for lack of a terminal.
+	noTerminal bool
 }
 
 func newRenderer(out, errOut io.Writer) *renderer {
@@ -39,7 +44,13 @@ func colorEnabled(w io.Writer) bool {
 	return ok && term.IsTerminal(int(f.Fd()))
 }
 
-func safeLine(s string) string { return termui.SanitizeLine(secrets.Mask(s)) }
+// safeLine makes untrusted text one terminal-safe line: masked, sanitized,
+// masked again (a secret split by an escape sequence is whole once the
+// sequence is stripped).
+func safeLine(s string) string { return secrets.Mask(termui.SanitizeLine(secrets.Mask(s))) }
+
+// safeText is safeLine for multi-line text (newlines and tabs kept).
+func safeText(s string) string { return secrets.Mask(termui.Sanitize(secrets.Mask(s))) }
 
 func (r *renderer) paint(code, s string) string {
 	if !r.color {
@@ -76,7 +87,7 @@ func (r *renderer) OnEvent(e agent.Event) {
 	defer r.mu.Unlock()
 	switch e.Kind {
 	case agent.EventText:
-		text := termui.Sanitize(secrets.Mask(e.Text))
+		text := safeText(e.Text)
 		if text == "" {
 			return
 		}
@@ -106,29 +117,44 @@ func (r *renderer) OnEvent(e agent.Event) {
 
 func (r *renderer) finishedLine(t *agent.ToolEvent) string {
 	detail := clipRunes(safeLine(t.Detail), 200)
+	lines := fmt.Sprintf("%d lines", t.Lines)
+	if t.Lines == 1 {
+		lines = "1 line"
+	}
+	if t.Truncated {
+		lines += " (truncated)"
+	}
+	if t.Taint != "" {
+		lines += " [untrusted: " + clipRunes(safeLine(t.Taint), 60) + "]"
+	}
 	switch t.Status {
 	case agent.ToolOK:
-		s := fmt.Sprintf("✓ %d lines", t.Lines)
-		if t.Lines == 1 {
-			s = "✓ 1 line"
+		return r.paint("32", "✓ "+lines)
+	case agent.ToolFailed:
+		if detail == "" {
+			detail = "failed"
 		}
-		if t.Truncated {
-			s += " (truncated)"
-		}
-		if t.Taint != "" {
-			s += " [untrusted: " + clipRunes(safeLine(t.Taint), 60) + "]"
-		}
-		return r.paint("32", s)
+		return r.paint("31", "✗ "+detail+" · "+lines)
 	case agent.ToolDenied:
 		return r.paint("31", "✗ denied by policy: "+detail)
 	case agent.ToolRefused:
 		return r.paint("31", "✗ refused: "+detail)
 	case agent.ToolRejected:
+		if r.noTerminal {
+			return r.paint("33", "Skipped. Approval requires a terminal.")
+		}
 		return r.paint("31", "✗ "+detail)
 	case agent.ToolDeferred:
-		return r.paint("33", "⏸ queued for operator approval (not run)")
+		if r.skipped != "" {
+			return r.paint("33", r.skipped)
+		}
+		return r.paint("33", "Skipped. This action requires approval.")
 	case agent.ToolCancelled:
 		return r.paint("33", "✗ cancelled")
+	case agent.ToolSkipped:
+		return r.paint("33", "✗ not run: "+detail)
+	case agent.ToolCrashed:
+		return r.paint("31", "✗ the tool crashed; its outcome is unknown")
 	default:
 		return r.paint("31", "✗ error: "+detail)
 	}

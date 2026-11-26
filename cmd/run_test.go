@@ -14,10 +14,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/provider"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+	"github.com/glebenator/cvkeharness/state"
+	"github.com/glebenator/cvkeharness/tools"
 )
 
 // fakeChat is a scripted OpenAI-compatible /chat/completions server: the
@@ -178,42 +183,265 @@ func TestRunCommandOneShot(t *testing.T) {
 	}
 }
 
+// fakeRestart is a platform-independent mutating tool: every call needs
+// approval, so it exercises broker behaviour the same way on every OS.
+type fakeRestart struct {
+	mu   sync.Mutex
+	runs int
+}
+
+func (*fakeRestart) Name() string            { return "restart_demo" }
+func (*fakeRestart) Description() string     { return "Restart the demo service." }
+func (*fakeRestart) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (*fakeRestart) Effects(json.RawMessage) ([]sp.Effect, error) {
+	return []sp.Effect{{Setting: sp.SettingServiceChanges, Target: "demo.service"}}, nil
+}
+func (f *fakeRestart) Run(context.Context, json.RawMessage) (tools.Result, error) {
+	f.mu.Lock()
+	f.runs++
+	f.mu.Unlock()
+	return tools.Result{Output: "restarted"}, nil
+}
+
+// withExtraTools makes runs register tools beside the default set.
+func withExtraTools(t *testing.T, extra ...tools.Tool) {
+	t.Helper()
+	prev := newRegistry
+	newRegistry = func(ctx context.Context, cfg tools.DefaultsConfig) (*tools.Registry, error) {
+		reg, err := prev(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		for _, tool := range extra {
+			if err := reg.Register(tool); err != nil {
+				return nil, err
+			}
+		}
+		return reg, nil
+	}
+	t.Cleanup(func() { newRegistry = prev })
+}
+
 func TestRunCommandApprovalsNeverAutoApproved(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		flags []string
 		want  string
 	}{
-		{"non-interactive", nil, "input is not a terminal"},
-		{"unattended", []string{"--unattended"}, "queued for operator approval"},
+		{"non-interactive", nil, "Skipped. Approval requires a terminal."},
+		{"unattended", []string{"--unattended"}, "Skipped. This action requires approval."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chat := &fakeChat{}
 			srv := httptest.NewServer(chat)
 			defer srv.Close()
 			_, work := setupRunHome(t, srv, "")
-			victim := filepath.Join(work, "keep.txt")
-			if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			restart := &fakeRestart{}
+			withExtraTools(t, restart)
 			var told string
 			chat.replies = []func(map[string]any) string{
-				func(map[string]any) string { return sseToolCall("call_1", "shell", `{"command":"rm keep.txt"}`) },
+				func(map[string]any) string { return sseToolCall("call_1", "restart_demo", `{}`) },
 				func(body map[string]any) string { told = lastToolContent(body); return sseText("ok\n") },
 			}
 			args := append([]string{"run", "--workdir", work}, tc.flags...)
-			code, stdout, stderr := runWithStdin(t, "", append(args, "delete keep.txt")...)
+			code, stdout, stderr := runWithStdin(t, "", append(args, "restart the demo")...)
 			if code != 0 {
 				t.Fatalf("exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 			}
-			if _, err := os.Stat(victim); err != nil {
-				t.Fatalf("file removed without approval: %v", err)
+			if restart.runs != 0 {
+				t.Fatal("the action ran without approval")
 			}
 			if !strings.Contains(stderr, tc.want) || !strings.Contains(told, "not run") {
 				t.Fatalf("stderr: %s\nmodel told: %s", stderr, told)
 			}
+			if strings.Contains(stderr, "queued for") || strings.Contains(told, "queued for") {
+				t.Fatalf("claims something was queued:\n%s\n%s", stderr, told)
+			}
 		})
 	}
+}
+
+func TestRunCommandRendersFailedResult(t *testing.T) {
+	r := newRenderer(&bytes.Buffer{}, &bytes.Buffer{})
+	got := r.finishedLine(&agent.ToolEvent{Status: agent.ToolFailed, Detail: "exit status 1", Lines: 3})
+	if got != "✗ exit status 1 · 3 lines" {
+		t.Fatalf("failed line: %q", got)
+	}
+	if got := r.finishedLine(&agent.ToolEvent{Status: agent.ToolCrashed}); !strings.Contains(got, "outcome is unknown") {
+		t.Fatalf("crashed line: %q", got)
+	}
+}
+
+func TestRunCommandTruncatedAnswerFails(t *testing.T) {
+	chat := &fakeChat{}
+	srv := httptest.NewServer(chat)
+	defer srv.Close()
+	_, work := setupRunHome(t, srv, "")
+	chat.replies = []func(map[string]any) string{func(map[string]any) string {
+		return sseChunk(map[string]any{"role": "assistant", "content": "The answer is"}, "") + sseChunk(map[string]any{}, "length") + "data: [DONE]\n\n"
+	}}
+	code, stdout, stderr := runWithStdin(t, "", "run", "--workdir", work, "explain")
+	if code == 0 || !strings.Contains(stderr, "The model's answer was cut off at the output limit") || !strings.Contains(stdout, "The answer is") {
+		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	}
+}
+
+func TestRunCommandProviderErrors(t *testing.T) {
+	for _, tc := range []struct {
+		status   int
+		body     string
+		want     string
+		hint     bool
+		mustNot  string
+		attempts int
+	}{
+		{500, "<html><body><h1>Internal Server Error</h1></body></html>", "The model provider returned HTTP 500 after 3 attempts.", false, "<html", 3},
+		{401, `{"error":{"message":"invalid api key"}}`, "The model provider returned HTTP 401.", true, "", 1},
+	} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			var mu sync.Mutex
+			attempts := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				attempts++
+				mu.Unlock()
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			_, work := setupRunHome(t, srv, "")
+			code, _, stderr := runWithStdin(t, "", "run", "--workdir", work, "hello")
+			if code != ExitError || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if tc.mustNot != "" && strings.Contains(stderr, tc.mustNot) {
+				t.Fatalf("error body dumped: %s", stderr)
+			}
+			if hinted := strings.Contains(stderr, "cvkeharness doctor"); hinted != tc.hint {
+				t.Fatalf("setup hint %v, want %v: %s", hinted, tc.hint, stderr)
+			}
+			if attempts != tc.attempts {
+				t.Fatalf("attempts %d, want %d", attempts, tc.attempts)
+			}
+		})
+	}
+}
+
+func TestRunCommandSessionChecks(t *testing.T) {
+	chat := &fakeChat{}
+	srv := httptest.NewServer(chat)
+	defer srv.Close()
+	home, work := setupRunHome(t, srv, "env_passthrough:\n  - DOCKER_HOST\n")
+	chat.replies = []func(map[string]any) string{func(map[string]any) string { return sseText("ok\n") }}
+	code, _, stderr := runWithStdin(t, "", "run", "--workdir", work, "hello")
+	if code != 0 || !strings.Contains(stderr, "! env_passthrough: DOCKER_HOST") {
+		t.Fatalf("passthrough warning: %d %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "host localhost") {
+		t.Fatalf("header names another host: %s", stderr)
+	}
+	// A protected working directory is refused up front.
+	ssh := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(ssh, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr = runWithStdin(t, "", "run", "--workdir", ssh, "hello")
+	if code != ExitUsage || !strings.Contains(stderr, "protected location") {
+		t.Fatalf("protected workdir: %d %s", code, stderr)
+	}
+	// Errors reaching the root are masked and sanitized.
+	code, _, stderr = runWithStdin(t, "", "run", "--workdir", filepath.Join(work, "nope-"+runTestKey+"\x1b]0;x\x07"), "hello")
+	if code != ExitUsage || strings.Contains(stderr, runTestKey) || strings.ContainsRune(stderr, '\x1b') {
+		t.Fatalf("root error: %d %q", code, stderr)
+	}
+}
+
+func TestRunCommandNotReadyCreatesNoState(t *testing.T) {
+	_, cfgDir := setupCmdHome(t)
+	if err := os.Mkdir(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `version: 2
+connections:
+  main:
+    provider: codex
+models:
+  primary:
+    connection: main
+    model: some-model
+security:
+  version: 2
+  profile: reasonable
+`
+	if err := os.WriteFile(config.PathIn(cfgDir), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runWithStdin(t, "", "run", "hello")
+	if code != ExitError || !strings.Contains(stderr, "codex") {
+		t.Fatalf("not ready: %d %s", code, stderr)
+	}
+	for _, name := range []string{"state.db", "grant.key"} {
+		if _, err := os.Stat(filepath.Join(cfgDir, name)); err == nil {
+			t.Fatalf("%s created for a configuration that is not ready", name)
+		}
+	}
+}
+
+func TestProviderFactoryKinds(t *testing.T) {
+	factory := providerFactory(nil)
+	p, err := factory(t.Context(), "a", config.Connection{Provider: "anthropic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.(*provider.Anthropic); !ok {
+		t.Fatalf("anthropic connection built %T", p)
+	}
+	if _, err := factory(t.Context(), "c", config.Connection{Provider: "codex"}); err == nil || !strings.Contains(err.Error(), "not supported in v2") {
+		t.Fatalf("codex: %v", err)
+	}
+}
+
+func TestSessionCloseWaitsForTurn(t *testing.T) {
+	dir := privateTempBase(t)
+	store, err := state.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{store: store}
+	s.turns.Add(1)
+	closed := make(chan struct{})
+	go func() { s.close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("session closed while a turn was running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := store.QueryRow(t.Context(), "SELECT 1").Scan(new(int)); err != nil {
+		t.Fatalf("store closed under a running turn: %v", err)
+	}
+	s.turns.Done()
+	<-closed
+	if err := store.QueryRow(t.Context(), "SELECT 1").Scan(new(int)); err == nil {
+		t.Fatal("store left open after the turn ended")
+	}
+
+	// A turn that never unwinds leaves the store to process exit.
+	prev := closeWait
+	closeWait = 50 * time.Millisecond
+	t.Cleanup(func() { closeWait = prev })
+	store2, err := state.Open(filepath.Join(dir, "state2.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store2.Close() })
+	s = &session{store: store2}
+	s.turns.Add(1)
+	s.close()
+	if err := store2.QueryRow(t.Context(), "SELECT 1").Scan(new(int)); err != nil {
+		t.Fatalf("store closed under a stuck turn: %v", err)
+	}
+	s.turns.Done()
 }
 
 func TestRunCommandPromptSources(t *testing.T) {
@@ -261,18 +489,13 @@ func TestRunCommandUsageAndErrors(t *testing.T) {
 			t.Errorf("%v: exit %d, want %d (%s)", args, code, ExitUsage, errOut)
 		}
 	}
-	// The model endpoint failing is an error with a next step.
-	code, _, errOut := runWithStdin(t, "", "run", "--workdir", work, "hello")
-	if code != ExitError || !strings.Contains(errOut, "cvkeharness doctor") {
-		t.Fatalf("model failure: %d %s", code, errOut)
-	}
 	// Step limit.
 	chat.replies = []func(map[string]any) string{
 		func(map[string]any) string { return sseToolCall("c1", "file_search", `{"pattern":"*.txt"}`) },
 	}
 	chat.bodies = nil
-	code, _, errOut = runWithStdin(t, "", "run", "--workdir", work, "--max-steps", "1", "loop")
-	if code != ExitError || !strings.Contains(errOut, "raise --max-steps") {
+	code, _, errOut := runWithStdin(t, "", "run", "--workdir", work, "--max-steps", "1", "loop")
+	if code != ExitError || !strings.Contains(errOut, "Reached the model-step limit after 1 requests; raise --max-steps") {
 		t.Fatalf("step limit: %d %s", code, errOut)
 	}
 }

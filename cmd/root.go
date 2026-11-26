@@ -25,7 +25,9 @@ for mutations.`,
 // or the code an error carries through an ExitCode() int method.
 func Execute() int {
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(rootCmd.ErrOrStderr(), "Error:", err)
+		// Errors can carry model, provider or file text: they go through
+		// the same masking and sanitizing as everything else printed.
+		fmt.Fprintln(rootCmd.ErrOrStderr(), "Error:", safeText(err.Error()))
 		var coded interface{ ExitCode() int }
 		if errors.As(err, &coded) {
 			return coded.ExitCode()
