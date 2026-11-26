@@ -42,6 +42,8 @@ type memoryTool struct {
 	write bool
 }
 
+func (t *memoryTool) LocalReadOnly() bool { return !t.write }
+
 func (t *memoryTool) Name() string {
 	if t.write {
 		return MemoryRememberName

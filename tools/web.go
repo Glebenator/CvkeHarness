@@ -150,6 +150,8 @@ type webSearchArgs struct {
 	ExcludeDomains []string `json:"exclude_domains,omitempty"`
 }
 
+func (*WebSearch) LocalReadOnly() bool { return false }
+
 func (*WebSearch) Name() string { return "web_search" }
 
 func (*WebSearch) Description() string {
@@ -281,6 +283,8 @@ type webFetchArgs struct {
 	Query        string `json:"query,omitempty"`
 	ExtractDepth string `json:"extract_depth,omitempty"`
 }
+
+func (*WebFetch) LocalReadOnly() bool { return false }
 
 func (*WebFetch) Name() string { return "web_fetch" }
 

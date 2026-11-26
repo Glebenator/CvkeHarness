@@ -48,6 +48,8 @@ func NewServiceInspect(cfg ReadConfig) (Tool, error) {
 	return &serviceInspectTool{env: env}, nil
 }
 
+func (*serviceInspectTool) LocalReadOnly() bool { return true }
+
 func (t *serviceInspectTool) Name() string { return "service_inspect" }
 
 func (t *serviceInspectTool) Description() string {

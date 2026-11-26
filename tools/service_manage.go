@@ -136,6 +136,8 @@ func NewServiceManage(cfg ServiceManageConfig) (Tool, error) {
 	return t, nil
 }
 
+func (*serviceManageTool) LocalReadOnly() bool { return false }
+
 func (*serviceManageTool) Name() string { return serviceManageName }
 func (*serviceManageTool) Description() string {
 	return "Manage local services via fixed-argv systemctl (Linux) or launchctl (macOS) with post-action state " +

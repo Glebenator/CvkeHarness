@@ -141,6 +141,8 @@ func NewSystemCronManage(cfg SystemCronConfig) (Tool, error) {
 	}, nil
 }
 
+func (*systemCronTool) LocalReadOnly() bool { return false }
+
 func (*systemCronTool) Name() string { return SystemCronManageName }
 func (*systemCronTool) Description() string {
 	return "Manage entries in the invoking user's OS crontab (current user only). Use only when the operator explicitly asks for OS/system crontab scheduling. " +

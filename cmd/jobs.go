@@ -24,6 +24,10 @@ import (
 func init() {
 	jobs := &cobra.Command{Use: "jobs", Short: "Manage scheduled jobs and their approvals"}
 	add := &cobra.Command{Use: "add", Short: "Schedule an unattended prompt", Args: cobra.NoArgs, RunE: addJob}
+	add.Long = `Schedule an unattended prompt. By default a job pins only tools that
+declare every action a local read. Tools that can change state, contact the
+network (including web tools), or lack a declaration require --allow-mutations.
+Use --tools to select specific tools. Policy still applies to each tool call.`
 	add.Flags().String("name", "", "job name")
 	add.Flags().String("schedule", "", "every <duration> or at <RFC3339 time>")
 	add.Flags().String("prompt", "", "prompt for each run")

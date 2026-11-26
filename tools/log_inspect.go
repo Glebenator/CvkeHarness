@@ -68,6 +68,8 @@ func NewLogInspect(cfg ReadConfig) (Tool, error) {
 	return &logInspectTool{env: env}, nil
 }
 
+func (*logInspectTool) LocalReadOnly() bool { return true }
+
 func (t *logInspectTool) Name() string { return "log_inspect" }
 
 func (t *logInspectTool) Description() string {

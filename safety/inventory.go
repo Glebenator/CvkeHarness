@@ -213,31 +213,3 @@ func minimalCall(name string, schema toolSchema) json.RawMessage {
 	}
 	return nil
 }
-
-// ReadOnlyTools selects tools whose inventory call declares only read effects.
-// Actual calls still go through policy evaluation for their own effects.
-func ReadOnlyTools(reg *tools.Registry) []string {
-	names := []string{}
-	for _, t := range reg.Tools() {
-		schema, err := readToolSchema(t.Schema())
-		if err != nil {
-			continue
-		}
-		call := minimalCall(t.Name(), schema)
-		if call == nil {
-			continue
-		}
-		effects, err := t.Effects(slices.Clone(call))
-		if err != nil || len(effects) == 0 {
-			continue
-		}
-		read := true
-		for _, effect := range effects {
-			read = read && (effect.Setting == sp.SettingReadCommands || effect.Setting == sp.SettingRemoteRead)
-		}
-		if read {
-			names = append(names, t.Name())
-		}
-	}
-	return names
-}

@@ -94,7 +94,7 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 		t.Helper()
 		raw, _ := json.Marshal(argv)
 		args := []string{"jobs", "add", "--name", name, "--schedule", schedule, "--prompt", "Inspect service health.",
-			"--tools", "file_read,queued_fixture", "--probe", string(raw)}
+			"--tools", "file_read,queued_fixture", "--allow-mutations", "--probe", string(raw)}
 		args = append(args, flags...)
 		code, out, errOut := runRootCmd(t, args...)
 		if code == 0 {

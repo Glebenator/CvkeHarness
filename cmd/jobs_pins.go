@@ -11,7 +11,6 @@ import (
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/protected"
-	"github.com/glebenator/cvkeharness/safety"
 	"github.com/glebenator/cvkeharness/scheduler"
 	"github.com/glebenator/cvkeharness/state"
 	"github.com/glebenator/cvkeharness/tools"
@@ -20,7 +19,7 @@ import (
 
 func addToolFlags(c *cobra.Command) {
 	c.Flags().String("tools", "", "comma-separated tool allowlist (empty to disable tools)")
-	c.Flags().Bool("allow-mutations", false, "pin all registered tools, including mutating tools")
+	c.Flags().Bool("allow-mutations", false, "allow pinning tools outside the local read-only set (all registered tools if --tools is omitted)")
 }
 
 func selectRegistry(reg *tools.Registry, names []string) (*tools.Registry, error) {
@@ -38,11 +37,8 @@ func selectRegistry(reg *tools.Registry, names []string) (*tools.Registry, error
 }
 
 func jobToolPins(c *cobra.Command, db *state.Store, cfg *config.Config, auth authority.Authority, previous []string) ([]string, error) {
-	all, _ := c.Flags().GetBool("allow-mutations")
+	allowMutations, _ := c.Flags().GetBool("allow-mutations")
 	explicit := c.Flags().Changed("tools")
-	if all && explicit {
-		return nil, usageError("use --tools or --allow-mutations")
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -57,8 +53,6 @@ func jobToolPins(c *cobra.Command, db *state.Store, cfg *config.Config, auth aut
 		return nil, err
 	}
 	switch {
-	case all:
-		return reg.Names(), nil
 	case explicit:
 		raw, _ := c.Flags().GetString("tools")
 		previous = []string{}
@@ -69,11 +63,29 @@ func jobToolPins(c *cobra.Command, db *state.Store, cfg *config.Config, auth aut
 			slices.Sort(previous)
 			previous = slices.Compact(previous)
 		}
+	case allowMutations:
+		return reg.Names(), nil
 	case previous == nil:
-		return safety.ReadOnlyTools(reg), nil
+		names := []string{}
+		for _, tool := range reg.Tools() {
+			if tools.IsLocalReadOnly(tool) {
+				names = append(names, tool.Name())
+			}
+		}
+		return names, nil
 	}
-	_, err = selectRegistry(reg, previous)
-	return previous, err
+	selected, err := selectRegistry(reg, previous)
+	if err != nil {
+		return nil, err
+	}
+	if explicit && !allowMutations {
+		for _, tool := range selected.Tools() {
+			if !tools.IsLocalReadOnly(tool) {
+				return nil, usageError("tool %q requires --allow-mutations because it is outside the local read-only set", safeLine(tool.Name()))
+			}
+		}
+	}
+	return previous, nil
 }
 
 func repinJob(c *cobra.Command, args []string) error {

@@ -43,6 +43,8 @@ func NewFileRead(cfg ReadConfig) (Tool, error) {
 	return &fileReadTool{env: env}, nil
 }
 
+func (*fileReadTool) LocalReadOnly() bool { return true }
+
 func (t *fileReadTool) Name() string { return "file_read" }
 
 func (t *fileReadTool) Description() string {

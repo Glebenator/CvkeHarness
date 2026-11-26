@@ -31,6 +31,19 @@ type Reviewer interface {
 	Review(ctx context.Context, args json.RawMessage) (approval.EffectCard, error)
 }
 
+// LocalReadOnly declares a tool safe to include in the default job allowlist.
+// Return true only if every action is a local read, with no state changes
+// or network egress. Policy still evaluates each individual call.
+type LocalReadOnly interface {
+	LocalReadOnly() bool
+}
+
+// IsLocalReadOnly treats tools without an explicit declaration as opt-in.
+func IsLocalReadOnly(tool Tool) bool {
+	declaration, ok := tool.(LocalReadOnly)
+	return ok && declaration.LocalReadOnly()
+}
+
 // Result is a tool's output.
 type Result struct {
 	// Output is the model-facing text. Tools bound it themselves (policy

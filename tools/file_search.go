@@ -67,6 +67,8 @@ func NewFileSearch(cfg ReadConfig) (Tool, error) {
 	return &fileSearchTool{env: env}, nil
 }
 
+func (*fileSearchTool) LocalReadOnly() bool { return true }
+
 func (t *fileSearchTool) Name() string { return "file_search" }
 
 func (t *fileSearchTool) Description() string {

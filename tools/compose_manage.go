@@ -144,6 +144,8 @@ func NewComposeManage(cfg ComposeManageConfig) (Tool, error) {
 	return t, nil
 }
 
+func (*composeManageTool) LocalReadOnly() bool { return false }
+
 func (*composeManageTool) Name() string { return composeManageName }
 
 func (*composeManageTool) Description() string {

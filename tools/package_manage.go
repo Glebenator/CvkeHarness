@@ -143,6 +143,8 @@ var (
 	_ Prechecker = (*packageManageTool)(nil)
 )
 
+func (*packageManageTool) LocalReadOnly() bool { return false }
+
 func (*packageManageTool) Name() string { return "package_manage" }
 
 func (*packageManageTool) Description() string {

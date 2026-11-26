@@ -149,6 +149,8 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 	}, nil
 }
 
+func (*ShellTool) LocalReadOnly() bool { return false }
+
 func (*ShellTool) Name() string { return ShellActionKind }
 
 type grantRequiredKey struct{}

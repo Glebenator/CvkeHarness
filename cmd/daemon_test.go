@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,6 +41,10 @@ func TestJobsCLIAndDaemonStatus(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].Name != "Check disk" || jobs[0].State != "scheduled" {
 		t.Fatalf("jobs = %+v", jobs)
 	}
+	want := []string{"file_read", "file_search", "log_inspect", "service_inspect"}
+	if names, err := jobs[0].PinnedTools(); err != nil || !slices.Equal(names, want) {
+		t.Fatalf("default tools = %v, want %v (%v)", names, want, err)
+	}
 	id := jobs[0].ID
 	for _, args := range [][]string{{"jobs", "show", id}, {"policy", "show"}} {
 		if code, out, errOut := runRootCmd(t, args...); code != 0 {
@@ -55,6 +60,33 @@ func TestJobsCLIAndDaemonStatus(t *testing.T) {
 	}
 	if code, _, errOut := runRootCmd(t, "jobs", "run-now", id); code == 0 || !strings.Contains(errOut, "active run") {
 		t.Fatalf("second run-now: exit %d, %s", code, errOut)
+	}
+}
+
+func TestJobsAddMutationPinsRequireOptIn(t *testing.T) {
+	setupCmdHome(t)
+	if code, _, errOut := runRootCmd(t, "config", "init"); code != 0 {
+		t.Fatal(errOut)
+	}
+	args := []string{"jobs", "add", "--name", "Cron", "--schedule", "every 5m", "--prompt", "Review cron.",
+		"--tools", tools.SystemCronManageName}
+	if code, _, errOut := runRootCmd(t, args...); code != ExitUsage || !strings.Contains(errOut, "requires --allow-mutations") {
+		t.Fatalf("pinning cron without opt-in exited %d: %s", code, errOut)
+	}
+	if code, _, errOut := runRootCmd(t, append(args, "--allow-mutations")...); code != 0 {
+		t.Fatal(errOut)
+	}
+	db, store, err := openJobs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	jobs, err := store.List(t.Context())
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs = %+v (%v)", jobs, err)
+	}
+	if names, err := jobs[0].PinnedTools(); err != nil || !slices.Equal(names, []string{tools.SystemCronManageName}) {
+		t.Fatalf("explicit tools = %v (%v)", names, err)
 	}
 }
 
