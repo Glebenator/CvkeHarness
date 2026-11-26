@@ -290,18 +290,14 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 	if err = e.noArmedSSH(ctx); err != nil {
 		return Operation{}, err
 	}
-	if req.Service != "" && req.SSHService != "" {
-		return Operation{}, fmt.Errorf("one service adapter may be selected per operation")
-	}
-	if len(req.Changes) == 0 || len(req.Changes) > e.limits.MaxFiles {
-		return Operation{}, fmt.Errorf("request must contain 1..%d exact file changes", e.limits.MaxFiles)
+	if err = e.CheckRequest(req); err != nil {
+		return Operation{}, err
 	}
 	idBytes := make([]byte, 16)
 	if _, err = rand.Read(idBytes); err != nil {
 		return Operation{}, err
 	}
 	op := Operation{OperationRecord: OperationRecord{ID: hex.EncodeToString(idBytes), Target: e.target, Policy: e.policy, Status: Preparing}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits}}
-	seen := map[string]bool{}
 	ids := e.protectedIDs()
 	original := make([][]byte, 0, len(req.Changes))
 	candidates := make([][]byte, 0, len(req.Changes))
@@ -310,29 +306,9 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 		if err = ctx.Err(); err != nil {
 			return Operation{}, err
 		}
-		selected := req.Service
-		if req.SSHService != "" {
-			selected = "ssh:" + req.SSHService
-		}
-		if err = e.checkServiceScope(ch.Path, selected); err != nil {
-			return Operation{}, err
-		}
 		root, err := e.checkPath(ch.Path)
 		if err != nil {
 			return Operation{}, err
-		}
-		if seen[ch.Path] {
-			return Operation{}, fmt.Errorf("duplicate path")
-		}
-		seen[ch.Path] = true
-		if ch.Action != "replace" && ch.Action != "create" && ch.Action != "delete" {
-			return Operation{}, fmt.Errorf("unsupported file action %q", ch.Action)
-		}
-		if ch.Mode > 0777 || (ch.Action != "create" && ch.Mode != 0) {
-			return Operation{}, fmt.Errorf("mode is only supported for create, without special bits")
-		}
-		if ch.Action == "delete" && ch.Content != "" {
-			return Operation{}, fmt.Errorf("delete cannot contain replacement content")
 		}
 		parent, err := parentFor(ch.Path)
 		if err != nil {
@@ -370,9 +346,6 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 		}
 		if ch.ExpectedSHA256 != "" && ch.ExpectedSHA256 != before.SHA256 {
 			return Operation{}, fmt.Errorf("expected hash differs at %s", ch.Path)
-		}
-		if int64(len(ch.Content)) > e.limits.MaxFileBytes {
-			return Operation{}, fmt.Errorf("candidate exceeds per-file byte limit")
 		}
 		cost := int64(len(b)) + int64(len(ch.Content))
 		if cost > e.limits.MaxBytes-total {
@@ -463,6 +436,63 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 // once, with the first record; later saves change the status alone. op's
 // status changes only once the write is durable, so a failed save leaves
 // the caller holding (and reporting) the last persisted state.
+// CheckRequest applies the deterministic checks of Prepare that need no
+// filesystem access: adapter selection, the file budget, every path against
+// the operator roots, the protection rules and the configured service
+// scopes, duplicates, actions, modes and candidate sizes. Prepare runs it
+// first; tools run it before an approval is sought.
+func (e *Engine) CheckRequest(req Request) error {
+	if req.Service != "" && req.SSHService != "" {
+		return fmt.Errorf("one service adapter may be selected per operation")
+	}
+	if _, ok := e.services[req.Service]; req.Service != "" && !ok {
+		return fmt.Errorf("service is not operator-configured")
+	}
+	if _, ok := e.sshServices[req.SSHService]; req.SSHService != "" && !ok {
+		return fmt.Errorf("managed SSH service is not operator-configured")
+	}
+	if len(req.Changes) == 0 || len(req.Changes) > e.limits.MaxFiles {
+		return fmt.Errorf("request must contain 1..%d exact file changes", e.limits.MaxFiles)
+	}
+	selected := req.Service
+	if req.SSHService != "" {
+		selected = "ssh:" + req.SSHService
+	}
+	seen := map[string]bool{}
+	for _, ch := range req.Changes {
+		if err := e.checkServiceScope(ch.Path, selected); err != nil {
+			return err
+		}
+		if _, err := e.checkPath(ch.Path); err != nil {
+			return err
+		}
+		if seen[ch.Path] {
+			return fmt.Errorf("duplicate path")
+		}
+		seen[ch.Path] = true
+		if ch.Action != "replace" && ch.Action != "create" && ch.Action != "delete" {
+			return fmt.Errorf("unsupported file action %q", ch.Action)
+		}
+		if ch.Mode > 0777 || (ch.Action != "create" && ch.Mode != 0) {
+			return fmt.Errorf("mode is only supported for create, without special bits")
+		}
+		if ch.Action == "delete" && ch.Content != "" {
+			return fmt.Errorf("delete cannot contain replacement content")
+		}
+		if ch.ExpectedSHA256 != "" && (len(ch.ExpectedSHA256) != 64 || strings.Trim(ch.ExpectedSHA256, "0123456789abcdef") != "") {
+			return fmt.Errorf("expected_sha256 must be 64 lowercase hex digits")
+		}
+		if int64(len(ch.Content)) > e.limits.MaxFileBytes {
+			return fmt.Errorf("candidate exceeds per-file byte limit")
+		}
+	}
+	return nil
+}
+
+// SnapshotConfigured reports whether name is an operator-defined snapshot
+// target.
+func (e *Engine) SnapshotConfigured(name string) bool { _, ok := e.snapshots[name]; return ok }
+
 func (e *Engine) save(ctx context.Context, op *Operation, status, problem string) error {
 	if op.Revision == 0 {
 		if err := encodePlan(op); err != nil {

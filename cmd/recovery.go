@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -114,7 +115,8 @@ func (r *recoveryCLI) manageTool(e *recovery.Engine) tools.Tool { return r.recov
 func (r *recoveryCLI) fleetTool(e *recovery.Engine) tools.Tool  { return r.recoveryTool(e, 1) }
 
 func (r *recoveryCLI) recoveryTool(e *recovery.Engine, i int) tools.Tool {
-	list, err := tools.NewRecoveryTools(tools.RecoveryToolsConfig{Engine: e})
+	host, _ := os.Hostname()
+	list, err := tools.NewRecoveryTools(tools.RecoveryToolsConfig{Engine: e, Session: tools.RecoverySession{Host: host, Local: true}})
 	if err != nil {
 		panic(err) // unreachable: e is non-nil
 	}
@@ -238,6 +240,7 @@ func (r *recoveryCLI) outcome(cmd *cobra.Command, tool, action, id, status strin
 // while decoding it, as the fleet controller does with a target executor's
 // output, still yields the exact journaled strings.
 func printRecovery(cmd *cobra.Command, v any, err error) error {
+	v = maskDiagnostics(v)
 	if v != nil {
 		b, mErr := json.MarshalIndent(v, "", "  ")
 		if mErr != nil {
@@ -249,6 +252,34 @@ func printRecovery(cmd *cobra.Command, v any, err error) error {
 		}
 	}
 	return displayError(err)
+}
+
+// maskDiagnostics masks the free-form problem text of journaled records at
+// this output boundary. The journal stores the engine's own diagnostics as
+// written; manifests and digests are printed exactly, since the fleet
+// controller verifies them.
+func maskDiagnostics(v any) any {
+	switch r := v.(type) {
+	case recovery.Operation:
+		r.Problem = secrets.Mask(r.Problem)
+		return r
+	case recovery.FleetBatch:
+		r.Problem = secrets.Mask(r.Problem)
+		return r
+	case []recovery.OperationRecord:
+		out := slices.Clone(r)
+		for i := range out {
+			out[i].Problem = secrets.Mask(out[i].Problem)
+		}
+		return out
+	case []recovery.BatchRecord:
+		out := slices.Clone(r)
+		for i := range out {
+			out[i].Problem = secrets.Mask(out[i].Problem)
+		}
+		return out
+	}
+	return v
 }
 
 func asciiJSON(b []byte) []byte {

@@ -11,6 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/termui"
 )
 
 // Fleet deliberately supports one pre-prepared file or NGINX operation per
@@ -125,6 +129,37 @@ type FleetBatch struct {
 	BatchRecord
 	Plan     FleetPlan      `json:"plan"`
 	Outcomes []FleetOutcome `json:"outcomes"`
+	// Remote holds what target executors said in their free-form problem
+	// field during this call, for display only: bounded, masked and
+	// stripped of terminal controls. It is remote-derived (untrusted) text,
+	// never persisted and never part of the reviewed plan.
+	Remote []FleetRemoteNote `json:"remote_diagnostics,omitempty"`
+}
+
+// FleetRemoteNote is one target executor's diagnostic for display.
+type FleetRemoteNote struct {
+	Host      string `json:"host"`
+	Operation string `json:"operation"`
+	Status    string `json:"status"`
+	Problem   string `json:"problem"`
+}
+
+const maxRemoteNote = 256
+
+// note keeps a bounded, sanitised display copy of op's free-form problem.
+func (b *FleetBatch) note(host string, op Operation) {
+	if op.Problem == "" || len(b.Remote) >= 64 {
+		return
+	}
+	text := termui.SanitizeLine(secrets.Mask(op.Problem))
+	if len(text) > maxRemoteNote {
+		cut := maxRemoteNote
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
+	}
+	b.Remote = append(b.Remote, FleetRemoteNote{Host: host, Operation: op.ID, Status: op.Status, Problem: text})
 }
 
 const FleetStopped = "rollout_stopped"
@@ -232,6 +267,11 @@ func validateFleetOperation(op Operation, ref FleetReference, target string) err
 	if op.Plan.SSH != nil || op.Plan.Snapshot != nil || len(op.Plan.Entries) < 1 || len(op.Plan.Entries) > 10000 {
 		return fmt.Errorf("fleet supports bounded regular-file and NGINX plans only")
 	}
+	// The status is outside the verified digest: accept only the protocol's
+	// closed set.
+	if !KnownStatus(op.Status) || op.Revision < 1 {
+		return fmt.Errorf("remote executor reported a status or revision outside the recovery protocol")
+	}
 	return nil
 }
 func measureFleet(entries []FleetEntry) (FleetImpact, error) {
@@ -299,12 +339,15 @@ func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference) (Fleet
 		if err = validateFleetOperation(op, ref, host.ExpectedTarget); err != nil {
 			return b, err
 		}
+		b.note(host.Name, op)
 		if op.Status != Ready {
 			return b, fmt.Errorf("remote operation must be ready")
 		}
-		// Avoid retaining duplicate encoded manifests and volatile measurement history.
+		// Avoid retaining duplicate encoded manifests and volatile measurement
+		// history, and never persist remote free-form text in the plan.
 		op.Manifest = nil
 		op.Checks = nil
+		op.Problem = ""
 		b.Plan.Entries = append(b.Plan.Entries, FleetEntry{h, op})
 		b.Outcomes = append(b.Outcomes, FleetOutcome{State: Ready})
 		claims = append(claims, BatchClaim{Target: op.Target, OperationID: op.ID})
@@ -390,6 +433,7 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 		if err != nil {
 			return b, err
 		}
+		b.note(en.Host.Config.Name, op)
 		if op.Status != Ready {
 			return b, fmt.Errorf("a target operation is no longer ready")
 		}
@@ -419,6 +463,9 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 		}
 		if callErr == nil {
 			callErr = validateFleetOperation(op, FleetReference{ID: en.Operation.ID, Digest: en.Operation.Digest}, en.Operation.Target)
+		}
+		if callErr == nil {
+			b.note(en.Host.Config.Name, op)
 		}
 		if callErr != nil {
 			return b, errors.Join(callErr, e.saveBatch(context.WithoutCancel(ctx), &b, Unknown, "dispatched target outcome is unknown; rollout stopped; inspect before recovery", nil))
@@ -466,6 +513,7 @@ func (e *Engine) ReconcileBatch(ctx context.Context, id string) (FleetBatch, err
 			problems = append(problems, err)
 			b.Outcomes[i].State = Unknown
 		} else {
+			b.note(en.Host.Config.Name, op)
 			b.Outcomes[i].State, b.Outcomes[i].ObservedRevision = op.Status, op.Revision
 			if op.Status == Ready {
 				b.Outcomes[i].State = Unknown
@@ -520,6 +568,7 @@ func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatc
 		if err != nil {
 			return b, errors.Join(err, e.saveBatch(context.WithoutCancel(ctx), &b, Unknown, "recovery inspection unavailable; no retry was dispatched", nil))
 		}
+		b.note(en.Host.Config.Name, op)
 		if op.Status == Recovered {
 			b.Outcomes[i].State = Recovered
 			b.Outcomes[i].ObservedRevision = op.Revision
@@ -546,6 +595,7 @@ func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatc
 		if err != nil {
 			return b, errors.Join(err, e.saveBatch(context.WithoutCancel(ctx), &b, Unknown, "repair outcome unknown; inspect before another bounded attempt", nil))
 		}
+		b.note(en.Host.Config.Name, op)
 		b.Outcomes[i].State, b.Outcomes[i].ObservedRevision = op.Status, op.Revision
 		if op.Status != Recovered {
 			return b, errors.Join(fmt.Errorf("target recovery did not verify"), e.saveBatch(ctx, &b, RecoveryFailed, "target recovery did not verify; remaining repairs stopped", nil))
