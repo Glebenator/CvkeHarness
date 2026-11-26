@@ -264,9 +264,12 @@ func (t *logInspectTool) runFile(ctx context.Context, plan logPlan) (Result, err
 	root.Close()
 	f, err := t.env.fs.OpenFile(plan.path)
 	if err != nil {
-		return Result{}, openError(t.Name(), err)
+		return Result{}, t.env.openError(t.Name(), plan.path, err)
 	}
 	defer f.Close()
+	if err := t.env.refuseResolved(t.Name(), plan.path, f.RealPath()); err != nil {
+		return Result{}, err
+	}
 	// The lexical check in parse is not enough: a symlink under /var/log
 	// could point anywhere, so the real path must stay under the real root.
 	if !within(logRoot, f.RealPath()) {

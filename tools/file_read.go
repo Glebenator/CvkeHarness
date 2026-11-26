@@ -48,8 +48,9 @@ func (t *fileReadTool) Name() string { return "file_read" }
 func (t *fileReadTool) Description() string {
 	return "Read a text file with bounded output. Optionally give start_line/end_line (1-based, inclusive) " +
 		"or tail_lines. Only regular files are read; directories, devices, FIFOs, sockets, binary files, " +
-		"hard-linked files, kernel pseudo-files (/proc, /sys) and protected or credential paths (for example " +
-		"~/.ssh, ~/.aws, /etc/shadow, .env, *.pem) are refused, including when reached through a symlink."
+		"hard-linked files, kernel pseudo-files (/proc, /sys), protected or credential paths (for example " +
+		"~/.ssh, ~/.aws, /etc/shadow, .env, *.pem), shell startup files (~/.bashrc, ~/.zshrc, ~/.profile) and " +
+		".git internals are refused, including when reached through a symlink."
 }
 
 func (t *fileReadTool) Schema() json.RawMessage {
@@ -120,9 +121,12 @@ func (t *fileReadTool) run(ctx context.Context, raw json.RawMessage) (Result, er
 	}
 	f, err := t.env.fs.OpenFile(p)
 	if err != nil {
-		return Result{}, openError(t.Name(), err)
+		return Result{}, t.env.openError(t.Name(), p, err)
 	}
 	defer f.Close()
+	if err := t.env.refuseResolved(t.Name(), p, f.RealPath()); err != nil {
+		return Result{}, err
+	}
 	info, err := f.Stat()
 	if err != nil {
 		return Result{}, err

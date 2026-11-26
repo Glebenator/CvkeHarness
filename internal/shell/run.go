@@ -74,9 +74,9 @@ type Execution struct {
 	resolved map[string]string
 	// reals maps every resolved operand's masked lexical path to its real
 	// path, for the taint rule (taint.go).
-	reals map[string]string
-	digest   [32]byte
-	ran      atomic.Bool
+	reals  map[string]string
+	digest [32]byte
+	ran    atomic.Bool
 	// forced is set by RequireApproval: Run then consumes an approval even
 	// for an execution that would not need one.
 	forced atomic.Bool

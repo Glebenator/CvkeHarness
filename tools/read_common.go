@@ -193,6 +193,9 @@ func (e *RefusalError) Error() string {
 	if e.Cause != nil {
 		return fmt.Sprintf("%s refused: %s; no approval can allow it", e.Tool, e.Reason)
 	}
+	if strings.HasPrefix(e.Reason, "resolves ") || strings.HasPrefix(e.Reason, "path that resolves") {
+		return fmt.Sprintf("%s refused: %s %s; typed read tools never read it and no approval can allow it", e.Tool, e.Target, strings.TrimPrefix(e.Reason, "path that "))
+	}
 	return fmt.Sprintf("%s refused: %s is a %s; typed read tools never read it and no approval can allow it", e.Tool, e.Target, e.Reason)
 }
 
@@ -228,12 +231,39 @@ type Prechecker interface {
 	Precheck(args json.RawMessage) error
 }
 
+// startupReason is the refusal reason for shell startup files and VCS
+// internals (see shell.StartupPath).
+const startupReason = "shell startup file or version-control internals"
+
+// denied applies the typed reads' deny rule to one path: the protected set
+// and credential names, plus shell startup files and VCS internals, which
+// the shell classifier also refuses to read (shell.StartupPath).
+func (e *readEnv) denied(target string) (string, bool) {
+	if reason, denied := e.set.Denied(target); denied {
+		return reason, true
+	}
+	if shell.StartupPath(target) {
+		return startupReason, true
+	}
+	return "", false
+}
+
 // refuseProtected returns a RefusalError when target is lexically denied.
 func (e *readEnv) refuseProtected(tool, target string) error {
-	if reason, denied := e.set.Denied(target); denied {
+	if reason, denied := e.denied(target); denied {
 		return &RefusalError{Tool: tool, Target: target, Reason: reason}
 	}
 	return nil
+}
+
+// refuseResolved refuses an opened file whose real path is a startup file
+// or VCS internals (safefs has already refused protected targets). The
+// message names the operand as given, never the resolved file.
+func (e *readEnv) refuseResolved(tool, operand, real string) error {
+	if !shell.StartupPath(real) {
+		return nil
+	}
+	return &RefusalError{Tool: tool, Target: operand, Reason: "path that resolves to a " + startupReason}
 }
 
 // decodeReadArgs strictly decodes one JSON object: unknown fields, trailing
@@ -317,7 +347,7 @@ func (e *readEnv) taintFor(tool, realPath string) string {
 // approval; safefs re-checks the real path at run time.
 func (e *readEnv) readEffects(detail, target string) []securitypolicy.Effect {
 	effects := []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands, Detail: detail, Target: target}}
-	if reason, denied := e.set.Denied(target); denied {
+	if reason, denied := e.denied(target); denied {
 		effects = append(effects, securitypolicy.Effect{
 			Setting: securitypolicy.SettingCredentialAccess,
 			Detail:  "target is a " + reason + "; typed read tools always refuse it",
@@ -327,9 +357,16 @@ func (e *readEnv) readEffects(detail, target string) []securitypolicy.Effect {
 	return effects
 }
 
-// openError explains a safefs refusal to the model.
-func openError(tool string, err error) error {
-	if errors.Is(err, safefs.ErrPseudoFS) {
+// openError explains a safefs refusal of operand to the model. A protected
+// or credential target is described through its protected entry ("path
+// resolves into ~/.ssh"), as the shell does, never by the resolved file
+// name, which a symlink could otherwise reveal.
+func (e *readEnv) openError(tool, operand string, err error) error {
+	switch {
+	case errors.Is(err, safefs.ErrProtected):
+		return &RefusalError{Tool: tool, Target: operand,
+			Reason: strings.TrimPrefix(shell.ProtectedDetail(safefs.ProtectedEntry(err), e.home), "path ") + " (a protected or credential path)"}
+	case errors.Is(err, safefs.ErrPseudoFS):
 		return fmt.Errorf("%s refused: kernel pseudo-file; use log_inspect/service_inspect or the shell: %w", tool, err)
 	}
 	return fmt.Errorf("%s refused: %w", tool, err)

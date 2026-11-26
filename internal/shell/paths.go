@@ -109,13 +109,25 @@ func (x *Execution) checkPaths() []string {
 	return bindings
 }
 
+// ProtectedDetail describes a path that resolves to a protected target
+// without naming the resolved file: "path resolves into ~/.ssh" (the
+// protected entry, home-relative), or a generic phrase for a credential
+// file matched by name. Every refusal shown to the model uses it.
+func ProtectedDetail(entry, home string) string { return protectedResolutionDetail(entry, home) }
+
 func protectedResolutionDetail(entry, home string) string {
 	if entry == "" {
 		return "path resolves to a protected or credential-bearing path"
 	}
 	if home != "" {
-		if rel, err := filepath.Rel(home, entry); err == nil && filepath.IsLocal(rel) {
-			entry = "~/" + filepath.ToSlash(rel)
+		homes := []string{home}
+		if real, err := filepath.EvalSymlinks(home); err == nil && real != home {
+			homes = append(homes, real) // /var -> /private/var on macOS
+		}
+		for _, h := range homes {
+			if rel, err := filepath.Rel(h, entry); err == nil && filepath.IsLocal(rel) {
+				return "path resolves into ~/" + filepath.ToSlash(rel)
+			}
 		}
 	}
 	return "path resolves into " + entry

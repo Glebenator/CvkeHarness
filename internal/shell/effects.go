@@ -40,6 +40,15 @@ func rawPath(name string) bool {
 	return under(k, "/dev") || under(k, "/private/dev")
 }
 
+// StartupPath reports a shell startup file (~/.bashrc, ~/.zshrc,
+// ~/.profile, ~/.zshenv, ...), user systemd units, ~/.local/bin, or
+// anything under a .git directory (config, hooks). The classifier treats
+// reading and writing them alike, as credential access, while
+// filesystem.protect_critical_paths is on: they hold tokens (exported in
+// rc files, embedded in remote URLs) and run code on the operator's next
+// shell or commit. The typed read tools refuse them the same way.
+func StartupPath(name string) bool { return startupPath(name) }
+
 func startupPath(name string) bool {
 	s := "/" + strings.Trim(secrets.FoldName(filepath.ToSlash(name)), "/") + "/"
 	for _, special := range []string{

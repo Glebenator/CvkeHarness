@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -312,5 +313,78 @@ func TestTaintRuleIsConsistent(t *testing.T) {
 	}
 	if res := run(t, searchPlain, `{"root":"`+filepath.Dir(fixture)+`","pattern":"Reading"}`); res.Taint != "" {
 		t.Errorf("file_search of ordinary files tainted: %q", res.Taint)
+	}
+}
+
+// A symlink in the working directory that resolves to a credential file
+// elsewhere is refused without naming the resolved file.
+func TestProtectedRefusalNeverNamesTheResolvedFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges")
+	}
+	f := newReadFixture(t)
+	elsewhere := filepath.Join(filepath.Dir(f.work), "vault-7f3a")
+	writeFile(t, filepath.Join(elsewhere, "deploy-prod.pem"), "-----BEGIN PRIVATE KEY-----\nx\n")
+	if err := os.Symlink(filepath.Join(elsewhere, "deploy-prod.pem"), filepath.Join(f.work, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.home, ".ssh", "id_ed25519"), filepath.Join(f.work, "readme.txt")); err != nil {
+		t.Fatal(err)
+	}
+	tool, err := NewFileRead(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"notes.txt": "credential", "readme.txt": "~/.ssh"} {
+		_, err := tool.Run(context.Background(), args(t, map[string]any{"path": name}))
+		if !errors.Is(err, ErrNotApprovable) || !errors.Is(err, safefs.ErrProtected) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, leak := range []string{"vault-7f3a", "deploy-prod", "id_ed25519", f.home} {
+			if strings.Contains(err.Error(), leak) {
+				t.Errorf("%s: refusal leaks %q: %v", name, leak, err)
+			}
+		}
+		if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: refusal %q does not name the operand and the protected entry %q", name, err, want)
+		}
+	}
+}
+
+// Shell startup files and version-control internals are refused by the
+// typed reads exactly as the shell classifier refuses reading them.
+func TestStartupFilesAndVCSInternalsMatchTheShell(t *testing.T) {
+	f := newReadFixture(t)
+	for _, rel := range []string{".zshrc", ".bashrc", ".profile", ".zshenv"} {
+		writeFile(t, filepath.Join(f.home, rel), "export TOKEN=x\n")
+	}
+	writeFile(t, filepath.Join(f.work, ".git", "config"), "[remote]\n")
+	writeFile(t, filepath.Join(f.work, ".git", "hooks", "pre-commit"), "#!/bin/sh\n")
+	writeFile(t, filepath.Join(f.work, "src", "main.go"), "package main // TOKEN\n")
+	read, err := NewFileRead(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search, err := NewFileSearch(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"~/.zshrc", "~/.bashrc", "~/.profile", "~/.zshenv", ".git/config", ".git/hooks/pre-commit"} {
+		raw := args(t, map[string]any{"path": p})
+		if err := read.(Prechecker).Precheck(raw); !errors.Is(err, ErrNotApprovable) {
+			t.Errorf("file_read precheck %s = %v", p, err)
+		}
+		effects, err := read.Effects(raw)
+		if err != nil || !slices.Contains(settings(effects), securitypolicy.SettingCredentialAccess) {
+			t.Errorf("file_read effects %s = %v %v", p, effects, err)
+		}
+	}
+	res := run(t, search, `{"root":"`+f.work+`","pattern":"TOKEN"}`)
+	if strings.Contains(res.Output, ".git/") || !strings.Contains(res.Output, "src/main.go") {
+		t.Errorf("file_search output:\n%s", res.Output)
+	}
+	res = run(t, search, `{"root":"`+f.home+`","pattern":"TOKEN"}`)
+	if strings.Contains(res.Output, "zshrc") || strings.Contains(res.Output, "bashrc") {
+		t.Errorf("file_search of home searched startup files:\n%s", res.Output)
 	}
 }

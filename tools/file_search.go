@@ -41,7 +41,7 @@ var searchMaxEntries = 50000
 
 // protectedNote is printed by every search, whatever it met, so the output
 // never reveals whether a directory holds protected entries.
-const protectedNote = "protected and credential paths are never searched"
+const protectedNote = "protected and credential paths, shell startup files and .git internals are never searched"
 
 type fileSearchArgs struct {
 	Root            string `json:"root"`
@@ -73,7 +73,8 @@ func (t *fileSearchTool) Description() string {
 	return "Search text files under a directory for a literal string or RE2 regular expression and return " +
 		"matching lines as path:line: text. Bounded by depth, entries visited, file size, matches, time and " +
 		"output. Symlinks are not followed; binary, special, oversized and kernel pseudo-files (/proc, /sys) " +
-		"are skipped and counted; protected and credential paths are skipped silently. Matching runs on the " +
+		"are skipped and counted; protected and credential paths, shell startup files and .git internals are " +
+		"skipped silently. Matching runs on the " +
 		"secret-masked text. Prefer this over shell grep/find."
 }
 
@@ -197,7 +198,11 @@ func (t *fileSearchTool) run(ctx context.Context, raw json.RawMessage) (Result, 
 	plan, _ := t.parse(raw)
 	dir, err := t.env.fs.OpenDir(plan.root)
 	if err != nil {
-		return Result{}, openError(t.Name(), err)
+		return Result{}, t.env.openError(t.Name(), plan.root, err)
+	}
+	if err := t.env.refuseResolved(t.Name(), plan.root, dir.RealPath()); err != nil {
+		dir.Close()
+		return Result{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, t.env.timeout)
 	defer cancel()
@@ -269,7 +274,7 @@ func (s *searchRun) walk(dir *safefs.Dir, rel string, depth int) {
 		// Skip protected entries by name before touching them, without a
 		// trace in the output; safefs re-checks by real path, handle path
 		// and identity when a child is opened.
-		if _, denied := s.set.Denied(dir.ChildPath(name)); denied {
+		if _, denied := s.env.denied(dir.ChildPath(name)); denied {
 			continue
 		}
 		switch typ := entry.Type(); {
