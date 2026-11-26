@@ -397,7 +397,8 @@ func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.
 		}
 	}
 	card.Action = name
-	card.Confined, card.Target.Verified = false, false
+	card.Confined = false
+	card.Target = approval.Target{Host: a.opts.Host}
 	card.DryRun = card.DryRun && readOnly(effects)
 	// Show exactly the effects the grant binds.
 	card.Effects = effects
@@ -424,7 +425,10 @@ func readOnly(effects []sp.Effect) bool {
 // finalizeCard attaches the session taint and fixes the tier: an ask always
 // prompts (at least Tier 1), and the plan 2.7 floor applies.
 func (a *Agent) finalizeCard(card approval.EffectCard) approval.EffectCard {
-	card.Target = approval.Target{Host: a.opts.Host, Environment: a.opts.Environment}
+	if card.Target.Host == "" || card.Target.Host == "localhost" {
+		card.Target.Host = a.opts.Host
+	}
+	card.Target.Environment = a.opts.Environment
 	card.Taint = a.taint.snapshot()
 	card.Tier = max(card.Tier, approval.Tier1)
 	if card.SalientTarget == "" {

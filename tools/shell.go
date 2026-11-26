@@ -44,6 +44,8 @@ type ShellConfig struct {
 	// Principal is the identity grants are bound to (GrantScope.Principal).
 	// Empty means the current OS user name.
 	Principal string
+	// Host labels local approvals and their grant scopes. Empty uses localhost.
+	Host string
 	// OutputBytes, when positive, caps Result.Output below the policy's
 	// own output limit.
 	OutputBytes int
@@ -91,6 +93,7 @@ type ShellTool struct {
 	engine    shell.Engine
 	authority authority.Authority
 	principal string
+	host      string
 	outputCap int
 }
 
@@ -141,6 +144,7 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 		},
 		authority: cfg.Authority,
 		principal: cfg.Principal,
+		host:      cfg.Host,
 		outputCap: cfg.OutputBytes,
 	}, nil
 }
@@ -264,12 +268,19 @@ func (t *ShellTool) scope(args json.RawMessage, host string, digest [32]byte) au
 	return authority.GrantScope{
 		AnalyzerVersion: shell.AnalyzerVersion,
 		ActionKind:      ShellActionKind,
-		Host:            host,
+		Host:            t.targetHost(host),
 		Principal:       t.principal,
 		Cwd:             t.engine.Options.Dir,
 		EffectDigest:    hex.EncodeToString(digest[:]),
 		Payload:         bytes.Clone(args),
 	}
+}
+
+func (t *ShellTool) targetHost(analyzed string) string {
+	if analyzed == "localhost" && t.host != "" {
+		return t.host
+	}
+	return analyzed
 }
 
 // refusal turns a preflight failure into the final, never-approvable
@@ -306,7 +317,7 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, reso
 	a := review.Assessment
 	card := approval.EffectCard{
 		Action: t.Name(), Command: secrets.Mask(command), Effects: a.Effects,
-		Target: approval.Target{Host: secrets.Mask(a.Host)}, Confined: confined,
+		Target: approval.Target{Host: secrets.Mask(t.targetHost(a.Host))}, Confined: confined,
 	}
 	via := ""
 	if review.Interpreter != "" {

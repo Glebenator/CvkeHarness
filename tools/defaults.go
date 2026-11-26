@@ -118,7 +118,7 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 	env := proc.EnvOptions{Passthrough: cfg.Config.EnvPassthrough, Scrub: slices.Clone(scrub)}
 	if err := register(NewShellTool(ShellConfig{
 		Mode: mode, Sandbox: runner, Home: cfg.Home, WorkDir: cfg.WorkDir, Protected: &set, Env: env,
-		Authority: cfg.Authority, Principal: cfg.Principal, OutputBytes: outputBytes,
+		Authority: cfg.Authority, Principal: cfg.Principal, OutputBytes: outputBytes, Host: cfg.Host,
 	})); err != nil {
 		return nil, err
 	}

@@ -539,7 +539,8 @@ func RecoveryCard(action string, op recovery.Operation) approval.EffectCard {
 	card.Summary = fmt.Sprintf("%s operation %s (%s): %d file(s)", action, label, op.Status, len(op.Plan.Entries))
 	card.Operation = &approval.OperationBinding{Digest: op.Digest}
 	card.Command = action + " " + op.ID + " " + op.Digest
-	card.Undo = "Use recovery with this operation ID and digest to restore the captured state."
+	undoAction := "recover" + strings.TrimPrefix(action, "apply")
+	card.Undo = "Use " + undoAction + " with this operation ID and digest to restore the captured state."
 	if restore {
 		card.Undo = "Restores the captured state. To reapply changes, prepare a fresh operation."
 	}
