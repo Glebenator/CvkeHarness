@@ -5,8 +5,7 @@ Target:        lab1 · unknown env (unverified)
 Reversibility: Reversible (can be undone directly)
 Undo:          Start the listed containers in this Compose project.
 Targets:       shop/db, shop/web
-Action:        compose_manage — Stop 2 services in project shop. The reviewed Compose config is
-               passed on standard input.
+Action:        compose_manage — Stop shop/db, shop/web.
 Plan SHA-256:  <reviewed digest>
 
 Command:

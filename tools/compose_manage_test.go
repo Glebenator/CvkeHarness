@@ -29,8 +29,9 @@ var (
 // composeFake is a fake docker binary on an injected trusted PATH. It logs
 // every argv, keeps a copy of every override file it is handed, and answers
 // from a rules file: "phase|pattern|exit|output|next-phase", first match
-// wins, where pattern is an sh case pattern over "$*" and an output starting
-// with "!" goes to stderr.
+// wins, where pattern is an sh case pattern over "$*", an output starting
+// with "!" goes to stderr and "sleepN" sleeps N seconds (after the phase
+// moves on).
 type composeFake struct {
 	t                     *testing.T
 	bin, proj, real, home string
@@ -41,13 +42,14 @@ type composeFake struct {
 const composeFakeScript = `#!/bin/sh
 D=%q
 printf '%%s\n' "$*" >> "$D/calls"
-for a in "$@"; do case "$a" in *.pin.json|*.rollback.json) [ -f "$a" ] && /bin/cp "$a" "$D/seen.${a##*/}";; esac; done
+for a in "$@"; do case "$a" in *.rollback.json) [ -f "$a" ] && /bin/cp "$a" "$D/seen.${a##*/}";; esac; done
 phase=$(/bin/cat "$D/phase")
+case "$*" in *" -f - up "*) /bin/cat > "$D/stdin-up-$phase.json";; esac
 while IFS='|' read -r ph pat code out next; do
   case "$phase" in $ph) ;; *) continue;; esac
   case "$*" in $pat)
-    case "$out" in "") ;; !*) /bin/cat "$D/${out#!}" >&2;; *) /bin/cat "$D/$out";; esac
     [ -n "$next" ] && printf '%%s' "$next" > "$D/phase"
+    case "$out" in "") ;; sleep*) /bin/sleep "${out#sleep}";; !*) /bin/cat "$D/${out#!}" >&2;; *) /bin/cat "$D/$out";; esac
     exit "$code";;
   esac
 done < "$D/rules"
@@ -85,6 +87,7 @@ func newComposeFake(t *testing.T) *composeFake {
 		"hash":            strings.Repeat("a", 64) + "\n", "hash-web": "web " + strings.Repeat("a", 64) + "\n", "hash-db": "db " + strings.Repeat("a", 64) + "\n",
 		"id-web": idWeb + "\n", "id-db": idDB + "\n",
 		"rd-web": `["nginx@` + dWebOld + `"]` + "\n", "rd-db": `["postgres@` + dDBOld + `"]` + "\n",
+		"rd-web-new": `["nginx@` + dWebNew + `"]` + "\n", "rd-db-new": `["postgres@` + dDBNew + `"]` + "\n",
 		"reg-web": `"` + dWebNew + `"` + "\n", "reg-db": `"` + dDBNew + `"` + "\n",
 		"up-ok":   "Container shop-web-1 Recreated\nContainer shop-web-1 Healthy\n",
 		"up-bad":  "Container shop-web-1 Recreated\ncontainer shop-web-1 is unhealthy\n",
@@ -142,6 +145,9 @@ func (f *composeFake) flush() {
 		"*|compose * config --hash db|0|hash-db|",
 		"*|inspect --format {{.Image}} -- c0ffee00web1|0|id-web|",
 		"*|inspect --format {{.Image}} -- c0ffee000db1|0|id-db|",
+		// After a successful up (phase 1) the containers run the new digests.
+		"1|image inspect --format {{json .RepoDigests}} -- "+idWeb+"|0|rd-web-new|",
+		"1|image inspect --format {{json .RepoDigests}} -- "+idDB+"|0|rd-db-new|",
 		"*|image inspect --format {{json .RepoDigests}} -- "+idWeb+"|0|rd-web|",
 		"*|image inspect --format {{json .RepoDigests}} -- "+idDB+"|0|rd-db|",
 		"*|buildx imagetools inspect --format {{json .Manifest.Digest}} -- nginx:1.27|0|reg-web|",
@@ -176,6 +182,17 @@ func (f *composeFake) calls() string {
 		f.t.Fatal(err)
 	}
 	return string(b)
+}
+
+// upConfig is the config compose up was handed on stdin in phase.
+func (f *composeFake) upConfig(phase string) map[string]any {
+	f.t.Helper()
+	var doc map[string]any
+	b, err := os.ReadFile(filepath.Join(f.bin, "stdin-up-"+phase+".json"))
+	if err != nil || json.Unmarshal(b, &doc) != nil {
+		f.t.Fatalf("no up config for phase %s: %v", phase, err)
+	}
+	return doc
 }
 
 func (f *composeFake) seen(kind string) map[string]any {
@@ -443,8 +460,16 @@ func TestComposeManagePrunesJournals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// plan is a read: it must not delete rollback records (Q2).
 	if _, err := tool.Run(t.Context(), f.args(`"action":"plan"`)); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(expired); err != nil {
+		t.Fatalf("plan pruned a journal: %v", err)
+	}
+	f.rule("*|compose * restart -- web|0|up-ok|")
+	if _, res := reviewAndRun(t, tool, f.args(`"action":"restart","services":["web"]`)); res.Failed {
+		t.Fatalf("restart = %+v", res)
 	}
 	if _, err := os.Stat(expired); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expired journal remains: %v", err)
@@ -539,7 +564,7 @@ func TestComposeManageUpPinsDigestsAndJournals(t *testing.T) {
 	f := newComposeFake(t)
 	tl := f.tool(ComposeAllowlist{})
 	card, res := reviewAndRun(t, tl, f.args(`"action":"up"`))
-	if res.Failed || res.Taint != "compose_manage:shop" || !strings.Contains(res.Output, "verified running and healthy") {
+	if res.Failed || res.Taint != "compose_manage:shop" || !strings.Contains(res.Output, "verified running and healthy on the reviewed digests") {
 		t.Fatalf("result = %+v", res)
 	}
 	if strings.Contains(res.Output+card.Summary+card.Command, "hunter2") {
@@ -549,18 +574,14 @@ func TestComposeManageUpPinsDigestsAndJournals(t *testing.T) {
 	if len(journals) != 1 {
 		t.Fatalf("journals = %v", journals)
 	}
-	pin := strings.TrimSuffix(journals[0], ".rollback.json") + ".pin.json"
-	wantUp := fmt.Sprintf("compose --project-directory %s --env-file /dev/null -f - -f %s up -d --wait --wait-timeout 30 --no-deps -- db web",
-		f.real, pin)
+	wantUp := fmt.Sprintf("compose --project-directory %s --env-file /dev/null -f - up -d --wait --wait-timeout 30 --no-deps -- db web", f.real)
 	if !strings.Contains(f.calls(), wantUp+"\n") || card.Command != realComposeBinary(t, f)+" "+wantUp {
 		t.Fatalf("up argv missing\nwant %s\ncalls:\n%s\ncard: %s", wantUp, f.calls(), card.Command)
 	}
-	pinned := f.seen("pin")
-	if overrideImage(pinned, "web") != "nginx@"+dWebNew || overrideImage(pinned, "db") != "postgres@"+dDBNew || len(pinned) != 1 {
-		t.Fatalf("pinned override = %v", pinned)
-	}
-	if _, err := os.Stat(pin); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("pinned override left behind: %v", err)
+	// The digests are pinned in the reviewed config itself, on stdin.
+	pinned := f.upConfig("0")
+	if overrideImage(pinned, "web") != "nginx@"+dWebNew || overrideImage(pinned, "db") != "postgres@"+dDBNew || pinned["name"] != "shop" {
+		t.Fatalf("pinned config = %v", pinned)
 	}
 	info, err := os.Stat(journals[0])
 	if err != nil || info.Mode().Perm() != 0o600 {
@@ -677,8 +698,8 @@ func TestComposeManageReviewBinding(t *testing.T) {
 }
 
 func failingUp(f *composeFake) {
-	f.rule("0|compose * -f *.pin.json up *|1|up-bad|1")
-	f.rule("1|compose * -f *.rollback.json up *|0|up-ok|2")
+	f.rule("0|compose * up *|1|up-bad|1")
+	f.rule("1|compose * up *|0|up-ok|2")
 	f.rule("1|compose * ps --all --format json|0|ps-unhealthy.json|")
 	f.rule("2|compose * ps --all --format json|0|ps-healthy.json|")
 }
@@ -691,13 +712,11 @@ func TestComposeManageStatelessRollback(t *testing.T) {
 		!strings.Contains(res.Output, "rolled back automatically to the journaled prior digest and verified healthy") {
 		t.Fatalf("result = %+v", res)
 	}
-	journals, _ := filepath.Glob(filepath.Join(f.home, ".cvkeharness", "compose-journal", "shop-*.rollback.json"))
-	want := fmt.Sprintf("compose --project-directory %s --env-file /dev/null -f - -f %s up -d --wait --wait-timeout 30 --no-deps -- web\n",
-		f.real, journals[0])
-	if !strings.Contains(f.calls(), want) {
-		t.Fatalf("rollback argv missing\nwant %s\ncalls:\n%s", want, f.calls())
+	want := fmt.Sprintf("compose --project-directory %s --env-file /dev/null -f - up -d --wait --wait-timeout 30 --no-deps -- web\n", f.real)
+	if strings.Count(f.calls(), want) != 2 {
+		t.Fatalf("apply and rollback argv missing\nwant %s\ncalls:\n%s", want, f.calls())
 	}
-	if img := overrideImage(f.seen("rollback"), "web"); img != "nginx@"+dWebOld {
+	if img := overrideImage(f.upConfig("1"), "web"); img != "nginx@"+dWebOld {
 		t.Fatalf("rollback image = %q", img)
 	}
 }
@@ -716,7 +735,7 @@ func TestComposeManageStatefulHaltAndNotify(t *testing.T) {
 		!strings.Contains(res.Output, "manual rollback: "+manual) || !strings.Contains(res.Output, "prior digest: postgres@"+dDBOld) {
 		t.Fatalf("result = %+v", res)
 	}
-	if strings.Contains(f.calls(), ".rollback.json up") {
+	if strings.Count(f.calls(), " up ") != 1 {
 		t.Fatalf("a stateful service was rolled back:\n%s", f.calls())
 	}
 }
@@ -731,7 +750,7 @@ func TestComposeManageRollbackStatefulOptIn(t *testing.T) {
 	if !res.Failed || !strings.Contains(res.FailDetail, "rolled back and verified") || strings.Contains(res.Output, "HALTED") {
 		t.Fatalf("result = %+v", res)
 	}
-	if img := overrideImage(f.seen("rollback"), "db"); img != "postgres@"+dDBOld {
+	if img := overrideImage(f.upConfig("1"), "db"); img != "postgres@"+dDBOld {
 		t.Fatalf("rollback image = %q", img)
 	}
 }
@@ -764,5 +783,125 @@ func TestComposeManagePlanRunsNothing(t *testing.T) {
 	}
 	if strings.Contains(f.calls(), " up ") {
 		t.Fatal("plan ran compose up")
+	}
+}
+
+// psWith writes a compose ps answer: one container per "service=image=state"
+// item (the IDs the other fake rules know).
+func (f *composeFake) psWith(name string, items ...string) {
+	var lines []string
+	for _, it := range items {
+		parts := strings.Split(it, "=")
+		id := map[string]string{"web": "c0ffee00web1", "db": "c0ffee000db1"}[parts[0]]
+		health := map[bool]string{true: "healthy"}[parts[2] == "running"]
+		lines = append(lines, fmt.Sprintf(`{"ID":%q,"Service":%q,"Image":%q,"State":%q,"Health":%q}`, id, parts[0], parts[1], parts[2], health))
+	}
+	f.write(filepath.Join(f.bin, name), strings.Join(lines, "\n")+"\n")
+}
+
+// Compensation runs on its own bounded context: a deadline that ends the
+// apply does not leave a stateless service on the failed deployment (Q1).
+func TestComposeManageRollbackAfterTheCallTimedOut(t *testing.T) {
+	f := newComposeFake(t)
+	f.rule("0|compose * up *|0|sleep5|1")
+	f.rule("1|compose * up *|0|up-ok|2")
+	f.rule("1|compose * ps --all --format json|0|ps-unhealthy.json|")
+	f.rule("2|compose * ps --all --format json|0|ps-healthy.json|")
+	tl := f.tool(ComposeAllowlist{})
+	raw := f.args(`"action":"up","services":["web"]`)
+	if _, err := tl.Review(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	res, err := tl.Run(ctx, raw)
+	if err != nil || !res.Failed || !strings.Contains(res.FailDetail, "rolled back and verified") {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	if img := overrideImage(f.upConfig("1"), "web"); img != "nginx@"+dWebOld {
+		t.Fatalf("rollback image = %q", img)
+	}
+}
+
+// A container the failed update created is removed (volumes kept), one it
+// started is stopped again.
+func TestComposeManageUndoesCreatesAndStarts(t *testing.T) {
+	t.Run("create", func(t *testing.T) {
+		f := newComposeFake(t)
+		f.psWith("ps-before.json", "db=postgres:16=running")
+		f.psWith("ps-after.json", "db=postgres:16=running", "web=nginx@"+dWebNew+"=running")
+		f.rule("0|compose * ps --all --format json|0|ps-before.json|")
+		f.rule("0|compose * up *|1|up-bad|1")
+		f.rule("1|compose * ps --all --format json|0|ps-after.json|")
+		f.rule("1|compose * rm --stop --force -- web|0|stop-ok|2")
+		f.rule("2|compose * ps --all --format json|0|ps-before.json|")
+		card, res := reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"up","services":["web"]`))
+		if card.Changes[0].Action != "create" || !res.Failed || !strings.Contains(res.FailDetail, "rolled back and verified") ||
+			!strings.Contains(res.Output, "removed the containers this update created (volumes kept): web") {
+			t.Fatalf("card %+v\nresult %+v", card.Changes, res)
+		}
+		if strings.Contains(f.calls(), " -v") {
+			t.Fatal("volumes were removed")
+		}
+	})
+	t.Run("start", func(t *testing.T) {
+		f := newComposeFake(t)
+		f.write(filepath.Join(f.bin, "reg-web"), `"`+dWebOld+`"`+"\n")
+		f.psWith("ps-before.json", "db=postgres:16=running", "web=nginx@"+dWebOld+"=exited")
+		f.psWith("ps-after.json", "db=postgres:16=running", "web=nginx@"+dWebOld+"=running")
+		f.rule("0|compose * ps --all --format json|0|ps-before.json|")
+		f.rule("0|compose * up *|1|up-bad|1")
+		f.rule("1|image inspect --format {{json .RepoDigests}} -- " + idWeb + "|0|rd-web|")
+		f.rule("1|compose * ps --all --format json|0|ps-after.json|")
+		f.rule("1|compose * stop -- web|0|stop-ok|2")
+		f.rule("2|compose * ps --all --format json|0|ps-before.json|")
+		card, res := reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"up","services":["web"]`))
+		if card.Changes[0].Action != "start" || !res.Failed || !strings.Contains(res.Output, "stopped the containers this update started: web") {
+			t.Fatalf("card %+v\nresult %+v", card.Changes, res)
+		}
+	})
+}
+
+// Verification compares the image the container really runs, not the
+// reference compose was handed.
+func TestComposeManageVerifiesTheRunningDigest(t *testing.T) {
+	f := newComposeFake(t)
+	f.rule("1|image inspect --format {{json .RepoDigests}} -- " + idWeb + "|0|rd-web|")
+	f.psWith("ps-claims-new.json", "db=postgres:16=running", "web=nginx:1.27=running")
+	f.rule("1|compose * ps --all --format json|0|ps-claims-new.json|")
+	_, res := reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"up","services":["web"]`))
+	if !res.Failed || !strings.Contains(res.FailDetail, "web does not run the expected image "+dWebNew) ||
+		!strings.Contains(res.Output, "web: still runs its prior digest; nothing to roll back") {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+// Pinning a tag-deployed container by its unchanged digest recreates it:
+// the card says so as an explicit adoption step.
+func TestComposeManageAdoptionIsExplicit(t *testing.T) {
+	f := newComposeFake(t)
+	f.write(filepath.Join(f.bin, "reg-db"), `"`+dDBOld+`"`+"\n")
+	card, err := f.tool(ComposeAllowlist{}).Review(t.Context(), f.args(`"action":"up","services":["db"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := card.Changes[0]
+	if ch.Action != "adopt" || ch.Stateful || !strings.Contains(ch.After, "recreated (restarted) on the same image, now pinned as postgres@"+dDBOld) ||
+		!strings.Contains(card.Summary, "Adopting db: it runs this image under a tag, and pinning it by digest recreates (restarts) the container; its writable volumes pgdata are kept") ||
+		!strings.Contains(card.Undo, "An adopted container stays recreated") {
+		t.Fatalf("card = %+v", card)
+	}
+}
+
+// The tool's own structured summary is not third-party text.
+func TestComposeManageTaintsOnlyComposeOutput(t *testing.T) {
+	f := newComposeFake(t)
+	res, err := f.tool(ComposeAllowlist{}).Run(t.Context(), f.args(`"action":"plan"`))
+	if err != nil || res.Taint != "" {
+		t.Fatalf("plan = %+v, %v", res, err)
+	}
+	_, res = reviewAndRun(t, f.tool(ComposeAllowlist{}), f.args(`"action":"up","services":["web"]`))
+	if res.Taint != "compose_manage:shop" {
+		t.Fatalf("up with compose output = %+v", res)
 	}
 }

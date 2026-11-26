@@ -56,6 +56,23 @@ func TestComposeManageDockerE2E(t *testing.T) {
 			t.Fatalf("after rollback the service runs %q", got)
 		}
 	})
+	t.Run("failed first-time create is removed", func(t *testing.T) {
+		p := newEmptyE2EProject(t, docker, "")
+		p.write(t, e2eBadImage)
+		raw := p.args("")
+		card, err := p.tool.Review(context.Background(), raw)
+		if err != nil || len(card.Changes) != 1 || card.Changes[0].Action != "create" {
+			t.Fatalf("card = %+v, %v", card, err)
+		}
+		res, err := p.tool.Run(context.Background(), raw)
+		if err != nil || !res.Failed || !strings.Contains(res.Output, "removed the containers this update created (volumes kept): app") {
+			t.Fatalf("result = %+v, %v", res, err)
+		}
+		out, err := exec.Command(p.docker, "compose", "-p", p.name, "ps", "--all", "-q").Output()
+		if err != nil || strings.TrimSpace(string(out)) != "" {
+			t.Fatalf("a failed create left a container: %q, %v", out, err)
+		}
+	})
 	t.Run("stateful service halts and notifies", func(t *testing.T) {
 		p := newE2EProject(t, docker, "    volumes:\n      - data:/data\nvolumes:\n  data: {}\n")
 		res := p.up(t, true)
@@ -86,6 +103,21 @@ type e2eProject struct {
 
 func newE2EProject(t *testing.T, docker, extra string) *e2eProject {
 	t.Helper()
+	p := newEmptyE2EProject(t, docker, extra)
+	p.write(t, e2eGoodImage)
+	raw := p.args("")
+	if _, err := p.tool.Review(context.Background(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := p.tool.Run(context.Background(), raw); err != nil || res.Failed {
+		t.Fatalf("initial up: %+v, %v", res, err)
+	}
+	return p
+}
+
+// newEmptyE2EProject is a project with no containers yet.
+func newEmptyE2EProject(t *testing.T, docker, extra string) *e2eProject {
+	t.Helper()
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
 	p := &e2eProject{docker: docker, name: "cvke-e2e-" + hex.EncodeToString(suffix), dir: t.TempDir(), extra: extra}
@@ -98,14 +130,6 @@ func newE2EProject(t *testing.T, docker, extra string) *e2eProject {
 		t.Fatal(err)
 	}
 	p.tool = tl.(*composeManageTool)
-	p.write(t, e2eGoodImage)
-	raw := p.args("")
-	if _, err := p.tool.Review(context.Background(), raw); err != nil {
-		t.Fatal(err)
-	}
-	if res, err := p.tool.Run(context.Background(), raw); err != nil || res.Failed {
-		t.Fatalf("initial up: %+v, %v", res, err)
-	}
 	return p
 }
 

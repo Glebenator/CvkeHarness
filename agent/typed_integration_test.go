@@ -101,9 +101,13 @@ case "$*" in
     [ ! -e %q ] || printf '[{"ID":"database","Service":"db","Image":"%s","State":"running"}]\n' ;;
   "compose "*" up "*)
     : > %q ;;
+  "inspect --format {{.Image}} -- database")
+    printf 'sha256:%%064d\n' 7 ;;
+  "image inspect --format {{json .RepoDigests}} -- sha256:"*)
+    printf '["%s"]\n' ;;
   *) exit 90 ;;
 esac
-`, config, applied, image, applied))
+`, config, applied, image, applied, image))
 			compose, err := tools.NewComposeManage(tools.ComposeManageConfig{
 				Host: f.opts.Host, Home: f.home, TrustedPath: []string{filepath.Join(f.home, "bin")}, Authority: f.auth,
 			})
@@ -122,7 +126,9 @@ esac
 				say("compose done"),
 			}
 			f.run(t, f.agent(t), "update shop")
-			checkPlanOutcome(t, f, compose.Name(), "shop/db", "verified running and healthy", applied, drift, approval.Tier2)
+			// The plan's structured summary does not taint the session, so the
+			// stateless update stays at Tier 1.
+			checkPlanOutcome(t, f, compose.Name(), "shop/db", "verified running and healthy", applied, drift, approval.Tier1)
 		})
 	}
 

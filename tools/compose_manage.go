@@ -250,7 +250,7 @@ type composeServicePlan struct {
 	Name        string
 	State       string
 	ContainerID string
-	Action      string // create, update, recreate, start, restart, stop, unchanged
+	Action      string // create, update, adopt, start, restart, stop, unchanged
 	Prior       string // repo@sha256 the container runs ("" if none or unknown)
 	Target      string // repo@sha256 compose will run (up, plan)
 	Changing    bool   // the image digest changes
@@ -384,7 +384,7 @@ func (t *composeManageTool) plan(ctx context.Context, raw json.RawMessage) (*com
 			case sp.Changing:
 				sp.Action = "update"
 			case cur.Image != sp.Target:
-				sp.Action = "recreate" // same digest, now pinned: compose recreates the container
+				sp.Action = "adopt" // same digest, now pinned by digest: compose recreates the container
 			case !running:
 				sp.Action = "start"
 			default:
@@ -426,25 +426,35 @@ func (t *composeManageTool) checkComposeConfig(ctx context.Context, p *composePl
 }
 
 func composeConfigWithImage(config []byte, service, image string) ([]byte, error) {
-	var spec, services, target map[string]json.RawMessage
+	return composeConfigWithImages(config, map[string]string{service: image})
+}
+
+// composeConfigWithImages returns config with the image of each named
+// service replaced; nothing else changes.
+func composeConfigWithImages(config []byte, images map[string]string) ([]byte, error) {
+	var spec, services map[string]json.RawMessage
 	if err := json.Unmarshal(config, &spec); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(spec["services"], &services); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(services[service], &target); err != nil {
-		return nil, err
+	for service, image := range images {
+		var target map[string]json.RawMessage
+		if err := json.Unmarshal(services[service], &target); err != nil {
+			return nil, err
+		}
+		target["image"], _ = json.Marshal(image)
+		services[service], _ = json.Marshal(target)
 	}
-	target["image"], _ = json.Marshal(image)
-	services[service], _ = json.Marshal(target)
 	spec["services"], _ = json.Marshal(services)
 	return json.Marshal(spec)
 }
 
 type composeState struct {
 	ID, Service, Image, State, Health string
-	prior                             string
+	prior                             string   // repo@sha256 the container runs, "" if unknown
+	running                           []string // sha256 digests of the image the container actually runs
 }
 
 // states reads `docker compose ps --all --format json` (NDJSON or an array)
@@ -472,32 +482,42 @@ func (t *composeManageTool) states(ctx context.Context, p *composePlan) (map[str
 		}
 	}
 	for svc, c := range m {
-		if c.prior = c.Image; digestOf(c.Image) == "" {
-			c.prior = ""
-			if pr, err := t.docker(ctx, composeReadTO, 4096, p.bin, "inspect", "--format", "{{.Image}}", "--", c.ID); err == nil && pr.ExitCode() == 0 {
-				if img := strings.TrimSpace(string(pr.Stdout)); composeDigest.MatchString(img) {
-					c.prior = t.repoDigest(ctx, p.bin, img, p.spec.Services[svc].Image)
-				}
+		// The image the container really runs (its ID), not the reference
+		// compose was given: verification compares this.
+		var refs []string
+		if pr, err := t.docker(ctx, composeReadTO, 4096, p.bin, "inspect", "--format", "{{.Image}}", "--", c.ID); err == nil && pr.ExitCode() == 0 {
+			if img := strings.TrimSpace(string(pr.Stdout)); composeDigest.MatchString(img) {
+				refs = t.repoDigests(ctx, p.bin, img)
 			}
+		}
+		for _, r := range refs {
+			c.running = append(c.running, digestOf(r))
+		}
+		c.prior = preferRepo(refs, p.spec.Services[svc].Image)
+		if d := digestOf(c.Image); d != "" && slices.Contains(c.running, d) {
+			c.prior = c.Image
 		}
 		m[svc] = c
 	}
 	return m, nil
 }
 
-// repoDigest returns a local image's repo@sha256 RepoDigests entry,
-// preferring the repository of want.
-func (t *composeManageTool) repoDigest(ctx context.Context, bin, image, want string) string {
+// repoDigests returns a local image's repo@sha256 RepoDigests entries.
+func (t *composeManageTool) repoDigests(ctx context.Context, bin, image string) []string {
 	var digests []string
 	pr, err := t.docker(ctx, composeReadTO, 1<<16, bin, "image", "inspect", "--format", "{{json .RepoDigests}}", "--", image)
 	if err != nil || pr.ExitCode() != 0 || json.Unmarshal(bytes.TrimSpace(pr.Stdout), &digests) != nil {
-		return ""
+		return nil
 	}
-	digests = slices.DeleteFunc(digests, func(d string) bool { return digestOf(d) == "" })
-	if i := slices.IndexFunc(digests, func(d string) bool { return imageRepo(d) == imageRepo(want) }); i >= 0 {
-		return digests[i]
-	} else if len(digests) > 0 {
-		return digests[0]
+	return slices.DeleteFunc(digests, func(d string) bool { return digestOf(d) == "" })
+}
+
+// preferRepo picks the entry of refs in the repository of want, else the first.
+func preferRepo(refs []string, want string) string {
+	if i := slices.IndexFunc(refs, func(d string) bool { return imageRepo(d) == imageRepo(want) }); i >= 0 {
+		return refs[i]
+	} else if len(refs) > 0 {
+		return refs[0]
 	}
 	return ""
 }
@@ -515,7 +535,7 @@ func (t *composeManageTool) resolveDigest(ctx context.Context, bin, image string
 	if d := strings.Trim(strings.TrimSpace(string(pr.Stdout)), `"`); err == nil && pr.ExitCode() == 0 && composeDigest.MatchString(d) {
 		return imageRepo(image) + "@" + d, nil
 	}
-	if ref := t.repoDigest(ctx, bin, image, image); ref != "" {
+	if ref := preferRepo(t.repoDigests(ctx, bin, image), image); ref != "" {
 		return ref, nil
 	}
 	return "", fmt.Errorf("compose_manage: cannot resolve a sha256 digest for image %s (registry unreachable and no local copy); pin it as image@sha256:... in the compose file", image)
@@ -564,32 +584,56 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	}
 	a := p.a
 	var changes []approval.Change
-	var names, notes, unchanged []string
+	var names, subjects, notes, unchanged []string
 	for _, s := range p.services {
 		if s.Action == "unchanged" {
 			unchanged = append(unchanged, s.Name)
 			continue
 		}
-		names = append(names, s.Name)
-		before, after := cmp.Or(s.State, "unknown state")+" on "+cmp.Or(s.Prior, "unknown image digest"), "running on "+s.Target
+		names, subjects = append(names, s.Name), append(subjects, p.project+"/"+s.Name)
+		prior := cmp.Or(s.Prior, "unknown image digest")
+		before, after := cmp.Or(s.State, "unknown state")+" on "+prior, "running on "+s.Target
 		switch {
 		case s.Action == "create":
 			before = "not created"
+		case s.Action == "adopt":
+			after = "recreated (restarted) on the same image, now pinned as " + s.Target
 		case a.Action == "stop":
-			after = "stopped on " + cmp.Or(s.Prior, "unknown image digest")
+			after = "stopped on " + prior
 		case a.Action == "restart":
-			after = "restarted on " + cmp.Or(s.Prior, "unknown image digest")
+			after = "restarted on " + prior
 		}
 		changes = append(changes, approval.Change{Kind: approval.ChangeContainer, Subject: p.project + "/" + s.Name, Action: s.Action,
 			Before: before, After: after, Stateful: s.Stateful && a.Action == "up"})
-		if s.Stateful {
+		switch {
+		case s.Stateful:
 			notes = append(notes, fmt.Sprintf("%s has writable data volume %s; %s", s.Name, strings.Join(s.Writable, ", "),
 				map[bool]string{false: "a failed upgrade will NOT be rolled back automatically",
 					true: "rollback_stateful: a failed upgrade rolls the image back, but data the new version wrote stays"}[a.RollbackStateful]))
+		case s.Action == "adopt":
+			kept := ""
+			if len(s.Writable) > 0 {
+				kept = "; its writable volumes " + strings.Join(s.Writable, ", ") + " are kept"
+			}
+			notes = append(notes, fmt.Sprintf("Adopting %s: it runs this image under a tag, and pinning it by digest recreates "+
+				"(restarts) the container%s. Configuration changes are not part of this step", s.Name, kept))
 		}
 	}
-	verb := map[string]string{"plan": "Plan: update", "up": "Update", "restart": "Restart", "stop": "Stop"}[a.Action]
-	summary := fmt.Sprintf("%s %d service%s in project %s", verb, len(names), map[bool]string{true: "", false: "s"}[len(names) == 1], p.project)
+	summary := fmt.Sprintf("No change to project %s", p.project)
+	if len(subjects) > 0 {
+		switch a.Action {
+		case "up", "plan":
+			summary = "Update " + strings.Join(subjects, ", ") + " to the reviewed image digest"
+			if len(subjects) > 1 {
+				summary += "s"
+			}
+			if a.Action == "plan" {
+				summary = "Plan: " + summary
+			}
+		default:
+			summary = map[string]string{"restart": "Restart ", "stop": "Stop "}[a.Action] + strings.Join(subjects, ", ")
+		}
+	}
 	if len(unchanged) > 0 {
 		summary += "; image unchanged: " + strings.Join(unchanged, ", ")
 	}
@@ -598,15 +642,18 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	switch {
 	case a.Action == "plan":
 		notes = append(notes, "Preview only; nothing is changed")
-	case len(notes) > 0 && a.RollbackStateful:
+	case len(notes) > 0 && a.RollbackStateful && slices.ContainsFunc(p.services, func(s composeServicePlan) bool { return s.Stateful }):
 		rev = approval.Recoverable
 		undo = "Restore the prior images using the rollback journal. Restore written volume data from a separate backup."
-	case len(notes) > 0:
+	case slices.ContainsFunc(p.services, func(s composeServicePlan) bool { return s.Stateful }):
 		rev = approval.Irreversible
 		undo = "On failure use the reported rollback command to restore prior images. Restore volume data separately from backup."
 	case a.Action == "up":
 		rev = approval.Recoverable
-		undo = "Restore prior images using the rollback journal. Remove newly created containers or stop newly started ones to restore prior state."
+		undo = "On failure the prior images are restored from the journal, new containers are removed and newly started ones stopped."
+		if slices.ContainsFunc(p.services, func(s composeServicePlan) bool { return s.Action == "adopt" }) {
+			undo += " An adopted container stays recreated on the same image."
+		}
 		for _, s := range p.affected() {
 			if s.Changing && s.Prior == "" {
 				rev = approval.ReversibilityUnknown
@@ -617,14 +664,12 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	case a.Action == "stop":
 		undo = "Start the listed containers in this Compose project."
 	case a.Action == "restart":
-		undo = "Start or stop each container to restore its prior running state."
+		undo = "Running state only: a restart cannot restore in-memory state or dropped connections."
 	}
 	if len(notes) > 0 {
 		summary += ". " + strings.Join(notes, ". ")
 	}
-	if a.Action != "plan" {
-		summary += ". The reviewed Compose config is passed on standard input."
-	}
+	summary += "."
 	card := approval.EffectCard{Action: composeManageName, Summary: summary, Command: shellJoin(t.mutationArgv(p)),
 		Target: approval.Target{Host: t.host}, Changes: changes, Reversibility: rev, Undo: undo,
 		Effects: composeEffects(a.Action, p.project, names)}
@@ -649,7 +694,7 @@ func (t *composeManageTool) mutationArgv(p *composePlan) []string {
 	}
 	switch p.a.Action {
 	case "up":
-		return p.resolvedCompose(t.journalPath(p, "pin"), append([]string{"up", "-d", "--wait", "--wait-timeout", t.waitSecs(), "--no-deps"}, svcs...)...)
+		return p.resolvedCompose("", append([]string{"up", "-d", "--wait", "--wait-timeout", t.waitSecs(), "--no-deps"}, svcs...)...)
 	case "restart", "stop":
 		return p.resolvedCompose("", append([]string{p.a.Action}, svcs...)...)
 	}
@@ -689,9 +734,6 @@ func (t *composeManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 			return Result{}, context.Cause(ctx)
 		}
 	}
-	if err := t.pruneComposeJournal(); err != nil {
-		return Result{}, err
-	}
 	p, err := t.plan(ctx, raw)
 	if err != nil {
 		return Result{}, err
@@ -700,47 +742,70 @@ func (t *composeManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 	switch {
 	case a.Action == "plan":
 		return t.result(p, header, "", ""), nil
-	case p.digest != review.digest || !review.live():
+	case p.digest != review.digest:
 		return Result{}, errors.New("compose_manage: the compose plan changed since it was reviewed; review it again")
+	case !review.live():
+		return Result{}, errors.New("compose_manage: the review expired before the change started; nothing was changed; review it again")
 	case len(p.affected()) == 0:
 		return t.result(p, header+"nothing to do", "", ""), nil
-	case a.Action == "up":
+	}
+	// Retention is maintenance of the mutating path: plan is a read.
+	if err := t.pruneComposeJournal(); err != nil {
+		return Result{}, err
+	}
+	if a.Action == "up" {
 		return t.up(ctx, p, header)
 	}
-	out, failure := t.exec(ctx, p, t.mutationArgv(p), p.affected())
+	var want []composeExpect
+	for _, s := range p.affected() {
+		want = append(want, composeExpect{name: s.Name, state: map[bool]string{true: "stopped", false: "running"}[s.Action == "stop"], health: s.health})
+	}
+	out, failure := t.exec(ctx, p, t.mutationArgv(p), p.config, a.Action, want)
 	if failure != "" {
 		return t.result(p, header+"FAILED: "+failure, out, failure), nil
 	}
 	return t.result(p, header+"verified", out, ""), nil
 }
 
-// exec runs one mutating compose command, then checks svcs with compose ps
-// (stopped; or running, and healthy where a health check exists). It returns
-// the command output and "" or why it failed.
-func (t *composeManageTool) exec(ctx context.Context, p *composePlan, argv []string, svcs []composeServicePlan) (string, string) {
-	pr, err := t.dockerInput(ctx, t.wait+3*time.Minute, t.outputBytes+maskSlack, p.config, argv...)
+// composeExpect is the state verification requires of one service after a
+// command: running (on digest, when set; healthy where a health check
+// exists), stopped, or absent (no container at all).
+type composeExpect struct {
+	name, state, digest string
+	health              bool
+}
+
+// exec runs one mutating compose command with config on standard input,
+// then verifies want with compose ps and the image each container really
+// runs. It returns the command output and "" or why it failed.
+func (t *composeManageTool) exec(ctx context.Context, p *composePlan, argv []string, config []byte, label string, want []composeExpect) (string, string) {
+	pr, err := t.dockerInput(ctx, t.wait+3*time.Minute, t.outputBytes+maskSlack, config, argv...)
 	if err != nil {
 		return "", err.Error()
 	}
 	out := strings.TrimSpace(string(pr.Stdout) + "\n" + string(pr.Stderr))
 	if pr.ExitCode() != 0 {
-		return out, fmt.Sprintf("docker compose %s exited with status %d", p.a.Action, pr.ExitCode())
+		return out, fmt.Sprintf("docker compose %s exited with status %d", label, pr.ExitCode())
 	}
 	states, err := t.states(ctx, p)
 	if err != nil {
 		return out, "verification failed: " + err.Error()
 	}
 	var bad []string
-	for _, s := range svcs {
-		switch c := states[s.Name]; {
-		case s.Action == "stop":
-			if c.State == "running" || c.State == "restarting" {
-				bad = append(bad, s.Name+" is still "+c.State)
-			}
+	for _, w := range want {
+		c := states[w.name]
+		switch running := c.State == "running" || c.State == "restarting"; {
+		case w.state == "stopped" && running:
+			bad = append(bad, w.name+" is still "+c.State)
+		case w.state == "absent" && c.ID != "":
+			bad = append(bad, w.name+" still has a container ("+cmp.Or(c.State, "unknown state")+")")
+		case w.state != "running":
 		case c.State != "running":
-			bad = append(bad, s.Name+" is "+cmp.Or(c.State, "missing")+", not running")
-		case (s.health || c.Health != "") && c.Health != "healthy":
-			bad = append(bad, s.Name+" health is "+cmp.Or(c.Health, "unknown")+", not healthy")
+			bad = append(bad, w.name+" is "+cmp.Or(c.State, "missing")+", not running")
+		case w.digest != "" && !slices.Contains(c.running, w.digest):
+			bad = append(bad, fmt.Sprintf("%s does not run the expected image %s", w.name, w.digest))
+		case (w.health || c.Health != "") && c.Health != "healthy":
+			bad = append(bad, w.name+" health is "+cmp.Or(c.Health, "unknown")+", not healthy")
 		}
 	}
 	if len(bad) > 0 {
@@ -749,59 +814,124 @@ func (t *composeManageTool) exec(ctx context.Context, p *composePlan, argv []str
 	return out, ""
 }
 
-// up journals the prior digests, runs compose with the digest-pinned
-// override and verifies. On failure it rolls stateless (and opted-in
-// stateful) services back to the journaled digests and halts stateful ones,
-// reporting the exact manual rollback command.
+// up journals the prior state of every affected service, runs compose with
+// the reviewed config, every image pinned to its digest, on standard input,
+// and verifies that each service runs the reviewed digest. On failure it
+// compensates on its own bounded context (the apply may have failed because
+// the call ran out of time): changed stateless (and opted-in stateful)
+// services go back to their journaled digests, new containers are removed,
+// newly started ones stopped; stateful services halt with the exact manual
+// rollback command.
 func (t *composeManageTool) up(ctx context.Context, p *composePlan, header string) (Result, error) {
-	prior, target := map[string]any{}, map[string]any{}
-	for _, s := range p.services {
-		target[s.Name] = map[string]string{"image": s.Target}
+	pinned, prior, actions := map[string]string{}, map[string]any{}, map[string]any{}
+	for _, s := range p.affected() {
+		pinned[s.Name] = s.Target
+		actions[s.Name] = map[string]string{"action": s.Action, "prior_state": cmp.Or(s.State, "absent"), "prior_image": s.Prior}
 		if s.Prior != "" {
 			prior[s.Name] = map[string]string{"image": s.Prior}
 		}
 	}
-	journal, pin := t.journalPath(p, "rollback"), t.journalPath(p, "pin")
-	meta := map[string]any{"project": p.project, "project_dir": p.dir, "file": p.file, "time": time.Now().UTC()}
+	config, err := composeConfigWithImages(p.config, pinned)
+	if err != nil {
+		return Result{}, fmt.Errorf("compose_manage: pin the reviewed digests: %w", err)
+	}
+	journal := t.journalPath(p, "rollback")
+	meta := map[string]any{"project": p.project, "project_dir": p.dir, "file": p.file, "time": time.Now().UTC(), "actions": actions}
 	if err := t.writePrivate(journal, map[string]any{"x-cvkeharness-journal": meta, "services": prior}); err != nil {
 		return Result{}, fmt.Errorf("compose_manage: write the prior-digest journal: %w", err)
 	}
-	if err := t.writePrivate(pin, map[string]any{"services": target}); err != nil {
-		return Result{}, fmt.Errorf("compose_manage: write the pinned override: %w", err)
-	}
-	defer os.Remove(pin)
 	header += "journal: " + journal + "\n"
-	out, failure := t.exec(ctx, p, t.mutationArgv(p), p.affected())
+	var want []composeExpect
+	for _, s := range p.affected() {
+		want = append(want, composeExpect{name: s.Name, state: "running", digest: digestOf(s.Target), health: s.health})
+	}
+	out, failure := t.exec(ctx, p, t.mutationArgv(p), config, "up", want)
 	if failure == "" {
-		return t.result(p, header+"verified running and healthy", out, ""), nil
+		return t.result(p, header+"verified running and healthy on the reviewed digests", out, ""), nil
 	}
 	header += "FAILED: " + failure + "\n"
-	var back []composeServicePlan
+
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.wait+2*time.Minute)
+	defer cancel()
+	live, liveErr := t.states(rctx, p)
+	var back, created, started []composeServicePlan
 	var halted []string
-	rollback := []string{"up", "-d", "--wait", "--wait-timeout", t.waitSecs(), "--no-deps", "--"}
 	for _, s := range p.affected() {
-		switch {
-		case !s.Changing:
-		case s.Prior == "":
-			header += s.Name + ": no automatic rollback possible: its prior image has no registry digest\n"
-		case s.Stateful && !p.a.RollbackStateful:
-			halted = append(halted, s.Name)
-			header += fmt.Sprintf("HALTED, not rolled back: %s has writable volume %s and is left as it is now, on %s.\n  prior digest: %s\n  manual rollback: %s\n",
-				s.Name, strings.Join(s.Writable, ", "), s.Target, s.Prior, shellJoin(p.compose(journal, append(slices.Clone(rollback), s.Name)...)))
-		default:
-			back, rollback = append(back, s), append(rollback, s.Name)
+		c := live[s.Name]
+		switch s.Action {
+		case "update":
+			switch {
+			case s.Prior == "":
+				header += s.Name + ": no automatic rollback possible: its prior image has no registry digest\n"
+			case liveErr == nil && c.State == "running" && slices.Contains(c.running, digestOf(s.Prior)) && (!s.health || c.Health == "healthy"):
+				header += s.Name + ": still runs its prior digest; nothing to roll back\n"
+			case s.Stateful && !p.a.RollbackStateful:
+				halted = append(halted, s.Name)
+				header += fmt.Sprintf("HALTED, not rolled back: %s has writable volume %s and is left as it is now, on %s.\n  prior digest: %s\n  manual rollback: %s\n",
+					s.Name, strings.Join(s.Writable, ", "), s.Target, s.Prior,
+					shellJoin(p.compose(journal, "up", "-d", "--wait", "--wait-timeout", t.waitSecs(), "--no-deps", "--", s.Name)))
+			default:
+				back = append(back, s)
+			}
+		case "create":
+			created = append(created, s)
+		case "start":
+			started = append(started, s)
+		case "adopt":
+			header += s.Name + ": recreated on the same image; there is no earlier container to return to\n"
 		}
 	}
-	if len(back) > 0 {
-		rbArgs := p.resolvedCompose(journal, rollback...)
-		rbOut, rbFail := t.exec(ctx, p, rbArgs, back)
-		out += "\n[rollback]\n" + rbOut
-		header += "rollback: " + shellJoin(rbArgs) + "\n"
-		if rbFail == "" {
-			header, failure = header+"rolled back automatically to the journaled prior digest and verified healthy\n", failure+"; rolled back and verified"
-		} else {
-			header, failure = header+"rollback FAILED: "+rbFail+"\n", failure+"; rollback failed: "+rbFail
+	var undone, undoFailed []string
+	compensate := func(svcs []composeServicePlan, label, done string, cfg []byte, args func(names []string) []string, want func(composeServicePlan) composeExpect) {
+		if len(svcs) == 0 {
+			return
 		}
+		var names []string
+		var exp []composeExpect
+		for _, s := range svcs {
+			names, exp = append(names, s.Name), append(exp, want(s))
+		}
+		argv := args(names)
+		rbOut, rbFail := t.exec(rctx, p, argv, cfg, label, exp)
+		out += "\n[" + label + "]\n" + rbOut
+		header += label + ": " + shellJoin(argv) + "\n"
+		if rbFail == "" {
+			header += done + ": " + strings.Join(names, ", ") + "\n"
+			undone = append(undone, names...)
+		} else {
+			header += label + " FAILED: " + rbFail + "\n"
+			undoFailed = append(undoFailed, label+": "+rbFail)
+		}
+	}
+	priorImages := map[string]string{}
+	for _, s := range back {
+		priorImages[s.Name] = s.Prior
+	}
+	rbConfig, err := composeConfigWithImages(p.config, priorImages)
+	if err != nil {
+		back, undoFailed = nil, append(undoFailed, "rollback config: "+err.Error())
+	}
+	compensate(back, "rollback", "rolled back automatically to the journaled prior digest and verified healthy", rbConfig,
+		func(names []string) []string {
+			return p.resolvedCompose("", append([]string{"up", "-d", "--wait", "--wait-timeout", t.waitSecs(), "--no-deps", "--"}, names...)...)
+		}, func(s composeServicePlan) composeExpect {
+			return composeExpect{name: s.Name, state: "running", digest: digestOf(s.Prior), health: s.health}
+		})
+	compensate(created, "remove new containers", "removed the containers this update created (volumes kept)", p.config,
+		func(names []string) []string {
+			return p.resolvedCompose("", append([]string{"rm", "--stop", "--force", "--"}, names...)...)
+		},
+		func(s composeServicePlan) composeExpect { return composeExpect{name: s.Name, state: "absent"} })
+	compensate(started, "stop started containers", "stopped the containers this update started", p.config,
+		func(names []string) []string {
+			return p.resolvedCompose("", append([]string{"stop", "--"}, names...)...)
+		},
+		func(s composeServicePlan) composeExpect { return composeExpect{name: s.Name, state: "stopped"} })
+	switch {
+	case len(undoFailed) > 0:
+		failure += "; rollback failed: " + strings.Join(undoFailed, "; ")
+	case len(undone) > 0:
+		failure += "; rolled back and verified"
 	}
 	if len(halted) > 0 {
 		failure += "; halted without rollback: " + strings.Join(halted, ", ")
@@ -891,14 +1021,19 @@ func planText(p *composePlan) string {
 	return b.String()
 }
 
-// result masks and caps the output. Container output is third-party text,
-// so every result is tainted; a non-empty failure marks it Failed.
+// result masks and caps the output. The header is the tool's own
+// structured summary; compose's output (registry and engine messages) is
+// third-party text, delimited, and taints the result when present. A
+// non-empty failure marks it Failed.
 func (t *composeManageTool) result(p *composePlan, header, body, failure string) Result {
 	if body = strings.TrimSpace(body); body != "" {
 		body = untrustedHeader("docker compose") + body + untrustedFooter + "\n"
 	}
 	res := finish(strings.TrimSuffix(header, "\n")+"\n", body, false, true, t.outputBytes)
-	res.Taint, res.Failed, res.FailDetail = composeManageName+":"+p.project, failure != "", clipHead(secrets.Mask(failure), 512)
+	res.Failed, res.FailDetail = failure != "", clipHead(secrets.Mask(failure), 512)
+	if body != "" {
+		res.Taint = composeManageName + ":" + p.project
+	}
 	return res
 }
 

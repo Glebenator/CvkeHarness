@@ -7,15 +7,13 @@ Undo:          On failure use the reported rollback command to restore prior ima
                data separately from backup.
 Why Tier 2:    stateful change, irreversible action
 Targets:       shop/db (re-type)
-Action:        compose_manage — Update 1 service in project shop. db has writable data volume
-               pgdata; a failed upgrade will NOT be rolled back automatically. The reviewed Compose
-               config is passed on standard input.
+Action:        compose_manage — Update shop/db to the reviewed image digest. db has writable data
+               volume pgdata; a failed upgrade will NOT be rolled back automatically.
 Plan SHA-256:  <reviewed digest>
 
 Command:
-  /usr/bin/docker compose --project-directory /srv/shop --env-file /dev/null -f - -f
-  ↳ /var/lib/cvkeharness/compose-journal/shop-<plan>.pin.json up -d --wait --wait-timeout 30
-  ↳ --no-deps -- db
+  /usr/bin/docker compose --project-directory /srv/shop --env-file /dev/null -f - up -d --wait
+  ↳ --wait-timeout 30 --no-deps -- db
 
 Changes:
   1. [container] update shop/db (STATEFUL)
