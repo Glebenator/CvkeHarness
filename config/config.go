@@ -17,6 +17,7 @@ import (
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/targetid"
 	"github.com/glebenator/cvkeharness/provider"
 	"github.com/glebenator/cvkeharness/recovery"
 	"github.com/glebenator/cvkeharness/securitypolicy"
@@ -76,6 +77,33 @@ type ToolsConfig struct {
 	TavilyAPIKey SecretRef `yaml:"tavily_api_key,omitempty"`
 }
 
+// TargetConfig pins the session to an operator-enrolled memory identity.
+type TargetConfig struct {
+	ID          string `yaml:"id"`
+	Environment string `yaml:"environment"`
+}
+
+func (c *TargetConfig) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return &yaml.TypeError{Errors: []string{fmt.Sprintf("line %d: target must be a mapping", node.Line)}}
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
+			return &yaml.TypeError{Errors: []string{fmt.Sprintf("line %d: target fields must be strings", value.Line)}}
+		}
+		switch key.Value {
+		case "id":
+			c.ID = value.Value
+		case "environment":
+			c.Environment = value.Value
+		default:
+			return &yaml.TypeError{Errors: []string{fmt.Sprintf("line %d: field %s not found in type config.TargetConfig", key.Line, displayKey(key.Value))}}
+		}
+	}
+	return nil
+}
+
 // Config is the v2 operator configuration loaded strictly from
 // ~/.cvkeharness/config.yaml.
 type Config struct {
@@ -90,6 +118,7 @@ type Config struct {
 	// budgets, NGINX/SSH/snapshot adapters, fleet hosts). It is validated
 	// when the recovery engine opens, so a mistake there never blocks run.
 	Recovery *recovery.Config `yaml:"recovery,omitempty"`
+	Target   *TargetConfig    `yaml:"target,omitempty"`
 
 	sourcePath string
 }
@@ -412,6 +441,15 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("%s: security: %w", loc, err)
 	}
 
+	if c.Target != nil {
+		if !targetid.ValidID(c.Target.ID) || secrets.Mask(c.Target.ID) != c.Target.ID {
+			return fmt.Errorf("%s: target.id must be a non-secret identifier of up to 64 characters", loc)
+		}
+		if !targetid.ValidEnvironment(c.Target.Environment) || secrets.Mask(c.Target.Environment) != c.Target.Environment {
+			return fmt.Errorf("%s: target.environment must be a non-secret lowercase environment label of up to 32 characters", loc)
+		}
+	}
+
 	// Validate connections in deterministic order.
 	connIDs := make([]string, 0, len(c.Connections))
 	for id := range c.Connections {
@@ -658,6 +696,10 @@ func (c *Config) Clone() *Config {
 	out.Security = c.Security.Clone()
 	out.EnvPassthrough = slices.Clone(c.EnvPassthrough)
 	out.Recovery = c.Recovery.Clone()
+	if c.Target != nil {
+		target := *c.Target
+		out.Target = &target
+	}
 	return &out
 }
 

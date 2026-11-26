@@ -8,6 +8,8 @@ import (
 
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/memory"
+	"github.com/glebenator/cvkeharness/recovery"
 	"github.com/glebenator/cvkeharness/state"
 )
 
@@ -40,13 +42,37 @@ func TestNewDefaultRegistry(t *testing.T) {
 		}
 		return reg.Names()
 	}
-	base := []string{"file_read", "file_search", "log_inspect", "package_manage", "service_inspect", "service_manage", "shell"}
+	base := []string{"compose_manage", "file_read", "file_search", "log_inspect", "package_manage", "service_inspect", "service_manage", "shell"}
 	if got := build(); !slices.Equal(got, base) {
 		t.Fatalf("without a Tavily key: %v", got)
 	}
 	cfg.Tools.TavilyAPIKey = "env://CVKE_TEST_TAVILY"
 	if got := build(); !slices.Equal(got, append(base, "web_fetch", "web_search")) {
 		t.Fatalf("with a Tavily key: %v", got)
+	}
+	mem, err := memory.New(t.Context(), store, auth, memory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var engine *recovery.Engine
+	if recovery.Supported() {
+		engine, err = recovery.New(t.Context(), store, recovery.Options{Roots: []string{home}, Policy: policy.Hash})
+		if err != nil {
+			t.Fatal(err)
+		}
+		base = append(base, RecoveryManageName, RecoveryFleetName)
+	}
+	reg, err := NewDefaultRegistry(t.Context(), DefaultsConfig{
+		Config: cfg, Authority: auth, Home: home, WorkDir: home, Recovery: engine,
+		Memory: MemoryToolsConfig{Store: mem, Target: memory.TargetRef{ID: "test", Environment: "lab"}, SessionID: "fixture"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(base, MemoryRecallName, MemoryRememberName, "web_fetch", "web_search")
+	slices.Sort(want)
+	if !slices.Equal(reg.Names(), want) {
+		t.Fatalf("full registry = %v, want %v", reg.Names(), want)
 	}
 	cfg.Tools.TavilyAPIKey = "env://CVKE_TEST_TAVILY_UNSET"
 	if _, err := NewDefaultRegistry(t.Context(), DefaultsConfig{Config: cfg, Authority: auth, Home: home, WorkDir: home}); err == nil {

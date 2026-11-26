@@ -10,6 +10,8 @@ import (
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/memory"
+	"github.com/glebenator/cvkeharness/recovery"
 	"github.com/glebenator/cvkeharness/state"
 	"github.com/glebenator/cvkeharness/tools"
 )
@@ -59,6 +61,17 @@ func DefaultInventory(ctx context.Context) ([]InventoryRun, error) {
 		return nil, err
 	}
 
+	var engine *recovery.Engine
+	if recovery.Supported() {
+		engine, err = recovery.New(ctx, store, recovery.Options{Roots: []string{work}, Policy: policy.Hash})
+		if err != nil {
+			return nil, err
+		}
+	}
+	mem, err := memory.New(ctx, store, auth, memory.Options{})
+	if err != nil {
+		return nil, err
+	}
 	var runs []InventoryRun
 	for _, enabled := range []bool{false, true} {
 		snapshot := cfg.Clone()
@@ -68,7 +81,8 @@ func DefaultInventory(ctx context.Context) ([]InventoryRun, error) {
 		runner := &inventoryRunner{}
 		reg, err := tools.NewDefaultRegistry(ctx, tools.DefaultsConfig{
 			Config: snapshot, Authority: auth, Sandbox: runner,
-			Home: home, WorkDir: work, LogDir: work, Principal: "inventory",
+			Home: home, WorkDir: work, LogDir: work, Principal: "inventory", Recovery: engine,
+			Memory: tools.MemoryToolsConfig{Store: mem, SessionID: "inventory", Target: memory.TargetRef{ID: "inventory", Environment: "lab"}},
 		})
 		if err != nil {
 			return nil, fmt.Errorf("build default registry (Tavily enabled=%t): %w", enabled, err)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"regexp"
 	"runtime"
 	"slices"
@@ -36,15 +37,29 @@ var inventoryName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 // The shell fixture exercises its write classification using a local name.
 // New tools can publish a minimal inventory call as their first schema example.
 var inventoryCalls = map[string]json.RawMessage{
-	"file_read":           json.RawMessage(`{"path":"fixture.txt"}`),
-	"file_search":         json.RawMessage(`{"root":".","pattern":"fixture"}`),
-	"log_inspect":         json.RawMessage(`{"source":"journal"}`),
-	"service_manage":      json.RawMessage(`{"action":"restart","unit":"inventory.fixture","scope":"user"}`),
-	"package_manage":      json.RawMessage(`{"action":"install","packages":["inventory-fixture"]}`),
-	"service_inspect":     json.RawMessage(`{"action":"list_units"}`),
-	tools.ShellActionKind: json.RawMessage(`{"command":"pwd > report.txt"}`),
-	"web_fetch":           json.RawMessage(`{"url":"https://example.com/"}`),
-	"web_search":          json.RawMessage(`{"query":"Go documentation"}`),
+	"compose_manage":         json.RawMessage(`{"action":"up","project_dir":` + string(inventoryProjectDir()) + `,"services":["app"]}`),
+	tools.RecoveryManageName: json.RawMessage(`{"action":"list"}`),
+	tools.RecoveryFleetName:  json.RawMessage(`{"action":"list"}`),
+	tools.MemoryRecallName:   json.RawMessage(`{"query":"fixture"}`),
+	tools.MemoryRememberName: json.RawMessage(`{"kind":"fact","text":"fixture"}`),
+	"file_read":              json.RawMessage(`{"path":"fixture.txt"}`),
+	"file_search":            json.RawMessage(`{"root":".","pattern":"fixture"}`),
+	"log_inspect":            json.RawMessage(`{"source":"journal"}`),
+	"service_manage":         json.RawMessage(`{"action":"restart","unit":"inventory.fixture","scope":"user"}`),
+	"package_manage":         json.RawMessage(`{"action":"install","packages":["inventory-fixture"]}`),
+	"service_inspect":        json.RawMessage(`{"action":"list_units"}`),
+	tools.ShellActionKind:    json.RawMessage(`{"command":"pwd > report.txt"}`),
+	"web_fetch":              json.RawMessage(`{"url":"https://example.com/"}`),
+	"web_search":             json.RawMessage(`{"query":"Go documentation"}`),
+}
+
+func inventoryProjectDir() []byte {
+	dir, err := os.Getwd()
+	if err != nil {
+		dir = os.TempDir()
+	}
+	value, _ := json.Marshal(dir)
+	return value
 }
 
 type toolSchema struct {

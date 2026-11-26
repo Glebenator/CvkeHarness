@@ -32,10 +32,6 @@ const ShellActionKind = "shell"
 // ShellConfig comes from the agent's resolved policy and operator settings.
 // In particular, use Config.EffectiveSandboxMode for the invocation's context.
 type ShellConfig struct {
-	// Policy is ignored: the tool reads Authority.Policy() at every
-	// Preflight, Effects, Review and Run, so decisions, limits and the
-	// protect_* settings follow a reload. Kept until callers drop it.
-	Policy        sp.EffectivePolicy
 	Mode          config.SandboxMode
 	Sandbox       sandbox.Runner
 	Home, WorkDir string

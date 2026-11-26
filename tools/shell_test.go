@@ -79,7 +79,7 @@ func newShellFixture(t *testing.T, mode config.SandboxMode, available bool, over
 		dir = real
 	}
 	cfg := ShellConfig{
-		Policy: p, Mode: mode, Sandbox: shellTestRunner{available}, Home: dir, WorkDir: dir,
+		Mode: mode, Sandbox: shellTestRunner{available}, Home: dir, WorkDir: dir,
 		Authority: testAuthority(t, p), Principal: "operator",
 	}
 	tool, err := NewShellTool(cfg)
@@ -145,10 +145,10 @@ func TestNewShellToolRefusesUnsafeConfig(t *testing.T) {
 	auth := testAuthority(t, p)
 	noHome := protected.New("")
 	for name, cfg := range map[string]ShellConfig{
-		"no authority":           {Policy: p, Home: dir, WorkDir: dir},
-		"protected without home": {Policy: p, Home: dir, WorkDir: dir, Protected: &noHome, Authority: auth},
-		"relative home":          {Policy: p, Home: "home", WorkDir: dir, Authority: auth},
-		"relative workdir":       {Policy: p, Home: dir, WorkDir: "work", Authority: auth},
+		"no authority":           {Home: dir, WorkDir: dir},
+		"protected without home": {Home: dir, WorkDir: dir, Protected: &noHome, Authority: auth},
+		"relative home":          {Home: "home", WorkDir: dir, Authority: auth},
+		"relative workdir":       {Home: dir, WorkDir: "work", Authority: auth},
 	} {
 		if _, err := NewShellTool(cfg); err == nil {
 			t.Errorf("%s: constructed", name)
@@ -613,7 +613,7 @@ func TestShellToolFollowsPolicyReload(t *testing.T) {
 	}
 	auth := &swappableAuthority{Authority: testAuthority(t, p), policy: p}
 	tool, err := NewShellTool(ShellConfig{
-		Policy: p, Mode: config.SandboxRequired, Sandbox: shellTestRunner{true}, Home: dir, WorkDir: dir,
+		Mode: config.SandboxRequired, Sandbox: shellTestRunner{true}, Home: dir, WorkDir: dir,
 		Authority: auth, Principal: "operator",
 	})
 	if err != nil {

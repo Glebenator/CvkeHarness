@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/targetid"
 	"github.com/glebenator/cvkeharness/internal/termui"
 )
 
@@ -154,9 +155,7 @@ type Recall struct {
 }
 
 var (
-	safeID      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
-	environment = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	itemID      = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	itemID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
 // ValidateText checks the model-facing body bounds before policy evaluation.
@@ -171,10 +170,10 @@ func validLine(s string, maxBytes int) bool {
 	return s != "" && len(s) <= maxBytes && s == strings.TrimSpace(s) && termui.SanitizeLine(s) == s
 }
 
-func validEnvironment(s string) bool { return environment.MatchString(s) && s != "unknown" }
+func validEnvironment(s string) bool { return targetid.ValidEnvironment(s) }
 
 func (t Target) valid() bool {
-	return safeID.MatchString(t.ID) && validEnvironment(t.Environment) && validLine(t.Label, 128)
+	return targetid.ValidID(t.ID) && validEnvironment(t.Environment) && validLine(t.Label, 128)
 }
 
 func sanitizeBody(s string) (string, bool) {

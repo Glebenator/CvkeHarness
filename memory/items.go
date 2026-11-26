@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/targetid"
 	"github.com/glebenator/cvkeharness/internal/termui"
 	"github.com/glebenator/cvkeharness/state"
 )
@@ -41,7 +42,7 @@ func (s *Store) Remember(ctx context.Context, req WriteRequest) (WriteResult, er
 			return out, errors.New("memory: operator writes cannot carry agent provenance")
 		}
 	case Agent:
-		if !safeID.MatchString(p.SessionID) || secrets.Mask(p.SessionID) != p.SessionID {
+		if !targetid.ValidID(p.SessionID) || secrets.Mask(p.SessionID) != p.SessionID {
 			return out, errors.New("memory: provide a safe session ID for an agent write")
 		}
 		if req.Demote || p.Taint != "" {
@@ -128,7 +129,7 @@ func (i Item) valid() bool {
 	case Operator:
 		return i.Provenance.SessionID == "" && i.Provenance.Taint == "" && i.Trust == Verified
 	case Agent:
-		return safeID.MatchString(i.Provenance.SessionID) && !i.ExpiresAt.IsZero() && i.ExpiresAt.After(i.CreatedAt) &&
+		return targetid.ValidID(i.Provenance.SessionID) && !i.ExpiresAt.IsZero() && i.ExpiresAt.After(i.CreatedAt) &&
 			(i.Provenance.Taint == "" || validLine(i.Provenance.Taint, 256))
 	default:
 		return false

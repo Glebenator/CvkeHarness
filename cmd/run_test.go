@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/memory"
 	"github.com/glebenator/cvkeharness/provider"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/state"
@@ -139,6 +141,64 @@ func runWithStdin(t *testing.T, stdin string, args ...string) (int, string, stri
 	rootCmd.SetIn(strings.NewReader(stdin))
 	t.Cleanup(func() { rootCmd.SetIn(nil) })
 	return runRootCmd(t, args...)
+}
+
+func TestRunConfiguredTargetAddsScopedMemoryReference(t *testing.T) {
+	chat := &fakeChat{replies: []func(map[string]any) string{func(map[string]any) string { return sseText("ok") }}}
+	srv := httptest.NewServer(chat)
+	defer srv.Close()
+	home, work := setupRunHome(t, srv, "target: {id: lab, environment: staging}\n")
+	ctx := t.Context()
+	db, err := state.Open(filepath.Join(home, config.DirName, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	policy, err := config.DefaultConfig().EffectiveSecurity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := authority.New(ctx, db, authority.Options{Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, err := memory.New(ctx, db, auth, memory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []memory.Target{
+		{ID: "lab", Environment: "staging", Label: "Lab"},
+		{ID: "other", Environment: "prod", Label: "Other"},
+	} {
+		if err := mem.AddTarget(ctx, target); err != nil {
+			t.Fatal(err)
+		}
+		_, err := mem.Remember(ctx, memory.WriteRequest{
+			Target: memory.TargetRef{ID: target.ID, Environment: target.Environment},
+			Kind:   memory.Fact, Text: "fixture record for " + target.ID, Provenance: memory.Provenance{Source: memory.Operator},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, _, stderr := runWithStdin(t, "", "run", "--workdir", work, "recall")
+	if code != 0 || strings.Contains(stderr, "memory is disabled") {
+		t.Fatalf("run = %d, %s", code, stderr)
+	}
+	chat.mu.Lock()
+	defer chat.mu.Unlock()
+	if len(chat.bodies) != 1 {
+		t.Fatalf("model requests = %d", len(chat.bodies))
+	}
+	req, err := json.Marshal(chat.bodies[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(req, []byte("fixture record for lab")) || bytes.Contains(req, []byte("fixture record for other")) ||
+		!bytes.Contains(req, []byte("[operational_memory ")) || !bytes.Contains(req, []byte(tools.MemoryRecallName)) {
+		t.Fatalf("target memory missing or leaking across targets: %s", req)
+	}
 }
 
 func TestRunCommandOneShot(t *testing.T) {
@@ -338,7 +398,7 @@ func TestRunCommandSessionChecks(t *testing.T) {
 	if code != 0 || !strings.Contains(stderr, "! env_passthrough: DOCKER_HOST") {
 		t.Fatalf("passthrough warning: %d %s", code, stderr)
 	}
-	if !strings.Contains(stderr, "host localhost") {
+	if host, _ := os.Hostname(); host != "" && !strings.Contains(stderr, "host "+host) {
 		t.Fatalf("header names another host: %s", stderr)
 	}
 	// A protected working directory is refused up front.

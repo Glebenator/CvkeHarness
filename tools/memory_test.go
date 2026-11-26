@@ -24,7 +24,7 @@ func TestMemoryToolsStrictEffects(t *testing.T) {
 	}{
 		{false, `{"kind":"fact","query":"web"}`, sp.SettingReadCommands,
 			[]string{`{"query":null}`, `{"query":1}`, `{"kind":"unknown"}`, `{"target":"prod"}`, `{"Kind":"fact"}`, `{"query":"a","query":"b"}`, `{}` + ` {}`, `null`, `[]`, `{"query":"` + strings.Repeat("x", 513) + `"}`}},
-		{true, `{"kind":"fact","text":"web uses TLS"}`, sp.SettingFileOverwrite,
+		{true, `{"kind":"fact","text":"web uses TLS"}`, sp.SettingMemoryWrite,
 			[]string{`{"kind":"fact","text":null}`, `{"kind":"fact","text":"a","text":"b"}`, `{"kind":"fact","text":"a","Text":"b"}`, `{"kind":"fact","text":"a","trust":"verified"}`,
 				`{"kind":"fact","text":"a","environment":"prod"}`, `{"kind":"fact","text":"   "}`, `{"kind":"fact","text":"\u001b[31m"}`, `{"text":"a"}`, `{"kind":"fact"}`, `{"kind":"fact","text":"` + strings.Repeat("x", 4097) + `"}`}},
 	} {

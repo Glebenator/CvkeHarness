@@ -3,6 +3,8 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +29,9 @@ import (
 	"github.com/glebenator/cvkeharness/internal/httputil"
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/memory"
 	"github.com/glebenator/cvkeharness/provider"
+	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/state"
 	"github.com/glebenator/cvkeharness/tools"
@@ -267,7 +271,7 @@ func turnError(err error, maxSteps int) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, errExit), errors.Is(err, context.Canceled):
+	case errors.Is(err, errExit), errors.Is(err, context.Canceled), errors.Is(err, approval.ErrOperatorCancelled):
 		return errors.New("interrupted; the turn was cancelled")
 	case errors.Is(err, agent.ErrStepLimit):
 		return fmt.Errorf("%s; raise --max-steps (now %d) or narrow the request", capitalize(err.Error()), maxSteps)
@@ -473,10 +477,50 @@ func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writ
 		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml", err)
 	}
 	runner := newSandboxRunner()
-	reg, err := newRegistry(ctx, tools.DefaultsConfig{
-		Config: cfg, Authority: auth, Sandbox: runner, Unattended: o.unattended, Home: home, WorkDir: workDir,
-		Host: sessionHost,
-	})
+	host, _ := os.Hostname()
+	if strings.TrimSpace(host) == "" {
+		host = sessionHost
+	}
+	defaults := tools.DefaultsConfig{
+		Config: cfg, Authority: auth, Sandbox: runner, Unattended: o.unattended,
+		Home: home, WorkDir: workDir, Host: host,
+	}
+	if cfg.Recovery != nil && !recovery.Supported() {
+		s.notices = append(s.notices, "recovery is unavailable on this platform")
+	} else if cfg.Recovery != nil {
+		engine, recoveryErr := recovery.New(ctx, s.store, cfg.Recovery.Options(policy.Hash))
+		if recoveryErr != nil {
+			s.notices = append(s.notices, "recovery unavailable: "+recoveryErr.Error())
+		} else {
+			defaults.Recovery = engine
+		}
+	}
+	var env string
+	var reference func(context.Context) (string, error)
+	if cfg.Target == nil {
+		s.notices = append(s.notices, "operational memory is disabled. Enroll a target with cvkeharness memory targets add and set target.id and target.environment in config.yaml")
+	} else {
+		env = cfg.Target.Environment
+		target := memory.TargetRef{ID: cfg.Target.ID, Environment: env}
+		mem, err := memory.New(ctx, s.store, auth, memory.Options{})
+		if err != nil {
+			return nil, fmt.Errorf("operational memory: %w", err)
+		}
+		id := make([]byte, 16)
+		if _, err := rand.Read(id); err != nil {
+			return nil, fmt.Errorf("generate memory session ID: %w", err)
+		}
+		output := policy.Int(sp.SettingMaxOutputBytes)
+		defaults.Memory = tools.MemoryToolsConfig{
+			Store: mem, Target: target, SessionID: hex.EncodeToString(id), OutputBytes: output,
+			Taint: func() []approval.TaintSource { return s.agent.Taint() },
+		}
+		reference = func(ctx context.Context) (string, error) {
+			recall, err := mem.Retrieve(ctx, target, memory.RetrieveOptions{MaxBytes: min(output, memory.DefaultRecallBytes)})
+			return recall.Prompt, err
+		}
+	}
+	reg, err := newRegistry(ctx, defaults)
 	if err != nil {
 		return nil, err
 	}
@@ -496,13 +540,13 @@ func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writ
 	}
 	s.agent, err = agent.New(agent.Options{
 		Model: bindings.Primary, Advisor: bindings.Fast, Registry: reg, Authority: auth, Broker: broker,
-		Observer: obs, Host: sessionHost, WorkDir: workDir, Unattended: o.unattended, MaxSteps: o.maxSteps,
+		Observer: obs, Host: host, Environment: env, Reference: reference, WorkDir: workDir, Unattended: o.unattended, MaxSteps: o.maxSteps,
 		MaxOutputBytes: policy.Int(sp.SettingMaxOutputBytes), PromptDumpPath: o.promptDump, Protected: &set,
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.header = statusHeader(runner.Status(), cfg.EffectiveSandboxMode(o.unattended), policy, bindings.Primary.ID)
+	s.header = statusHeader(runner.Status(), cfg.EffectiveSandboxMode(o.unattended), policy, bindings.Primary.ID, host)
 	return s, nil
 }
 
@@ -530,7 +574,7 @@ func resolveWorkDir(dir string, set protected.Set) (string, error) {
 	return abs, nil
 }
 
-func statusHeader(st sandbox.Status, mode config.SandboxMode, policy sp.EffectivePolicy, model string) string {
+func statusHeader(st sandbox.Status, mode config.SandboxMode, policy sp.EffectivePolicy, model, host string) string {
 	box := "sandbox " + st.Mechanism
 	if st.Version != "" {
 		box += " " + st.Version
@@ -543,7 +587,7 @@ func statusHeader(st sandbox.Status, mode config.SandboxMode, policy sp.Effectiv
 			box += " (reads need approval)"
 		}
 	}
-	return safeLine(fmt.Sprintf("cvkeharness run · host %s (this machine) · %s · profile %s · model %s", sessionHost, box, policy.Profile, model))
+	return safeLine(fmt.Sprintf("cvkeharness run · host %s (this machine) · %s · profile %s · model %s", host, box, policy.Profile, model))
 }
 
 // providerFactory builds providers for config connections, resolving API

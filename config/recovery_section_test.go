@@ -44,3 +44,35 @@ recovery:
 		t.Fatalf("unknown recovery key accepted: %v", err)
 	}
 }
+
+func TestTargetSectionValidatesStrictly(t *testing.T) {
+	cfg, err := DecodeStrict([]byte("version: 2\ntarget: {id: lab-1, environment: staging}\n"), "config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Target == nil || cfg.Target.ID != "lab-1" || cfg.Target.Environment != "staging" {
+		t.Fatalf("target = %+v", cfg.Target)
+	}
+	cfg.Clone().Target.ID = "other"
+	if cfg.Target.ID != "lab-1" {
+		t.Fatal("clone shares target configuration")
+	}
+	for _, bad := range []string{
+		"{id: lab-1, environment: staging, verified: true}",
+		"{id: 1, environment: staging}",
+		"{id: lab-1, environment: PROD}",
+		"{id: lab-1}",
+		"{id: ../lab, environment: staging}",
+	} {
+		if _, err := DecodeStrict([]byte("version: 2\ntarget: "+bad+"\n"), "config.yaml"); err == nil {
+			t.Errorf("invalid target accepted: %s", bad)
+		}
+	}
+}
+
+func TestRecoveryConfigErrorKeepsValidationMessage(t *testing.T) {
+	_, err := DecodeStrict([]byte("version: 2\nrecovery:\n  roots: [relative]\n"), "config.yaml")
+	if err == nil || !strings.Contains(err.Error(), "line 3: recovery:") || strings.Contains(err.Error(), "invalid YAML value type") {
+		t.Fatalf("recovery error = %v", err)
+	}
+}

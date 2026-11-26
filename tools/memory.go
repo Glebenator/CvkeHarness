@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/memory"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
@@ -109,9 +110,24 @@ func (t *memoryTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
 		return nil, err
 	}
 	if t.write {
-		return []sp.Effect{{Setting: sp.SettingFileOverwrite, Detail: "Update local operational memory", Target: "operational memory"}}, nil
+		return []sp.Effect{{Setting: sp.SettingMemoryWrite, Detail: "Update local operational memory", Target: "operational memory"}}, nil
 	}
 	return []sp.Effect{{Setting: sp.SettingReadCommands, Detail: "Read local operational memory", Target: "operational memory"}}, nil
+}
+
+func (t *memoryTool) Review(_ context.Context, raw json.RawMessage) (approval.EffectCard, error) {
+	effects, err := t.Effects(raw)
+	if err != nil {
+		return approval.EffectCard{}, err
+	}
+	card := approval.EffectCard{Action: t.Name(), Effects: effects, Summary: "Read target-scoped operational memory",
+		Command: secrets.Mask(string(raw)), DryRun: !t.write, Reversibility: approval.Reversible}
+	if t.write {
+		card.Summary = "Record a target-scoped operational observation"
+		card.Reversibility = approval.ReversibilityUnknown
+		card.Undo = "Retire the resulting entry using the memory CLI. An updated entry's prior revision is not retained."
+	}
+	return card, nil
 }
 
 func (t *memoryTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {

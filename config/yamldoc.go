@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/recovery"
 	"gopkg.in/yaml.v3"
 )
 
@@ -103,7 +104,7 @@ func checkTopLevelFields(doc *yaml.Node, sourcePath string) error {
 			return fmt.Errorf("%s: line %d: expected a top-level field name", sourcePath, key.Line)
 		}
 		switch key.Value {
-		case "version", "connections", "models", "security", "sandbox", "env_passthrough", "tools", "recovery":
+		case "version", "connections", "models", "security", "sandbox", "env_passthrough", "tools", "recovery", "target":
 			continue
 		case "api_keys", "safety_mode", "safety_model", "max_tokens", "routing_mode",
 			"routing_enabled", "provider", "default_model", "planning_model", "execution_model",
@@ -131,6 +132,10 @@ func checkTopLevelFields(doc *yaml.Node, sourcePath string) error {
 }
 
 func formatDecodeError(sourcePath string, err error) error {
+	var recoveryErr *recovery.ConfigError
+	if errors.As(err, &recoveryErr) {
+		return fmt.Errorf("%s: %w", sourcePath, recoveryErr)
+	}
 	// yaml.TypeError may include the unrecognized scalar verbatim. Keep the
 	// line number, plus the field name only when KnownFields rejected it.
 	var typeErr *yaml.TypeError
