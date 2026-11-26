@@ -35,6 +35,8 @@ const (
 	// recovery_failed, ...), so the audit trail does not depend on the
 	// recovery journal in the same database it describes.
 	AuditRecoveryOutcome = "recovery.outcome"
+	// AuditSystemCronOutcome records an applied, aborted, or failed crontab mutation.
+	AuditSystemCronOutcome = "systemcron.outcome"
 	// AuditToolCrashed records a tool whose Run panicked: its outcome on
 	// the host is unknown.
 	AuditToolCrashed = "tool.crashed"
@@ -94,7 +96,7 @@ func (a *localAuthority) auditAutomatic(ctx context.Context, events ...AuditEven
 func (a *localAuthority) Audit(ctx context.Context, event AuditEvent) error {
 	switch event.Kind {
 	case AuditGrantMinted, AuditGrantConsumed, AuditGrantTamper, AuditGrantRevoked, AuditApprovalDecided,
-		AuditPolicyLoaded, AuditToolDenied, AuditToolCrashed, AuditRecoveryOutcome:
+		AuditPolicyLoaded, AuditToolDenied, AuditToolCrashed, AuditRecoveryOutcome, AuditSystemCronOutcome:
 	default:
 		return errors.New("authority: unknown audit event kind")
 	}

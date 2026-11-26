@@ -178,7 +178,7 @@ func TestCronCLIAddListShowUpdateRemoveAndMasking(t *testing.T) {
 	if len(broker.cards) != 1 || strings.Contains(broker.cards[0].Command, secret) {
 		t.Fatalf("card leaked secret or missing: %+v", broker.cards)
 	}
-	if audit := env.auditLog(t); strings.Contains(audit, secret) || !strings.Contains(audit, `"applied"`) {
+	if audit := env.auditLog(t); strings.Contains(audit, secret) || !strings.Contains(audit, `"kind":"systemcron.outcome"`) || !strings.Contains(audit, `"applied"`) {
 		t.Fatalf("audit leaked secret or missing applied event:\n%s", audit)
 	}
 

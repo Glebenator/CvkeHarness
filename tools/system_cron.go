@@ -419,7 +419,7 @@ func AuditSystemCronOutcome(ctx context.Context, auth authority.Authority, plan 
 		reason += ": " + secrets.Mask(err.Error())
 	}
 	_ = auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{
-		Kind: authority.AuditRecoveryOutcome, ActionKind: SystemCronManageName,
+		Kind: authority.AuditSystemCronOutcome, ActionKind: SystemCronManageName,
 		Target:   secrets.Mask(cmp.Or(plan.Entry.ID, plan.Previous.ID, cronEntrySubject(plan.Entry), cronEntrySubject(plan.Previous))),
 		Decision: decision, Reason: reason,
 	})

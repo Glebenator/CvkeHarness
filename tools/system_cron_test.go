@@ -401,14 +401,18 @@ func TestSystemCronMaskingInListShowCardAndAudit(t *testing.T) {
 	if strings.Contains(addRes.Output, secretPass) {
 		t.Fatalf("add output leaked secret: %s", addRes.Output)
 	}
-	// Check audit event masking.
-	if len(h.auth.audits) == 0 {
-		t.Fatal("expected audit event for crontab add")
-	}
+	// The outcome uses its own audit kind and masks sensitive fields.
+	foundOutcome := false
 	for _, ev := range h.auth.audits {
+		if ev.Kind == "systemcron.outcome" && ev.Decision == "applied" && ev.ActionKind == SystemCronManageName {
+			foundOutcome = true
+		}
 		if strings.Contains(ev.Reason, secretPass) || strings.Contains(ev.Target, secretPass) {
 			t.Fatalf("audit leaked secret: %+v", ev)
 		}
+	}
+	if !foundOutcome {
+		t.Fatalf("missing systemcron.outcome for crontab add: %+v", h.auth.audits)
 	}
 	// Extract entry ID and check show masking.
 	var parsed struct {
