@@ -772,8 +772,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-03" data-status="in-progress" data-note="merged, unreviewed and unregistered; review folded into Slice 1 fix wave">
-        <input type="checkbox" aria-label="S2-03" />
+      <li class="task" id="S2-03" data-status="done" data-note="Gemini 4 Neon · reviewed and tightened by Opus; registered · systemd e2e in a privileged container">
+        <input type="checkbox" checked aria-label="S2-03" />
         <div>
           <div class="task-head"><span class="task-id">S2-03</span><span class="task-title">Build <code>service_manage</code> adapter (<code>systemd</code> / <code>launchd</code>)</span></div>
           <div class="task-desc">Typed <code>reload</code>, <code>restart</code>, <code>enable</code>, <code>disable</code>, <code>daemon-reload</code> via fixed <code>argv</code> with operator unit allow/deny lists and post-action <code>ActiveState</code> verification.</div>
@@ -781,8 +781,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-04" data-status="in-progress" data-note="merged, unregistered; review with Slice 2">
-        <input type="checkbox" aria-label="S2-04" />
+      <li class="task" id="S2-04" data-status="done" data-note="Opus 5.5 · registered; Docker e2e for stateless rollback and stateful halt passes · Slice 2 review pending">
+        <input type="checkbox" checked aria-label="S2-04" />
         <div>
           <div class="task-head"><span class="task-id">S2-04</span><span class="task-title">Build simplified <code>compose_manage</code> (Docker Compose + stateful guard)</span></div>
           <div class="task-desc">Parse resolved specs via <code>docker compose config --format json</code> (≤ 512 KB cap); block <code>privileged</code>/host-root mounts/<code>pid: host</code> unless allowlisted; pin <code>@sha256</code> digests; auto-roll back stateless services on failed <code>--wait</code>/healthcheck; trigger Tier 2 + halt-and-notify default when an updated image has a writable named volume or bind mount (<code>rollback_stateful: true</code> opt-in).</div>
@@ -790,8 +790,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-05" data-status="in-progress" data-note="merged, unreviewed and unregistered; review folded into Slice 1 fix wave">
-        <input type="checkbox" aria-label="S2-05" />
+      <li class="task" id="S2-05" data-status="done" data-note="Sol · reviewed by Opus; registered · real apt dry-run in a container; dnf and systemd-inhibit only against fakes">
+        <input type="checkbox" checked aria-label="S2-05" />
         <div>
           <div class="task-head"><span class="task-id">S2-05</span><span class="task-title">Build simplified <code>package_manage</code> (<code>apt</code> / <code>dnf</code> / <code>brew</code>)</span></div>
           <div class="task-desc">Implement dry-run manifest generation (<code>apt-get -s</code> / <code>dnf check-update</code> / <code>brew outdated --json</code>), optional Btrfs pre-snapshot, <code>systemd-inhibit --what=shutdown:sleep:idle --mode=block</code> during apply, and post-apply restart reporting delegated to <code>needrestart -r l</code> / <code>dnf needs-restarting -s</code>.</div>
@@ -826,8 +826,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-09" data-status="in-progress" data-note="wave 8: card integration across all typed tools">
-        <input type="checkbox" aria-label="S2-09" />
+      <li class="task" id="S2-09" data-status="done" data-note="Sol · one card standard for the five typed tools; agent-level e2e per family · Btrfs snapshot path never run on a real Btrfs root">
+        <input type="checkbox" checked aria-label="S2-09" />
         <div>
           <div class="task-head"><span class="task-id">S2-09</span><span class="task-title">Wire Effect Card previews for all typed recovery &amp; DevOps tools</span></div>
           <div class="task-desc">Implement <code>Review(ctx, args)</code> returning structured Effect Card structs (host/env, diffs, reversibility, Tier 1 vs Tier 2 classification) across <code>recovery_manage</code>, <code>recovery_fleet</code>, <code>compose_manage</code>, <code>package_manage</code>, and <code>service_manage</code>.</div>
