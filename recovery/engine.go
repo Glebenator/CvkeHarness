@@ -277,7 +277,7 @@ func (e *Engine) protectedPath(path string) error {
 	// .env, shell history). Recovery references certificates in service
 	// configuration; it never writes key material.
 	if secrets.IsCredentialTarget(path) {
-		return fmt.Errorf("credential or private key file is protected: %s", path)
+		return fmt.Errorf("credential or private key file is protected: %s (recovery never writes files named like private keys or secrets: *.pem and *.key may hold keys and .env files usually hold credentials, so even a public certificate chain or plain app settings under such a name are refused; change them outside the harness, or keep settings under another name)", path)
 	}
 	return nil
 }
@@ -871,30 +871,62 @@ func discardStaged(p *safefs.Dir, name string, cause error) error {
 // exact names this engine derives from op.ID and an entry index are touched,
 // each through that entry's identity-verified parent, and only while the
 // executor lock is held, so no apply is in flight.
-// A parent that no longer verifies is skipped: nothing there is provably ours.
+// A parent that no longer verifies is not touched (nothing there is
+// provably ours) but is reported in the returned *CleanupError, with the
+// staging names to check by hand; a parent that no longer exists holds
+// nothing to clean up.
 func (e *Engine) removeOrphans(op Operation) error {
-	var failures []error
+	var c CleanupError
 	for i, en := range op.Plan.Entries {
 		if en.Action == "delete" {
-			continue
-		}
-		p, err := e.entryParent(en)
-		if err != nil {
 			continue
 		}
 		names := []string{pendingName(op.ID, i)}
 		if op.Plan.Service != nil && i == 0 {
 			names = append(names, validateName(op.ID))
 		}
+		p, err := e.entryParent(en)
+		if err != nil {
+			if _, statErr := os.Lstat(filepath.Dir(en.Path)); isNotExist(statErr) {
+				continue
+			}
+			c.Skipped = append(c.Skipped, fmt.Sprintf("%s (%s)", filepath.Join(filepath.Dir(en.Path), strings.Join(names, ", ")), err))
+			continue
+		}
 		for _, name := range names {
 			if err = removeAt(p, name); err != nil && !isNotExist(err) {
-				failures = append(failures, fmt.Errorf("remove orphaned staging file beside %s: %w", en.Path, err))
+				c.Failed = append(c.Failed, fmt.Errorf("remove orphaned staging file %s beside %s: %w", name, en.Path, err))
 			}
 		}
 		p.Close()
 	}
-	return errors.Join(failures...)
+	if len(c.Skipped) == 0 && len(c.Failed) == 0 {
+		return nil
+	}
+	return &c
 }
+
+// CleanupError reports staging-file cleanup that did not complete: files
+// that could not be removed, and directories that were not checked because
+// their identity no longer matches the plan. The operation's recorded
+// status is unaffected; the listed files are the operator's to inspect.
+type CleanupError struct {
+	Failed  []error
+	Skipped []string
+}
+
+func (c *CleanupError) Error() string {
+	var parts []string
+	for _, err := range c.Failed {
+		parts = append(parts, err.Error())
+	}
+	for _, s := range c.Skipped {
+		parts = append(parts, "not checked, directory identity changed: "+s)
+	}
+	return "staging cleanup incomplete: " + strings.Join(parts, "; ")
+}
+
+func (c *CleanupError) Unwrap() []error { return c.Failed }
 
 // Recover only restores entries which still match this operation's output.
 // It never force-overwrites a conflicting destination or invents compensations.

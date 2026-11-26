@@ -97,3 +97,15 @@ func TestShellStartupFilesRefused(t *testing.T) {
 	}
 	content(t, rc, "# rc\n")
 }
+
+// The name-based credential refusal keeps protecting *.pem and .env files
+// and says why an ordinary-looking file under such a name is refused.
+func TestCredentialNameRefusalIsExplained(t *testing.T) {
+	e, root := fixture(t)
+	for _, name := range []string{"chain.pem", ".env"} {
+		_, err := e.checkPath(filepath.Join(root, "app", name))
+		if err == nil || !strings.Contains(err.Error(), "public certificate chain or plain app settings") || !strings.Contains(err.Error(), "outside the harness") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

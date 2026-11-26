@@ -186,3 +186,52 @@ func TestReconcileReadyRemovesNothing(t *testing.T) {
 	}
 	content(t, planted, "unrelated")
 }
+
+// Cleanup never silently skips: a parent whose identity cannot be
+// re-established is reported with the path and the staging file name to
+// check by hand.
+func TestOrphanCleanupReportsSkippedParent(t *testing.T) {
+	type crash struct{}
+	e, root := fixture(t)
+	dir := filepath.Join(root, "conf")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := filepath.Join(dir, "a")
+	put(t, a, "a0")
+	ctx := context.Background()
+	op := prepare(t, e, Change{Action: "replace", Path: a, Content: "a1"})
+	e.fault = func(stage string, _ int) error {
+		if stage == "rechecked" {
+			panic(crash{})
+		}
+		return nil
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = e.Apply(ctx, op.ID, op.Digest)
+	}()
+	e.fault = nil
+	// Someone replaced the directory: the staging file is now elsewhere.
+	if err := os.Rename(dir, dir+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.Reconcile(ctx, op.ID)
+	if got.Status != Unknown {
+		t.Fatalf("status %s", got.Status)
+	}
+	var cleanup *CleanupError
+	if !errors.As(err, &cleanup) || len(cleanup.Skipped) != 1 || !strings.Contains(err.Error(), a) || !strings.Contains(err.Error(), pendingName(op.ID, 0)) {
+		t.Fatalf("skipped parent not reported: %v", err)
+	}
+	// A parent that no longer exists holds nothing to clean up.
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Reconcile(ctx, op.ID); err != nil {
+		t.Fatalf("missing parent reported: %v", err)
+	}
+}

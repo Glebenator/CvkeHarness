@@ -133,7 +133,13 @@ func lockDirectory(dir *safefs.Dir) (func(), error) {
 	return func() { unix.Flock(fd, unix.LOCK_UN); unix.Close(fd) }, nil
 }
 
-func writeAt(dir *safefs.Dir, name string, b []byte, fp Fingerprint) error {
+// unlinkAt is unix.Unlinkat (a seam for the failed-cleanup test).
+var unlinkAt = unix.Unlinkat
+
+// writeAt creates name in dir with b, the ownership, mode and time of fp
+// when it exists, and syncs it. On failure it unlinks its own partial file;
+// a failed unlink is reported with the cause, never dropped.
+func writeAt(dir *safefs.Dir, name string, b []byte, fp Fingerprint) (err error) {
 	dfd := dirFD(dir)
 	fd, err := unix.Openat(dfd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if err != nil {
@@ -144,7 +150,9 @@ func writeAt(dir *safefs.Dir, name string, b []byte, fp Fingerprint) error {
 	defer func() {
 		f.Close()
 		if !ok {
-			unix.Unlinkat(dfd, name, 0)
+			if uerr := unlinkAt(dfd, name, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
+				err = errors.Join(err, fmt.Errorf("remove partial file %s (remove it by hand): %w", name, uerr))
+			}
 		}
 	}()
 	if _, err = f.Write(b); err != nil {
