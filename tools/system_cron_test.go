@@ -329,6 +329,7 @@ func TestSystemCronEffectsAndCardGoldenAndRoot(t *testing.T) {
 		Now:   time.Date(2026, 11, 26, 3, 0, 0, 0, time.UTC),
 		Width: 80,
 	})
+	t.Log("\n" + rendered)
 	for _, want := range []string{
 		"ops-box",
 		"daily at 03:00",
