@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -629,11 +628,6 @@ func TestDoctorConfigErrorLinesStayShort(t *testing.T) {
 	if c := findDoctorCheck(t, report, "config.file"); !strings.Contains(c.Message, "200 unknown top-level fields") {
 		t.Fatalf("config.file = %+v", c)
 	}
-
-	// Very long dynamic strings from any source are capped.
-	if got := shortenLine(strings.Repeat("z", 5000)); len([]rune(got)) != maxDoctorLine || !strings.HasSuffix(got, "…") {
-		t.Fatalf("shortenLine kept %d runes", len([]rune(got)))
-	}
 }
 
 func TestDoctorShowsEnvPassthroughWarnings(t *testing.T) {
@@ -781,21 +775,6 @@ func TestDoctorSurfacesDarwinSandboxWarnings(t *testing.T) {
 	assertShortLines(t, text)
 }
 
-func TestProbeLocalTCP(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Skipf("no loopback listener: %v", err)
-	}
-	addr := ln.Addr().String()
-	if !probeLocalTCP(addr) {
-		t.Fatalf("probeLocalTCP(%s) = false with a listener", addr)
-	}
-	ln.Close()
-	if probeLocalTCP(addr) {
-		t.Fatalf("probeLocalTCP(%s) = true after close", addr)
-	}
-}
-
 func TestDoctorContainerTCPProbesBothPorts(t *testing.T) {
 	home := privateTempBase(t)
 	opts := doctorTestOptions(home, filepath.Join(home, config.DirName))
@@ -830,29 +809,6 @@ models:
 		if strings.Contains(c.ID, "deprecation") || strings.Contains(c.Name, "Deprecation") {
 			t.Fatalf("unexpected deprecation check %+v", c)
 		}
-	}
-}
-
-func TestTildePath(t *testing.T) {
-	home := filepath.FromSlash("/Users/op")
-	sep := string(filepath.Separator)
-	for in, want := range map[string]string{
-		home + sep + ".cvkeharness":                  "~" + sep + ".cvkeharness",
-		"chmod 700 " + home + sep + "x":              "chmod 700 ~" + sep + "x",
-		"chmod 700 " + home:                          "chmod 700 ~",
-		home:                                         "~",
-		"(" + home + ")":                             "(~)",
-		filepath.FromSlash("/Users/operator"):        filepath.FromSlash("/Users/operator"),
-		filepath.FromSlash("/Users/op.old/x"):        filepath.FromSlash("/Users/op.old/x"),
-		filepath.FromSlash("/private/Users/op/x"):    filepath.FromSlash("/private/Users/op/x"),
-		"a " + home + sep + "b, " + home + sep + "c": "a ~" + sep + "b, ~" + sep + "c",
-	} {
-		if got := tildePath(home, in); got != want {
-			t.Errorf("tildePath(%q) = %q, want %q", in, got, want)
-		}
-	}
-	if got := tildePath(string(filepath.Separator), "/etc/x"); got != "/etc/x" {
-		t.Errorf("root home rewrote %q", got)
 	}
 }
 

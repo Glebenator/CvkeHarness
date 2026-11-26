@@ -1,6 +1,6 @@
 //go:build unix
 
-package cmd
+package doctor
 
 import (
 	"os"

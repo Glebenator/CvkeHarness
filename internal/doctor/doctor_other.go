@@ -1,6 +1,6 @@
 //go:build !unix
 
-package cmd
+package doctor
 
 func detectHostPrivileges() HostPrivileges {
 	return HostPrivileges{EUID: -1}
