@@ -852,8 +852,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
     </p>
 
     <ul class="task-list" data-slice="s3">
-      <li class="task" id="S3-01" data-status="in-progress" data-note="wave 9">
-        <input type="checkbox" aria-label="S3-01" />
+      <li class="task" id="S3-01" data-status="done" data-note="Sol · lease/CAS/approval-queue tests pass (race ×20) · unreviewed; schedules are 'every <duration>' and 'at <time>' only">
+        <input type="checkbox" checked aria-label="S3-01" />
         <div>
           <div class="task-head"><span class="task-id">S3-01</span><span class="task-title">Build hardened <code>scheduler/</code> &amp; daemon supervisor</span></div>
           <div class="task-desc">Single-job claim + unique owner-token CAS (<code>RowsAffected == 1</code>), cancel job <code>ctx</code> on lost heartbeat renewal, column-scoped CAS completion, per-job error isolation + backoff + <code>ctx.Done()</code> select, resumable blocked <code>at</code> jobs, <code>≥ 1m</code> min interval, recursive <code>run_now</code> guard, and hardened systemd unit (safe directive set).</div>
@@ -861,7 +861,7 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S3-02" data-status="todo" data-note="">
+      <li class="task" id="S3-02" data-status="in-progress" data-note="wave 12">
         <input type="checkbox" aria-label="S3-02" />
         <div>
           <div class="task-head"><span class="task-id">S3-02</span><span class="task-title">Implement per-job pinning, policy-change tripwire &amp; fixed-schema webhook</span></div>
@@ -870,7 +870,7 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S3-03" data-status="todo" data-note="">
+      <li class="task" id="S3-03" data-status="in-progress" data-note="wave 12">
         <input type="checkbox" aria-label="S3-03" />
         <div>
           <div class="task-head"><span class="task-id">S3-03</span><span class="task-title">Add minimal deterministic probe → LLM-on-drift scheduled job mode</span></div>
@@ -924,7 +924,7 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S3-09" data-status="todo" data-note="">
+      <li class="task" id="S3-09" data-status="in-progress" data-note="wave 12">
         <input type="checkbox" aria-label="S3-09" />
         <div>
           <div class="task-head"><span class="task-id">S3-09</span><span class="task-title">Build TUI Jobs/Runs/Recovery &amp; Config/Doctor views + streamlined onboarding</span></div>
