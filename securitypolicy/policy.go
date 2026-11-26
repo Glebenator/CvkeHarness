@@ -450,18 +450,6 @@ func (p EffectivePolicy) List(id string) []string { return slices.Clone(p.lists[
 // ask decisions. Advice is display-only: Evaluate never consults it.
 func (p EffectivePolicy) Advisor() bool { return p.Profile == ProfileLLMAdvisor }
 
-// Deprecation is retained for doctor.
-type Deprecation struct {
-	Field   string `json:"field"`
-	From    string `json:"from"`
-	To      string `json:"to"`
-	Message string `json:"message"`
-}
-
-// Deprecations returns an empty slice.
-// TODO(coordinator): remove with doctor's deprecation check
-func (p EffectivePolicy) Deprecations() []Deprecation { return nil }
-
 // OverrideCount returns how many settings come from overrides.
 func (p EffectivePolicy) OverrideCount() int {
 	count := 0

@@ -69,9 +69,6 @@ func TestLoadFromDirValidAndFastFallback(t *testing.T) {
 	if mustPolicy(t, cfg).Profile != securitypolicy.ProfileReasonable {
 		t.Fatalf("Policy().Profile = %q, want reasonable", mustPolicy(t, cfg).Profile)
 	}
-	if len(mustPolicy(t, cfg).Deprecations()) != 0 {
-		t.Fatalf("unexpected deprecations: %+v", mustPolicy(t, cfg).Deprecations())
-	}
 
 	primary, err := cfg.ResolveModel(provider.Primary)
 	if err != nil {

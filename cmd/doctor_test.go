@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -51,10 +54,13 @@ security:
 sandbox: preferred
 `, 0o700, 0o600)
 
-	if err := os.WriteFile(filepath.Join(cfgDir, "hmac.key"), []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "authority.key"), []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(cfgDir, "state.db"), []byte("sqlite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "audit.jsonl"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -81,6 +87,7 @@ sandbox: preferred
 		},
 		TrustedPath: func() []string { return []string{"/usr/bin", "/bin"} },
 		Resolver:    resolver,
+		TCPProbe:    func(string) bool { return false },
 	})
 
 	if report.Summary.Problems != 0 || report.Summary.Warnings != 0 {
@@ -100,28 +107,29 @@ sandbox: preferred
 		t.Fatalf("doctor non-color output contained ANSI escape codes:\n%s", got)
 	}
 
-	// Normalize the dynamic temp dir path for exact golden comparison.
-	normalized := strings.ReplaceAll(got, cfgDir, "<CFG_DIR>")
+	// The home directory is shown as ~, so the golden needs no temp path.
+	normalized := got
 	want := strings.Join([]string{
 		"CvkeHarness Doctor (darwin/arm64)",
+		"Note: doctor runs configured exec:// and keychain:// helpers to verify them (--no-resolve skips this)",
 		"",
 		"Sandbox",
 		"  [OK]   Mechanism                       seatbelt (darwin 25.5.0) — Tier A confinement active",
 		"  [OK]   Sandbox mode                    interactive: preferred (config), unattended: preferred (config)",
 		"  [OK]   Privileges & sockets            not root, not in docker group, no reachable container sockets",
-		"  [OK]   no_new_privs caveat             Seatbelt blocks setuid escalation in Tier A; setuid helpers (such as ps or ping) fail in confined reads (Linux uses PR_SET_NO_NEW_PRIVS)",
+		"  [OK]   Tier A caveat                   ps, top and lsof cannot run in Tier A (setuid binaries and other processes' task information are blocked); run them as approved Tier B commands",
+		"  [OK]   Container TCP API               nothing listening on localhost ports 2375 or 2376",
 		"",
 		"Configuration & State",
-		"  [OK]   Config directory                <CFG_DIR> (owner-only 0700)",
-		"  [OK]   Config file                     <CFG_DIR>/config.yaml (owner-only 0600, schema v2)",
-		"  [OK]   State & HMAC key                hmac.key (0600), state.db (0600)",
+		"  [OK]   Config directory                ~/.cvkeharness (owner-only 0700)",
+		"  [OK]   Config file                     ~/.cvkeharness/config.yaml (owner-only 0600, schema v2)",
+		"  [OK]   State files                     authority.key (0600), state.db (0600), audit.jsonl (0600)",
 		"",
 		"Security Policy",
 		"  [OK]   Effective policy                reasonable (policy_hash: " + pol.Hash + ")",
-		"  [OK]   Deprecations                    no deprecated security settings",
 		"",
 		"Secrets",
-		"  [OK]   connections.openrouter.api_key  env://OPENROUTER_API_KEY resolves (40 bytes)",
+		"  [OK]   connections.openrouter.api_key  env://OPENROUTER_API_KEY resolves",
 		"",
 		"Trusted PATH",
 		"  [OK]   Core binaries                   sh=/usr/bin/sh, cat=/usr/bin/cat, ls=/usr/bin/ls, grep=/usr/bin/grep, find=/usr/bin/find, git=/usr/bin/git",
@@ -157,6 +165,26 @@ sandbox: preferred
 	if len(decoded.Checks) != 11 {
 		t.Fatalf("JSON checks len = %d, want 11", len(decoded.Checks))
 	}
+	var shape map[string]json.RawMessage
+	if err := json.Unmarshal(rawJSON, &shape); err != nil {
+		t.Fatal(err)
+	}
+	if len(shape) != 3 || shape["platform"] == nil || shape["summary"] == nil || shape["checks"] == nil {
+		t.Fatalf("JSON top-level keys changed: %s", rawJSON)
+	}
+	var checks []map[string]json.RawMessage
+	if err := json.Unmarshal(shape["checks"], &checks); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range checks {
+		for k := range c {
+			switch k {
+			case "group", "id", "name", "status", "message", "next_step":
+			default:
+				t.Fatalf("unexpected check key %q in %s", k, rawJSON)
+			}
+		}
+	}
 }
 
 func TestDoctorGoldenSeveralProblems(t *testing.T) {
@@ -179,10 +207,12 @@ security:
   version: 2
   profile: llm_advisor
 sandbox: required
+env_passthrough:
+  - HTTPS_PROXY
 `, 0o755, 0o600)
 
-	// Bad mode on hmac.key (0644 instead of 0600).
-	if err := os.WriteFile(filepath.Join(cfgDir, "hmac.key"), []byte("keydata"), 0o644); err != nil {
+	// Bad mode on authority.key (0644 instead of 0600).
+	if err := os.WriteFile(filepath.Join(cfgDir, "authority.key"), []byte("keydata"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -214,6 +244,7 @@ sandbox: required
 		},
 		TrustedPath: func() []string { return []string{"/usr/bin", "/bin"} },
 		Resolver:    resolver,
+		TCPProbe:    func(addr string) bool { return addr == "127.0.0.1:2375" },
 	})
 
 	if report.Summary.Problems == 0 || report.Summary.Warnings == 0 {
@@ -228,11 +259,11 @@ sandbox: required
 		t.Fatal(err)
 	}
 
-	got := FormatDoctorText(report, false)
-	normalized := strings.ReplaceAll(got, cfgDir, "<CFG_DIR>")
+	normalized := FormatDoctorText(report, false)
 
 	want := strings.Join([]string{
 		"CvkeHarness Doctor (linux/amd64)",
+		"Note: doctor runs configured exec:// and keychain:// helpers to verify them (--no-resolve skips this)",
 		"",
 		"Sandbox",
 		"  [FAIL] Mechanism                   landlock unavailable (kernel does not support Landlock) — commands will run UNCONFINED",
@@ -242,17 +273,20 @@ sandbox: required
 		"  [WARN] Privileges & sockets        docker group ⇒ Tier A socket unconfined; reachable sockets: /var/run/docker.sock",
 		"                                     Next: Run CvkeHarness as an unprivileged user outside the docker group, and use typed container tools for Docker access.",
 		"  [OK]   no_new_privs caveat         Tier A sets PR_SET_NO_NEW_PRIVS; setuid helpers (such as ping) are unavailable in confined reads",
+		"  [WARN] Container TCP API           something is listening on 127.0.0.1:2375 (container-engine API port); any command the agent runs can reach it",
+		"                                     Next: Turn off the engine's TCP listener and use its Unix socket, or require TLS client certificates on 2376.",
 		"",
 		"Configuration & State",
-		"  [FAIL] Config directory            config directory <CFG_DIR> has permissions 0755, expected 0700",
-		"                                     Next: chmod 700 <CFG_DIR>",
-		"  [OK]   Config file                 <CFG_DIR>/config.yaml (owner-only 0600, schema v2)",
-		"  [FAIL] State & HMAC key            hmac.key <CFG_DIR>/hmac.key has permissions 0644, expected 0600",
-		"                                     Next: chmod 600 <CFG_DIR>/hmac.key",
+		"  [FAIL] Config directory            config directory ~/.cvkeharness has permissions 0755, expected 0700",
+		"                                     Next: chmod 700 ~/.cvkeharness",
+		"  [OK]   Config file                 ~/.cvkeharness/config.yaml (owner-only 0600, schema v2)",
+		"  [WARN] Env passthrough             PASSTHROUGH_WARNING",
+		"                                     Next: Remove HTTPS_PROXY from env_passthrough unless Tier B commands need it.",
+		"  [FAIL] State files                 authority.key ~/.cvkeharness/authority.key has permissions 0644, expected 0600",
+		"                                     Next: chmod 600 ~/.cvkeharness/authority.key",
 		"",
 		"Security Policy",
 		"  [OK]   Effective policy            llm advisor (policy_hash: " + pol.Hash + ")",
-		"  [OK]   Deprecations                no deprecated security settings",
 		"",
 		"Secrets",
 		"  [FAIL] connections.openai.api_key  env://MISSING_OPENAI_KEY failed to resolve: environment variable MISSING_OPENAI_KEY is not set",
@@ -262,9 +296,14 @@ sandbox: required
 		"  [FAIL] Core binaries               missing core binaries: grep (found: sh=/usr/bin/sh, cat=/usr/bin/cat, ls=/usr/bin/ls, find=/usr/bin/find, git=/usr/bin/git)",
 		"                                     Next: Install grep into a trusted PATH directory (/usr/bin:/bin).",
 		"",
-		"Summary: 4 ok, 1 warning, 6 problems",
+		"Summary: 3 ok, 3 warnings, 6 problems",
 		"",
 	}, "\n")
+	passWarn := (&config.Config{EnvPassthrough: []string{"HTTPS_PROXY"}}).EnvPassthroughWarnings()
+	if len(passWarn) != 1 {
+		t.Fatalf("expected one passthrough warning for HTTPS_PROXY, got %q", passWarn)
+	}
+	want = strings.Replace(want, "PASSTHROUGH_WARNING", passWarn[0], 1)
 	if normalized != want {
 		t.Fatalf("golden problems mismatch:\n--- GOT ---\n%s--- WANT ---\n%s", normalized, want)
 	}
@@ -278,8 +317,8 @@ sandbox: required
 	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
 		t.Fatalf("json.Unmarshal: %v", err)
 	}
-	if decoded.Summary != (DoctorSummary{OK: 4, Warnings: 1, Problems: 6}) {
-		t.Fatalf("JSON summary = %+v, want 3/5/6", decoded.Summary)
+	if decoded.Summary != (DoctorSummary{OK: 3, Warnings: 3, Problems: 6}) {
+		t.Fatalf("JSON summary = %+v, want 3/3/6", decoded.Summary)
 	}
 	for _, c := range decoded.Checks {
 		if c.Status != DoctorOK && c.NextStep == "" {
@@ -308,6 +347,7 @@ func TestDoctorSanitizesANSIAndBidiInDynamicStrings(t *testing.T) {
 		SocketProbe: func(string) bool { return false },
 		LookPath:    func(name string) (string, error) { return "/usr/bin/" + name, nil },
 		TrustedPath: func() []string { return []string{"/usr/bin"} },
+		TCPProbe:    func(string) bool { return false },
 	})
 
 	txt := FormatDoctorText(report, false)
@@ -341,6 +381,7 @@ sandbox: preferred
 	t.Cleanup(func() {
 		if dCmd, _, err := rootCmd.Find([]string{"doctor"}); err == nil && dCmd != nil {
 			_ = dCmd.Flags().Set("json", "false")
+			_ = dCmd.Flags().Set("no-resolve", "false")
 		}
 	})
 
@@ -352,8 +393,11 @@ sandbox: preferred
 	if strings.Contains(out, secretVal) || strings.Contains(errOut, secretVal) {
 		t.Fatal("doctor CLI leaked secret value")
 	}
-	if !strings.Contains(out, "resolves (38 bytes)") {
-		t.Fatalf("doctor CLI output missing resolves byte count:\n%s", out)
+	if !strings.Contains(out, "env://DOCTOR_TEST_API_KEY resolves\n") || strings.Contains(out, "bytes") {
+		t.Fatalf("doctor CLI output must say the secret resolves without its length:\n%s", out)
+	}
+	if !strings.Contains(out, "Note: doctor runs configured exec:// and keychain:// helpers to verify them") {
+		t.Fatalf("doctor CLI output missing the helper note:\n%s", out)
 	}
 	if strings.Contains(out, "\x1b[") {
 		t.Fatalf("doctor CLI emitted ANSI escapes despite NO_COLOR/non-TTY:\n%s", out)
@@ -384,5 +428,430 @@ sandbox: preferred
 	}
 	if parsedErr.Summary.Problems == 0 {
 		t.Fatalf("expected >=1 problem when secret fails to resolve, got %+v", parsedErr.Summary)
+	}
+
+	// --no-resolve skips resolution, so the broken secret is not a problem.
+	code, out, _ = runRootCmd(t, "doctor", "--json=false", "--no-resolve")
+	if code != 0 || !strings.Contains(out, "env://DOCTOR_TEST_API_KEY not checked (--no-resolve)") ||
+		!strings.Contains(out, "Note: secret_refs are not resolved (--no-resolve)") ||
+		strings.Contains(out, "helpers to verify them") {
+		t.Fatalf("doctor --no-resolve exited %d:\n%s", code, out)
+	}
+}
+
+func doctorTestOptions(home, cfgDir string) DoctorOptions {
+	return DoctorOptions{
+		ConfigDir: cfgDir,
+		HomeDir:   home,
+		OS:        "darwin",
+		Arch:      "arm64",
+		SandboxStatus: func() sandbox.Status {
+			return sandbox.Status{Available: true, Mechanism: "seatbelt", Version: "darwin 25.5.0"}
+		},
+		Privileges:  func() HostPrivileges { return HostPrivileges{EUID: 501} },
+		SocketProbe: func(string) bool { return false },
+		LookPath:    func(name string) (string, error) { return "/usr/bin/" + name, nil },
+		TrustedPath: func() []string { return []string{"/usr/bin", "/bin"} },
+		TCPProbe:    func(string) bool { return false },
+	}
+}
+
+func findDoctorCheck(t *testing.T, report DoctorReport, id string) DoctorCheck {
+	t.Helper()
+	for _, c := range report.Checks {
+		if c.ID == id {
+			return c
+		}
+	}
+	t.Fatalf("no %s check in %+v", id, report.Checks)
+	return DoctorCheck{}
+}
+
+func assertShortLines(t *testing.T, text string) {
+	t.Helper()
+	for _, line := range strings.Split(text, "\n") {
+		if n := len([]rune(line)); n > 400 {
+			t.Errorf("line is %d characters: %q", n, line)
+		}
+	}
+}
+
+func TestDoctorMissingConfigIsOneWarning(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, config.DirName)
+	report := RunDoctor(context.Background(), doctorTestOptions(home, cfgDir))
+	text := FormatDoctorText(report, false)
+
+	if report.Summary.Warnings != 1 || report.Summary.Problems != 0 {
+		t.Fatalf("missing config: want exactly 1 warning, got %+v\n%s", report.Summary, text)
+	}
+	c := findDoctorCheck(t, report, "config.file")
+	if c.Name != "Config" || c.Status != DoctorWarning || c.Message != "~/.cvkeharness/config.yaml not found" || c.NextStep != "cvkeharness config init" {
+		t.Fatalf("config check = %+v", c)
+	}
+	for _, id := range []string{"policy.effective", "secrets.refs"} {
+		if c := findDoctorCheck(t, report, id); c.Status != DoctorOK || c.Message != "skipped (no config)" {
+			t.Errorf("%s = %+v, want skipped (no config)", id, c)
+		}
+	}
+	if c := findDoctorCheck(t, report, "state.files"); c.Message != "none present yet (authority.key, state.db, audit.jsonl)" {
+		t.Errorf("state.files = %+v", c)
+	}
+	for _, forbidden := range []string{home, "migrate", "Config directory", "Deprecation", "hmac.key", "will be created"} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("output contains %q:\n%s", forbidden, text)
+		}
+	}
+}
+
+func TestDoctorMissingConfigShowsBadDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix directory modes")
+	}
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, config.DirName)
+	if err := os.Mkdir(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	report := RunDoctor(context.Background(), doctorTestOptions(home, cfgDir))
+	if c := findDoctorCheck(t, report, "config.dir"); c.Status != DoctorProblem || c.NextStep != "chmod 700 ~/.cvkeharness" {
+		t.Fatalf("config.dir = %+v", c)
+	}
+	if c := findDoctorCheck(t, report, "config.file"); c.Status != DoctorWarning {
+		t.Fatalf("config.file = %+v", c)
+	}
+}
+
+// doctorV1Config is a v1-format config.yaml with 15 top-level fields v2
+// does not know, carrying values that must never be printed.
+const doctorV1Config = `api_keys:
+  openrouter: sk-or-v1-doctorv1fixturesecret000000001
+  tavily: tvly-doctorv1fixturesecret0003
+max_tokens: 4096
+routing_mode: auto_within_policy
+routing_enabled: true
+safety_mode: llm_judge
+safety_model: fixture/safety-model
+default_model: fixture/default-model
+planning_model: fixture/planning-model
+execution_model: fixture/execution-model
+curation_model: fixture/curation-model
+allowed_commands:
+  - df
+capability_policy: strict
+memory_capture: declarations
+approved_models:
+  - fixture/approved-model
+favorite_models:
+  - fixture/favorite-model
+`
+
+func TestDoctorV1ConfigIsOneShortLine(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, config.DirName)
+	writeDoctorFixtureConfig(t, cfgDir, doctorV1Config, 0o700, 0o600)
+	report := RunDoctor(context.Background(), doctorTestOptions(home, cfgDir))
+
+	c := findDoctorCheck(t, report, "config.file")
+	want := DoctorCheck{
+		Group:    "Configuration & State",
+		ID:       "config.file",
+		Name:     "Config file",
+		Status:   DoctorProblem,
+		Message:  "~/.cvkeharness/config.yaml is not a valid v2 config (15 unknown fields, e.g. api_keys, max_tokens, routing_mode)",
+		NextStep: "v2 does not read v1 configuration: move this file aside, then run cvkeharness config init",
+	}
+	if c != want {
+		t.Fatalf("config.file =\n%+v\nwant\n%+v", c, want)
+	}
+	if report.Summary.Problems != 1 || report.Summary.Warnings != 0 {
+		t.Fatalf("v1 config: want one problem and no warnings, got %+v\n%s", report.Summary, FormatDoctorText(report, false))
+	}
+	for _, id := range []string{"policy.effective", "secrets.refs"} {
+		if c := findDoctorCheck(t, report, id); c.Message != "skipped (config not loaded)" {
+			t.Errorf("%s = %+v", id, c)
+		}
+	}
+	text := FormatDoctorText(report, false)
+	assertShortLines(t, text)
+	for _, forbidden := range []string{"migrate", "config.Config", "doctorv1fixturesecret", "4096", "auto_within_policy", "declarations", "fixture/", home} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("output contains %q:\n%s", forbidden, text)
+		}
+	}
+}
+
+func TestDoctorInvalidV2ConfigUsesConfigError(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, config.DirName)
+	const body = `version: 2
+colour: blue
+connections:
+  openrouter:
+    name: OpenRouter
+    provider: openrouter
+    api_key: env://OPENROUTER_API_KEY
+models:
+  primary:
+    connection: openrouter
+    model: anthropic/claude-sonnet-4.6
+`
+	writeDoctorFixtureConfig(t, cfgDir, body, 0o700, 0o600)
+	c := findDoctorCheck(t, RunDoctor(context.Background(), doctorTestOptions(home, cfgDir)), "config.file")
+	if c.Message != "~/.cvkeharness/config.yaml is not a valid v2 config (1 unknown field: colour)" ||
+		c.NextStep != "Fix ~/.cvkeharness/config.yaml, then re-run cvkeharness doctor." {
+		t.Fatalf("config.file = %+v", c)
+	}
+
+	// An old schema version is a v1 file too.
+	writeDoctorFixtureConfig(t, cfgDir, strings.Replace(body, "version: 2\ncolour: blue\n", "version: 1\n", 1), 0o700, 0o600)
+	c = findDoctorCheck(t, RunDoctor(context.Background(), doctorTestOptions(home, cfgDir)), "config.file")
+	if !strings.HasPrefix(c.Message, "~/.cvkeharness/config.yaml is not a valid v2 config (version: unsupported config schema version 1") ||
+		!strings.HasPrefix(c.NextStep, "v2 does not read v1 configuration") {
+		t.Fatalf("config.file = %+v", c)
+	}
+}
+
+func TestDoctorConfigErrorLinesStayShort(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, config.DirName)
+	var b strings.Builder
+	b.WriteString("version: 2\n")
+	for i := 0; i < 200; i++ {
+		b.WriteString("unknown_field_with_a_rather_long_name_" + strings.Repeat("x", 20) + "_" + string(rune('a'+i%26)) + strings.Repeat("y", i) + ": 1\n")
+	}
+	writeDoctorFixtureConfig(t, cfgDir, b.String(), 0o700, 0o600)
+	report := RunDoctor(context.Background(), doctorTestOptions(home, cfgDir))
+	assertShortLines(t, FormatDoctorText(report, false))
+	if c := findDoctorCheck(t, report, "config.file"); !strings.Contains(c.Message, "200 unknown fields, e.g. ") {
+		t.Fatalf("config.file = %+v", c)
+	}
+
+	// Very long dynamic strings from any source are capped.
+	if got := shortenLine(strings.Repeat("z", 5000)); len([]rune(got)) != maxDoctorLine || !strings.HasSuffix(got, "…") {
+		t.Fatalf("shortenLine kept %d runes", len([]rune(got)))
+	}
+}
+
+func TestDoctorShowsEnvPassthroughWarnings(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, config.DirName)
+	writeDoctorFixtureConfig(t, cfgDir, `version: 2
+connections:
+  local:
+    name: Local
+    provider: lmstudio
+models:
+  primary:
+    connection: local
+    model: local-model
+env_passthrough:
+  - DOCKER_HOST
+  - HTTPS_PROXY
+`, 0o700, 0o600)
+	report := RunDoctor(context.Background(), doctorTestOptions(home, cfgDir))
+	var got []string
+	for _, c := range report.Checks {
+		if strings.HasPrefix(c.ID, "config.env_passthrough.") {
+			if c.Status != DoctorWarning || c.NextStep == "" {
+				t.Errorf("passthrough check = %+v", c)
+			}
+			got = append(got, c.Message)
+		}
+	}
+	cfg := &config.Config{EnvPassthrough: []string{"DOCKER_HOST", "HTTPS_PROXY"}}
+	want := cfg.EnvPassthroughWarnings()
+	if len(want) != 2 || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("passthrough warnings = %q, want %q", got, want)
+	}
+}
+
+func TestDoctorNoResolveRunsNoHelper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec:// helper script needs a Unix shell")
+	}
+	home := privateTempBase(t)
+	cfgDir := filepath.Join(home, config.DirName)
+	helperDir := filepath.Join(home, "helpers")
+	if err := os.MkdirAll(helperDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(helperDir, "ran")
+	helper := filepath.Join(helperDir, "secret.sh")
+	const secretVal = "doctor-helper-secret-value-0123456789"
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\n: > '"+marker+"'\necho "+secretVal+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeDoctorFixtureConfig(t, cfgDir, `version: 2
+connections:
+  openrouter:
+    name: OpenRouter
+    provider: openrouter
+    api_key: exec://`+helper+`
+models:
+  primary:
+    connection: openrouter
+    model: anthropic/claude-sonnet-4.6
+`, 0o700, 0o600)
+
+	opts := doctorTestOptions(home, cfgDir)
+	opts.NoResolve = true
+	report := RunDoctor(context.Background(), opts)
+	got := FormatDoctorText(report, false)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("--no-resolve ran the exec:// helper:\n%s", got)
+	}
+	if c := findDoctorCheck(t, report, "secrets.connections.openrouter.api_key"); c.Status != DoctorOK || c.Message != "exec://.../secret.sh not checked (--no-resolve)" {
+		t.Fatalf("secret check = %+v", c)
+	}
+	if !strings.Contains(got, "Note: secret_refs are not resolved (--no-resolve)\n") || strings.Contains(got, "helpers to verify them") {
+		t.Fatalf("unexpected header:\n%s", got)
+	}
+
+	// Control: without --no-resolve the helper runs and only "resolves" is
+	// printed, never the value or its length.
+	opts.NoResolve = false
+	report = RunDoctor(context.Background(), opts)
+	got = FormatDoctorText(report, false)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("helper did not run without --no-resolve:\n%s", got)
+	}
+	if c := findDoctorCheck(t, report, "secrets.connections.openrouter.api_key"); c.Status != DoctorOK || c.Message != "exec://.../secret.sh resolves" {
+		t.Fatalf("secret check = %+v\n%s", c, got)
+	}
+	data, err := FormatDoctorJSON(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{got, string(data)} {
+		if strings.Contains(out, secretVal) || strings.Contains(out, "bytes") || regexp.MustCompile(`\b`+strconv.Itoa(len(secretVal))+`\b`).MatchString(out) {
+			t.Fatalf("output reveals the secret or its length:\n%s", out)
+		}
+	}
+}
+
+// doctorDarwinWarnings mirrors the macOS runner's Status().Warnings.
+var doctorDarwinWarnings = []string{
+	"Tier A on macOS can see other processes' command lines: Seatbelt does not mediate sysctl(KERN_PROCARGS2), so a confined program can read the arguments of other processes of the same user (pgrep and pkill are blocked because their sysmond lookup is denied)",
+	"ps, top and lsof are unavailable in Tier A on macOS: setuid binaries cannot be executed and other processes' file and task information is denied",
+	"Tier A on macOS can reach localhost TCP services: outbound TCP is not confined, so a container-engine API on 127.0.0.1:2375/2376 or any other unauthenticated local service is reachable",
+}
+
+func TestDoctorSurfacesDarwinSandboxWarnings(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		// Keep the fixture in step with the real runner.
+		if real := sandbox.Default().Status(); real.Available && strings.Join(real.Warnings, "\n") != strings.Join(doctorDarwinWarnings, "\n") {
+			t.Fatalf("macOS runner warnings changed; update doctorDarwinWarnings:\n%q", real.Warnings)
+		}
+	}
+	home := t.TempDir()
+	opts := doctorTestOptions(home, filepath.Join(home, config.DirName))
+	opts.SandboxStatus = func() sandbox.Status {
+		return sandbox.Status{Available: true, Mechanism: "seatbelt", Version: "darwin 25.5.0", Warnings: doctorDarwinWarnings}
+	}
+	report := RunDoctor(context.Background(), opts)
+
+	var shown []DoctorCheck
+	for _, c := range report.Checks {
+		if strings.HasPrefix(c.ID, "sandbox.warning.") {
+			shown = append(shown, c)
+		}
+	}
+	if len(shown) != 2 || shown[0].Message != doctorDarwinWarnings[0] || shown[1].Message != doctorDarwinWarnings[2] {
+		t.Fatalf("sandbox warnings = %+v", shown)
+	}
+	for _, c := range shown {
+		if c.Group != "Sandbox" || c.Status != DoctorWarning || c.NextStep == "" {
+			t.Errorf("sandbox warning check = %+v", c)
+		}
+	}
+	caveat := findDoctorCheck(t, report, "sandbox.tier_a_caveat")
+	if caveat.Name != "Tier A caveat" || !strings.HasPrefix(caveat.Message, "ps, top and lsof cannot run in Tier A") {
+		t.Fatalf("caveat = %+v", caveat)
+	}
+	text := FormatDoctorText(report, false)
+	for _, forbidden := range []string{"no_new_privs", "NO_NEW_PRIVS", "ping"} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("macOS output mentions %q:\n%s", forbidden, text)
+		}
+	}
+	assertShortLines(t, text)
+}
+
+func TestProbeLocalTCP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("no loopback listener: %v", err)
+	}
+	addr := ln.Addr().String()
+	if !probeLocalTCP(addr) {
+		t.Fatalf("probeLocalTCP(%s) = false with a listener", addr)
+	}
+	ln.Close()
+	if probeLocalTCP(addr) {
+		t.Fatalf("probeLocalTCP(%s) = true after close", addr)
+	}
+}
+
+func TestDoctorContainerTCPProbesBothPorts(t *testing.T) {
+	home := t.TempDir()
+	opts := doctorTestOptions(home, filepath.Join(home, config.DirName))
+	var probed []string
+	opts.TCPProbe = func(addr string) bool {
+		probed = append(probed, addr)
+		return addr == "[::1]:2376"
+	}
+	c := findDoctorCheck(t, RunDoctor(context.Background(), opts), "sandbox.container_tcp")
+	if strings.Join(probed, " ") != "127.0.0.1:2375 127.0.0.1:2376 [::1]:2375 [::1]:2376" {
+		t.Fatalf("probed %q", probed)
+	}
+	if c.Status != DoctorWarning || !strings.HasPrefix(c.Message, "something is listening on [::1]:2376 (container-engine API port); Tier A does not confine localhost TCP") {
+		t.Fatalf("container tcp = %+v", c)
+	}
+}
+
+func TestDoctorHasNoDeprecationCheck(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, config.DirName)
+	writeDoctorFixtureConfig(t, cfgDir, `version: 2
+connections:
+  local:
+    name: Local
+    provider: lmstudio
+models:
+  primary:
+    connection: local
+    model: local-model
+`, 0o700, 0o600)
+	for _, c := range RunDoctor(context.Background(), doctorTestOptions(home, cfgDir)).Checks {
+		if strings.Contains(c.ID, "deprecation") || strings.Contains(c.Name, "Deprecation") {
+			t.Fatalf("unexpected deprecation check %+v", c)
+		}
+	}
+}
+
+func TestTildePath(t *testing.T) {
+	home := filepath.FromSlash("/Users/op")
+	sep := string(filepath.Separator)
+	for in, want := range map[string]string{
+		home + sep + ".cvkeharness":                  "~" + sep + ".cvkeharness",
+		"chmod 700 " + home + sep + "x":              "chmod 700 ~" + sep + "x",
+		"chmod 700 " + home:                          "chmod 700 ~",
+		home:                                         "~",
+		"(" + home + ")":                             "(~)",
+		filepath.FromSlash("/Users/operator"):        filepath.FromSlash("/Users/operator"),
+		filepath.FromSlash("/Users/op.old/x"):        filepath.FromSlash("/Users/op.old/x"),
+		filepath.FromSlash("/private/Users/op/x"):    filepath.FromSlash("/private/Users/op/x"),
+		"a " + home + sep + "b, " + home + sep + "c": "a ~" + sep + "b, ~" + sep + "c",
+	} {
+		if got := tildePath(home, in); got != want {
+			t.Errorf("tildePath(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := tildePath(string(filepath.Separator), "/etc/x"); got != "/etc/x" {
+		t.Errorf("root home rewrote %q", got)
 	}
 }
