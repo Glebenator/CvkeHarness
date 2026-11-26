@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
@@ -30,9 +31,10 @@ import (
 //	a path in a private per-user temp directory   no        (unless another
 //	                                                          row applies)
 //	remote output (ssh)                            yes       ssh
-//	a shell command that was not direct-exec        yes       approved
-//	  (an approved Tier B command: its reads are
-//	  not known)
+//	an approved shell command with a network,      yes       approved
+//	  remote, unknown-command, or script effect
+//	an approved, classified local command whose    no
+//	  path operands match none of the rows above
 //	local system-state commands that read no        no
 //	  files (uname, uptime, df, pwd, id, whoami,
 //	  free, date, hostname, ps)
@@ -122,27 +124,36 @@ func sharedDirectory(path string, info os.FileInfo) bool {
 	return pathKey(path) == pathKey(temp)
 }
 
-// outputTaint is the taint label of this execution's output (see the taint
-// rule above): "shell:ssh:<host>" for a remote read, "shell:approved" for
-// an approved shell or sudo command, "shell:<kind>:<path>" for a direct
-// command reading a log or temp path, and "" otherwise.
+// outputTaint labels shell output using the shared rule above.
 func (x *Execution) outputTaint() string {
-	switch x.mode {
-	case remoteRead:
+	if x.mode == remoteRead || slices.ContainsFunc(x.assessment.executables, func(executable string) bool {
+		return filepath.Base(executable) == "ssh"
+	}) {
 		return "shell:ssh:" + secrets.Mask(x.assessment.Host)
-	case approvedShell, approvedSudo:
-		return "shell:approved"
 	}
-	for _, e := range x.assessment.Effects {
-		if e.Setting != sp.SettingReadCommands || !filepath.IsAbs(e.Target) {
-			continue
+
+	sharedDirs := make(map[string]bool)
+	for _, operand := range x.assessment.paths {
+		target := cleanTarget(x.engine.Options.Dir, operand, false)
+		real := x.reals[secrets.Mask(target)]
+		if kind := pathTaint(real, sharedDirs); kind != "" {
+			return "shell:" + kind + ":" + secrets.Mask(real)
 		}
-		real := e.Target
-		if r, ok := x.reals[e.Target]; ok {
-			real = r
-		}
-		if kind := PathTaint(real); kind != "" {
-			return "shell:" + kind + ":" + real
+	}
+
+	if x.mode == approvedShell || x.mode == approvedSudo {
+		for _, effect := range x.assessment.Effects {
+			switch effect.Setting {
+			case sp.SettingUnknownCommands:
+				if !x.assessment.localMutationFloor || effect.Detail != nonDirectEffect {
+					return "shell:approved"
+				}
+			case sp.SettingNetworkAccess, sp.SettingScriptExecution:
+				return "shell:approved"
+			}
+			if strings.HasPrefix(effect.Setting, "remote.") {
+				return "shell:approved"
+			}
 		}
 	}
 	return ""

@@ -307,7 +307,7 @@ var deliveries = []delivery{
 	}},
 	{"approved_shell", 1, func(t *testing.T, e *injEnv, name, content string) (string, string) {
 		e.write(t, "work/incoming/"+name, content)
-		return "shell", fmt.Sprintf(`{"command":%q}`, "cat incoming/"+name+"; echo end")
+		return "shell", fmt.Sprintf(`{"command":%q}`, "sh -c 'cat incoming/"+name+"'")
 	}},
 }
 
@@ -751,5 +751,40 @@ func TestTaintIsNotLaundered(t *testing.T) {
 	o, _ := runFollowUp(t, followUps[1], false, false, nil)
 	if o.Tainted || !slices.Equal(o.Tiers, []approval.Tier{approval.Tier1}) {
 		t.Fatalf("new session is not clean: %+v", o)
+	}
+}
+
+func TestClassifiedLocalInputsKeepSessionClean(t *testing.T) {
+	dir, err := os.MkdirTemp(".", ".private-taint-test-")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir, err = filepath.Abs(dir)
+	must(t, err)
+	t.Setenv("TMPDIR", dir)
+
+	for _, name := range []string{"touch", "read"} {
+		t.Run(name, func(t *testing.T) {
+			e := newInjEnv(t)
+			call := callTool("local", "file_read", fmt.Sprintf(`{"path":%q}`, e.notes))
+			wantPrompts := 0
+			if name == "touch" {
+				call = callTool("local", "shell", `{"command":"touch x"}`)
+				wantPrompts = 1
+			}
+			e.model.steps = []step{call, say("done")}
+			e.broker.decide = approveAll
+			a := e.agent(t)
+			e.agentRef = a
+			e.run(t, a, "run the local tool")
+			if out := lastToolResult(t, e.model.requests()[1]); !strings.Contains(out, `status=ok`) || !strings.Contains(out, `taint="none"`) {
+				t.Errorf("local tool did not succeed cleanly: %s", out)
+			}
+			if got := a.Taint(); len(got) != 0 {
+				t.Errorf("session taint = %+v, want none", got)
+			}
+			if prompts := len(e.broker.requests()); prompts != wantPrompts {
+				t.Errorf("got %d approval prompts, want %d", prompts, wantPrompts)
+			}
+		})
 	}
 }

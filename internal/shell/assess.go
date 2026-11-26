@@ -88,6 +88,9 @@ type Assessment struct {
 	paths          []string
 	localPrivilege bool
 	executables    []string
+	// localMutationFloor identifies a classified local mutation whose
+	// policy still receives the non-direct-execution approval effect.
+	localMutationFloor bool
 }
 
 // AssessShellCommand computes the effects of exact command bytes under policy.
@@ -151,7 +154,8 @@ type analyzer struct {
 	stdin stdinInfo
 	// vars are prefix and env assignments visible to the command being
 	// classified and the code it runs.
-	vars map[string]string
+	vars               map[string]string
+	stableTopLevelCall bool
 }
 
 // stdinInfo describes a command's standard input: literal texts known
@@ -201,6 +205,8 @@ func displayable(s string) bool {
 func parse(s string, lang syntax.LangVariant) (*syntax.File, error) {
 	return syntax.NewParser(syntax.Variant(lang), syntax.KeepComments(true)).Parse(strings.NewReader(s), "")
 }
+
+const nonDirectEffect = "syntax or operands are outside the direct-execution subset"
 
 func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 	if depth > maxDepth || !displayable(command) {
@@ -280,7 +286,11 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 
 	plan := &Plan{Mode: LocalRead}
 	if !collect(bash.Stmts[0], calls, sshStages, redirs, plan) {
-		a.unknown("syntax or operands are outside the direct-execution subset")
+		a.result.localMutationFloor = depth == 0 && portable && plainCall(bash.Stmts[0]) &&
+			a.segments == before+1 && a.stableTopLevelCall && slices.ContainsFunc(a.result.Effects, func(effect sp.Effect) bool {
+			return filesystemChange(effect.Setting)
+		})
+		a.unknown(nonDirectEffect)
 		return nil
 	}
 	if plan.Mode == RemoteRead && (len(plan.Stages) != 1 || len(plan.Stages[0].Redirects) != 0) {
@@ -540,6 +550,9 @@ func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinI
 		a.add(sp.SettingCredentialAccess, "literal credential in decoded arguments", "")
 	}
 	read, ssh := a.command(argv, expanded, remote, depth)
+	if depth == 0 && len(argv) != 0 {
+		a.stableTopLevelCall = safe && trustedSpelling(argv[0])
+	}
 	if read && !remote && !trustedSpelling(argv[0]) {
 		a.add(sp.SettingUnknownCommands, "executable path is outside the root-owned system directories", argv[0])
 		read = false

@@ -413,10 +413,7 @@ func TestOutputTaintRule(t *testing.T) {
 			t.Errorf("%q: taint %q, want tainted=%v", tc.command, got, tc.tainted)
 		}
 	}
-	x, err := e.Preflight("uname -a; uname -a")
-	if err != nil || x.outputTaint() != "shell:approved" {
-		t.Errorf("approved command taint %q %v", x.outputTaint(), err)
-	}
+
 }
 
 func TestPathTaintTable(t *testing.T) {
@@ -488,5 +485,55 @@ func TestPathTaintChecksTempDirectoryPermissions(t *testing.T) {
 		if got := PathTaint(filepath.Join(dir, "nested", "note.txt")); got != TaintTemp {
 			t.Errorf("%s directory taint = %q, want %q", name, got, TaintTemp)
 		}
+	}
+}
+
+func TestApprovedShellOutputTaint(t *testing.T) {
+	e, _ := executionEngine(t, "cat", "ssh")
+	// Use a private directory outside the known shared roots even if a
+	// Linux test runner defaults to /tmp.
+	dir, err := os.MkdirTemp(".", ".shell-taint-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Options.Dir = dir
+	t.Setenv("TMPDIR", dir)
+	shared := filepath.Join(dir, "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command, taintPrefix string
+	}{
+		{"touch x", ""},
+		{"cat note.txt; printf done", "shell:approved"},
+		{"ls /tmp; printf done", "shell:temp:"},
+		{"cat shared/note.txt; printf done", "shell:temp:"},
+		{"touch app.log", "shell:log:"},
+		{"curl https://example.invalid", "shell:approved"},
+		{"ssh edge.test uname", "shell:ssh:edge.test"},
+		{"ssh edge.test 'uname; id'", "shell:ssh:edge.test"},
+		{"cvke-unknown-test-command", "shell:approved"},
+		{"sh -c 'printf done'", "shell:approved"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			// Network and remote commands are preflighted only.
+			x, err := e.Preflight(tc.command)
+			if err != nil || !x.NeedsApproval() {
+				t.Fatalf("expected approved route: %+v %v", x.Assessment(), err)
+			}
+			got := x.outputTaint()
+			if (tc.taintPrefix == "" && got != "") || !strings.HasPrefix(got, tc.taintPrefix) {
+				t.Errorf("taint %q, want prefix %q; effects %+v", got, tc.taintPrefix, x.assessment.Effects)
+			}
+		})
 	}
 }

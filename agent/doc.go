@@ -32,12 +32,9 @@
 //
 // # Post-taint lock
 //
-// A session is tainted once any tool result carried content a third party
-// can write (the rule is in internal/shell/taint.go): web results, the
-// journal and service status, files under log directories or named *.log,
-// files under shared temp locations, ssh output, and the output of any
-// shell command that was not direct-exec. From then on, for the rest of
-// the session, the default lock applies:
+// A session is tainted when a tool result matches the third-party-content
+// rule in internal/shell/taint.go. The default lock then applies for the
+// rest of the session:
 //
 //   - A call whose effects are all commands.read runs exactly as the policy
 //     says: reading more is how the operator investigates.
