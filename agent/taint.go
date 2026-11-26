@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 // maxTaintSources bounds the per-session taint record; once it is nearly
 // full one marker entry stands for every later source.
 const maxTaintSources = 32
+
+const probeTaintSource = "scheduled_probe"
 
 // TaintCall is what a TaintLock sees about one tool call.
 type TaintCall struct {
@@ -87,17 +90,23 @@ var lockClasses = map[string]effectClass{
 }
 
 // lockedCall reports whether the lock escalates a call with these effects:
-// any effect outside the read and memory classes (an empty list included).
-func lockedCall(effects []sp.Effect) bool {
+// any effect outside the permitted classes (an empty list included).
+func lockedCall(effects []sp.Effect, allowMemory bool) bool {
 	if len(effects) == 0 {
 		return true
 	}
 	for _, e := range effects {
-		if c, ok := lockClasses[e.Setting]; !ok || (c != classRead && c != classMemory) {
+		if c, ok := lockClasses[e.Setting]; !ok || (c != classRead && !(allowMemory && c == classMemory)) {
 			return true
 		}
 	}
 	return false
+}
+
+func (call TaintCall) unattendedProbe() bool {
+	return call.Unattended && slices.ContainsFunc(call.Taint, func(source approval.TaintSource) bool {
+		return source.Label == probeTaintSource
+	})
 }
 
 // postTaintLock is the default TaintLock. It holds no state: the session's
@@ -106,7 +115,9 @@ func lockedCall(effects []sp.Effect) bool {
 type postTaintLock struct{}
 
 func (postTaintLock) Gate(_ context.Context, call TaintCall, decision sp.Decision) (sp.Decision, string) {
-	if len(call.Taint) == 0 || !lockedCall(call.Effects) {
+	// Probe drift sessions only diagnose. Other tainted sessions may still
+	// make memory writes, which the memory layer handles as untrusted.
+	if len(call.Taint) == 0 || !lockedCall(call.Effects, !call.unattendedProbe()) {
 		return decision, ""
 	}
 	source := call.Taint[0].Label

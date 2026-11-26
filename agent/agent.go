@@ -57,6 +57,10 @@ var ErrIncompleteAnswer = errors.New("incomplete answer")
 // ErrApprovalDeferred ends a scheduled turn when its broker queued an action.
 var ErrApprovalDeferred = errors.New("scheduled action is waiting for approval")
 
+// ErrProbeActionDenied ends an unattended probe turn when the taint lock
+// denies an action.
+var ErrProbeActionDenied = errors.New("unattended probe action denied by the taint lock")
+
 // Options configures an Agent. Registry, Authority, Broker and Model are
 // required.
 type Options struct {
@@ -323,10 +327,9 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 	var res TurnResult
 	content := secrets.Mask(userText)
 	if probe != nil {
-		const source = "scheduled_probe"
-		a.taint.add(source, a.opts.Now())
+		a.taint.add(probeTaintSource, a.opts.Now())
 		body, cut := boundOutput(probe.output, a.opts.MaxOutputBytes)
-		content += "\n\n" + wrapResult(source, ToolFailed, source, cut || probe.truncated, body)
+		content += "\n\n" + wrapResult(probeTaintSource, ToolFailed, probeTaintSource, cut || probe.truncated, body)
 	}
 	a.refreshReference(ctx)
 	a.messages = append(a.messages, provider.Message{Role: provider.RoleUser, Content: content})
@@ -390,7 +393,7 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 			if stop != nil {
 				status, detail := ToolSkipped, "an earlier tool in this turn crashed"
 				switch {
-				case errors.Is(stop, ErrApprovalDeferred):
+				case errors.Is(stop, ErrApprovalDeferred), errors.Is(stop, ErrProbeActionDenied):
 					detail = "an earlier tool ended this turn"
 				case errors.Is(stop, approval.ErrOperatorCancelled):
 					status, detail = ToolCancelled, "the operator cancelled the turn"

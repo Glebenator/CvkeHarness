@@ -99,14 +99,14 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		a.emitTool(EventToolStarted, ev)
 		return a.refuse(ctx, ev, display, err), nil
 	}
-	decision, reason := a.decide(ctx, tool.Name(), args, effects)
+	decision, reason, stop := a.decide(ctx, tool.Name(), args, effects)
 	ev.Decision = string(decision)
 	a.emitTool(EventToolStarted, ev)
 	switch decision {
 	case sp.DecisionAllow, sp.DecisionAsk:
 	default:
 		a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(decision), reason)
-		return a.finish(ev, ToolDenied, reason), nil
+		return a.finish(ev, ToolDenied, reason), stop
 	}
 
 	// A Reviewer may bind its Run to what Review computed (package_manage
@@ -147,9 +147,9 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	if effectDigest(fresh) != effectDigest(effects) {
 		return a.finish(ev, ToolError, "not run: what the action would do changed after it was reviewed; it needs a fresh approval"), nil
 	}
-	if d, why := a.decide(ctx, tool.Name(), args, fresh); d != sp.DecisionAllow && d != sp.DecisionAsk {
+	if d, why, stop := a.decide(ctx, tool.Name(), args, fresh); d != sp.DecisionAllow && d != sp.DecisionAsk {
 		a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(d), why)
-		return a.finish(ev, ToolDenied, why), nil
+		return a.finish(ev, ToolDenied, why), stop
 	}
 	grant, err := a.approvedGrant(ctx, scope, digest, resumed)
 	if err != nil {
@@ -197,7 +197,7 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 			start()
 			return a.refuse(ctx, ev, display, err), nil
 		}
-		decision, reason := a.decide(ctx, tool.Name(), args, review.Assessment.Effects)
+		decision, reason, stop := a.decide(ctx, tool.Name(), args, review.Assessment.Effects)
 		if review.NeedsApproval && decision == sp.DecisionAllow {
 			decision, reason = sp.DecisionAsk, "the command needs approval to run ("+review.Card.Summary+")"
 		}
@@ -213,7 +213,7 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 		case sp.DecisionAsk:
 		default:
 			a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(decision), reason)
-			return a.finish(ev, ToolDenied, reason), nil
+			return a.finish(ev, ToolDenied, reason), stop
 		}
 		review.Card.Operation = nil
 		digest, status, detail, resumed := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason)
@@ -314,15 +314,23 @@ func (a *Agent) runTool(ctx context.Context, tool tools.Tool, args json.RawMessa
 }
 
 // decide evaluates effects under the current policy, then lets the
-// TaintLock make the decision stricter (never laxer).
-func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, effects []sp.Effect) (sp.Decision, string) {
+// TaintLock make the decision stricter (never laxer). A denial by the lock
+// during unattended probe diagnosis ends the turn before another model call.
+func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, effects []sp.Effect) (sp.Decision, string, error) {
 	verdict := a.opts.Authority.Policy().Evaluate(effects)
 	decision, reason := verdict.Decision, strings.Join(verdict.Reasons, "; ")
 	if a.opts.TaintLock != nil {
-		locked, why := a.opts.TaintLock.Gate(ctx, TaintCall{
+		call := TaintCall{
 			Tool: name, Args: bytes.Clone(args), Effects: append([]sp.Effect(nil), effects...),
 			Taint: a.taint.snapshot(), Unattended: a.opts.Unattended,
-		}, decision)
+		}
+		locked, why := a.opts.TaintLock.Gate(ctx, call, decision)
+		if locked == sp.DecisionDeny && why != "" && call.unattendedProbe() {
+			if decision == sp.DecisionDeny && reason != "" {
+				why = oneLine(reason, 100) + "; " + why
+			}
+			return sp.DecisionDeny, why, ErrProbeActionDenied
+		}
 		if s := stricter(decision, locked); s != decision {
 			decision, reason = s, why
 		} else if decision == sp.DecisionAsk && locked == decision && why != "" {
@@ -333,7 +341,7 @@ func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, e
 	if reason == "" {
 		reason = "policy decision: " + string(decision)
 	}
-	return decision, reason
+	return decision, reason, nil
 }
 
 // approve asks the broker about card and audits the answer. It returns

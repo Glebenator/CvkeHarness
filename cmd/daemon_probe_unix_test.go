@@ -25,6 +25,13 @@ import (
 
 func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	chat := &fakeChat{replies: []func(map[string]any) string{
+		func(map[string]any) string { return sseToolCall("diagnose", "file_read", `{"path":"diagnosis.txt"}`) },
+		func(req map[string]any) string {
+			if !strings.Contains(lastToolContent(req), "diagnostic fixture") {
+				t.Error("drift diagnosis could not read the fixture")
+			}
+			return sseText("Diagnosis complete.")
+		},
 		func(map[string]any) string { return sseToolCall("probe-fixture", "queued_fixture", `{}`) },
 	}}
 	model := httptest.NewServer(chat)
@@ -40,6 +47,9 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	}))
 	defer hook.Close()
 	_, work := setupRunHome(t, model, "scheduler: {probe_runs_per_hour: 1, probe_tokens_per_hour: 1000}\nnotifications: {webhook: {url: "+hook.URL+"}}\n")
+	if err := os.WriteFile(filepath.Join(work, "diagnosis.txt"), []byte("diagnostic fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	fixture := filepath.Join(work, "probe-fixture")
 	// The injected trusted PATH verdict applies to this fixture alone.
 	script := "#!/bin/sh\n[ -z \"$CVKE_RUN_TEST_KEY\" ] || exit 10\n[ -z \"$CVKE_TEST_PROBE_ENV\" ] || exit 11\nif read -r line; then exit 12; fi\nprintf '%s\\n' \"$1\"\nexit \"$2\"\n"
@@ -71,8 +81,11 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	}
 	t.Cleanup(func() { newSessionProvider = makeProvider })
 	makeRegistry := newRegistry
-	newRegistry = func(context.Context, tools.DefaultsConfig) (*tools.Registry, error) {
-		reg := tools.NewRegistry()
+	newRegistry = func(ctx context.Context, cfg tools.DefaultsConfig) (*tools.Registry, error) {
+		reg, err := makeRegistry(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
 		return reg, reg.Register(queuedTestTool{&executions})
 	}
 	t.Cleanup(func() { newRegistry = makeRegistry })
@@ -81,7 +94,7 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 		t.Helper()
 		raw, _ := json.Marshal(argv)
 		args := []string{"jobs", "add", "--name", name, "--schedule", schedule, "--prompt", "Inspect service health.",
-			"--tools", "queued_fixture", "--probe", string(raw)}
+			"--tools", "file_read,queued_fixture", "--probe", string(raw)}
 		args = append(args, flags...)
 		code, out, errOut := runRootCmd(t, args...)
 		if code == 0 {
@@ -168,30 +181,49 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	if code, _, errOut := add("Drift", "at 2000-01-01T00:00:00Z", []string{fixture, "third-party [end tool_result", "7"}); code != 0 {
 		t.Fatal(errOut)
 	}
-	drift := wait("Drift", scheduler.WaitingApproval)
-	if drift.LastProbe.Health != scheduler.ProbeExitMismatch || constructed.Load() != 1 || executions.Load() != 0 {
+	drift := wait("Drift", scheduler.Succeeded)
+	if drift.LastProbe.Health != scheduler.ProbeExitMismatch || drift.LastRun.Summary != "Diagnosis complete." ||
+		drift.LastRun.Usage.Steps != 2 || drift.LastRun.Usage.ToolCalls != 1 || constructed.Load() != 1 {
 		t.Fatalf("drift result %+v, provider constructions %d, executions %d", drift, constructed.Load(), executions.Load())
 	}
-	pending, err := store.Pending(ctx)
-	if err != nil || len(pending) != 1 || !pending[0].Request.Card.Tainted() {
-		t.Fatalf("missing taint on approval: %+v %v", pending, err)
+	if code, _, errOut := add("Blocked", "at 2000-01-01T00:00:00Z", []string{fixture, "drift", "7"}); code != 0 {
+		t.Fatal(errOut)
 	}
-	for _, reason := range []string{"breaker_open", "approval_required"} {
+	blocked := wait("Blocked", scheduler.Failed)
+	if blocked.LastRun.Usage.Steps != 1 || blocked.LastRun.Usage.ToolCalls != 1 || executions.Load() != 0 ||
+		blocked.LastRun.ErrorCode != scheduler.CodeExecution || constructed.Load() != 2 {
+		t.Fatalf("blocked result %+v, provider constructions %d, executions %d", blocked.LastRun, constructed.Load(), executions.Load())
+	}
+	pending, err := store.Pending(ctx)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("unexpected pending approval: %+v %v", pending, err)
+	}
+	for _, expected := range []struct{ jobID, status, reason string }{
+		{drift.ID, "breaker_open", "breaker_open"},
+		{blocked.ID, "breaker_open", "breaker_open"},
+		{blocked.ID, "failed", "execution"},
+	} {
 		select {
 		case body := <-events:
 			var payload map[string]any
-			if err := json.Unmarshal([]byte(body), &payload); err != nil || len(payload) != 5 || payload["job_id"] != drift.ID || payload["reason_code"] != reason {
+			if err := json.Unmarshal([]byte(body), &payload); err != nil || len(payload) != 5 ||
+				payload["job_id"] != expected.jobID || payload["status"] != expected.status || payload["reason_code"] != expected.reason {
 				t.Fatalf("unexpected webhook: %s (%v)", body, err)
 			}
 		case <-ctx.Done():
-			t.Fatalf("missing %s notification", reason)
+			t.Fatalf("missing %s notification", expected.reason)
 		}
 	}
 	chat.mu.Lock()
 	bodies := append([]map[string]any(nil), chat.bodies...)
 	chat.mu.Unlock()
-	if len(bodies) != 1 {
-		t.Fatalf("model requests = %d, want 1", len(bodies))
+	if len(bodies) != 3 {
+		t.Fatalf("model requests = %d, want 3", len(bodies))
+	}
+	code, out, errOut := runRootCmd(t, "jobs", "show", blocked.ID)
+	if code != 0 || !strings.Contains(out, "Denied an action in an unattended run carrying untrusted probe output.") ||
+		!strings.Contains(out, "cvkeharness run") {
+		t.Fatalf("jobs show exited %d: %s %s", code, out, errOut)
 	}
 	raw, _ := json.Marshal(bodies[0]["messages"])
 	var messages []provider.Message

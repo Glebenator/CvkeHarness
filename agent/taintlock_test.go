@@ -24,11 +24,11 @@ func TestLockClassesCoverCatalogue(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"", "no.such.setting", sp.SettingMaxOutputBytes} {
-		if !lockedCall([]sp.Effect{{Setting: id}}) {
+		if !lockedCall([]sp.Effect{{Setting: id}}, true) {
 			t.Errorf("setting %q is not treated as mutating", id)
 		}
 	}
-	if !lockedCall(nil) {
+	if !lockedCall(nil, true) {
 		t.Error("an empty effect list is not locked")
 	}
 }
@@ -83,6 +83,11 @@ func TestPostTaintLockRules(t *testing.T) {
 		if got != r.in && !strings.Contains(why, "untrusted content (web_fetch:example.org)") {
 			t.Errorf("%s: reason %q", r.name, why)
 		}
+	}
+	probe := TaintCall{Effects: eff(sp.SettingMemoryWrite), Unattended: true,
+		Taint: []approval.TaintSource{{Label: probeTaintSource}}}
+	if got, _ := (postTaintLock{}).Gate(t.Context(), probe, sp.DecisionAsk); got != sp.DecisionDeny {
+		t.Errorf("unattended probe memory write: got %s, want deny", got)
 	}
 	_, why := postTaintLock{}.Gate(context.Background(), TaintCall{Effects: eff(sp.SettingFileCreate),
 		Taint: append(tainted, approval.TaintSource{Label: "log_inspect:journal"})}, sp.DecisionAllow)
