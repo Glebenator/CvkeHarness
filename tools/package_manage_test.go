@@ -171,7 +171,23 @@ func (f fakePackageTools) apt(t *testing.T, fixture string) {
 	t.Helper()
 	f.binary(t, "apt-get", "if [ \"$1\" = -s ]; then\n"+fakePackageOutput(packageFixture(t, fixture))+
 		"else\n printf 'applied %s %s\\n' \"$DEBIAN_FRONTEND\" \"$NEEDRESTART_MODE\"\nfi")
-	f.binary(t, "dpkg-query", "printf 'bash\\tyes\\nnginx\\t\\n'")
+	f.dpkgAfter(t, fixture)
+}
+
+// dpkgAfter fakes dpkg-query: the essential flags, and the installed
+// versions a correct application of fixture leaves.
+func (f fakePackageTools) dpkgAfter(t *testing.T, fixture string) {
+	t.Helper()
+	var m packageManifest
+	_ = parseAptManifest(packageFixture(t, fixture), &m)
+	var rows strings.Builder
+	for _, p := range m.Packages {
+		if p.Action != "remove" {
+			fmt.Fprintf(&rows, "%s\tarm64\t%s\tii \n", p.Name, p.After)
+		}
+	}
+	f.binary(t, "dpkg-query", "case \"$2\" in *Essential*) printf 'bash\\tyes\\nnginx\\t\\n';; *) "+
+		fakePackageOutput(rows.String())+";; esac")
 }
 
 func runPackageTest(t *testing.T, tool Tool, raw json.RawMessage) Result {
@@ -241,10 +257,10 @@ func TestPackagePlansAndArgv(t *testing.T) {
 	}{
 		{"apt", "linux", "plan", "nginx", "", "-s -o APT::Get::allow-remove-essential=false install nginx", ""},
 		{"apt", "linux", "plan", "", "", "-s -o APT::Get::allow-remove-essential=false dist-upgrade", ""},
-		{"apt", "linux", "install", "nginx", "", "-s -o APT::Get::allow-remove-essential=false install nginx", "-y -o Dpkg::Options::=--force-confold -o APT::Get::allow-remove-essential=false install nginx"},
-		{"apt", "linux", "upgrade", "nginx", "", "-s -o APT::Get::allow-remove-essential=false --only-upgrade install nginx", "-y -o Dpkg::Options::=--force-confold -o APT::Get::allow-remove-essential=false --only-upgrade install nginx"},
-		{"apt", "linux", "upgrade", "", `,"all":true`, "-s -o APT::Get::allow-remove-essential=false dist-upgrade", "-y -o Dpkg::Options::=--force-confold -o APT::Get::allow-remove-essential=false dist-upgrade"},
-		{"apt", "linux", "remove", "nginx", "", "-s -o APT::Get::allow-remove-essential=false remove nginx", "-y -o Dpkg::Options::=--force-confold -o APT::Get::allow-remove-essential=false remove nginx"},
+		{"apt", "linux", "install", "nginx", "", "-s -o APT::Get::allow-remove-essential=false install nginx", "-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false install nginx"},
+		{"apt", "linux", "upgrade", "nginx", "", "-s -o APT::Get::allow-remove-essential=false --only-upgrade install nginx", "-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false --only-upgrade install nginx"},
+		{"apt", "linux", "upgrade", "", `,"all":true`, "-s -o APT::Get::allow-remove-essential=false dist-upgrade", "-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false dist-upgrade"},
+		{"apt", "linux", "remove", "nginx", "", "-s -o APT::Get::allow-remove-essential=false remove nginx", "-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false remove nginx"},
 		{"dnf", "linux", "plan", "nginx", "", "--color=never --cacheonly --assumeno install nginx", ""},
 		{"dnf", "linux", "plan", "", "", "--color=never --cacheonly check-update", ""},
 		{"dnf", "linux", "install", "nginx", "", "--color=never --cacheonly --assumeno install nginx", "--color=never --setopt=metadata_expire=-1 --setopt=*.metadata_expire=-1 --setopt=check_config_file_age=False -y install nginx"},
@@ -274,7 +290,7 @@ func TestPackagePlansAndArgv(t *testing.T) {
 				t.Errorf("dry = %s, want %s", dry, c.dry)
 			}
 			if c.apply != "" {
-				argv, err := f.tool.applyArgv(a)
+				argv, _, err := f.tool.applyArgv(a, packageManifest{})
 				if err != nil || strings.Join(argv[1:], " ") != c.apply {
 					t.Errorf("apply = %v, %v, want %s", argv, err, c.apply)
 				}
@@ -294,7 +310,7 @@ func TestPackagePlanRunsReadOnly(t *testing.T) {
 	}
 	got := runPackageTest(t, f.tool, raw)
 	var m packageManifest
-	if err := json.Unmarshal([]byte(got.Output), &m); err != nil || m.Counts.Install != 3 || got.Taint != "package_manage:apt" {
+	if err := json.Unmarshal([]byte(got.Output), &m); err != nil || m.Counts.Install != 3 || got.Taint != "" {
 		t.Fatalf("run = %+v, manifest = %+v, err = %v", got, m, err)
 	}
 	if log := f.calls(t); strings.Count(log, "apt-get\t-s\t") != 2 || strings.Contains(log, "\t-y\t") {
@@ -451,21 +467,45 @@ func TestPackageApplyInhibitSudoAndRestart(t *testing.T) {
 	f := packageFakes(t, "linux")
 	f.apt(t, "apt-single.txt")
 	f.tool.euid = func() int { return 501 }
-	f.binary(t, "systemd-inhibit", "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"")
+	inhibit := f.binary(t, "systemd-inhibit", "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"")
 	f.binary(t, "needrestart", fakePackageOutput("NEEDRESTART-VER: 3.6\nNEEDRESTART-KSTA: 3\nNEEDRESTART-SVC: sshd.service\nNEEDRESTART-SVC: nginx.service\n"))
-	// proc pins system sudo. Assert its production argv builder directly;
-	// execution uses a fake launcher with a different basename so proc's
-	// launcher guard continues to reject every fake called 'sudo'.
-	path, err := execSudoForTest(f)
-	if err == nil && (len(path) != 4 || path[1] != "-n" || path[2] != "--" || path[3] != filepath.Join(f.dir, "env")) {
-		t.Fatalf("proc.SudoArgv = %v", path)
-	}
-	if err != nil && !errors.Is(err, proc.ErrSudoDenied) {
+	// The production elevation adapter must accept both fixed shapes; no
+	// env (or other launcher) is nested inside sudo (I2).
+	f.tool.resolveSudo = proc.SudoArgv
+	a, err := f.tool.operation(json.RawMessage(`{"action":"upgrade","packages":["nginx"]}`))
+	if err != nil {
 		t.Fatal(err)
 	}
-	f.binary(t, "env", "exec /usr/bin/env \"$@\"")
+	m, err := f.tool.manifest(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, _, err := f.tool.applyArgv(a, m)
+	switch {
+	case errors.Is(err, proc.ErrSudoDenied) && strings.Contains(err.Error(), "sudo"):
+		t.Logf("no pinned system sudo here: %v", err)
+	case err != nil:
+		t.Fatalf("proc.SudoArgv refused the inhibited shape: %v", err)
+	default:
+		if real[1] != "-n" || real[2] != "--" || real[3] != inhibit || slices.ContainsFunc(real, func(s string) bool { return filepath.Base(s) == "env" || strings.Contains(s, "DEBIAN_FRONTEND") }) {
+			t.Fatalf("proc.SudoArgv = %q", real)
+		}
+	}
+	must(t, os.Remove(inhibit))
+	if bare, _, err := f.tool.applyArgv(a, m); err == nil && (bare[3] != filepath.Join(f.dir, "apt-get") || slices.Contains(bare, inhibit)) {
+		t.Fatalf("uninhibited shape = %q", bare)
+	} else if err != nil && !errors.Is(err, proc.ErrSudoDenied) {
+		t.Fatalf("proc.SudoArgv refused the plain shape: %v", err)
+	}
+	f.binary(t, "systemd-inhibit", "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"")
+
+	// Execution goes through a fake launcher with another basename, so
+	// proc's launcher guard keeps rejecting every fake called "sudo".
 	sudo := f.binary(t, "fake-sudo", "shift 2\nexec \"$@\"")
 	f.tool.resolveSudo = func(tier proc.Tier, argv []string) ([]string, error) {
+		if _, err := proc.SudoArgv(tier, argv); err != nil && !errors.Is(err, proc.ErrSudoDenied) {
+			t.Fatalf("proc.SudoArgv(%q) = %v", argv, err)
+		}
 		if tier != proc.TierB || !slices.Equal(argv[:3], []string{"sudo", "-n", "--"}) {
 			t.Fatalf("bad sudo request %s %q", tier, argv)
 		}
@@ -473,23 +513,52 @@ func TestPackageApplyInhibitSudoAndRestart(t *testing.T) {
 	}
 	raw := json.RawMessage(`{"action":"upgrade","packages":["nginx"]}`)
 	card := packageReviewFor(t, f.tool, raw)
-	if !strings.HasPrefix(card.Command, sudo+" -n -- ") || !strings.Contains(card.Command, `"--why=Applying package changes"`) {
+	if !strings.HasPrefix(card.Command, sudo+" -n -- ") || !strings.Contains(card.Command, `"--why=Applying package changes"`) ||
+		!strings.HasSuffix(card.Command, "--only-upgrade install nginx=1.26.3") {
 		t.Fatalf("card command = %s", card.Command)
 	}
 	got, err := f.tool.Run(context.Background(), raw)
-	if err != nil || !strings.Contains(got.Output, "Services needing restart: nginx.service, sshd.service. Reboot required: yes.") ||
-		!strings.Contains(got.Output, "applied noninteractive l") {
+	if err != nil || got.Failed || !strings.Contains(got.Output, "Services needing restart: nginx.service, sshd.service. Reboot required: yes.") ||
+		!strings.Contains(got.Output, "applied noninteractive l") || !strings.Contains(got.Output, "Verified: the installed versions match the reviewed plan.") {
 		t.Fatalf("run = %+v, %v", got, err)
 	}
 	log := strings.ReplaceAll(f.calls(t), f.dir+string(filepath.Separator), "")
-	if !strings.Contains(log, "fake-sudo\t-n\t--\tsystemd-inhibit\t--what=shutdown:sleep:idle\t--mode=block\t--who=cvkeharness\t--why=Applying package changes\t--\tenv\tLC_ALL=C\tDEBIAN_FRONTEND=noninteractive\tNEEDRESTART_MODE=l\tapt-get\t-y") ||
-		!strings.Contains(log, "needrestart\t-b\t-r\tl\n") {
+	if !strings.Contains(log, "fake-sudo\t-n\t--\tsystemd-inhibit\t--what=shutdown:sleep:idle\t--mode=block\t--who=cvkeharness\t--why=Applying package changes\t--\tapt-get\t-y\t-o\tDpkg::Options::=--force-confdef\t") ||
+		!strings.Contains(log, "needrestart\t-b\t-r\tl\n") || strings.Contains(log, "\tenv\t") {
 		t.Fatalf("unexpected log:\n%s", log)
 	}
 }
 
-func execSudoForTest(f fakePackageTools) ([]string, error) {
-	return proc.SudoArgv(proc.TierB, []string{"sudo", "--", filepath.Join(f.dir, "env")})
+// Without systemd-inhibit the card and the result say so (Q5).
+func TestPackageMissingInhibitIsStated(t *testing.T) {
+	f := packageFakes(t, "linux")
+	f.apt(t, "apt-single.txt")
+	raw := json.RawMessage(`{"action":"upgrade","packages":["nginx"]}`)
+	card := packageReviewFor(t, f.tool, raw)
+	res := runPackageTest(t, f.tool, raw)
+	for _, text := range []string{card.Summary, res.Output} {
+		if !strings.Contains(text, packageNoInhibit) {
+			t.Fatalf("missing inhibit note in %q", text)
+		}
+	}
+}
+
+// The transaction applies the reviewed versions, and a different installed
+// result is reported as a failure (I1).
+func TestPackageAppliesAndVerifiesReviewedVersions(t *testing.T) {
+	f := packageFakes(t, "linux")
+	f.apt(t, "apt-single.txt")
+	raw := json.RawMessage(`{"action":"upgrade","packages":["nginx"]}`)
+	packageReviewFor(t, f.tool, raw)
+	if res := runPackageTest(t, f.tool, raw); res.Failed || !strings.Contains(f.calls(t), "\tinstall\tnginx=1.26.3\n") {
+		t.Fatalf("run = %+v\n%s", res, f.calls(t))
+	}
+	f.binary(t, "dpkg-query", "case \"$2\" in *Essential*) printf 'bash\\tyes\\n';; *) printf 'nginx\\tarm64\\t1.27.0\\tii \\n';; esac")
+	packageReviewFor(t, f.tool, raw)
+	res := runPackageTest(t, f.tool, raw)
+	if !res.Failed || !strings.Contains(res.FailDetail, "nginx is 1.27.0, reviewed 1.26.3") || !strings.Contains(res.Output, "NOT AS REVIEWED") {
+		t.Fatalf("mismatch = %+v", res)
+	}
 }
 
 type testPackageSnapshot func(context.Context, string) (string, error)
@@ -543,19 +612,23 @@ func TestPackageBrewAndDnfApply(t *testing.T) {
 		f := packageFakes(t, "linux")
 		f.binary(t, "dnf", "if [ \"$3\" = --assumeno ]; then\n"+fakePackageOutput(packageFixture(t, "dnf-transaction.txt"))+
 			"printf 'Operation aborted.\\n' >&2; exit 1\nelif [ \"$1\" = needs-restarting ]; then exit 2; fi")
-		f.binary(t, "rpm", "printf 'openssl.x86_64\\t1:3.2.2-1.fc40\\n'")
+		f.binary(t, "rpm", `case "$3" in
+*'%{NAME}.%{ARCH}'*) printf 'openssl.x86_64\t1:3.2.2-1.fc40\n';;
+*) printf 'openssl\tx86_64\t1:3.2.2-3.fc40\tii \nfresh\tx86_64\t2.1-1.fc40\tii \n';;
+esac`)
 		raw := json.RawMessage(`{"action":"upgrade","all":true}`)
 		card := packageReviewFor(t, f.tool, raw)
-		if len(card.Changes) != 4 || !strings.Contains(card.Summary, "Download 69 k") {
+		if len(card.Changes) != 4 || !strings.Contains(card.Summary, "Download 69 k") || !strings.HasSuffix(card.Command, "-y upgrade openssl-1:3.2.2-3.fc40.x86_64") {
 			t.Fatalf("card = %+v", card)
 		}
 		res := runPackageTest(t, f.tool, raw)
-		if !strings.Contains(res.Output, "Restart status unavailable") || res.Taint != "package_manage:dnf" {
+		// The fake transaction prints nothing: no third-party text, no taint.
+		if !strings.Contains(res.Output, "Services needing restart: unknown") || res.Taint != "" || res.Failed {
 			t.Fatalf("result = %+v", res)
 		}
 		log := f.calls(t)
 		if strings.Count(log, "dnf\t--color=never\t--cacheonly\t--assumeno\tupgrade\n") != 2 ||
-			!strings.Contains(log, "dnf\t--color=never\t--setopt=metadata_expire=-1\t--setopt=*.metadata_expire=-1\t--setopt=check_config_file_age=False\t-y\tupgrade\n") {
+			!strings.Contains(log, "dnf\t--color=never\t--setopt=metadata_expire=-1\t--setopt=*.metadata_expire=-1\t--setopt=check_config_file_age=False\t-y\tupgrade\topenssl-1:3.2.2-3.fc40.x86_64\n") {
 			t.Fatal(log)
 		}
 	})
@@ -601,7 +674,10 @@ func TestPackageCards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			argv := cmd.argv(false)
+			argv, _, err := f.tool.applyArgv(cmd, manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
 			digest := packageDigest(manifest, argv)
 			argv[0] = "/usr/bin/apt-get"
 			if card.PlanDigest != fmtDigest(digest) {
@@ -724,5 +800,52 @@ func TestPackageExpiredPlanTakesNoSnapshot(t *testing.T) {
 	}
 	if snapshots != 0 || strings.Contains(f.calls(t), "\t-y\t") {
 		t.Fatalf("a side effect ran after the plan expired: %d snapshots\n%s", snapshots, f.calls(t))
+	}
+}
+
+func TestPackageDnf5Restart(t *testing.T) {
+	f := packageFakes(t, "linux")
+	// DNF5 exits 1 when it lists services.
+	f.binary(t, "dnf", `case "$2" in
+-s) printf 'nginx.service\n'; exit 1;;
+-r) printf 'Reboot is required to fully utilize these updates.\n'; exit 1;;
+esac`)
+	a, err := f.tool.operation(json.RawMessage(`{"action":"plan"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.tool.restartReport(t.Context(), a); got != "Services needing restart: nginx.service. Reboot required: yes." {
+		t.Fatal(got)
+	}
+	// A failed service check still runs the reboot query.
+	f.binary(t, "dnf", `case "$2" in
+-s) exit 2;;
+-r) printf 'No core libraries or services have been updated since boot-up.\n';;
+esac`)
+	if got := f.tool.restartReport(t.Context(), a); got != "Services needing restart: unknown (dnf needs-restarting service check unavailable). Reboot required: no." {
+		t.Fatal(got)
+	}
+}
+
+// A dry run the manager refuses explains why, bounded and sanitized (M5).
+func TestPackageRefusalReasons(t *testing.T) {
+	f := packageFakes(t, "linux")
+	f.binary(t, "apt-get", "echo \"E: Package 'mail-transport-agent' has no installation candidate\x1b[31m\" >&2\nexit 100")
+	f.binary(t, "dpkg-query", "exit 0")
+	_, err := f.tool.Review(t.Context(), json.RawMessage(`{"action":"install","packages":["mail-transport-agent"]}`))
+	if err == nil || !strings.Contains(err.Error(), "apt-get refused the dry run; nothing was changed: E: Package 'mail-transport-agent' has no installation candidate") ||
+		strings.Contains(err.Error(), "\x1b") {
+		t.Fatalf("virtual package = %v", err)
+	}
+	held := "Reading package lists...\nThe following held packages will be changed:\n  nginx\n0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n"
+	f.binary(t, "apt-get", fakePackageOutput(held))
+	if _, err := f.tool.Review(t.Context(), json.RawMessage(`{"action":"upgrade","packages":["nginx"]}`)); err == nil || !strings.Contains(err.Error(), "held packages") {
+		t.Fatalf("held package = %v", err)
+	}
+	d := packageFakes(t, "linux")
+	d.binary(t, "dnf", "echo 'No match for argument: nosuch' >&2\necho 'Error: Unable to find a match: nosuch' >&2\nexit 1")
+	if _, err := d.tool.Review(t.Context(), json.RawMessage(`{"action":"install","packages":["nosuch"]}`)); err == nil ||
+		!strings.Contains(err.Error(), "dnf refused the dry run; nothing was changed: No match for argument: nosuch / Error: Unable to find a match: nosuch") {
+		t.Fatalf("dnf = %v", err)
 	}
 }

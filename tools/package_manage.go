@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -32,6 +33,18 @@ type Snapshotter interface {
 
 // PackageManageConfig supplies operator configuration. The zero value uses
 // the local OS, fixed system search path and no snapshot backend.
+//
+// As a non-root user the transaction runs as one of two fixed shapes, so a
+// sudoers rule names the binary sudo really runs:
+//
+//	sudo -n -- /usr/bin/systemd-inhibit --what=shutdown:sleep:idle ... -- /usr/bin/apt-get -y ...
+//	sudo -n -- /usr/bin/apt-get -y ...   (where systemd-inhibit is missing; the card says so)
+//
+// (dnf alike). Non-interactive dpkg behaviour is passed as apt-get -o
+// options. sudo resets the environment, so for debconf and needrestart to
+// stay non-interactive add, for example:
+//
+//	Defaults!/usr/bin/apt-get,/usr/bin/systemd-inhibit env_keep += "DEBIAN_FRONTEND NEEDRESTART_MODE"
 type PackageManageConfig struct {
 	OutputBytes int
 	TrustedPath []string
@@ -514,7 +527,10 @@ func (t *packageManageTool) command(ctx context.Context, argv []string, timeout 
 	return r, err
 }
 
-func (a packageOperation) argv(dry bool) []string {
+func (a packageOperation) argv(dry bool) []string { return a.argvFor(dry, a.Packages) }
+
+// argvFor is the dry-run or apply argv with pkgs as the package arguments.
+func (a packageOperation) argvFor(dry bool, pkgs []string) []string {
 	argv := []string{a.binary}
 	switch a.Manager {
 	case "apt":
@@ -522,7 +538,12 @@ func (a packageOperation) argv(dry bool) []string {
 		if dry {
 			argv = append(argv, "-s")
 		} else {
-			argv = append(argv, "-y", "-o", "Dpkg::Options::=--force-confold")
+			// sudo drops the environment, so non-interactive behaviour is
+			// passed as options. DEBIAN_FRONTEND and NEEDRESTART_MODE are set
+			// in the child environment; under sudo they reach apt only with
+			// a sudoers env_keep (see PackageManageConfig).
+			argv = append(argv, "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+				"-o", "DPkg::Lock::Timeout=120")
 		}
 		argv = append(argv, "-o", "APT::Get::allow-remove-essential=false")
 		if verb == "upgrade" && len(a.Packages) > 0 {
@@ -563,36 +584,75 @@ func (a packageOperation) argv(dry bool) []string {
 			argv = append(argv, "--dry-run")
 		}
 	}
-	return append(argv, a.Packages...)
+	return append(argv, pkgs...)
 }
 
-func (t *packageManageTool) applyArgv(a packageOperation) ([]string, error) {
-	argv := a.argv(false)
-	if a.Manager == "brew" {
-		return argv, nil
-	}
-	sudo := t.euid() != 0
-	if sudo && a.Manager == "apt" {
-		bin, err := t.resolve("env")
-		if err != nil {
-			return nil, err
+// exactSpecs pins the requested packages to the versions the reviewed
+// manifest resolved them to, so the transaction cannot pick another
+// version than the operator approved: apt name=version; dnf the exact
+// NEVRA (for an all-package upgrade, every reviewed upgrade). A request the
+// manifest does not resolve (nothing to do) and brew are left as given.
+func (a packageOperation) exactSpecs(m packageManifest) []string {
+	switch {
+	case a.Manager == "dnf" && a.All:
+		var specs []string
+		for _, p := range m.Packages {
+			if p.Action == "upgrade" {
+				specs = append(specs, dnfNEVRA(p.Name, p.After, p.Arch))
+			}
 		}
-		// sudo resets the caller's environment. Set only these fixed values
-		// inside the approved command so neither dpkg nor needrestart asks.
-		argv = append([]string{bin, "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=l"}, argv...)
+		return specs
+	case a.Manager != "apt" && a.Manager != "dnf":
+		return a.Packages
 	}
-	inhibit, err := t.resolve("systemd-inhibit")
-	if err == nil {
-		argv = append([]string{inhibit, "--what=shutdown:sleep:idle", "--mode=block", "--who=cvkeharness",
-			"--why=Applying package changes", "--"}, argv...)
-	} else if !errors.Is(err, proc.ErrNotFound) {
-		return nil, err
+	var specs []string
+	for _, spec := range a.Packages {
+		name, _, _ := strings.Cut(spec, "=")
+		var pinned []string
+		for _, p := range m.Packages {
+			switch {
+			case p.Name != name:
+			case a.Manager == "apt" && (p.Action == "install" || p.Action == "upgrade") && a.Action != "remove":
+				pinned = append(pinned, name+"="+p.After)
+			case a.Manager == "dnf" && p.Action == "remove" && a.Action == "remove":
+				pinned = append(pinned, dnfNEVRA(p.Name, p.Before, p.Arch))
+			case a.Manager == "dnf" && p.Action != "remove" && a.Action != "remove":
+				pinned = append(pinned, dnfNEVRA(p.Name, p.After, p.Arch))
+			}
+		}
+		if len(pinned) == 0 {
+			pinned = []string{spec}
+		}
+		specs = append(specs, pinned...)
 	}
-	if sudo {
-		return t.resolveSudo(proc.TierB, append([]string{"sudo", "-n", "--"}, argv...))
-	}
-	return argv, nil
+	return specs
 }
+
+func dnfNEVRA(name, evr, arch string) string { return name + "-" + evr + "." + arch }
+
+// applyArgv is the exact transaction: one of two fixed shapes, `sudo -n --
+// systemd-inhibit ... -- <manager> ...` or `sudo -n -- <manager> ...`
+// (without sudo when already root, and without systemd-inhibit where it is
+// missing, which inhibited reports). No env or other launcher is nested.
+func (t *packageManageTool) applyArgv(a packageOperation, m packageManifest) (argv []string, inhibited bool, err error) {
+	argv = a.argvFor(false, a.exactSpecs(m))
+	if a.Manager == "brew" {
+		return argv, false, nil
+	}
+	switch inhibit, err := t.resolve("systemd-inhibit"); {
+	case err == nil:
+		argv, inhibited = append([]string{inhibit, "--what=shutdown:sleep:idle", "--mode=block", "--who=cvkeharness",
+			"--why=Applying package changes", "--"}, argv...), true
+	case !errors.Is(err, proc.ErrNotFound):
+		return nil, false, err
+	}
+	if t.euid() != 0 {
+		argv, err = t.resolveSudo(proc.TierB, append([]string{"sudo", "-n", "--"}, argv...))
+	}
+	return argv, inhibited, err
+}
+
+const packageNoInhibit = "systemd-inhibit is not available: shutdown and sleep are not blocked during the transaction."
 
 var errPackageExpired = errors.New("package review expired before the change started; nothing was changed; review it again")
 
@@ -621,12 +681,12 @@ func (t *packageManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	}
 
 	dry := a.Action == "plan"
-	argv := a.argv(true)
+	argv, inhibited := a.argv(true), true
 	if !dry {
 		if err := t.checkRemovals(ctx, a, m, essential); err != nil {
 			return approval.EffectCard{}, err
 		}
-		argv, err = t.applyArgv(a)
+		argv, inhibited, err = t.applyArgv(a, m)
 		if err != nil {
 			return approval.EffectCard{}, err
 		}
@@ -661,6 +721,9 @@ func (t *packageManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	}
 	if packageRestartWarning(m) {
 		summary += " Expect a reboot or service restarts after core package updates."
+	}
+	if !inhibited && a.Manager != "brew" {
+		summary += " " + packageNoInhibit
 	}
 	card := approval.EffectCard{
 		Action: t.Name(), Summary: summary, Command: secrets.Mask(packageDisplayArgv(argv)),
@@ -722,9 +785,23 @@ func packageRestartWarning(m packageManifest) bool {
 	return false
 }
 
+// result builds the model-facing result. Only the package manager's own
+// transaction output is third-party text (maintainer scripts, repository
+// messages) and taints it; the plan manifest is the tool's structured,
+// field-validated summary.
 func (t *packageManageTool) result(manager, header, body string, truncated bool) Result {
 	res := finish(termui.Sanitize(header), termui.Sanitize(body), truncated, false, t.cfg.OutputBytes)
-	res.Taint = t.Name() + ":" + manager
+	return res
+}
+
+func (t *packageManageTool) transcript(manager, header, body string, truncated bool) Result {
+	if body = strings.TrimSpace(body); body != "" {
+		body = untrustedHeader(manager) + body + untrustedFooter + "\n"
+	}
+	res := t.result(manager, header, body, truncated)
+	if body != "" {
+		res.Taint = t.Name() + ":" + manager
+	}
 	return res
 }
 
@@ -762,16 +839,17 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	argv, err := t.applyArgv(a)
-	if err != nil {
-		return Result{}, err
-	}
+	var argv []string
+	inhibited := true
 	verify := func() (packageManifest, error) {
 		m, err := t.manifest(ctx, a)
 		if err != nil {
 			return m, err
 		}
 		if err := t.checkRemovals(ctx, a, m, essential); err != nil {
+			return m, err
+		}
+		if argv, inhibited, err = t.applyArgv(a, m); err != nil {
 			return m, err
 		}
 		if packageDigest(m, argv) != review.digest {
@@ -806,6 +884,9 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 	if !review.live() && !a.Snapshot {
 		return t.result(a.Manager, header, "", false), errPackageExpired
 	}
+	if !inhibited && a.Manager != "brew" {
+		header += packageNoInhibit + "\n"
+	}
 	r, err := t.command(ctx, argv, 20*time.Minute, t.cfg.OutputBytes+maskSlack)
 	if r == nil {
 		res := t.result(a.Manager, header, "", false)
@@ -820,12 +901,100 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 		detail = fmt.Sprintf("exit status %d", r.ExitCode())
 		err = fmt.Errorf("%s exited with status %d; package state may have changed", a.Manager, r.ExitCode())
 	default:
+		if diff := t.verifyApplied(ctx, a, m); diff != "" {
+			detail = clipHead(diff, 160)
+			header += "NOT AS REVIEWED: " + diff + "\n"
+		} else if a.Manager != "brew" {
+			header += "Verified: the installed versions match the reviewed plan.\n"
+		}
 		header += t.restartReport(ctx, a) + "\n\n"
 	}
 	body := string(r.Stdout) + string(r.Stderr)
-	res := t.result(a.Manager, header, body, r.StdoutTruncated || r.StderrTruncated)
+	res := t.transcript(a.Manager, header, body, r.StdoutTruncated || r.StderrTruncated)
 	res.Failed, res.FailDetail = detail != "", detail
 	return res, err
+}
+
+// verifyApplied compares the installed versions after a transaction with
+// the reviewed manifest and returns "" or how they differ. Homebrew runs
+// as the operator against the same state it previewed and is not checked.
+func (t *packageManageTool) verifyApplied(ctx context.Context, a packageOperation, m packageManifest) string {
+	if a.Manager == "brew" {
+		return ""
+	}
+	installed, err := t.installedVersions(ctx, a.Manager, m)
+	if err != nil {
+		return "could not verify the installed versions: " + err.Error()
+	}
+	var diffs []string
+	for _, p := range m.Packages {
+		key, want := p.Name, p.After
+		if a.Manager == "dnf" {
+			key += "." + p.Arch
+		}
+		have := installed[key]
+		switch {
+		case p.Action == "remove" && a.Manager == "dnf" && slices.Contains(have, trimEpoch0(p.Before)):
+			diffs = append(diffs, fmt.Sprintf("%s %s is still installed", p.Name, p.Before))
+		case p.Action == "remove" && a.Manager == "apt" && len(have) > 0:
+			diffs = append(diffs, fmt.Sprintf("%s is still installed (%s)", p.Name, strings.Join(have, ", ")))
+		case p.Action != "remove" && !slices.Contains(have, trimEpoch0(want)):
+			diffs = append(diffs, fmt.Sprintf("%s is %s, reviewed %s", p.Name, cmp.Or(strings.Join(have, ", "), "not installed"), want))
+		}
+	}
+	if len(diffs) == 0 {
+		return ""
+	}
+	slices.Sort(diffs)
+	return "the applied transaction differs from the reviewed plan: " + strings.Join(diffs[:min(len(diffs), 8)], "; ")
+}
+
+func trimEpoch0(v string) string { return strings.TrimPrefix(v, "0:") }
+
+// installedVersions reads the package database: apt keys are names (with
+// :arch when the manifest qualifies them), dnf keys name.arch; versions
+// have a zero epoch removed.
+func (t *packageManageTool) installedVersions(ctx context.Context, manager string, m packageManifest) (map[string][]string, error) {
+	out := map[string][]string{}
+	var argv []string
+	if manager == "apt" {
+		bin, err := t.resolve("dpkg-query")
+		if err != nil {
+			return nil, err
+		}
+		argv = []string{bin, "-W", "-f=${Package}\t${Architecture}\t${Version}\t${db:Status-Abbrev}\n", "--"}
+		for _, p := range m.Packages {
+			argv = append(argv, p.Name)
+		}
+	} else {
+		bin, err := t.resolve("rpm")
+		if err != nil {
+			return nil, err
+		}
+		argv = []string{bin, "-qa", "--qf", "%{NAME}\t%{ARCH}\t%{EVR}\tii \n"}
+	}
+	r, err := t.command(ctx, argv, time.Minute, packagePlanCap)
+	if err != nil {
+		return nil, err
+	}
+	text, ok := packageOutput(r)
+	// dpkg-query exits 1 when a removed package is no longer known.
+	if !ok || (r.ExitCode() != 0 && !(manager == "apt" && r.ExitCode() == 1)) {
+		return nil, errors.New("the package database query failed")
+	}
+	for _, line := range strings.Split(text, "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) != 4 || !strings.HasPrefix(f[3], "ii") {
+			continue
+		}
+		key := f[0]
+		if manager == "dnf" {
+			key += "." + f[1]
+		}
+		out[key] = append(out[key], trimEpoch0(f[2]))
+		out[f[0]+":"+f[1]] = append(out[f[0]+":"+f[1]], trimEpoch0(f[2]))
+	}
+	return out, nil
 }
 
 func packageOutput(r *proc.Result) (string, bool) {
@@ -854,9 +1023,12 @@ func (t *packageManageTool) manifest(ctx context.Context, a packageOperation) (p
 	switch a.Manager {
 	case "apt":
 		if r.ExitCode() != 0 || stderr != "" {
-			return m, errPackageParse
+			return m, packageRefused("apt-get", stderr)
 		}
-		err = parseAptManifest(out, &m)
+		if err = parseAptManifest(out, &m); err != nil && strings.Contains(out, "The following held packages will be changed:") {
+			return m, errors.New("apt-get refused the dry run; nothing was changed: the transaction would change held packages " +
+				"(apt-mark showhold lists them); release them in an operator session first")
+		}
 	case "dnf":
 		m.Candidates = a.Action == "plan" && a.verb == "upgrade"
 		if m.Candidates {
@@ -864,8 +1036,8 @@ func (t *packageManageTool) manifest(ctx context.Context, a packageOperation) (p
 				return m, errPackageParse
 			}
 			err = parseDnfCandidates(out, r.ExitCode(), &m)
-		} else {
-			err = parseDnfManifest(out, stderr, r.ExitCode(), &m)
+		} else if err = parseDnfManifest(out, stderr, r.ExitCode(), &m); err != nil {
+			err = packageRefused("dnf", stderr)
 		}
 		if err == nil {
 			err = t.dnfBeforeVersions(ctx, &m)
@@ -894,6 +1066,25 @@ func (t *packageManageTool) manifest(ctx context.Context, a packageOperation) (p
 			b.Name+" "+b.Arch+" "+b.Action+" "+b.Before+" "+b.After)
 	})
 	return m, nil
+}
+
+var packageReasonLine = regexp.MustCompile(`^(?:E: |Error: |No match for argument|Unable to find a match|Problem: )`)
+
+// packageRefused explains a failed dry run with the manager's own error
+// lines (at most three, sanitized, masked and clipped), or, without any,
+// errPackageParse.
+func packageRefused(manager, stderr string) error {
+	var reasons []string
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimSpace(termui.SanitizeLine(line))
+		if packageReasonLine.MatchString(line) && len(reasons) < 3 {
+			reasons = append(reasons, clipHead(secrets.Mask(line), 200))
+		}
+	}
+	if len(reasons) == 0 {
+		return errPackageParse
+	}
+	return fmt.Errorf("%s refused the dry run; nothing was changed: %s", manager, strings.Join(reasons, " / "))
 }
 
 func (m *packageManifest) add(p packageChange) {
@@ -1487,20 +1678,25 @@ func (t *packageManageTool) restartReport(ctx context.Context, a packageOperatio
 		}
 		units, reboot = parseNeedrestart(out)
 	case "dnf":
+		// DNF4 exits 0 after listing services; DNF5 exits 1 when it lists
+		// any. The reboot query runs either way.
 		argv := []string{a.binary, "needs-restarting"}
+		var serviceNote string
 		r, err := t.command(ctx, append(slices.Clone(argv), "-s"), time.Minute, packagePlanCap)
-		if err != nil || r.ExitCode() != 0 {
-			return unavailable + " (dnf needs-restarting service check unavailable)."
+		out, ok := "", false
+		if err == nil {
+			out, ok = packageOutput(r)
 		}
-		out, ok := packageOutput(r)
-		if !ok {
-			return unavailable + " (incomplete dnf needs-restarting output)."
-		}
-		for _, line := range strings.Fields(out) {
-			if !restartUnit.MatchString(line) {
-				return unavailable + " (unrecognized dnf needs-restarting output)."
-			}
-			units = append(units, line)
+		fields := strings.Fields(out)
+		switch {
+		case err != nil || (r.ExitCode() != 0 && (r.ExitCode() != 1 || len(fields) == 0)):
+			serviceNote = "service check unavailable"
+		case !ok:
+			serviceNote = "incomplete service list"
+		case slices.ContainsFunc(fields, func(u string) bool { return !restartUnit.MatchString(u) }):
+			serviceNote = "unrecognized service list"
+		default:
+			units = fields
 		}
 		r, err = t.command(ctx, append(argv, "-r"), time.Minute, packagePlanCap)
 		if err == nil {
@@ -1512,6 +1708,9 @@ func (t *packageManageTool) restartReport(ctx context.Context, a packageOperatio
 					reboot = "yes"
 				}
 			}
+		}
+		if serviceNote != "" {
+			return "Services needing restart: unknown (dnf needs-restarting " + serviceNote + "). Reboot required: " + reboot + "."
 		}
 	default:
 		return unavailable + " (no Homebrew restart helper)."

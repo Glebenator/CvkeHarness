@@ -60,7 +60,6 @@ esac
 			f := typedFixture(t)
 			version := f.write(t, "work/version", "1.2")
 			applied := filepath.Join(f.work, "applied")
-			f.fakeBinary(t, "env", `exec /usr/bin/env "$@"`)
 			f.fakeBinary(t, "apt-get", fmt.Sprintf(`
 if [ "$1" = -s ]; then
   v=$(/bin/cat %q)
@@ -70,6 +69,7 @@ else
   printf 'fixture package upgraded\n'
 fi
 `, version, applied))
+			f.fakeBinary(t, "dpkg-query", fmt.Sprintf(`printf 'jq\tarm64\t%%s\tii \n' "$(/bin/cat %q)"`, version))
 			pkg := tools.NewPackageManage(tools.PackageManageConfig{
 				GOOS: "linux", Host: f.opts.Host, TrustedPath: []string{filepath.Join(f.home, "bin")}, SudoArgv: fakeElevation,
 			})
@@ -207,9 +207,6 @@ func fakeElevation(_ proc.Tier, argv []string) ([]string, error) {
 	i := 1
 	if len(argv) >= 3 && argv[1] == "-n" && argv[2] == "--" {
 		i = 3
-	}
-	if filepath.Base(argv[i]) == "env" {
-		i += 4
 	}
 	return argv[i:], nil
 }

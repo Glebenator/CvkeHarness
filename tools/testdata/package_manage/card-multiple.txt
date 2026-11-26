@@ -9,12 +9,13 @@ Why Tier 2:    destructive delete, cannot be undone automatically
 Targets:       apt/obsolete (re-type), apt/fresh, apt/openssl, apt/all upgradable
 Action:        package_manage — Upgrade 3 packages with apt (1 install, 1 upgrade, 1 remove).
                Package changes are not automatically reversible. Download 112 kB. Expect a reboot or
-               service restarts after core package updates.
-Plan SHA-256:  c8ec8612f0a13e31193bdcf7e570b82aa1db5ad3282de968c1ab5b841302250d
+               service restarts after core package updates. systemd-inhibit is not available:
+               shutdown and … (45 more characters)
+Plan SHA-256:  72bcaeb99045751b52051553b04c7e15e228d4ecdea43091a34597bf4b79eecb
 
 Command:
-  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confold -o APT::Get::allow-remove-essential=false
-  ↳ dist-upgrade
+  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
+  ↳ DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false dist-upgrade
 
 Changes:
   1. [package] install apt/fresh

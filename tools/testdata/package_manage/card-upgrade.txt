@@ -8,12 +8,14 @@ Undo:          Snapshot unavailable. Remove newly installed packages, reinstall 
 Why Tier 2:    cannot be undone automatically
 Targets:       apt/nginx (re-type)
 Action:        package_manage — Upgrade 1 package with apt (0 install, 1 upgrade, 0 remove). Package
-               changes are not automatically reversible.
-Plan SHA-256:  6b3580675bbceefd219ad0b418930873f836754a0949c8656637bfb3ad6f84d6
+               changes are not automatically reversible. systemd-inhibit is not available: shutdown
+               and sleep are not blocked during the transaction.
+Plan SHA-256:  c7ce43cf30feef373e54d4170748b9cd002df5f0aaf08adbe753d642066547d3
 
 Command:
-  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confold -o APT::Get::allow-remove-essential=false
-  ↳ --only-upgrade install nginx
+  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
+  ↳ DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false --only-upgrade install
+  ↳ nginx=1.26.3
 
 Changes:
   1. [package] upgrade apt/nginx

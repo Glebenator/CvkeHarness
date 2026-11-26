@@ -44,7 +44,6 @@ elif [ "$1" = -y ]; then
   : > %q
 fi
 `, applied))
-	f.fakeBinary(t, "env", `exec /usr/bin/env "$@"`)
 	f.fakeBinary(t, "dpkg-query", `printf 'jq\tamd64\t1.2\tii \n'`)
 	pkg := tools.NewPackageManage(tools.PackageManageConfig{
 		GOOS: "linux", Host: f.opts.Host, TrustedPath: []string{filepath.Join(f.home, "bin")}, SudoArgv: fakeElevation,
