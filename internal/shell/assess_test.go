@@ -442,3 +442,25 @@ func TestOperationEffectTargets(t *testing.T) {
 		t.Errorf("expected a bounded list of distinct effects, got %d", len(a.Effects))
 	}
 }
+
+func TestPsEnvironmentListingIsCredentialAccess(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"e"}, true},
+		{[]string{"eww"}, true},
+		{[]string{"auxe"}, true},
+		{[]string{"-E"}, true},
+		{[]string{"--env"}, true},
+		{[]string{"aux"}, false},
+		{[]string{"-ef"}, false},
+		{[]string{"-A"}, false},
+		{[]string{"-u", "gleb"}, false},
+		{[]string{"-o", "pid,command"}, false},
+	} {
+		if got := psShowsEnvironment(tc.args); got != tc.want {
+			t.Errorf("psShowsEnvironment(%q) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}

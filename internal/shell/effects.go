@@ -163,6 +163,11 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 			a.inspectArg(argv[0], remote)
 		}
 	}
+	if baseName(argv[0], false) == "ps" && psShowsEnvironment(argv[1:]) {
+		// ps can print the environment of every process the user owns,
+		// which is where tokens and passwords usually live.
+		a.add(sp.SettingCredentialAccess, "ps environment listing", "")
+	}
 	if strings.Contains(argv[0], dynMark) {
 		a.unknown("command name is only known at run time")
 		a.inspectArgs(argv[1:], remote)
@@ -674,4 +679,41 @@ func (a *analyzer) gitEffects(args []string, remote bool) {
 			a.add(sp.SettingRemoteMutation, "Git may update refs or the working tree", "")
 		}
 	}
+}
+
+// psShowsEnvironment reports whether ps arguments ask for process
+// environments: the BSD "e" keyword in an undashed group (ps e, ps eww,
+// ps auxe), macOS -E, or the Linux --env spelling. A dashed -e only selects
+// every process and is not an environment request, and the value that
+// follows an option such as -u or -o is not a keyword group.
+func psShowsEnvironment(args []string) bool {
+	skip := false
+	for _, arg := range args {
+		if skip {
+			// The value of an option such as -u alice is not a keyword group.
+			skip = false
+			continue
+		}
+		if len(arg) == 2 && arg[0] == '-' && strings.ContainsRune("ogGOptUu", rune(arg[1])) {
+			skip = true
+			continue
+		}
+		switch {
+		case arg == "" || arg == "-" || arg == "--":
+			continue
+		case strings.HasPrefix(arg, "--"):
+			if strings.HasPrefix(arg, "--env") {
+				return true
+			}
+		case strings.HasPrefix(arg, "-"):
+			if strings.ContainsRune(arg, 'E') {
+				return true
+			}
+		default:
+			if strings.ContainsAny(arg, "eE") {
+				return true
+			}
+		}
+	}
+	return false
 }
