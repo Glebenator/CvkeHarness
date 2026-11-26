@@ -6,14 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
@@ -42,16 +40,35 @@ const (
 	approvedSudo  executionMode = "approved sudo"
 )
 
-var ErrApprovalRequired = errors.New("shell requires explicit approval for this execution")
-var ErrDenied = errors.New("shell execution denied")
+var (
+	// ErrApprovalRequired means the execution needs a human approval that
+	// was not supplied, did not match the execution digest, or was spent.
+	ErrApprovalRequired = errors.New("shell requires explicit approval for this execution")
+	// ErrDenied means policy, a hard stop or a privilege rule refuses the
+	// command; no approval can allow it.
+	ErrDenied = errors.New("shell execution denied")
+	// ErrDialect means the command needs a shell this host cannot provide
+	// (Bash-only syntax without a system-owned Bash >= 4).
+	ErrDialect = errors.New("shell dialect unavailable")
+	// ErrAlreadyRun means Run was called again on a spent Execution.
+	ErrAlreadyRun = errors.New("shell execution already ran; preflight it again")
+)
+
+// Approver consumes one human approval bound to exactly digest. It reports
+// true only when this call consumed a matching, unspent approval, and must
+// be safe for concurrent use (two callers racing for one approval: one
+// wins).
+type Approver func(ctx context.Context, digest [32]byte) (bool, error)
 
 // Execution seals classifier output and executable identities for one command.
 type Execution struct {
-	assessment Assessment
-	engine     *Engine
-	mode       executionMode
-	stages     []Stage
-	digest     [32]byte
+	assessment  Assessment
+	engine      *Engine
+	mode        executionMode
+	stages      []Stage
+	interpreter string
+	digest      [32]byte
+	ran         atomic.Bool
 }
 
 func (x *Execution) Assessment() Assessment {
@@ -66,10 +83,20 @@ func (x *Execution) Assessment() Assessment {
 	return a
 }
 
-func (x *Execution) Confined() bool   { return x.mode == confined }
+// Confined reports whether the command will run under Tier A confinement.
+func (x *Execution) Confined() bool { return x.mode == confined }
+
+// Digest binds the command bytes, the expanded argv, the execution mode,
+// the policy and the resolved host paths. Approvals are bound to it.
 func (x *Execution) Digest() [32]byte { return x.digest }
 
-// NeedsApproval also covers the broker's Tier 0 confinement requirement.
+// Interpreter is the shell that will interpret the approved command bytes
+// ("/bin/sh" or a Bash >= 4), or "" when no shell is involved (direct exec
+// and sudo).
+func (x *Execution) Interpreter() string { return x.interpreter }
+
+// NeedsApproval also covers the broker's Tier 0 confinement requirement:
+// only a confined execution the policy allows outright runs without one.
 // Caller-supplied target and taint can raise the broker's floor further.
 func (x *Execution) NeedsApproval() bool {
 	return !x.Confined() || x.assessment.Decision != sp.DecisionAllow
@@ -83,22 +110,12 @@ func cloneStages(stages []Stage) []Stage {
 	return out
 }
 
-type approvalKey struct{}
-type approvalPermit struct {
-	digest [32]byte
-	spent  atomic.Bool
-}
-
-// WithApproval is for trusted Go callers after the human broker and Authority
-// have approved and consumed a grant bound to Digest. The model registry has
-// no access to this context key. A permit is single-use even across goroutines.
-func WithApproval(ctx context.Context, digest [32]byte) context.Context {
-	return context.WithValue(ctx, approvalKey{}, &approvalPermit{digest: digest})
-}
-
 // Preflight checks the current host against the expanded assessment, prepares
 // an execution description, and binds its runtime mode to the approval
-// digest. It does not create a child or write anything.
+// digest. It does not create a child or write anything. A non-nil error is
+// a refusal no approval can lift (the returned Execution still describes
+// the assessment); an execution that needs approval returns a nil error and
+// NeedsApproval.
 func (engine *Engine) Preflight(command string) (*Execution, error) {
 	snapshot := *engine
 	x := &Execution{
@@ -141,79 +158,6 @@ func (engine *Engine) Preflight(command string) (*Execution, error) {
 	}
 	x.digest = sha256.Sum256(binding)
 	return x, nil
-}
-
-func (x *Execution) checkPaths() []string {
-	a, opts := &x.assessment, x.engine.Options
-	paths := append([]string{opts.Dir}, a.paths...)
-	var bindings []string
-	seen := make(map[string]bool)
-	for _, p := range paths {
-		if p == "" || p == "-" || seen[p] {
-			continue
-		}
-		seen[p] = true
-		abs := p
-		if !filepath.IsAbs(p) {
-			abs = opts.Dir + string(filepath.Separator) + p
-		}
-		lexical := filepath.Clean(abs)
-		protectCritical := x.engine.Policy.Bool(sp.SettingProtectCritical)
-		if p == opts.Dir && deniedPath(lexical, opts, protectCritical) {
-			x.addRuntimeEffect(sp.SettingCredentialAccess, "working directory is protected", lexical)
-		}
-		real := resolveTarget(abs)
-		if real == "" {
-			continue
-		}
-		bindings = append(bindings, abs, real)
-		fi, _ := os.Stat(real)
-		if !rawPath(lexical) && (rawPath(real) || (fi != nil && fi.Mode()&os.ModeDevice != 0)) {
-			x.addRuntimeEffect(sp.SettingRawDeviceAccess, "path resolves to a raw device", real)
-		}
-		if deniedPath(real, opts, protectCritical) && !deniedPath(lexical, opts, protectCritical) {
-			x.addRuntimeEffect(sp.SettingCredentialAccess, "path resolves to a protected or credential-bearing path", real)
-		}
-		if protectCritical && criticalMutation(real, opts.Home) && !criticalMutation(lexical, opts.Home) &&
-			slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
-				return e.Target == secrets.Mask(lexical) && filesystemChange(e.Setting)
-			}) {
-			x.addRuntimeEffect(sp.SettingUnknownCommands, "mutation resolves to a critical path", real)
-		}
-	}
-	return bindings
-}
-
-func filesystemChange(setting string) bool {
-	switch setting {
-	case sp.SettingFileAppend, sp.SettingFileCreate, sp.SettingFileDelete, sp.SettingFileOverwrite:
-		return true
-	default:
-		return false
-	}
-}
-
-// A newly created leaf has no realpath yet. Resolve its existing parents
-// without cleaning away ".." before it has been interpreted at a symlink.
-func resolveTarget(abs string) string {
-	var suffix []string
-	for {
-		real, err := filepath.EvalSymlinks(abs)
-		if err == nil {
-			slices.Reverse(suffix)
-			return filepath.Join(append([]string{real}, suffix...)...)
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return ""
-		}
-		abs = strings.TrimRight(abs, string(filepath.Separator))
-		dir, base := filepath.Split(abs)
-		if dir == "" || base == ".." {
-			return ""
-		}
-		suffix = append(suffix, base)
-		abs = dir
-	}
 }
 
 func (x *Execution) addRuntimeEffect(setting, detail, target string) {
@@ -274,6 +218,17 @@ func (x *Execution) direct() error {
 	return nil
 }
 
+// bashGuard runs before the approved bytes when they need Bash. Bash parses
+// and runs a -c string one complete command at a time, so on an older Bash
+// the guard exits before any part of the approved command is parsed.
+const bashGuard = "if [ \"${BASH_VERSINFO[0]:-0}\" -lt 4 ]; then echo 'cvkeharness: this command needs Bash >= 4' >&2; exit 126; fi\n"
+
+// approved prepares the route for a human-approved command. The dialect
+// rule: when Bash and POSIX parse the bytes identically (the classifier
+// blocks commands they parse differently) the system /bin/sh runs them.
+// Bash-only syntax runs only under a system-owned Bash >= 4 found on the
+// trusted PATH: macOS's /bin/bash is 3.2 and is refused at preflight; any
+// other Bash is version-checked by bashGuard before the command is parsed.
 func (x *Execution) approved(command string) error {
 	a := &x.assessment
 	if len(a.sudo) != 0 {
@@ -288,22 +243,24 @@ func (x *Execution) approved(command string) error {
 	if a.localPrivilege || slices.ContainsFunc(a.executables, x.isLauncher) {
 		return fmt.Errorf("%w: a privilege launcher requires a standalone proc.SudoArgv invocation", ErrDenied)
 	}
-	shell := "/bin/sh"
-	if a.bashOnly {
-		shell = "/bin/bash"
-	}
-	r, err := proc.Resolve(shell)
-	if err != nil || !r.SystemOwned {
-		return errors.New("system-owned approval shell is unavailable")
-	}
-	x.mode = approvedShell
-	// Execute exactly the approved bytes. The POSIX shell is used for the
-	// common grammar and a fixed Bash is used for Bash-only syntax.
-	if a.bashOnly {
-		x.stages = []Stage{{Argv: []string{r.RealPath, "--noprofile", "--norc", "-c", command}}}
-	} else {
+	if !a.bashOnly {
+		r, err := proc.Resolve("/bin/sh")
+		if err != nil || !r.SystemOwned {
+			return errors.New("system-owned /bin/sh is unavailable for approved commands")
+		}
+		x.mode, x.interpreter = approvedShell, r.RealPath
 		x.stages = []Stage{{Argv: []string{r.RealPath, "-c", command}}}
+		return nil
 	}
+	r, err := proc.Resolve("bash")
+	switch {
+	case err != nil || !r.SystemOwned:
+		return fmt.Errorf("%w: the command uses Bash-only syntax and no system-owned Bash is on the trusted PATH; rewrite it in POSIX sh syntax", ErrDialect)
+	case runtime.GOOS == "darwin" && r.RealPath == "/bin/bash":
+		return fmt.Errorf("%w: the command uses Bash-only syntax, but the system Bash on macOS (/bin/bash) is version 3.2; rewrite it in POSIX sh syntax", ErrDialect)
+	}
+	x.mode, x.interpreter = approvedShell, r.RealPath
+	x.stages = []Stage{{Argv: []string{r.RealPath, "--noprofile", "--norc", "-c", bashGuard + command}}}
 	return nil
 }
 
@@ -329,21 +286,35 @@ type Output struct {
 	Truncated bool
 	Taint     string
 	Confined  bool
-	ExitCode  int
+	// ExitCode is the last stage's status (POSIX pipeline semantics);
+	// StageExitCodes has every stage's, in order.
+	ExitCode       int
+	StageExitCodes []int
 }
 
-// Run executes a preflighted description. Only the direct route can run
-// without a human permit. The command string is never passed to a shell from
-// that route. Tier A preparation failure aborts the invocation before Start.
-func (x *Execution) Run(ctx context.Context) (Output, error) {
+// Run executes a preflighted description at most once. An execution that
+// NeedsApproval runs only when approve consumes an approval bound to its
+// Digest; any other runs without consulting approve. The command string is
+// never passed to a shell on the direct route. Tier A preparation failure
+// aborts the invocation before Start.
+func (x *Execution) Run(ctx context.Context, approve Approver) (Output, error) {
 	if x == nil || x.mode == "" || x.digest == ([32]byte{}) || x.assessment.Decision == sp.DecisionDeny {
 		return Output{}, ErrDenied
 	}
-	permit, _ := ctx.Value(approvalKey{}).(*approvalPermit)
-	if x.NeedsApproval() || permit != nil {
-		if permit == nil || permit.digest != x.digest || !permit.spent.CompareAndSwap(false, true) {
+	if x.NeedsApproval() {
+		if approve == nil {
 			return Output{}, ErrApprovalRequired
 		}
+		ok, err := approve(ctx, x.digest)
+		if err != nil {
+			return Output{}, fmt.Errorf("%w: %s", ErrApprovalRequired, secrets.Mask(err.Error()))
+		}
+		if !ok {
+			return Output{}, ErrApprovalRequired
+		}
+	}
+	if !x.ran.CompareAndSwap(false, true) {
+		return Output{}, ErrAlreadyRun
 	}
 	tier := proc.TierB
 	if x.Confined() {
@@ -375,19 +346,32 @@ func (x *Execution) Run(ctx context.Context) (Output, error) {
 	if limit <= 0 || timeout <= 0 {
 		return Output{}, ErrDenied
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	cmds := make([]*exec.Cmd, 0, len(x.stages))
-	for _, stage := range x.stages {
+	redirects := make([][]proc.Redirect, len(x.stages))
+	for i, stage := range x.stages {
+		for _, r := range stage.Redirects {
+			switch r {
+			case StdoutNull:
+				redirects[i] = append(redirects[i], proc.StdoutToNull)
+			case StderrToStdout:
+				redirects[i] = append(redirects[i], proc.StderrToStdout)
+			default:
+				return Output{}, fmt.Errorf("%w: unknown redirection %q", ErrDenied, r)
+			}
+		}
 		vars := slices.Clone(env.Vars)
 		if (x.mode == confined || x.mode == unconfined) && filepath.Base(stage.Argv[0]) == "git" {
 			vars = gitEnv(vars)
 		}
 		if x.Confined() {
+			// Every confined stage is a local read: it needs no sockets.
 			p, err := x.runner().Prepare(ctx, sandbox.Spec{
 				Tier: sandbox.TierA, Argv: slices.Clone(stage.Argv), Dir: x.engine.Options.Dir,
 				Env: vars, ReadRoots: append([]string{x.engine.Options.Dir}, x.engine.ReadRoots...),
+				Local: true,
 			})
 			if err != nil {
 				return Output{}, err
@@ -406,66 +390,33 @@ func (x *Execution) Run(ctx context.Context) (Output, error) {
 		cmds = append(cmds, cmd)
 	}
 
-	// Capture a bounded margin so masking normally sees the complete token
-	// before clipping the model-facing output. Fully saturated streams
-	// are withheld because a secret may span the capture boundary.
-	opts := proc.Options{Tier: tier, StdoutCap: limit + 4096, StderrCap: limit + 4096}
-	var r *proc.Result
-	if slices.ContainsFunc(x.stages, func(s Stage) bool { return len(s.Redirects) > 0 }) {
-		r, err = runRedirected(ctx, opts, cmds, x.stages)
-	} else {
-		r, err = proc.Run(ctx, opts, cmds...)
-	}
+	// Capture a bounded margin beyond the model-facing limit so masking
+	// sees whole lines (and usually whole tokens) past the clip point.
+	r, err := proc.Run(ctx, proc.Options{
+		Tier: tier, Timeout: timeout, Redirects: redirects,
+		StdoutCap: limit + captureMargin, StderrCap: limit + captureMargin,
+	}, cmds...)
 	if err != nil {
 		return Output{}, fmt.Errorf("shell start: %s", secrets.Mask(err.Error()))
 	}
-	out := x.output(r, limit)
+	out := x.output(r, limit, timeout)
 	for _, stage := range r.Stages {
-		if stage.Err != nil {
+		if errors.Is(stage.Err, proc.ErrSudoPassword) {
+			return out, proc.ErrSudoPassword
+		}
+	}
+	switch {
+	case r.TimedOut:
+		return out, fmt.Errorf("shell command timed out after %s: %w", timeout, context.DeadlineExceeded)
+	case r.Canceled:
+		return out, context.Cause(ctx)
+	}
+	for _, stage := range r.Stages {
+		// Post-exit cleanup problems and a descendant holding the output
+		// open are annotated in the output; the invocation completed.
+		if stage.Err != nil && !errors.Is(stage.Err, exec.ErrWaitDelay) {
 			return out, fmt.Errorf("shell process: %s", secrets.Mask(stage.Err.Error()))
 		}
 	}
-	if ctx.Err() != nil {
-		return out, ctx.Err()
-	}
 	return out, nil
-}
-
-func (x *Execution) output(r *proc.Result, cap int) Output {
-	exit := r.ExitCode()
-	header := fmt.Sprintf("Exit status %d\n", exit)
-	if !x.Confined() {
-		header = "UNCONFINED\n" + header
-	}
-	stdout := captureText(r.Stdout, r.StdoutTruncated)
-	stderr := captureText(r.Stderr, r.StderrTruncated)
-	var body strings.Builder
-	body.WriteString(stdout)
-	if stderr != "" {
-		if body.Len() > 0 && !strings.HasSuffix(stdout, "\n") {
-			body.WriteByte('\n')
-		}
-		body.WriteString("stderr:\n")
-		body.WriteString(stderr)
-	}
-	out := header + secrets.Mask(body.String())
-	truncated := r.StdoutTruncated || r.StderrTruncated || len(out) > cap
-	if len(out) > cap {
-		out = out[:cap]
-		for !utf8.ValidString(out) {
-			out = out[:len(out)-1]
-		}
-	}
-	taint := "shell:localhost"
-	if x.assessment.Host != "localhost" {
-		taint = "shell:ssh:" + secrets.Mask(x.assessment.Host)
-	}
-	return Output{Text: out, Truncated: truncated, Taint: taint, Confined: x.Confined(), ExitCode: exit}
-}
-
-func captureText(data []byte, clipped bool) string {
-	if clipped {
-		return "[stream exceeded capture limit]\n"
-	}
-	return strings.ToValidUTF8(string(data), "\uFFFD")
 }

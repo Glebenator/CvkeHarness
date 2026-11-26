@@ -4,18 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/shell"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
+	"github.com/glebenator/cvkeharness/state"
 )
 
 type shellTestRunner struct{ available bool }
@@ -28,14 +34,93 @@ func (shellTestRunner) Prepare(ctx context.Context, spec sandbox.Spec) (*sandbox
 	return &sandbox.Prepared{Cmd: cmd}, nil
 }
 
-func makeShellTool(t *testing.T, mode config.SandboxMode, available bool) *ShellTool {
+func shellPolicy(t *testing.T, overrides map[string]string) sp.EffectivePolicy {
 	t.Helper()
-	p, err := sp.Resolve(sp.DefaultSelection())
+	s := sp.DefaultSelection()
+	for k, v := range overrides {
+		if err := s.SetOverride(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := sp.Resolve(s)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return p
+}
+
+func testAuthority(t *testing.T, p sp.EffectivePolicy) authority.Authority {
+	t.Helper()
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	a, err := authority.New(t.Context(), store, authority.Options{Policy: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+type shellFixture struct {
+	tool *ShellTool
+	auth authority.Authority
+	dir  string
+	cfg  ShellConfig
+}
+
+func newShellFixture(t *testing.T, mode config.SandboxMode, available bool, overrides map[string]string) shellFixture {
+	t.Helper()
+	p := shellPolicy(t, overrides)
 	dir := t.TempDir()
-	return NewShellTool(ShellConfig{Policy: p, Mode: mode, Sandbox: shellTestRunner{available}, Home: dir, WorkDir: dir})
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	cfg := ShellConfig{
+		Policy: p, Mode: mode, Sandbox: shellTestRunner{available}, Home: dir, WorkDir: dir,
+		Authority: testAuthority(t, p), Principal: "operator",
+	}
+	tool, err := NewShellTool(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return shellFixture{tool: tool, auth: cfg.Authority, dir: dir, cfg: cfg}
+}
+
+func makeShellTool(t *testing.T, mode config.SandboxMode, available bool) *ShellTool {
+	return newShellFixture(t, mode, available, nil).tool
+}
+
+func requireSystem(t *testing.T, names ...string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("proc.Resolve cannot attest Windows executable ownership")
+	}
+	for _, name := range names {
+		if r, err := proc.Resolve(name); err != nil || !r.SystemOwned || filepath.Base(r.RealPath) != name {
+			t.Skipf("system-owned %s unavailable", name)
+		}
+	}
+}
+
+func (f shellFixture) mint(t *testing.T, args json.RawMessage) {
+	t.Helper()
+	review, err := f.tool.Preflight(args)
+	if err != nil || !review.NeedsApproval {
+		t.Fatalf("preflight for mint: %+v %v", review, err)
+	}
+	scope, err := f.tool.GrantScope(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(scope.Payload) != string(args) || scope.ActionKind != "shell" || scope.Cwd != f.dir ||
+		scope.AnalyzerVersion != shell.AnalyzerVersion || scope.Principal != "operator" || scope.EffectDigest == "" {
+		t.Fatalf("grant scope: %+v", scope)
+	}
+	if _, err := f.auth.MintGrant(t.Context(), scope, time.Minute); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestShellToolRejectsMalformedArgs(t *testing.T) {
@@ -43,63 +128,304 @@ func TestShellToolRejectsMalformedArgs(t *testing.T) {
 	for _, raw := range []string{"", "null", "[]", `{}`, `{"command":null}`, `{"command":1}`,
 		`{"command":""}`, `{"command":"  "}`, `{"command":"ls","command":"rm victim"}`,
 		`{"command":"ls","approved":true}`, `{"command":"ls"}{}`, `{"command":"cat \uD800"}`} {
-		if _, err := tool.Effects(json.RawMessage(raw)); err == nil {
+		_, err := tool.Effects(json.RawMessage(raw))
+		if err == nil {
 			t.Errorf("malformed arguments accepted: %q", raw)
+		}
+		if errors.Is(err, ErrNotApprovable) {
+			t.Errorf("argument error reported as a refusal: %q", raw)
+		}
+	}
+}
+
+func TestNewShellToolRefusesUnsafeConfig(t *testing.T) {
+	p := shellPolicy(t, nil)
+	dir := t.TempDir()
+	auth := testAuthority(t, p)
+	noHome := protected.New("")
+	for name, cfg := range map[string]ShellConfig{
+		"no authority":           {Policy: p, Home: dir, WorkDir: dir},
+		"protected without home": {Policy: p, Home: dir, WorkDir: dir, Protected: &noHome, Authority: auth},
+		"relative home":          {Policy: p, Home: "home", WorkDir: dir, Authority: auth},
+		"relative workdir":       {Policy: p, Home: dir, WorkDir: "work", Authority: auth},
+	} {
+		if _, err := NewShellTool(cfg); err == nil {
+			t.Errorf("%s: constructed", name)
 		}
 	}
 }
 
 func TestShellToolReviewAndAuthorityHandoff(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("proc.Resolve cannot attest Windows executable ownership")
-	}
-	if r, err := proc.Resolve("printf"); err != nil || !r.SystemOwned || filepath.Base(r.RealPath) != "printf" {
-		t.Skip("system-owned printf unavailable")
-	}
+	requireSystem(t, "printf")
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
 	read := json.RawMessage(`{"command":"printf ready"}`)
 	compound := json.RawMessage(`{"command":"printf before; printf after"}`)
-	tool := makeShellTool(t, config.SandboxRequired, true)
-	card, err := tool.Review(t.Context(), read)
+	card, err := f.tool.Review(t.Context(), read)
 	if err != nil || !card.Confined || card.Tier != approval.Tier0 || len(card.Changes) != 0 ||
 		len(card.Effects) != 1 || card.Effects[0].Setting != sp.SettingReadCommands {
 		t.Fatalf("read card: %+v %v", card, err)
 	}
-	review, err := tool.Preflight(compound)
-	if err != nil || !review.NeedsApproval || review.Card.Confined || review.Card.Tier != approval.Tier2 {
+	if out, err := f.tool.Run(t.Context(), read); err != nil || !strings.HasSuffix(out.Output, "ready") {
+		t.Fatalf("auto read: %+v %v", out, err)
+	}
+	review, err := f.tool.Preflight(compound)
+	if err != nil || !review.NeedsApproval || review.Card.Confined || review.Card.Tier != approval.Tier2 ||
+		!strings.Contains(review.Card.Summary, "via ") || review.Interpreter == "" {
 		t.Fatalf("compound card: %+v %v", review, err)
 	}
-	if _, err := tool.Run(t.Context(), compound); !errors.Is(err, shell.ErrApprovalRequired) {
+	if _, err := f.tool.Run(t.Context(), compound); !errors.Is(err, shell.ErrApprovalRequired) {
 		t.Fatalf("unapproved shell execution: %v", err)
 	}
-	ctx := WithShellApproval(t.Context(), review.ExecutionDigest)
-	if _, err := tool.Run(ctx, json.RawMessage(`{"command":"printf before; printf different"}`)); !errors.Is(err, shell.ErrApprovalRequired) {
-		t.Fatalf("approval of modified command: %v", err)
+	f.mint(t, compound)
+	if _, err := f.tool.Run(t.Context(), json.RawMessage(`{"command":"printf before; printf different"}`)); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("grant reused for modified command: %v", err)
 	}
-	out, err := tool.Run(ctx, compound)
+	if _, err := f.tool.Run(t.Context(), json.RawMessage(`{"command": "printf before; printf after"}`)); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("grant reused for different argument bytes: %v", err)
+	}
+	out, err := f.tool.Run(t.Context(), compound)
 	if err != nil || !strings.HasSuffix(out.Output, "beforeafter") || out.Taint == "" {
 		t.Fatalf("approved run: %+v %v", out, err)
 	}
-	tool = makeShellTool(t, config.SandboxPreferred, false)
-	review, err = tool.Preflight(read)
-	if err != nil || review.Card.Confined || review.Card.Tier != approval.Tier1 || !review.NeedsApproval ||
-		!strings.Contains(review.Card.Summary, "UNCONFINED") {
-		t.Fatalf("degraded card: %+v %v", review, err)
+	if _, err := f.tool.Run(t.Context(), compound); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("grant used twice: %v", err)
 	}
 }
 
-func TestShellToolReviewUsesAffectedResource(t *testing.T) {
-	tool := makeShellTool(t, config.SandboxPreferred, false)
-	raw := json.RawMessage(`{"command":"rm 'doomed file'"}`)
-	review, _ := tool.Preflight(raw)
-	card := review.Card
-	if card.Target.Host != "localhost" || card.Tier != approval.Tier2 ||
-		len(card.Changes) != 1 || card.Changes[0].Action != "delete" ||
-		!strings.HasSuffix(card.SalientTarget, "doomed file") {
-		// A long test workdir may put the absolute path beyond the broker's
-		// retype limit. The change still carries the full absolute path.
-		if card.SalientTarget != "localhost" || len(card.Changes) != 1 ||
-			!strings.HasSuffix(card.Changes[0].Subject, "doomed file") {
-			t.Fatalf("mutation card: %+v", card)
+func TestShellToolGrantBoundToCwdAndPolicy(t *testing.T) {
+	requireSystem(t, "printf")
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	compound := json.RawMessage(`{"command":"printf a; printf b"}`)
+	f.mint(t, compound)
+
+	otherDir := t.TempDir()
+	cfg := f.cfg
+	cfg.WorkDir = otherDir
+	elsewhere, err := NewShellTool(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := elsewhere.Run(t.Context(), compound); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("grant used from another cwd: %v", err)
+	}
+	cfg = f.cfg
+	cfg.Policy = shellPolicy(t, map[string]string{sp.SettingTimeoutSeconds: "7"})
+	stricter, err := NewShellTool(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stricter.Run(t.Context(), compound); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("grant used under another policy: %v", err)
+	}
+	cfg = f.cfg
+	cfg.Principal = "someone-else"
+	other, err := NewShellTool(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Run(t.Context(), compound); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("grant used by another principal: %v", err)
+	}
+	if out, err := f.tool.Run(t.Context(), compound); err != nil || !strings.HasSuffix(out.Output, "ab") {
+		t.Fatalf("grant was spent by a refused run: %+v %v", out, err)
+	}
+}
+
+func TestShellToolConcurrentRunsOneWinner(t *testing.T) {
+	requireSystem(t, "printf")
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	compound := json.RawMessage(`{"command":"printf x; printf y"}`)
+	f.mint(t, compound)
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range n {
+		wg.Go(func() { _, errs[i] = f.tool.Run(context.Background(), compound) })
+	}
+	wg.Wait()
+	won := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			won++
+		case !errors.Is(err, shell.ErrApprovalRequired):
+			t.Fatalf("unexpected error: %v", err)
 		}
+	}
+	if won != 1 {
+		t.Fatalf("%d runs executed on one grant", won)
+	}
+}
+
+func TestShellToolDigestDriftNeedsFreshReview(t *testing.T) {
+	requireSystem(t, "cat")
+	f := newShellFixture(t, config.SandboxPreferred, false, nil)
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(f.dir, name), []byte(name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("a", filepath.Join(f.dir, "f")); err != nil {
+		t.Fatal(err)
+	}
+	args := json.RawMessage(`{"command":"cat f"}`)
+	f.mint(t, args)
+	if err := os.Remove(filepath.Join(f.dir, "f")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("b", filepath.Join(f.dir, "f")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.tool.Run(t.Context(), args); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("grant survived a change of the reviewed path: %v", err)
+	}
+	f.mint(t, args)
+	if out, err := f.tool.Run(t.Context(), args); err != nil || !strings.HasSuffix(out.Output, "b\n") {
+		t.Fatalf("fresh review: %+v %v", out, err)
+	}
+}
+
+func TestShellToolNeedsApprovalIsNeverTier0(t *testing.T) {
+	requireSystem(t, "ls", "cat")
+	// Policy ask for reads: confined, yet a broker must prompt.
+	f := newShellFixture(t, config.SandboxRequired, true, map[string]string{sp.SettingReadCommands: "ask"})
+	review, err := f.tool.Preflight(json.RawMessage(`{"command":"ls"}`))
+	if err != nil || !review.NeedsApproval || !review.Card.Confined || review.Card.Tier < approval.Tier1 ||
+		approval.EffectiveTier(review.Card) < approval.Tier1 {
+		t.Fatalf("ask read: %+v %v", review, err)
+	}
+	if _, err := f.tool.Run(t.Context(), json.RawMessage(`{"command":"ls"}`)); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("ask read ran without a grant: %v", err)
+	}
+	// Unconfined fallback: every read needs a Tier 1+ approval labelled
+	// UNCONFINED, on the card and in the result.
+	f = newShellFixture(t, config.SandboxPreferred, false, nil)
+	if err := os.WriteFile(filepath.Join(f.dir, "f"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"ls", "cat f", "ls | cat", "cat f >/dev/null 2>&1"} {
+		args, _ := json.Marshal(map[string]string{"command": command})
+		review, err := f.tool.Preflight(args)
+		if err != nil || !review.NeedsApproval || review.Card.Confined || review.Card.Tier == approval.Tier0 ||
+			approval.EffectiveTier(review.Card) == approval.Tier0 || !strings.Contains(review.Card.Summary, "UNCONFINED") {
+			t.Fatalf("%q unconfined card: %+v %v", command, review.Card, err)
+		}
+		if _, err := f.tool.Run(t.Context(), args); !errors.Is(err, shell.ErrApprovalRequired) {
+			t.Fatalf("%q ran unconfined without a grant: %v", command, err)
+		}
+	}
+	args := json.RawMessage(`{"command":"cat f"}`)
+	f.mint(t, args)
+	if out, err := f.tool.Run(t.Context(), args); err != nil || !strings.HasPrefix(out.Output, "UNCONFINED\n") {
+		t.Fatalf("unconfined result label: %+v %v", out, err)
+	}
+}
+
+func TestShellToolSSHReadIsTier1(t *testing.T) {
+	requireSystem(t, "ssh")
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	args := json.RawMessage(`{"command":"ssh edge.test 'uname -a'"}`)
+	review, err := f.tool.Preflight(args)
+	if err != nil || !review.NeedsApproval || review.Card.Confined || review.Card.Tier != approval.Tier1 ||
+		review.Scope.Host != "edge.test" || !strings.Contains(review.Card.Summary, "edge.test") {
+		t.Fatalf("ssh read card: %+v %v", review, err)
+	}
+	if _, err := f.tool.Run(t.Context(), args); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("ssh read auto-ran: %v", err)
+	}
+}
+
+func TestShellToolRefusalsNeverReachACard(t *testing.T) {
+	requireSystem(t, "cat")
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	if err := os.MkdirAll(filepath.Join(f.dir, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, ".ssh", "id_rsa"), []byte("k\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused := []struct {
+		tool  *ShellTool
+		args  string
+		cause error
+	}{
+		{f.tool, `{"command":"cat ~/.ssh/id_rsa"}`, shell.ErrDenied},
+		{f.tool, `{"command":"sudo id; true"}`, shell.ErrDenied},
+		{makeShellTool(t, config.SandboxRequired, false), `{"command":"cat f"}`, sandbox.ErrUnavailable},
+	}
+	for _, name := range []string{"free", "rg x"} {
+		if _, err := proc.Resolve(strings.Fields(name)[0]); errors.Is(err, proc.ErrNotFound) {
+			refused = append(refused, struct {
+				tool  *ShellTool
+				args  string
+				cause error
+			}{f.tool, `{"command":"` + name + `"}`, proc.ErrNotFound})
+			break
+		}
+	}
+	for _, tc := range refused {
+		args := json.RawMessage(tc.args)
+		err := tc.tool.Precheck(args)
+		var re *RefusalError
+		if !errors.Is(err, ErrNotApprovable) || !errors.As(err, &re) || !errors.Is(err, tc.cause) {
+			t.Errorf("%s: Precheck = %v", tc.args, err)
+		}
+		if _, err := tc.tool.Effects(args); !errors.Is(err, ErrNotApprovable) {
+			t.Errorf("%s: Effects = %v", tc.args, err)
+		}
+		if _, err := tc.tool.Run(t.Context(), args); !errors.Is(err, ErrNotApprovable) {
+			t.Errorf("%s: Run = %v", tc.args, err)
+		}
+	}
+	// Needing approval is not a refusal.
+	if err := f.tool.Precheck(json.RawMessage(`{"command":"rm f"}`)); err != nil {
+		t.Errorf("approvable command refused: %v", err)
+	}
+	if err := f.tool.Precheck(json.RawMessage(`{"command":1}`)); err == nil || errors.Is(err, ErrNotApprovable) {
+		t.Errorf("argument error: %v", err)
+	}
+}
+
+func TestShellToolChangeSubjects(t *testing.T) {
+	f := newShellFixture(t, config.SandboxPreferred, false, nil)
+	// Make the working directory long enough that absolute paths exceed
+	// the broker's 64-byte re-type limit.
+	long := filepath.Join(f.dir, "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc", "dddddddddddddddd", "project")
+	if err := os.MkdirAll(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.cfg
+	cfg.WorkDir = long
+	tool, err := NewShellTool(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ command, subject string }{
+		{"rm f", "./f"},
+		{"rm 'doomed file'", "./doomed file"},
+		{"rm sub/dir/x", "./sub/dir/x"},
+	} {
+		args, _ := json.Marshal(map[string]string{"command": tc.command})
+		review, _ := tool.Preflight(args)
+		card := review.Card
+		if len(card.Changes) == 0 || card.Changes[0].Subject != tc.subject || card.SalientTarget != tc.subject ||
+			card.Tier != approval.Tier2 || approval.SalientTarget(card) != tc.subject {
+			t.Fatalf("%q: %+v", tc.command, card)
+		}
+	}
+	review, _ := tool.Preflight(json.RawMessage(`{"command":"git commit -m wip"}`))
+	for _, ch := range review.Card.Changes {
+		if ch.Subject == "" || ch.Subject == "shell" || ch.Subject == "localhost" || len(ch.Subject) > 64 {
+			t.Fatalf("git commit change subject %q: %+v", ch.Subject, review.Card)
+		}
+	}
+	if s := review.Card.SalientTarget; !strings.HasPrefix(s, ".../") || !strings.HasSuffix(s, "/dddddddddddddddd/project") || len(s) > 64 {
+		t.Fatalf("git commit salient target %q", s)
+	}
+	outside := "/" + strings.Repeat("o", 40) + "/" + strings.Repeat("p", 40) + "/victim"
+	args, _ := json.Marshal(map[string]string{"command": "rm " + outside})
+	review, _ = tool.Preflight(args)
+	if len(review.Card.Changes) == 0 || review.Card.Changes[0].Subject != ".../"+strings.Repeat("p", 40)+"/victim" {
+		t.Fatalf("outside path subject: %+v", review.Card.Changes)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/glebenator/cvkeharness/internal/proc"
@@ -37,6 +38,14 @@ func (s *recordingSandbox) Prepare(ctx context.Context, spec sandbox.Spec) (*san
 	return &sandbox.Prepared{Cmd: cmd}, nil
 }
 
+// approveOnce is a single-use test approval for exactly digest.
+func approveOnce(digest [32]byte) Approver {
+	var spent atomic.Bool
+	return func(_ context.Context, d [32]byte) (bool, error) {
+		return d == digest && spent.CompareAndSwap(false, true), nil
+	}
+}
+
 func executionEngine(t *testing.T, required ...string) (*Engine, *recordingSandbox) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -61,8 +70,8 @@ lines' | cat`)
 	if err != nil || x.NeedsApproval() {
 		t.Fatalf("preflight: %+v %v", x.Assessment(), err)
 	}
-	out, err := x.Run(t.Context())
-	if err != nil || out.Text != "Exit status 0\n<a b><a'b><*.txt><vanished*><two\nlines>" || !out.Confined {
+	out, err := x.Run(t.Context(), nil)
+	if err != nil || out.Text != "Exit status 0 (pipeline stage statuses: 0, 0)\n<a b><a'b><*.txt><vanished*><two\nlines>" || !out.Confined {
 		t.Fatalf("output = %+v, err = %v", out, err)
 	}
 	if len(runner.specs) != 2 ||
@@ -86,13 +95,13 @@ func TestDirectRedirectOrderAndPipeline(t *testing.T) {
 		{"cat missing 2>&1 | cat", "missing", "stderr:"},
 		{"cat missing >/dev/null 2>&1", "Exit status 1\n", "missing"},
 		{"cat missing 2>&1 >/dev/null", "missing", "stderr:"},
-		{"printf '%s' nope >/dev/null | cat", "Exit status 0\n", "nope"},
+		{"printf '%s' nope >/dev/null | cat", "Exit status 0 (pipeline stage statuses: 0, 0)\n", "nope"},
 	} {
 		x, err := e.Preflight(tc.command)
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := x.Run(t.Context())
+		out, err := x.Run(t.Context(), nil)
 		if err != nil || !strings.Contains(out.Text, tc.want) || strings.Contains(out.Text, tc.exclude) {
 			t.Errorf("%q: %+v %v", tc.command, out, err)
 		}
@@ -115,7 +124,7 @@ func TestTrustedPATHRejectsCwdAndEnvironmentShadowing(t *testing.T) {
 			!effectsHave(x.Assessment(), sp.SettingUnknownCommands) {
 			t.Fatalf("mismatched executable not escalated: %+v", x.Assessment())
 		}
-		if _, err := x.Run(t.Context()); !errors.Is(err, ErrApprovalRequired) {
+		if _, err := x.Run(t.Context(), nil); !errors.Is(err, ErrApprovalRequired) {
 			t.Fatal(err)
 		}
 	}
@@ -123,7 +132,7 @@ func TestTrustedPATHRejectsCwdAndEnvironmentShadowing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := x.Run(t.Context())
+	out, err := x.Run(t.Context(), nil)
 	if err != nil || strings.Contains(out.Text, "planted") || len(runner.specs) != 1 ||
 		runner.specs[0].Argv[0] == fake {
 		t.Fatalf("planted binary ran: %+v, %v, %+v", out, err, runner.specs)
@@ -169,16 +178,16 @@ func TestSandboxDegradationAndApprovalBoundToMode(t *testing.T) {
 	if err != nil || x.Confined() || !x.NeedsApproval() {
 		t.Fatalf("preferred sandbox: %+v %v", x, err)
 	}
-	if _, err := x.Run(t.Context()); !errors.Is(err, ErrApprovalRequired) {
+	if _, err := x.Run(t.Context(), nil); !errors.Is(err, ErrApprovalRequired) {
 		t.Fatal(err)
 	}
-	ctx := WithApproval(t.Context(), x.Digest())
-	out, err := x.Run(ctx)
+	approve := approveOnce(x.Digest())
+	out, err := x.Run(t.Context(), approve)
 	if err != nil || out.Confined || !strings.HasPrefix(out.Text, "UNCONFINED\n") || !strings.HasSuffix(out.Text, "ok") {
 		t.Fatalf("preferred output: %+v %v", out, err)
 	}
-	if _, err := x.Run(ctx); !errors.Is(err, ErrApprovalRequired) {
-		t.Fatalf("reused permit: %v", err)
+	if _, err := x.Run(t.Context(), approve); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("reused approval: %v", err)
 	}
 	runner.available = true
 	runner.err = sandbox.ErrUnavailable
@@ -186,10 +195,7 @@ func TestSandboxDegradationAndApprovalBoundToMode(t *testing.T) {
 	if err != nil || !y.Confined() || x.Digest() == y.Digest() {
 		t.Fatalf("digest does not bind confinement: %+v %v", y, err)
 	}
-	if _, err := y.Run(WithApproval(t.Context(), x.Digest())); !errors.Is(err, ErrApprovalRequired) {
-		t.Fatal(err)
-	}
-	if _, err := y.Run(t.Context()); !errors.Is(err, sandbox.ErrUnavailable) {
+	if _, err := y.Run(t.Context(), nil); !errors.Is(err, sandbox.ErrUnavailable) {
 		t.Fatalf("preparation failure degraded silently: %v", err)
 	}
 }
@@ -202,18 +208,18 @@ func TestApprovedExactShellBytesAndSudoOnlyThroughProc(t *testing.T) {
 		x.stages[0].Argv[len(x.stages[0].Argv)-1] != cmd {
 		t.Fatalf("approved route: %+v %v", x, err)
 	}
-	if _, err := x.Run(t.Context()); !errors.Is(err, ErrApprovalRequired) {
+	if _, err := x.Run(t.Context(), nil); !errors.Is(err, ErrApprovalRequired) {
 		t.Fatal(err)
 	}
 	y, err := e.Preflight(cmd + " ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	permit := WithApproval(t.Context(), x.Digest())
-	if _, err := y.Run(permit); !errors.Is(err, ErrApprovalRequired) {
+	permit := approveOnce(x.Digest())
+	if _, err := y.Run(t.Context(), permit); !errors.Is(err, ErrApprovalRequired) {
 		t.Fatal(err)
 	}
-	out, err := x.Run(permit)
+	out, err := x.Run(t.Context(), permit)
 	if err != nil || !strings.HasSuffix(out.Text, "a b c") || len(runner.specs) != 0 {
 		t.Fatalf("approved output: %+v %v", out, err)
 	}
@@ -244,7 +250,7 @@ func TestSSHExecIsPinnedAndNeverConfined(t *testing.T) {
 		!slices.Equal(argv[len(argv)-len(want):], want) {
 		t.Fatalf("SSH argv: %q", argv)
 	}
-	if _, err := x.Run(t.Context()); !errors.Is(err, ErrApprovalRequired) {
+	if _, err := x.Run(t.Context(), nil); !errors.Is(err, ErrApprovalRequired) {
 		t.Fatalf("SSH should require Tier 1+ authorization: %v", err)
 	}
 }
@@ -297,7 +303,7 @@ func TestGitHermeticReadsAgainstHostileConfig(t *testing.T) {
 		if err != nil || !x.Confined() {
 			t.Fatalf("%q: %+v %v", tc.command, x.Assessment(), err)
 		}
-		out, err := x.Run(t.Context())
+		out, err := x.Run(t.Context(), nil)
 		if err != nil || out.ExitCode != 0 || !strings.Contains(out.Text, tc.want) {
 			t.Fatalf("%q: %+v %v", tc.command, out, err)
 		}
@@ -320,9 +326,9 @@ func TestOutputMaskCapAndTaint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := x.Run(t.Context())
-	if err != nil || !out.Truncated || len(out.Text) != limit || !strings.Contains(out.Text, "REDACTED") ||
-		strings.Contains(out.Text, key) || out.Taint == "" {
+	out, err := x.Run(t.Context(), nil)
+	if err != nil || !out.Truncated || len(out.Text) > limit || !strings.Contains(out.Text, "REDACTED") ||
+		strings.Contains(out.Text, key) || out.Taint == "" || !strings.Contains(out.Text, "bytes omitted") {
 		t.Fatalf("output metadata incomplete: truncated=%v bytes=%d taint=%q err=%v", out.Truncated, len(out.Text), out.Taint, err)
 	}
 }

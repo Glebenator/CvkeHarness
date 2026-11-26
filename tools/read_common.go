@@ -153,19 +153,32 @@ func (e *readEnv) ready() error {
 var ErrNotApprovable = errors.New("refused; no approval can allow it")
 
 // RefusalError is the typed refusal returned by Precheck (and by Run for
-// the same arguments). It wraps ErrNotApprovable and safefs.ErrProtected.
+// the same arguments). For the typed read tools it wraps ErrNotApprovable
+// and safefs.ErrProtected. A tool refusing for another reason (the shell
+// tool: policy denial, unavailable sandbox, ...) sets Cause, and the error
+// then wraps ErrNotApprovable and Cause.
 type RefusalError struct {
 	Tool   string
 	Target string
 	Reason string
+	Cause  error
 }
 
 func (e *RefusalError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("%s refused: %s; no approval can allow it", e.Tool, e.Reason)
+	}
 	return fmt.Sprintf("%s refused: %s is a %s; typed read tools never read it and no approval can allow it", e.Tool, e.Target, e.Reason)
 }
 
-// Unwrap lets errors.Is match ErrNotApprovable and safefs.ErrProtected.
-func (e *RefusalError) Unwrap() []error { return []error{ErrNotApprovable, safefs.ErrProtected} }
+// Unwrap lets errors.Is match ErrNotApprovable and safefs.ErrProtected (or
+// Cause, when set).
+func (e *RefusalError) Unwrap() []error {
+	if e.Cause != nil {
+		return []error{ErrNotApprovable, e.Cause}
+	}
+	return []error{ErrNotApprovable, safefs.ErrProtected}
+}
 
 // Prechecker is an optional interface for tools that can refuse a call
 // outright, from its arguments alone, before authorization.
@@ -178,8 +191,8 @@ func (e *RefusalError) Unwrap() []error { return []error{ErrNotApprovable, safef
 // error and is reported the same way. Effects still declares
 // data.credential_access for such calls so the decision is audited.
 //
-// file_read, file_search and log_inspect implement it; the refusal is the
-// lexical one (the path as given). safefs still enforces the deny list on
+// file_read, file_search, log_inspect and shell implement it; for the read
+// tools the refusal is the lexical one (the path as given). safefs still enforces the deny list on
 // the resolved path, the opened handle's path and the file identity at run
 // time.
 type Prechecker interface {
