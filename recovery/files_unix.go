@@ -27,7 +27,10 @@ import (
 // Its target rules are the engine's own: Engine.checkPath (operator roots,
 // identity files, credential directories, the state directory, the running
 // executable), checkServiceScope and the snapshot checks, enforced on every
-// prepare and again before apply. safefs still enforces regular files with
+// prepare and again before apply on the reviewed spelling, and verifyHandle
+// / verifySnapshotSource, which apply them to the opened handle itself (its
+// kernel-reported path, its ancestors' and the file's device/inode against
+// the protected assets that exist). safefs still enforces regular files with
 // one link and refuses kernel pseudo-filesystems.
 var dirs = func() *safefs.FS {
 	fsys, err := safefs.New(safefs.Options{Unguarded: true, RefuseSymlinks: true})
@@ -313,3 +316,54 @@ func removeAt(dir *safefs.Dir, name string) error {
 	}
 	return dir.File().Sync()
 }
+
+// fileKey is a file's identity: device and inode.
+type fileKey struct{ dev, ino uint64 }
+
+func keyOfInfo(fi os.FileInfo) fileKey {
+	s := fi.Sys().(*syscall.Stat_t)
+	return fileKey{uint64(s.Dev), uint64(s.Ino)}
+}
+
+func keyOfStat(s *unix.Stat_t) fileKey { return fileKey{uint64(s.Dev), uint64(s.Ino)} }
+
+// maxAncestors bounds the walk to the filesystem root (PATH_MAX / 2).
+const maxAncestors = 2048
+
+// ancestorIDs returns the identities of d and of every directory above it,
+// up to the root, found by opening ".." relative to each descriptor, so the
+// result describes where d actually is, not how it was spelled.
+func ancestorIDs(d *safefs.Dir) ([]fileKey, error) {
+	fd, err := unix.Dup(dirFD(d))
+	if err != nil {
+		return nil, err
+	}
+	var out []fileKey
+	seen := map[fileKey]bool{}
+	for range maxAncestors {
+		var st unix.Stat_t
+		if err = unix.Fstat(fd, &st); err != nil {
+			unix.Close(fd)
+			return nil, err
+		}
+		key := keyOfStat(&st)
+		if seen[key] {
+			unix.Close(fd)
+			return out, nil
+		}
+		seen[key] = true
+		out = append(out, key)
+		parent, err := unix.Openat(fd, "..", ancestorOpenFlags, 0)
+		unix.Close(fd)
+		if err != nil {
+			return nil, fmt.Errorf("verify directory location: %w", err)
+		}
+		fd = parent
+	}
+	unix.Close(fd)
+	return nil, fmt.Errorf("directory nesting exceeds %d levels", maxAncestors)
+}
+
+// handleRealPath is the kernel's path for d's descriptor, or "" when the
+// platform cannot report it.
+func handleRealPath(d *safefs.Dir) string { return kernelPath(dirFD(d)) }

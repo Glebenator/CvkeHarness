@@ -34,3 +34,9 @@ func openPrivateDirectory(string) (*safefs.Dir, error)      { return nil, ErrUns
 func secureParent(*safefs.Dir) error                        { return ErrUnsupportedPlatform }
 func privateRunTemp(string) (string, func(), error)         { return "", nil, ErrUnsupportedPlatform }
 func platformMachineID(fixedCommand) ([]byte, error)        { return nil, ErrUnsupportedPlatform }
+
+type fileKey struct{ dev, ino uint64 }
+
+func keyOfInfo(os.FileInfo) fileKey              { return fileKey{} }
+func ancestorIDs(*safefs.Dir) ([]fileKey, error) { return nil, ErrUnsupportedPlatform }
+func handleRealPath(*safefs.Dir) string          { return "" }

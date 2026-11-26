@@ -235,6 +235,9 @@ func (e *Engine) ApplySSH(ctx context.Context, id, digest string) (Operation, er
 	if _, err = e.checkPath(en.Path); err != nil {
 		return op, err
 	}
+	if err = e.verifyEntry(e.protectedIDs(), en); err != nil {
+		return op, err
+	}
 	if err = e.checkServiceScope(en.Path, "ssh:"+p.Config.Name); err != nil {
 		return op, err
 	}

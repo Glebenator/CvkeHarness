@@ -206,41 +206,8 @@ func (e *Engine) checkPath(path string) (string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\n\r") {
 		return "", fmt.Errorf("path must be clean, absolute and contain no control separators")
 	}
-	if path == e.executable {
-		return "", fmt.Errorf("running recovery executable is protected")
-	}
-	// Compare folded keys with the macOS /private and /System/Volumes/Data
-	// aliases removed: a case-insensitive volume or firmlink opens
-	// /PRIVATE/ETC/Sudoers.d as /etc/sudoers.d. Unclean spellings (trailing
-	// slash, "." or "..") are refused above; symlinked parents by the
-	// descriptor walk.
-	key := secrets.PathKey(path)
-	for _, protected := range []string{filepath.Dir(e.assets), "/proc", "/sys", "/dev", "/boot"} {
-		if within(key, secrets.PathKey(protected)) {
-			return "", fmt.Errorf("path is protected: %s", path)
-		}
-	}
-	if hasCredentialComponent(path) {
-		return "", fmt.Errorf("credential/repository/recovery path is protected: %s", path)
-	}
-	for _, part := range strings.Split(key, "/") {
-		if strings.HasPrefix(part, ".cvkeharness-") {
-			return "", fmt.Errorf("recovery artifact path is protected")
-		}
-	}
-	for _, p := range identityFiles {
-		if within(key, p) {
-			return "", fmt.Errorf("identity configuration is protected: %s", path)
-		}
-	}
-	if entry, ok := recoveryProtected.Contains(path); ok {
-		return "", fmt.Errorf("privilege, private key or engine socket path is protected (%s): %s", entry, path)
-	}
-	// Private keys and credential files by name (id_*, *.key, *.pem, .netrc,
-	// .env, shell history). Recovery references certificates in service
-	// configuration; it never writes key material.
-	if secrets.IsCredentialTarget(path) {
-		return "", fmt.Errorf("credential or private key file is protected: %s", path)
+	if err := e.protectedPath(path); err != nil {
+		return "", err
 	}
 	for _, root := range e.roots {
 		if path != root && within(path, root) {
@@ -248,6 +215,49 @@ func (e *Engine) checkPath(path string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("path is outside operator-configured recovery roots: %s", path)
+}
+
+// protectedPath applies the lexical protection rules to path. checkPath
+// applies them to the reviewed spelling; verifyHandle applies them again to
+// the kernel-reported location of what was opened.
+func (e *Engine) protectedPath(path string) error {
+	// Compare folded keys with the macOS /private and /System/Volumes/Data
+	// aliases removed: a case-insensitive volume or firmlink opens
+	// /PRIVATE/ETC/Sudoers.d as /etc/sudoers.d. Unclean spellings (trailing
+	// slash, "." or "..") are refused by checkPath; symlinked parents by the
+	// descriptor walk; other aliases by verifyHandle's identity checks.
+	key := secrets.PathKey(path)
+	if path == e.executable || key == secrets.PathKey(e.executable) {
+		return fmt.Errorf("running recovery executable is protected")
+	}
+	for _, protected := range []string{filepath.Dir(e.assets), "/proc", "/sys", "/dev", "/boot"} {
+		if within(key, secrets.PathKey(protected)) {
+			return fmt.Errorf("path is protected: %s", path)
+		}
+	}
+	if hasCredentialComponent(path) {
+		return fmt.Errorf("credential/repository/recovery path is protected: %s", path)
+	}
+	for _, part := range strings.Split(key, "/") {
+		if strings.HasPrefix(part, ".cvkeharness-") {
+			return fmt.Errorf("recovery artifact path is protected")
+		}
+	}
+	for _, p := range identityFiles {
+		if within(key, p) {
+			return fmt.Errorf("identity configuration is protected: %s", path)
+		}
+	}
+	if entry, ok := recoveryProtected.Contains(path); ok {
+		return fmt.Errorf("privilege, private key or engine socket path is protected (%s): %s", entry, path)
+	}
+	// Private keys and credential files by name (id_*, *.key, *.pem, .netrc,
+	// .env, shell history). Recovery references certificates in service
+	// configuration; it never writes key material.
+	if secrets.IsCredentialTarget(path) {
+		return fmt.Errorf("credential or private key file is protected: %s", path)
+	}
+	return nil
 }
 
 // hasCredentialComponent reports whether path passes through one of the
@@ -292,6 +302,7 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 	}
 	op := Operation{OperationRecord: OperationRecord{ID: hex.EncodeToString(idBytes), Target: e.target, Policy: e.policy, Status: Preparing}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits}}
 	seen := map[string]bool{}
+	ids := e.protectedIDs()
 	original := make([][]byte, 0, len(req.Changes))
 	candidates := make([][]byte, 0, len(req.Changes))
 	var total int64
@@ -344,6 +355,9 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 			return Operation{}, fmt.Errorf("operation crosses a mount boundary")
 		}
 		before, b, err := readRegular(parent, filepath.Base(ch.Path), e.limits.MaxFileBytes)
+		if err == nil {
+			err = e.verifyHandle(ids, parent, ch.Path, before)
+		}
 		parent.Close()
 		if err != nil {
 			return Operation{}, fmt.Errorf("inspect %s: %w", ch.Path, err)
@@ -551,6 +565,7 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 		return op, fmt.Errorf("current file budget exceeded")
 	}
 	var total int64
+	ids := e.protectedIDs()
 	for _, en := range op.Plan.Entries {
 		serviceName := ""
 		if op.Plan.Service != nil {
@@ -560,6 +575,9 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 			return op, err
 		}
 		if _, err = e.checkPath(en.Path); err != nil {
+			return op, err
+		}
+		if err = e.verifyEntry(ids, en); err != nil {
 			return op, err
 		}
 		cost := en.Before.Bytes + en.After.Bytes

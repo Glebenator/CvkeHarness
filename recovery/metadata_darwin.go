@@ -47,3 +47,22 @@ func checkExtendedMetadata(fd int) error {
 	}
 	return nil
 }
+
+// ancestorOpenFlags opens a parent directory for identity checks only
+// (Darwin has no O_PATH).
+const ancestorOpenFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC
+
+// kernelPath is the kernel's path for fd (fcntl F_GETPATH), which carries the
+// on-disk spelling rather than the one the walk was given; "" if unavailable.
+func kernelPath(fd int) string {
+	buf := new([unix.PathMax]byte)
+	_, _, errno := unix.Syscall(unix.SYS_FCNTL, uintptr(fd), unix.F_GETPATH, uintptr(unsafe.Pointer(&buf[0])))
+	if errno != 0 {
+		return ""
+	}
+	p := unix.ByteSliceToString(buf[:])
+	if p == "" || p[0] != '/' {
+		return ""
+	}
+	return p
+}

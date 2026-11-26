@@ -149,6 +149,9 @@ func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = e.verifySnapshotSource(e.protectedIDs(), h.source); err != nil {
+		return nil, err
+	}
 	h.identity, err = nativeSubvolume(h.source)
 	if err != nil {
 		return nil, err
