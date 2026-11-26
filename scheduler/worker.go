@@ -109,10 +109,14 @@ func leaseResult(result sql.Result, err error) error {
 }
 
 func (s *Store) renew(ctx context.Context, c Claim, lease time.Duration) error {
-	now := s.now()
-	return leaseResult(s.db.Exec(ctx, `UPDATE scheduler_jobs SET lease_until=?,heartbeat_at=?
-		WHERE id=? AND claimed_by=? AND lease_until>?`, now.Add(lease).UnixNano(), now.UnixNano(),
-		c.Job.ID, c.owner, now.UnixNano()))
+	return s.db.InTx(ctx, func(tx *state.Tx) error {
+		// Sample after taking the writer lock. A renewal stalled behind
+		// another writer cannot revive a lease that expired while waiting.
+		now := s.now()
+		return leaseResult(tx.Exec(ctx, `UPDATE scheduler_jobs SET lease_until=?,heartbeat_at=?
+			WHERE id=? AND claimed_by=? AND lease_until>?`, now.Add(lease).UnixNano(), now.UnixNano(),
+			c.Job.ID, c.owner, now.UnixNano()))
+	})
 }
 
 // Result contains bounded-history inputs from a runner.

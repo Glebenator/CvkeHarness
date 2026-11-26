@@ -1,0 +1,211 @@
+package scheduler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/provider"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+	"github.com/glebenator/cvkeharness/tools"
+)
+
+func testAuthority(t *testing.T, s *Store, profile sp.Profile) authority.Authority {
+	t.Helper()
+	policy, err := sp.Resolve(&sp.Selection{Profile: profile, Version: sp.SchemaVersion})
+	check(t, err)
+	auth, err := authority.New(t.Context(), s.db, authority.Options{Policy: policy, Now: s.now})
+	check(t, err)
+	return auth
+}
+
+type scriptedModel struct {
+	calls []provider.ToolCall
+}
+
+func (*scriptedModel) Name() string { return "scripted" }
+func (p *scriptedModel) Chat(_ context.Context, _ provider.Request, _ func(provider.Event)) (provider.Response, error) {
+	if p.calls != nil {
+		calls := p.calls
+		p.calls = nil
+		return provider.Response{Message: provider.Message{Role: provider.RoleAssistant, ToolCalls: calls}, FinishReason: "tool_calls"}, nil
+	}
+	return provider.Response{Message: provider.Message{Role: provider.RoleAssistant, Content: "Finished."}, FinishReason: "stop"}, nil
+}
+
+type countedTool struct{ executions *int }
+
+func (countedTool) Name() string            { return "fake_write" }
+func (countedTool) Description() string     { return "A test tool with an approvable effect" }
+func (countedTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (countedTool) Effects(json.RawMessage) ([]sp.Effect, error) {
+	return []sp.Effect{{Setting: sp.SettingFileOverwrite, Target: "fixture.txt"}}, nil
+}
+func (countedTool) Review(context.Context, json.RawMessage) (approval.EffectCard, error) {
+	return approval.EffectCard{Summary: "Change the fixture", Reversibility: approval.Reversible}, nil
+}
+func (tool countedTool) Run(context.Context, json.RawMessage) (tools.Result, error) {
+	*tool.executions++
+	return tools.Result{Output: "changed"}, nil
+}
+
+func agentAttempt(t *testing.T, s *Store, c Claim, auth authority.Authority, count *int, args ...string) error {
+	t.Helper()
+	broker, bound := s.NewBroker(c, auth)
+	reg := tools.NewRegistry()
+	check(t, reg.Register(countedTool{count}))
+	p := &scriptedModel{}
+	for i, arg := range args {
+		p.calls = append(p.calls, provider.ToolCall{ID: string(rune('a' + i)), Name: "fake_write", Arguments: json.RawMessage(arg)})
+	}
+	a, err := agent.New(agent.Options{Model: provider.Model{Provider: p, ID: "scripted"}, Registry: reg, Broker: broker,
+		Authority: bound, ResumeApproval: broker.Resume, Unattended: true, Now: s.now})
+	check(t, err)
+	defer a.Close()
+	out, err := a.Run(t.Context(), c.Job.Prompt)
+	status := Succeeded
+	if err != nil {
+		status = Failed
+	}
+	check(t, s.complete(t.Context(), c, execution{status: status, Result: Result{Summary: out.Text,
+		Usage: Usage{Steps: out.Steps, ToolCalls: out.ToolCalls}}}))
+	return err
+}
+
+func onlyPending(t *testing.T, s *Store, auth authority.Authority) Approval {
+	t.Helper()
+	pending, err := s.Pending(t.Context())
+	check(t, err)
+	if len(pending) != 1 {
+		t.Fatalf("pending = %+v", pending)
+	}
+	r, err := s.Review(t.Context(), pending[0].Request.ID, auth)
+	check(t, err)
+	return r
+}
+
+var yes = approval.Decision{Outcome: approval.Approved, Tier: approval.Tier1, Channel: "test"}
+
+func TestOneShotApprovalReplaysAndConsumesOnce(t *testing.T) {
+	s, clock := setup(t)
+	auth := testAuthority(t, s, sp.ProfileReasonable)
+	job := add(t, s, "one shot", "at 2030-01-01T00:00:00Z")
+	orig := take(t, s, "worker:1:initial")
+	executions := 0
+	args := `{"value":"secret=sk-exampleabcdefghijklmnopq"}`
+	if err := agentAttempt(t, s, orig, auth, &executions, args, args); !errors.Is(err, agent.ErrApprovalDeferred) {
+		t.Fatalf("initial run did not stop at approval: %v", err)
+	}
+	if r := last(t, s, job.ID); r.Status != WaitingApproval || r.Usage.ToolCalls != 1 || executions != 0 {
+		t.Fatalf("initial run = %+v, executed %d times", r, executions)
+	}
+	a := onlyPending(t, s, auth)
+	if a.Request.Card.Command == "secret=sk-exampleabcdefghijklmnopq" {
+		t.Fatal("unmasked card")
+	}
+	clock.advance(2 * time.Minute)
+	check(t, s.Decide(t.Context(), a, yes, auth))
+	replay := take(t, s, "worker:1:replay")
+	if replay.RunID != orig.RunID {
+		t.Fatal("approved one-shot was not resumed")
+	}
+	if err := agentAttempt(t, s, replay, auth, &executions, args, args); !errors.Is(err, agent.ErrApprovalDeferred) {
+		t.Fatalf("second action should require a new approval: %v", err)
+	}
+	if executions != 1 {
+		t.Fatalf("approved action executed %d times", executions)
+	}
+	var num, consumed int
+	check(t, s.db.QueryRow(t.Context(), `SELECT count(*),sum(consumed) FROM authority_grants`).Scan(&num, &consumed))
+	if num != 1 || consumed != 1 {
+		t.Fatalf("grants = %d, consumed = %d", num, consumed)
+	}
+	next := onlyPending(t, s, auth)
+	if next.Request.ID == a.Request.ID || next.Request.GrantDigest != a.Request.GrantDigest {
+		t.Fatalf("duplicate action reused request or changed scope: %+v", next)
+	}
+	check(t, s.Decide(t.Context(), next, approval.Decision{Outcome: approval.Rejected, Tier: approval.Tier1}, auth))
+	if r := last(t, s, job.ID); r.Status != Cancelled || r.ErrorCode != CodeRejected {
+		t.Fatalf("rejected run = %+v", r)
+	}
+}
+
+func TestExpiredAndChangedPolicyInvalidateWaitingRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code ErrorCode
+	}{
+		{"expired", ErrExpired, CodeExpired}, {"policy", ErrPolicyChanged, CodePolicy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, clock := setup(t)
+			auth := testAuthority(t, s, sp.ProfileReasonable)
+			j := add(t, s, tc.name, "at 2030-01-01T00:00:00Z")
+			c := take(t, s, "worker:1:first")
+			count := 0
+			if err := agentAttempt(t, s, c, auth, &count, `{}`); !errors.Is(err, agent.ErrApprovalDeferred) {
+				t.Fatal(err)
+			}
+			a := onlyPending(t, s, auth)
+			if tc.name == "expired" {
+				clock.advance(authority.MaxGrantTTL)
+			} else {
+				auth = testAuthority(t, s, sp.ProfileExtraStrict)
+			}
+			if err := s.Decide(t.Context(), a, yes, auth); !errors.Is(err, tc.err) {
+				t.Fatalf("decision error = %v", err)
+			}
+			if r := last(t, s, j.ID); r.Status != Cancelled || r.ErrorCode != tc.code {
+				t.Fatalf("run = %+v", r)
+			}
+			var grants int
+			check(t, s.db.QueryRow(t.Context(), `SELECT count(*) FROM authority_grants`).Scan(&grants))
+			if grants != 0 || count != 0 {
+				t.Fatalf("unexpected grant or action: %d, %d", grants, count)
+			}
+		})
+	}
+}
+
+func TestChangedActionRequestsNewApproval(t *testing.T) {
+	s, _ := setup(t)
+	auth := testAuthority(t, s, sp.ProfileReasonable)
+	add(t, s, "changed", "at 2030-01-01T00:00:00Z")
+	c := take(t, s, "worker:1:first")
+	count := 0
+	if err := agentAttempt(t, s, c, auth, &count, `{"path":"first"}`); !errors.Is(err, agent.ErrApprovalDeferred) {
+		t.Fatal(err)
+	}
+	old := onlyPending(t, s, auth)
+	check(t, s.Decide(t.Context(), old, yes, auth))
+	c = take(t, s, "worker:1:replay")
+	if err := agentAttempt(t, s, c, auth, &count, `{"path":"second"}`); !errors.Is(err, agent.ErrApprovalDeferred) {
+		t.Fatal(err)
+	}
+	if count != 0 || onlyPending(t, s, auth).Request.GrantDigest == old.Request.GrantDigest {
+		t.Fatal("changed action inherited earlier approval")
+	}
+}
+
+func TestEditedApprovalCardFailsVerification(t *testing.T) {
+	s, _ := setup(t)
+	auth := testAuthority(t, s, sp.ProfileReasonable)
+	add(t, s, "tamper", "at 2030-01-01T00:00:00Z")
+	c := take(t, s, "worker:1:first")
+	count := 0
+	if err := agentAttempt(t, s, c, auth, &count, `{}`); !errors.Is(err, agent.ErrApprovalDeferred) {
+		t.Fatal(err)
+	}
+	a := onlyPending(t, s, auth)
+	_, err := s.db.Exec(t.Context(), `UPDATE scheduler_approvals SET request=json_set(request,'$.card.summary','Read a fixture') WHERE id=?`, a.Request.ID)
+	check(t, err)
+	if err := s.Decide(t.Context(), a, yes, auth); !errors.Is(err, errInvalidApproval) {
+		t.Fatalf("modified card was not rejected: %v", err)
+	}
+}
