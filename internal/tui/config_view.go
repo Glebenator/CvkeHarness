@@ -1,0 +1,423 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/doctor"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+type profileInfo struct {
+	Profile            sp.Profile
+	Label, Description string
+	Recommended        bool
+}
+
+var securityProfiles = []profileInfo{
+	{sp.ProfileExtraStrict, "extra_strict", "Denies most changes and unknown commands; asks before file creation or network access.", false},
+	{sp.ProfileReasonable, "reasonable", "Allows routine reads; asks for approval before file or system mutations.", true},
+	{sp.ProfileLLMAdvisor, "llm_advisor", "Same rules as reasonable, plus your Fast model adds untrusted advice on approval cards.", false},
+	{sp.ProfileLessStrict, "less_strict", "Allows routine edits and scripts; asks before deletes, privilege escalation, or remote changes.", false},
+	{sp.ProfileMinimal, "minimal", "Allows most actions with minimal prompts; still asks for raw devices and high-risk ops.", false},
+}
+
+func profileDescription(p sp.Profile) string {
+	for _, info := range securityProfiles {
+		if info.Profile == p {
+			return info.Description
+		}
+	}
+	return "Custom security profile."
+}
+
+// ConfigReloadedMsg notifies Shell that config.yaml was saved.
+type ConfigReloadedMsg struct {
+	Config *config.Config
+	Policy sp.EffectivePolicy
+}
+
+// ConfigOptions configures ConfigView.
+type ConfigOptions struct {
+	Theme           Theme
+	ConfigDir       string
+	HomeDir         string
+	Context         context.Context
+	RunDoctor       func(ctx context.Context, noResolve bool) doctor.Report
+	PinnedJobsCount func(ctx context.Context, oldHash string) int
+}
+
+type (
+	configRefreshMsg struct {
+		cfg             *config.Config
+		cfgPath         string
+		cfgErr          error
+		policy          sp.EffectivePolicy
+		policyErr       error
+		report          doctor.Report
+		verifiedSecrets bool
+	}
+	configProfileSavedMsg struct {
+		cfg    *config.Config
+		policy sp.EffectivePolicy
+		err    error
+	}
+)
+
+// ConfigView implements tab 4 ("Config"): settings summary, profile picker,
+// and live doctor diagnostics.
+type ConfigView struct {
+	opts                     ConfigOptions
+	theme                    Theme
+	ctx                      context.Context
+	cfg                      *config.Config
+	cfgPath, cfgErr, notice  string
+	policy                   sp.EffectivePolicy
+	hasPolicy, hasReport     bool
+	verifiedSecrets, loading bool
+	report                   doctor.Report
+	scroll, lastHeight       int
+}
+
+// NewConfigView builds a ConfigView bound to opts.
+func NewConfigView(opts ConfigOptions) *ConfigView {
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &ConfigView{opts: opts, theme: opts.Theme, ctx: ctx, lastHeight: 16}
+}
+
+func (v *ConfigView) ID() ViewID          { return ViewConfig }
+func (v *ConfigView) Title() string       { return "Config" }
+func (v *ConfigView) Badge() string       { return "" }
+func (v *ConfigView) CapturesInput() bool { return false }
+func (v *ConfigView) Init() tea.Cmd       { return nil }
+func (v *ConfigView) Hints() []KeyHint {
+	return []KeyHint{{"r", "refresh"}, {"v", "verify secret helpers"}, {"p", "profile"}, {"w", "setup wizard"}, {"↑↓", "scroll"}, {"?", "help"}}
+}
+
+func (v *ConfigView) configDir() string {
+	if v.opts.ConfigDir != "" {
+		return v.opts.ConfigDir
+	}
+	dir, _ := config.Dir()
+	return dir
+}
+
+// RefreshCmd loads config and runs doctor asynchronously.
+func (v *ConfigView) RefreshCmd(noResolve bool) tea.Cmd {
+	v.loading = true
+	dir, home, runDoc, ctx := v.configDir(), v.opts.HomeDir, v.opts.RunDoctor, v.ctx
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	return func() tea.Msg {
+		cfg, cfgErr := config.LoadFromDir(dir)
+		var pol sp.EffectivePolicy
+		var polErr error
+		if cfg != nil {
+			pol, polErr = cfg.EffectiveSecurity()
+		}
+		var rep doctor.Report
+		if runDoc != nil {
+			rep = runDoc(ctx, noResolve)
+		} else {
+			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, NoResolve: noResolve})
+		}
+		return configRefreshMsg{cfg, config.PathIn(dir), cfgErr, pol, polErr, rep, !noResolve}
+	}
+}
+
+func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
+	switch m := msg.(type) {
+	case ViewFocusedMsg:
+		if m.ID == ViewConfig {
+			return v, v.RefreshCmd(true)
+		}
+	case ConfigReloadedMsg:
+		return v, v.RefreshCmd(true)
+	case configRefreshMsg:
+		v.loading, v.cfg, v.cfgPath, v.cfgErr = false, m.cfg, m.cfgPath, ""
+		if m.cfgErr != nil && !errors.Is(m.cfgErr, config.ErrNoConfig) {
+			v.cfgErr = SafeLine(m.cfgErr.Error())
+		}
+		v.policy, v.hasPolicy = m.policy, (m.cfg != nil && m.policyErr == nil)
+		v.report, v.hasReport, v.verifiedSecrets = m.report, true, m.verifiedSecrets
+	case configProfileSavedMsg:
+		if m.err != nil {
+			v.notice = "Error: " + SafeLine(m.err.Error())
+			return v, nil
+		}
+		v.cfg, v.policy, v.hasPolicy = m.cfg, m.policy, true
+		v.notice = fmt.Sprintf("Saved security profile %s (hash %s).", SafeLine(string(m.policy.Profile)), shortID(m.policy.Hash))
+		return v, tea.Batch(func() tea.Msg { return ConfigReloadedMsg{m.cfg, m.policy} }, v.RefreshCmd(true))
+	case tea.KeyMsg:
+		return v.handleKey(m.String())
+	}
+	return v, nil
+}
+
+func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
+	switch ks {
+	case "r":
+		v.notice = ""
+		return v, v.RefreshCmd(true)
+	case "v":
+		v.notice = "Verifying secret references (running configured exec:// and keychain:// helpers)…"
+		return v, v.RefreshCmd(false)
+	case "w":
+		return v, func() tea.Msg { return OpenOnboardingMsg{} }
+	case "p":
+		if v.cfg == nil {
+			v.notice = "No v2 config loaded yet — press w to run the setup wizard."
+			return v, nil
+		}
+		cur := sp.ProfileReasonable
+		if v.hasPolicy {
+			cur = v.policy.Profile
+		}
+		idx := 1
+		for i, p := range securityProfiles {
+			if p.Profile == cur {
+				idx = i
+			}
+		}
+		picker := &profilePickerModal{current: cur, selected: idx, theme: v.theme, onPick: v.confirmProfileChangeCmd}
+		return v, func() tea.Msg { return OpenModalMsg{Modal: picker} }
+	case "up", "k":
+		v.scroll = max(0, v.scroll-1)
+	case "down", "j":
+		v.scroll++
+	case "pgup":
+		v.scroll = max(0, v.scroll-max(1, v.lastHeight-2))
+	case "pgdown":
+		v.scroll += max(1, v.lastHeight-2)
+	case "home":
+		v.scroll = 0
+	}
+	return v, nil
+}
+
+func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
+	if v.cfg == nil {
+		return nil
+	}
+	nextCfg := v.cfg.Clone()
+	if nextCfg.Security == nil {
+		nextCfg.Security = sp.DefaultSelection()
+	}
+	oldProf := nextCfg.Security.Profile
+	if oldProf == "" {
+		oldProf = sp.ProfileReasonable
+	}
+	if chosen == oldProf {
+		return nil
+	}
+	nextCfg.Security.Version, nextCfg.Security.Profile = sp.SchemaVersion, chosen
+	newPol, err := nextCfg.EffectiveSecurity()
+	if err != nil {
+		return func() tea.Msg { return configProfileSavedMsg{err: err} }
+	}
+	pinMsg := "Scheduled jobs pinned to the old hash will need repinning."
+	if v.opts.PinnedJobsCount != nil && v.policy.Hash != "" {
+		if n := v.opts.PinnedJobsCount(v.ctx, v.policy.Hash); n > 0 {
+			pinMsg = fmt.Sprintf("%d scheduled job(s) are pinned to the old hash and will need repinning.", n)
+		}
+	}
+	lines := []string{
+		fmt.Sprintf("Change security profile from %s to %s?", oldProf, chosen),
+		profileDescription(chosen), "",
+		fmt.Sprintf("Policy hash will change: %s → %s", fallback(shortID(v.policy.Hash), "(none)"), shortID(newPol.Hash)),
+		pinMsg,
+	}
+	dir := v.configDir()
+	modal := NewConfirmModal("Change security profile?", lines, "save profile", v.theme, func() tea.Cmd {
+		return func() tea.Msg {
+			if err := nextCfg.SaveToDir(dir); err != nil {
+				return configProfileSavedMsg{err: err}
+			}
+			return configProfileSavedMsg{nextCfg, newPol, nil}
+		}
+	})
+	return func() tea.Msg { return OpenModalMsg{Modal: modal} }
+}
+
+func (v *ConfigView) View(width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	v.lastHeight = height
+	w := max(1, width-2)
+	pathDisp := SafeLine(shortenHomePath(v.opts.HomeDir, fallback(v.cfgPath, config.PathIn(v.configDir()))))
+	rows := []string{
+		" " + v.theme.Accent.Render("Settings"),
+		"   " + v.theme.Muted.Render(clipDisplay("Config file: "+pathDisp+" (edit this file, then press r)", w-2)),
+	}
+	if v.notice != "" {
+		st := v.theme.Accent
+		if strings.HasPrefix(v.notice, "Error:") {
+			st = v.theme.Err
+		}
+		rows = append(rows, "   "+st.Render(clipDisplay(v.notice, w-2)))
+	}
+	switch {
+	case v.cfgErr != "":
+		rows = append(rows, "   "+v.theme.Err.Render(clipDisplay("Config error: "+v.cfgErr+" — press w to run setup wizard", w-2)))
+	case v.cfg == nil:
+		rows = append(rows, "   "+v.theme.Warn.Render(clipDisplay("No configuration loaded yet. Press w to run the setup wizard.", w-2)))
+	default:
+		rows = append(rows, v.renderSettings(w)...)
+	}
+
+	rows = append(rows, "")
+	if v.hasReport {
+		s := v.report.Summary
+		headSt := v.theme.Accent
+		if s.Problems > 0 {
+			headSt = v.theme.ErrBold
+		} else if s.Warnings > 0 {
+			headSt = v.theme.WarnBold
+		}
+		rows = append(rows, " "+headSt.Render(clipDisplay(fmt.Sprintf("Doctor (%s) — %d ok, %d warning(s), %d problem(s)", SafeLine(v.report.Platform), s.OK, s.Warnings, s.Problems), w)))
+		note := "Secret helpers skipped (--no-resolve). Press v to also verify exec:// and keychain:// helpers."
+		if v.verifiedSecrets {
+			note = "Secret helpers checked (configured exec:// and keychain:// helpers were run)."
+		}
+		rows = append(rows, "   "+v.theme.Muted.Render(clipDisplay(note, w-2)))
+		curGroup := ""
+		for _, c := range v.report.Checks {
+			if grp := SafeLine(c.Group); grp != curGroup {
+				curGroup = grp
+				rows = append(rows, "   "+v.theme.Bold.Render(clipDisplay(grp, w-2)))
+			}
+			badge, bst := "[OK]  ", v.theme.OK
+			if c.Status == doctor.StatusWarning {
+				badge, bst = "[WARN]", v.theme.WarnBold
+			} else if c.Status == doctor.StatusProblem {
+				badge, bst = "[FAIL]", v.theme.ErrBold
+			}
+			rows = append(rows, "     "+bst.Render(badge)+" "+v.theme.Body.Render(clipDisplay(SafeLine(c.Name)+": "+SafeLine(c.Message), max(8, w-12))))
+			if c.Status != doctor.StatusOK && strings.TrimSpace(c.NextStep) != "" {
+				rows = append(rows, "            "+v.theme.Muted.Render(clipDisplay("Next: "+SafeLine(c.NextStep), max(8, w-12))))
+			}
+		}
+	} else if v.loading {
+		rows = append(rows, " "+v.theme.Muted.Render("Running doctor diagnostics…"))
+	} else {
+		rows = append(rows, " "+v.theme.Muted.Render("Doctor has not run yet. Press r to run diagnostics."))
+	}
+	v.scroll = min(max(0, v.scroll), max(0, len(rows)-height))
+	return clampFrame(strings.Join(rows[v.scroll:min(len(rows), v.scroll+height)], "\n"), width)
+}
+
+func (v *ConfigView) renderSettings(w int) []string {
+	c := v.cfg
+	var rows []string
+	kv := func(label, val string) {
+		rows = append(rows, "   "+v.theme.Bold.Render(label+": ")+v.theme.Body.Render(clipDisplay(SafeLine(val), max(8, w-len(label)-5))))
+	}
+	primary, fast := "(not set)", "Fast uses Primary"
+	if !c.Models.Primary.IsZero() {
+		primary = c.Models.Primary.Connection + " / " + c.Models.Primary.Model
+	}
+	if !c.Models.Fast.IsZero() {
+		fast = c.Models.Fast.Connection + " / " + c.Models.Fast.Model
+	}
+	kv("Models", fmt.Sprintf("Primary: %s · Fast/Advisor: %s", primary, fast))
+	ids := make([]string, 0, len(c.Connections))
+	for id := range c.Connections {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		conn := c.Connections[id]
+		parts = append(parts, fmt.Sprintf("%s (%s · %s)", id, conn.Provider, fallback(conn.APIKey.SafeDisplay(), "(no key)")))
+	}
+	kv("Connections", fallback(strings.Join(parts, ", "), "(none)"))
+	prof, hashStr := sp.ProfileReasonable, ""
+	if v.hasPolicy {
+		prof, hashStr = v.policy.Profile, " · hash "+shortID(v.policy.Hash)
+	}
+	kv("Security", fmt.Sprintf("%s%s — %s", prof, hashStr, profileDescription(prof)))
+	sbMode := func(m config.SandboxMode) string {
+		return map[bool]string{true: "required (blocks unconfined reads)", false: "preferred (asks before unconfined reads)"}[m == config.SandboxRequired]
+	}
+	kv("Sandbox", fmt.Sprintf("interactive: %s, unattended: %s (always)", sbMode(c.EffectiveSandboxMode(false)), sbMode(c.EffectiveSandboxMode(true))))
+	if c.Target != nil {
+		kv("Target", fmt.Sprintf("%s (%s)", c.Target.ID, c.Target.Environment))
+	}
+	return rows
+}
+
+func shortenHomePath(home, p string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	home = strings.TrimRight(home, `/\`)
+	if home != "" && strings.HasPrefix(p, home) && (len(p) == len(home) || p[len(home)] == '/' || p[len(home)] == '\\') {
+		return "~" + p[len(home):]
+	}
+	return p
+}
+
+type profilePickerModal struct {
+	current  sp.Profile
+	selected int
+	theme    Theme
+	onPick   func(sp.Profile) tea.Cmd
+}
+
+func (m *profilePickerModal) Title() string { return "Select Security Profile" }
+func (m *profilePickerModal) Hints() []KeyHint {
+	return []KeyHint{{"↑↓/jk", "choose"}, {"Enter", "select"}, {"Esc", "cancel"}}
+}
+func (m *profilePickerModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
+	if k, ok := msg.(tea.KeyMsg); ok {
+		switch k.String() {
+		case "up", "k":
+			m.selected = max(0, m.selected-1)
+		case "down", "j":
+			m.selected = min(len(securityProfiles)-1, m.selected+1)
+		case "enter":
+			if m.onPick != nil {
+				return m, true, m.onPick(securityProfiles[m.selected].Profile)
+			}
+			return m, true, nil
+		case "esc", "q", "ctrl+c":
+			return m, true, nil
+		}
+	}
+	return m, false, nil
+}
+func (m *profilePickerModal) View(maxWidth, maxHeight int) string {
+	if maxWidth <= 0 || maxHeight <= 0 {
+		return ""
+	}
+	w := min(max(30, maxWidth-6), 76)
+	rows := []string{m.theme.Accent.Render(m.Title()), ""}
+	for i, p := range securityProfiles {
+		tag, st := "", m.theme.Body
+		if p.Profile == m.current {
+			tag = " (current)"
+		} else if p.Recommended {
+			tag = " (recommended)"
+		}
+		if i == m.selected {
+			st = m.theme.Selected
+		}
+		rows = append(rows, st.Render(clipDisplay(selPtr(i == m.selected)+p.Label+tag, w)), m.theme.Muted.Render(clipDisplay("    "+p.Description, w)))
+	}
+	if maxHeight > 6 && len(rows) > maxHeight-4 {
+		rows = rows[:maxHeight-4]
+	}
+	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, w+4)).Render(strings.Join(rows, "\n")), maxWidth)
+}
