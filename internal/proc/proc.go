@@ -427,8 +427,10 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 	}
 
 	killAll := func() {
-		for _, p := range procs {
-			_ = p.Kill()
+		// Last stage first: a downstream stage killed before its producer
+		// cannot see the producer's death as EOF and finish normally.
+		for i := len(procs) - 1; i >= 0; i-- {
+			_ = procs[i].Kill()
 		}
 		pump.close() // abandon a copy blocked in the caller's reader
 	}
