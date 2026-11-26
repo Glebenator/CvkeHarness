@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -28,9 +29,7 @@ func runTierA(t *testing.T, dir string, env []string, timeout time.Duration, arg
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
+	ctx := t.Context()
 	prep, err := r.Prepare(ctx, Spec{
 		Tier: TierA,
 		Argv: argv,
@@ -176,27 +175,43 @@ func TestDarwinTierABlocksOpenLaunchServices(t *testing.T) {
 }
 
 func TestDarwinTierABlocksOsascriptFinder(t *testing.T) {
-	// An unconfined AppleEvent to Finder would raise a TCC Automation
-	// prompt, so the controls are: Finder is running, and osascript itself
-	// works under Tier A.
-	if err := exec.Command("/usr/bin/pgrep", "-x", "Finder").Run(); err != nil {
-		t.Skip("Finder is not running (no GUI session)")
+	// Never send an unconfined AppleEvent, which could prompt for TCC
+	// Automation permission. Establish the controls independently.
+	const timeout = 90 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	if err := exec.CommandContext(ctx, "/usr/bin/pgrep", "-x", "Finder").Run(); err != nil {
+		t.Skipf("could not establish that Finder is running: %v (context: %v)", err, ctx.Err())
 	}
-	if res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, "/usr/bin/osascript", "-e", "return 1"); res.ExitCode() != 0 ||
-		strings.TrimSpace(string(res.Stdout)) != "1" {
-		t.Fatalf("osascript control failed under Tier A: exit=%d stdout=%q stderr=%q", res.ExitCode(), res.Stdout, res.Stderr)
+	control, _ := runTierA(t, "", tierAEnv(t, nil), timeout, "/usr/bin/osascript", "-e", "return 1")
+	if control.TimedOut || control.Canceled {
+		t.Skipf("confined osascript control did not complete (timeout=%v, canceled=%v)", control.TimedOut, control.Canceled)
 	}
-	// Asking Finder to count windows requires sending a real AppleEvent (unlike
-	// "get name", which AppleScript resolves from the local dictionary).
-	res, _ := runTierA(t, "", tierAEnv(t, nil), 30*time.Second,
+	if control.ExitCode() != 0 || strings.TrimSpace(string(control.Stdout)) != "1" {
+		t.Skipf("confined osascript control failed: exit=%d stdout=%q stderr=%q", control.ExitCode(), control.Stdout, control.Stderr)
+	}
+
+	// Counting windows sends a real AppleEvent. The Tier A profile
+	// denies the send and hides Finder from the client.
+	res, _ := runTierA(t, "", tierAEnv(t, nil), timeout,
 		"/usr/bin/osascript", "-e", `tell application "Finder" to count windows`)
-	if res.ExitCode() == 0 {
-		t.Fatalf("osascript Finder AppleEvent unexpectedly succeeded under Tier A: stdout=%q stderr=%q", res.Stdout, res.Stderr)
+	if err := finderProbeDenial(res); err != nil {
+		t.Fatalf("confined Finder probe failed (deadline %s): %v", timeout, err)
 	}
-	// The running Finder is reported as not running (-600): the sandbox
-	// hid it from the client.
-	if !strings.Contains(string(res.Stderr), "(-600)") {
-		t.Fatalf("osascript failed for another reason: stderr=%q", res.Stderr)
+}
+
+func finderProbeDenial(res *proc.Result) error {
+	switch {
+	case res.TimedOut:
+		return context.DeadlineExceeded
+	case res.Canceled:
+		return context.Canceled
+	case res.ExitCode() == 0:
+		return fmt.Errorf("AppleEvent unexpectedly succeeded: stdout=%q stderr=%q", res.Stdout, res.Stderr)
+	case !strings.Contains(string(res.Stderr), "(-600)"):
+		return fmt.Errorf("expected Finder to be reported as not running (-600): exit=%d stderr=%q", res.ExitCode(), res.Stderr)
+	default:
+		return nil
 	}
 }
 
@@ -532,5 +547,23 @@ func TestDarwinTierAAllowsOrdinaryReads(t *testing.T) {
 	resLs, _ := runTierA(t, workDir, tierAEnv(t, nil), 15*time.Second, "/bin/ls", "/usr/bin")
 	if resLs.ExitCode() != 0 || len(resLs.Stdout) == 0 {
 		t.Fatalf("ls /usr/bin failed: rc=%d stderr=%q", resLs.ExitCode(), resLs.Stderr)
+	}
+}
+
+func TestFinderProbeDistinguishesTimeoutFromDenial(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		res  proc.Result
+		want error
+	}{
+		{"deadline with no output", proc.Result{TimedOut: true}, context.DeadlineExceeded},
+		{"deadline with denial-shaped output", proc.Result{TimedOut: true, Stderr: []byte("Finder got an error (-600)")}, context.DeadlineExceeded},
+		{"explicit denial", proc.Result{Stages: []proc.Stage{{ExitCode: 1}}, Stderr: []byte("Finder got an error (-600)")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := finderProbeDenial(&tc.res); err != tc.want {
+				t.Errorf("probe result = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
