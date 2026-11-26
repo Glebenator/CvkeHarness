@@ -67,6 +67,13 @@ jobs:
       - name: Unit tests
         if: runner.os == 'Windows'
         run: go test -count=1 ./...
+      - name: Check shell classifier safety
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: |
+          status=0
+          go run . safety scorecard || status=1
+          go run . safety redteam || status=1
+          exit "$status"
 
   # The Linux Tier A sandbox (Landlock + seccomp) has root-only code paths
   # (capability reduction, /sys denies, bind-mount checks) and per-arch
