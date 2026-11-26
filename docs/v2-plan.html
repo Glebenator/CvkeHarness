@@ -888,8 +888,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S3-05" data-status="in-progress" data-note="wave 9">
-        <input type="checkbox" aria-label="S3-05" />
+      <li class="task" id="S3-05" data-status="done" data-note="Sol · tamper-per-field tests pass · unreviewed; not yet wired into run (needs an operator-configured target)">
+        <input type="checkbox" checked aria-label="S3-05" />
         <div>
           <div class="task-head"><span class="task-id">S3-05</span><span class="task-title">Build lean SQLite operational memory with retrieval-time HMAC verification</span></div>
           <div class="task-desc">Target-aware SQLite memory (<code>targets</code>, <code>facts</code>, <code>playbooks</code>, <code>findings</code>, <code>cautions</code>) with length-prefixed HMAC covering <code>Status</code>, <code>Trust</code>, <code>ExpiresAt</code>; verify HMAC on <strong>load and retrieval</strong> in <code>liveOperationalItem</code> (fail closed to <code>candidate</code>/<code>untrusted</code>); anti-FARMA prompt &amp; receipt rules; optional v1 import migration (re-tag verified rows, demote rest).</div>
