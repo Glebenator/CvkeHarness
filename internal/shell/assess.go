@@ -30,6 +30,9 @@ type Options struct {
 	// Glob returns matches in the spelling the command should receive (relative
 	// to dir for relative patterns). Nil uses bounded filesystem globbing.
 	Glob func(dir, pattern string) ([]string, error)
+	// GOOS is the platform the command will run on; empty means
+	// runtime.GOOS.
+	GOOS string
 }
 
 type Mode string
