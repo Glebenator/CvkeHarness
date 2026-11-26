@@ -1,0 +1,67 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/termui"
+)
+
+// SafeLine returns a single-line, secret-masked, terminal-sanitized string.
+// Masking runs before and after sanitization so a secret split by an escape
+// sequence is recognized once the sequence is stripped.
+func SafeLine(s string) string {
+	return secrets.Mask(termui.SanitizeLine(secrets.Mask(s)))
+}
+
+// SafeText returns a multi-line, secret-masked, terminal-sanitized string.
+func SafeText(s string) string {
+	return secrets.Mask(termui.Sanitize(secrets.Mask(s)))
+}
+
+// clipDisplay truncates plain single-line text to at most maxWidth cells.
+func clipDisplay(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if ansi.StringWidth(s) <= maxWidth {
+		return s
+	}
+	if maxWidth == 1 {
+		return "…"
+	}
+	return ansi.Truncate(s, maxWidth, "…")
+}
+
+// wrapPlain wraps already-sanitized text so no line exceeds width display cells.
+// Tabs expand to 4 spaces; unbroken lines longer than width are hard-broken.
+func wrapPlain(s string, width int) []string {
+	if width <= 0 {
+		return []string{""}
+	}
+	s = strings.ReplaceAll(s, "\t", "    ")
+	wrapped := ansi.Wrap(s, width, "")
+	lines := strings.Split(wrapped, "\n")
+	for i, l := range lines {
+		if ansi.StringWidth(l) > width {
+			lines[i] = ansi.Truncate(l, width, "")
+		}
+	}
+	return lines
+}
+
+// clampFrame ensures every physical line has display width <= width.
+func clampFrame(rendered string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	lines := strings.Split(rendered, "\n")
+	for i, line := range lines {
+		if ansi.StringWidth(line) > width {
+			lines[i] = ansi.Truncate(line, width, "")
+		}
+	}
+	return strings.Join(lines, "\n")
+}

@@ -1,0 +1,125 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+// StatusInfo carries the persistent top-chrome security state.
+type StatusInfo struct {
+	Target      approval.Target
+	Sandbox     sandbox.Status
+	SandboxMode config.SandboxMode
+	Taint       []approval.TaintSource
+	Profile     sp.Profile
+	Model       string
+}
+
+type styledBadge struct {
+	text  string
+	style lipgloss.Style
+}
+
+func (b styledBadge) render() string { return b.style.Render(b.text) }
+func (b styledBadge) width() int     { return ansi.StringWidth(b.text) }
+
+// RenderStatusBar renders the persistent top chrome showing target host & env,
+// sandbox tier, taint state, and active security profile. Narrow terminals
+// (down to 60 columns and below) collapse cleanly onto two lines without garbled wrapping.
+func RenderStatusBar(info StatusInfo, theme Theme, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	for _, compact := range []bool{false, true} {
+		badges := []styledBadge{
+			targetBadge(info.Target, theme, compact, max(16, width/3)),
+			sandboxBadge(info.Sandbox, theme, compact),
+			taintBadge(info.Taint, theme, compact, max(18, width/3)),
+			profileBadge(info.Profile, theme, compact),
+		}
+		total := max(0, len(badges)-1)
+		for _, b := range badges {
+			total += b.width()
+		}
+		if total <= width {
+			parts := make([]string, len(badges))
+			for i, b := range badges {
+				parts[i] = b.render()
+			}
+			return clampFrame(strings.Join(parts, " "), width)
+		}
+	}
+	line1 := ansi.Truncate(targetBadge(info.Target, theme, true, max(12, width-18)).render()+" "+profileBadge(info.Profile, theme, true).render(), width, "")
+	sbx := sandboxBadge(info.Sandbox, theme, true)
+	line2 := ansi.Truncate(sbx.render()+" "+taintBadge(info.Taint, theme, true, max(14, width-sbx.width()-1)).render(), width, "")
+	return clampFrame(line1+"\n"+line2, width)
+}
+
+func targetBadge(t approval.Target, theme Theme, compact bool, maxWidth int) styledBadge {
+	host := fallback(SafeLine(strings.TrimSpace(t.Host)), "localhost")
+	env := SafeLine(strings.TrimSpace(t.Environment))
+	style := theme.Bold
+	var label string
+	switch {
+	case t.Verified && env != "":
+		label = fmt.Sprintf("[%s · %s]", host, strings.ToUpper(env))
+		e := strings.ToLower(env)
+		if e == "prod" || e == "production" || strings.HasPrefix(e, "prod-") || strings.HasSuffix(e, "-prod") {
+			style = theme.BadgeAlert
+		}
+	case env != "" && compact:
+		label = fmt.Sprintf("[%s · %s?]", host, env)
+	case env != "":
+		label = fmt.Sprintf("[%s · %s (unverified)]", host, env)
+	case compact:
+		label = fmt.Sprintf("[%s · unverified]", host)
+	default:
+		label = fmt.Sprintf("[%s · env unverified]", host)
+	}
+	if ansi.StringWidth(label) > maxWidth && maxWidth >= 6 {
+		label = "[" + clipDisplay(label[1:len(label)-1], maxWidth-2) + "]"
+	}
+	return styledBadge{text: label, style: style}
+}
+
+func sandboxBadge(st sandbox.Status, theme Theme, compact bool) styledBadge {
+	if !st.Available {
+		return styledBadge{text: "[SANDBOX: UNCONFINED]", style: theme.BadgeAlert}
+	}
+	mech := fallback(strings.ToUpper(SafeLine(strings.TrimSpace(st.Mechanism))), "CONFINED")
+	if compact {
+		return styledBadge{text: "[SBX: " + mech + "]", style: theme.OK.Bold(true)}
+	}
+	return styledBadge{text: "[SANDBOX: " + mech + "]", style: theme.OK.Bold(true)}
+}
+
+func taintBadge(sources []approval.TaintSource, theme Theme, compact bool, maxWidth int) styledBadge {
+	if len(sources) == 0 {
+		return styledBadge{text: "[TAINT: CLEAN]", style: theme.Bold}
+	}
+	first := fallback(SafeLine(strings.TrimSpace(sources[0].Label)), "untrusted")
+	prefix, sep := fmt.Sprintf("[TAINT: TAINTED (%d)", len(sources)), " · "
+	if compact {
+		prefix, sep = fmt.Sprintf("[TAINTED (%d)", len(sources)), ": "
+	}
+	if avail := maxWidth - ansi.StringWidth(prefix) - ansi.StringWidth(sep) - 1; avail >= 6 {
+		return styledBadge{text: prefix + sep + clipDisplay(first, avail) + "]", style: theme.BadgeTainted}
+	}
+	return styledBadge{text: prefix + "]", style: theme.BadgeTainted}
+}
+
+func profileBadge(profile sp.Profile, theme Theme, compact bool) styledBadge {
+	name := fallback(SafeLine(strings.TrimSpace(string(profile))), string(sp.ProfileReasonable))
+	if compact {
+		return styledBadge{text: "[" + name + "]", style: theme.Muted}
+	}
+	return styledBadge{text: "[PROFILE: " + name + "]", style: theme.Muted}
+}

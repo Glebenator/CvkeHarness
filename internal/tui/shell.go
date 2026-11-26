@@ -1,0 +1,436 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/provider"
+)
+
+// Options configures a Shell instance.
+type Options struct {
+	Runner         TurnRunner
+	Events         *EventBridge
+	Status         StatusInfo
+	InitialNotices []string
+	Views          map[ViewID]View
+	Theme          *Theme
+	Plain          bool
+	Width, Height  int
+	TurnContext    context.Context
+	FormatError    func(error) string
+	OnTurnEnd      func() []string
+}
+
+// Shell is the top-level Bubble Tea model hosting the persistent status bar,
+// 4-tab view switcher, active workspace view, footer, and modal stack.
+type Shell struct {
+	opts                Options
+	theme               Theme
+	status              StatusInfo
+	bridge              *EventBridge
+	views               map[ViewID]View
+	viewOrder           []ViewID
+	activeView          ViewID
+	chat                *ChatView
+	modals              []Modal
+	width, height       int
+	running, cancelling bool
+	turnCancel          context.CancelFunc
+}
+
+// New constructs a Shell ready for tea.NewProgram or direct test driving.
+func New(opts Options) *Shell {
+	theme := NewTheme(opts.Plain || PlainEnvironment(), nil)
+	if opts.Theme != nil {
+		theme = *opts.Theme
+	}
+	bridge := opts.Events
+	if bridge == nil {
+		bridge = NewEventBridge(0, 0)
+	}
+	w, h := max(opts.Width, 0), max(opts.Height, 0)
+	if w == 0 {
+		w = 80
+	}
+	if h == 0 {
+		h = 24
+	}
+	chat := NewChatView(theme)
+	for _, n := range opts.InitialNotices {
+		chat.AppendNotice(n)
+	}
+	s := &Shell{
+		opts: opts, theme: theme, status: opts.Status, bridge: bridge,
+		viewOrder: append([]ViewID(nil), DefaultViewOrder...), activeView: ViewChat,
+		chat: chat, width: w, height: h,
+		views: map[ViewID]View{
+			ViewChat:      chat,
+			ViewApprovals: NewPlaceholderView(ViewApprovals, "Approvals", "Approvals — structured Effect Card approval view arrives in a later build.", theme),
+			ViewJobs:      NewPlaceholderView(ViewJobs, "Jobs", "Jobs, Runs & Recovery — scheduled jobs and recovery view arrives in a later build.", theme),
+			ViewConfig:    NewPlaceholderView(ViewConfig, "Config", "Config & Doctor — settings and live diagnostics view arrives in a later build.", theme),
+		},
+	}
+	for _, v := range opts.Views {
+		s.SetView(v)
+	}
+	return s
+}
+
+// SetView replaces or registers a workspace tab view (used by S3-08 / S3-09).
+func (s *Shell) SetView(v View) {
+	if v == nil {
+		return
+	}
+	s.views[v.ID()] = v
+	if cv, ok := v.(*ChatView); ok && v.ID() == ViewChat {
+		s.chat = cv
+	}
+}
+
+func (s *Shell) ActiveView() ViewID      { return s.activeView }
+func (s *Shell) Chat() *ChatView         { return s.chat }
+func (s *Shell) Status() StatusInfo      { return s.status }
+func (s *Shell) SetStatus(st StatusInfo) { s.status = st }
+func (s *Shell) HasModal() bool          { return len(s.modals) > 0 }
+func (s *Shell) PushModal(m Modal) {
+	if m != nil {
+		s.modals = append(s.modals, m)
+	}
+}
+func (s *Shell) PopModal() {
+	if len(s.modals) > 0 {
+		s.modals = s.modals[:len(s.modals)-1]
+	}
+}
+
+// Close cancels any running turn and closes the event bridge.
+func (s *Shell) Close() {
+	if s.turnCancel != nil {
+		s.turnCancel()
+	}
+	s.bridge.Close()
+}
+
+func (s *Shell) Init() tea.Cmd {
+	var cmds []tea.Cmd
+	for _, id := range s.viewOrder {
+		if v := s.views[id]; v != nil {
+			if cmd := v.Init(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch m := msg.(type) {
+	case tea.WindowSizeMsg:
+		if m.Width > 0 {
+			s.width = m.Width
+		}
+		if m.Height > 0 {
+			s.height = m.Height
+		}
+		return s, nil
+	case StatusUpdateMsg:
+		s.status = m.Status
+		return s, nil
+	case TaintUpdateMsg:
+		s.status.Taint = append([]approval.TaintSource(nil), m.Sources...)
+		return s, nil
+	case OpenModalMsg:
+		s.PushModal(m.Modal)
+		return s, nil
+	case CloseModalMsg:
+		s.PopModal()
+		return s, nil
+	case SwitchViewMsg:
+		if _, ok := s.views[m.ID]; ok {
+			s.activeView = m.ID
+		}
+		return s, nil
+	case AgentEventsMsg:
+		return s.handleAgentEvents(m)
+	case TurnFinishedMsg:
+		return s.handleTurnFinished(m)
+	case SubmitPromptMsg:
+		return s.startTurn(m.Prompt)
+	case tea.KeyMsg:
+		if len(s.modals) > 0 {
+			next, closed, cmd := s.modals[len(s.modals)-1].Update(m)
+			if closed {
+				s.PopModal()
+			} else if next != nil {
+				s.modals[len(s.modals)-1] = next
+			}
+			return s, cmd
+		}
+		if handled, cmd := s.handleGlobalKey(m); handled {
+			return s, cmd
+		}
+		if v := s.views[s.activeView]; v != nil {
+			nv, cmd := v.Update(m)
+			s.SetView(nv)
+			return s, cmd
+		}
+		return s, nil
+	}
+	var cmds []tea.Cmd
+	for _, id := range s.viewOrder {
+		if v := s.views[id]; v != nil {
+			nv, cmd := v.Update(msg)
+			s.SetView(nv)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+	}
+	return s, tea.Batch(cmds...)
+}
+
+func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
+	ks := k.String()
+	active := s.views[s.activeView]
+	captures := active != nil && active.CapturesInput()
+	switch ks {
+	case "ctrl+c":
+		if s.running && !s.cancelling {
+			return true, s.cancelTurn()
+		}
+		s.Close()
+		return true, tea.Quit
+	case "esc":
+		if s.running {
+			return true, s.cancelTurn()
+		}
+	case "tab", "shift+tab":
+		d := 1
+		if ks == "shift+tab" {
+			d = -1
+		}
+		for i, id := range s.viewOrder {
+			if id == s.activeView {
+				s.activeView = s.viewOrder[(i+d+len(s.viewOrder))%len(s.viewOrder)]
+				break
+			}
+		}
+		return true, nil
+	case "alt+1", "alt+2", "alt+3", "alt+4":
+		s.activeView = s.viewOrder[int(ks[len(ks)-1]-'1')]
+		return true, nil
+	}
+	if captures {
+		return false, nil
+	}
+	switch ks {
+	case "1", "2", "3", "4":
+		s.activeView = s.viewOrder[int(ks[0]-'1')]
+		return true, nil
+	case "?":
+		s.PushModal(NewHelpModal(s.theme))
+		return true, nil
+	case "q":
+		if !s.running {
+			s.Close()
+			return true, tea.Quit
+		}
+	}
+	return false, nil
+}
+
+func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
+	if s.running {
+		return s, nil
+	}
+	s.chat.AppendUser(prompt)
+	if s.opts.Runner == nil {
+		s.chat.AppendNotice("No agent session connected.")
+		return s, nil
+	}
+	parent := s.opts.TurnContext
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	s.running, s.cancelling, s.turnCancel = true, false, cancel
+	s.bridge.ResetForTurn()
+	spinCmd := s.chat.SetRunning(true, false)
+	runner, bridge := s.opts.Runner, s.bridge
+	go func() {
+		defer cancel()
+		res, err := runner.Run(ctx, prompt)
+		bridge.Finish(res, err, runner.Taint())
+	}()
+	return s, tea.Batch(spinCmd, bridge.WaitCmd())
+}
+
+func (s *Shell) cancelTurn() tea.Cmd {
+	if !s.running || s.cancelling {
+		return nil
+	}
+	s.cancelling = true
+	if s.turnCancel != nil {
+		s.turnCancel()
+	}
+	s.chat.AppendNotice("Cancelling turn (press Ctrl+C again to quit)")
+	return s.chat.SetRunning(true, true)
+}
+
+func (s *Shell) handleAgentEvents(m AgentEventsMsg) (tea.Model, tea.Cmd) {
+	if m.DroppedEvents > 0 || m.DroppedBytes > 0 {
+		s.chat.AppendNotice(fmt.Sprintf("display buffer trimmed under load (%d events, %d bytes)", m.DroppedEvents, m.DroppedBytes))
+	}
+	for _, ev := range m.Events {
+		s.chat.ApplyEvent(ev)
+		if ev.Kind == agent.EventToolFinished && ev.Tool != nil && ev.Tool.Taint != "" {
+			if s.opts.Runner != nil {
+				s.status.Taint = s.opts.Runner.Taint()
+			} else if clean := SafeLine(ev.Tool.Taint); clean != "" {
+				found := false
+				for _, ex := range s.status.Taint {
+					if ex.Label == clean {
+						found = true
+						break
+					}
+				}
+				if !found {
+					s.status.Taint = append(s.status.Taint, approval.TaintSource{Label: clean})
+				}
+			}
+		}
+	}
+	if s.running {
+		return s, s.bridge.WaitCmd()
+	}
+	return s, nil
+}
+
+func (s *Shell) handleTurnFinished(m TurnFinishedMsg) (tea.Model, tea.Cmd) {
+	s.running, s.cancelling, s.turnCancel = false, false, nil
+	if len(m.Taint) > 0 {
+		s.status.Taint = append([]approval.TaintSource(nil), m.Taint...)
+	} else if s.opts.Runner != nil {
+		s.status.Taint = s.opts.Runner.Taint()
+	}
+	focusCmd := s.chat.SetRunning(false, false)
+	if m.Err != nil {
+		switch {
+		case errors.Is(m.Err, context.Canceled):
+			s.chat.AppendNotice("Turn cancelled.")
+		case s.opts.FormatError != nil:
+			s.chat.AppendError(s.opts.FormatError(m.Err))
+		default:
+			s.chat.AppendError(m.Err.Error())
+		}
+	}
+	if s.opts.OnTurnEnd != nil {
+		for _, n := range s.opts.OnTurnEnd() {
+			s.chat.AppendNotice(n)
+		}
+	}
+	return s, focusCmd
+}
+
+func (s *Shell) View() string {
+	w, h := max(1, s.width), max(1, s.height)
+	statusBar := RenderStatusBar(s.status, s.theme, w)
+	bodyH := max(1, h-(strings.Count(statusBar, "\n")+1)-2)
+	var body string
+	if len(s.modals) > 0 {
+		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, s.modals[len(s.modals)-1].View(w, bodyH))
+	} else if v := s.views[s.activeView]; v != nil {
+		body = v.View(w, bodyH)
+	}
+	return clampFrame(statusBar+"\n"+s.renderTabBar(w)+"\n"+fitHeight(body, bodyH)+"\n"+s.renderFooter(w), w)
+}
+
+func (s *Shell) renderTabBar(width int) string {
+	var tabs []string
+	for i, id := range s.viewOrder {
+		v := s.views[id]
+		if v == nil {
+			continue
+		}
+		label := fmt.Sprintf("%d %s", i+1, SafeLine(v.Title()))
+		if b := SafeLine(v.Badge()); b != "" {
+			label += " (" + b + ")"
+		}
+		switch {
+		case id == s.activeView && s.theme.Plain:
+			tabs = append(tabs, "["+label+"]")
+		case id == s.activeView:
+			tabs = append(tabs, s.theme.AccentUL.Render(label))
+		default:
+			tabs = append(tabs, s.theme.Muted.Render(label))
+		}
+	}
+	left := strings.Join(tabs, s.theme.Subtle.Render(" · "))
+	if model := SafeLine(strings.TrimSpace(s.status.Model)); model != "" {
+		right := s.theme.Muted.Render(model)
+		if gap := width - ansi.StringWidth(left) - ansi.StringWidth(right); gap >= 2 {
+			return clampFrame(left+strings.Repeat(" ", gap)+right, width)
+		}
+	}
+	return clampFrame(left, width)
+}
+
+func (s *Shell) renderFooter(width int) string {
+	var hints []KeyHint
+	if len(s.modals) > 0 {
+		hints = s.modals[len(s.modals)-1].Hints()
+	} else if v := s.views[s.activeView]; v != nil {
+		hints = v.Hints()
+	}
+	parts := make([]string, len(hints))
+	for i, h := range hints {
+		parts[i] = s.theme.Accent.Render(h.Key) + " " + s.theme.Muted.Render(h.Label)
+	}
+	left := strings.Join(parts, s.theme.Subtle.Render(" · "))
+	if u := formatUsage(s.chat.Usage()); u != "" {
+		right := s.theme.Muted.Render(u)
+		if gap := width - ansi.StringWidth(left) - ansi.StringWidth(right); gap >= 2 {
+			return clampFrame(left+strings.Repeat(" ", gap)+right, width)
+		}
+		if maxLeft := width - ansi.StringWidth(right) - 2; maxLeft >= 12 {
+			return clampFrame(ansi.Truncate(left, maxLeft, "…")+"  "+right, width)
+		}
+	}
+	return clampFrame(left, width)
+}
+
+func formatUsage(u provider.Usage) string {
+	if u.InputTokens == 0 && u.OutputTokens == 0 {
+		return ""
+	}
+	fmtN := func(n int) string {
+		if n >= 1000000 {
+			return fmt.Sprintf("%.1fM", float64(n)/1000000)
+		}
+		if n >= 1000 {
+			return fmt.Sprintf("%.1fk", float64(n)/1000)
+		}
+		return fmt.Sprintf("%d", n)
+	}
+	return fmt.Sprintf("tokens %s in / %s out", fmtN(u.InputTokens), fmtN(u.OutputTokens))
+}
+
+func fitHeight(s string, height int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	for len(lines) < height {
+		lines = append(lines, "")
+	}
+	return strings.Join(lines, "\n")
+}

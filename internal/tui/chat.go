@@ -1,0 +1,641 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/cursor"
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textarea"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/provider"
+)
+
+const emptyStatePrompt = "Type a request and press Enter. Reads run immediately in the sandbox; anything that changes the system asks you first."
+
+type itemKind int
+
+const (
+	itemUser itemKind = iota
+	itemAssistant
+	itemTool
+	itemNotice
+	itemError
+)
+
+type toolRecord struct {
+	callID, name, summary, confinement, decision, detail, taint string
+	status                                                      agent.ToolStatus
+	bytes, lines                                                int
+	truncated, running, expanded                                bool
+}
+
+type chatItem struct {
+	kind itemKind
+	text string
+	tool *toolRecord
+}
+
+// SubmitPromptMsg is emitted by ChatView when the operator submits a prompt.
+type SubmitPromptMsg struct{ Prompt string }
+
+// ChatView implements the primary Chat & Activity workspace view (plan 2.7).
+type ChatView struct {
+	theme                            Theme
+	items                            []chatItem
+	toolIndices                      []int
+	selectedTool, activeToolIdx      int
+	input                            textarea.Model
+	spin                             spinner.Model
+	transcriptFocus, running, cancel bool
+	usage                            provider.Usage
+	width, height, scrollOffset      int
+	follow, hasNewOutput, dirty      bool
+	toolLineRange                    map[int][2]int
+	cachedLines                      []string
+}
+
+// NewChatView constructs a ChatView bound to theme.
+func NewChatView(theme Theme) *ChatView {
+	ta := textarea.New()
+	ta.Prompt, ta.ShowLineNumbers, ta.CharLimit = "› ", false, 0
+	ta.Placeholder = "Ask something… (Enter to send, Ctrl+J for newline)"
+	ta.SetHeight(2)
+	base := theme.Renderer.NewStyle()
+	if theme.Plain {
+		s := textarea.Style{Base: base, CursorLine: base, CursorLineNumber: base, EndOfBuffer: base, LineNumber: base, Placeholder: base, Prompt: base, Text: base}
+		ta.FocusedStyle, ta.BlurredStyle, ta.Cursor.Style, ta.Cursor.TextStyle = s, s, base, base
+		ta.Cursor.SetMode(cursor.CursorStatic)
+	} else {
+		ta.FocusedStyle = textarea.Style{Base: base, CursorLine: base, EndOfBuffer: base, Placeholder: theme.Muted, Prompt: theme.Accent, Text: theme.Body}
+		ta.BlurredStyle = textarea.Style{Base: base, CursorLine: base, EndOfBuffer: base, Placeholder: theme.Muted, Prompt: theme.Muted, Text: theme.Muted}
+		ta.Cursor.Style, ta.Cursor.TextStyle = base.Reverse(true), theme.Body
+	}
+	ta.Focus()
+	sp := spinner.New()
+	sp.Spinner, sp.Style = spinner.Dot, theme.Accent
+	if theme.Plain {
+		sp.Spinner = spinner.Line
+	}
+	return &ChatView{theme: theme, selectedTool: -1, activeToolIdx: -1, input: ta, spin: sp, follow: true, dirty: true}
+}
+
+func (c *ChatView) ID() ViewID            { return ViewChat }
+func (c *ChatView) Title() string         { return "Chat" }
+func (c *ChatView) Badge() string         { return "" }
+func (c *ChatView) Usage() provider.Usage { return c.usage }
+func (c *ChatView) Following() bool       { return c.follow }
+func (c *ChatView) HasNewOutput() bool    { return c.hasNewOutput }
+func (c *ChatView) ToolCount() int        { return len(c.toolIndices) }
+func (c *ChatView) CapturesInput() bool {
+	return !c.running && !c.transcriptFocus && c.input.Value() != ""
+}
+
+func (c *ChatView) Init() tea.Cmd {
+	if c.theme.Plain {
+		return nil
+	}
+	return textarea.Blink
+}
+
+func (c *ChatView) SelectedToolExpanded() bool {
+	return c.selectedTool >= 0 && c.selectedTool < len(c.toolIndices) && c.items[c.toolIndices[c.selectedTool]].tool.expanded
+}
+
+// SetRunning toggles running/cancelling state and disables/enables the composer.
+func (c *ChatView) SetRunning(running, cancelling bool) tea.Cmd {
+	c.running, c.cancel = running, cancelling
+	if running {
+		c.input.Blur()
+		c.input.Placeholder = "Waiting for response… (Esc or Ctrl+C to cancel)"
+		if cancelling {
+			c.input.Placeholder = "Cancelling turn… (Ctrl+C again to quit)"
+		}
+		return c.spin.Tick
+	}
+	c.activeToolIdx = -1
+	c.input.Placeholder = "Ask something… (Enter to send, Ctrl+J for newline)"
+	if !c.transcriptFocus {
+		return c.input.Focus()
+	}
+	return nil
+}
+
+func (c *ChatView) AppendUser(text string)   { c.push(itemUser, SafeText(text)) }
+func (c *ChatView) AppendNotice(text string) { c.pushTrimmed(itemNotice, text) }
+func (c *ChatView) AppendError(text string)  { c.pushTrimmed(itemError, text) }
+
+func (c *ChatView) pushTrimmed(k itemKind, text string) {
+	if s := SafeLine(strings.TrimSpace(text)); s != "" {
+		c.push(k, s)
+	}
+}
+
+func (c *ChatView) push(k itemKind, text string) {
+	c.items = append(c.items, chatItem{kind: k, text: text})
+	c.markDirty()
+}
+
+func (c *ChatView) markDirty() {
+	c.dirty = true
+	if !c.follow {
+		c.hasNewOutput = true
+	}
+}
+
+// ClearDisplay clears the visible transcript without resetting agent history.
+func (c *ChatView) ClearDisplay() {
+	c.items, c.toolIndices = nil, nil
+	c.selectedTool, c.activeToolIdx, c.scrollOffset = -1, -1, 0
+	c.follow, c.hasNewOutput, c.dirty = true, false, true
+}
+
+// ApplyEvent ingests one agent.Event into the transcript in order.
+func (c *ChatView) ApplyEvent(e agent.Event) {
+	switch e.Kind {
+	case agent.EventText:
+		if delta := SafeText(e.Text); delta != "" {
+			if n := len(c.items); n > 0 && c.items[n-1].kind == itemAssistant {
+				c.items[n-1].text += delta
+				c.markDirty()
+			} else {
+				c.push(itemAssistant, delta)
+			}
+		}
+	case agent.EventToolStarted:
+		if e.Tool != nil {
+			rec := &toolRecord{callID: SafeLine(e.Tool.CallID), name: SafeLine(e.Tool.Name), summary: SafeLine(e.Tool.Summary), confinement: SafeLine(e.Tool.Confinement), decision: SafeLine(e.Tool.Decision), running: true}
+			c.appendTool(rec)
+			c.activeToolIdx = len(c.items) - 1
+		}
+	case agent.EventToolFinished:
+		if e.Tool == nil {
+			return
+		}
+		rec := c.findTool(e.Tool.CallID, e.Tool.Name)
+		if rec == nil {
+			rec = &toolRecord{callID: SafeLine(e.Tool.CallID), name: SafeLine(e.Tool.Name)}
+			c.appendTool(rec)
+		}
+		rec.summary = fallback(SafeLine(e.Tool.Summary), rec.summary)
+		rec.confinement = fallback(SafeLine(e.Tool.Confinement), rec.confinement)
+		rec.decision = fallback(SafeLine(e.Tool.Decision), rec.decision)
+		rec.status, rec.detail = e.Tool.Status, SafeLine(e.Tool.Detail)
+		rec.bytes, rec.lines, rec.truncated = e.Tool.Bytes, e.Tool.Lines, e.Tool.Truncated
+		rec.taint, rec.running, c.activeToolIdx = SafeLine(e.Tool.Taint), false, -1
+		c.markDirty()
+	case agent.EventUsage:
+		if e.Usage != nil {
+			c.usage.InputTokens += e.Usage.InputTokens
+			c.usage.OutputTokens += e.Usage.OutputTokens
+			c.usage.CachedInputTokens += e.Usage.CachedInputTokens
+		}
+	case agent.EventNotice:
+		c.AppendNotice(e.Text)
+	}
+}
+
+func (c *ChatView) appendTool(rec *toolRecord) {
+	c.items = append(c.items, chatItem{kind: itemTool, tool: rec})
+	c.toolIndices = append(c.toolIndices, len(c.items)-1)
+	if c.selectedTool < 0 {
+		c.selectedTool = len(c.toolIndices) - 1
+	}
+	c.markDirty()
+}
+
+func (c *ChatView) findTool(callID, name string) *toolRecord {
+	cleanID, cleanName := SafeLine(callID), SafeLine(name)
+	for i := len(c.toolIndices) - 1; i >= 0; i-- {
+		if t := c.items[c.toolIndices[i]].tool; cleanID != "" && t.callID == cleanID {
+			return t
+		}
+	}
+	for i := len(c.toolIndices) - 1; i >= 0; i-- {
+		if t := c.items[c.toolIndices[i]].tool; t.running && (cleanName == "" || t.name == cleanName) {
+			return t
+		}
+	}
+	return nil
+}
+
+func (c *ChatView) Hints() []KeyHint {
+	if c.running {
+		return []KeyHint{{Key: "Esc/Ctrl+C", Label: "cancel"}, {Key: "PgUp/Dn", Label: "scroll"}, {Key: "[/]", Label: "tools"}, {Key: "e", Label: "expand"}}
+	}
+	if c.transcriptFocus {
+		return []KeyHint{{Key: "j/k", Label: "scroll"}, {Key: "[/]", Label: "tools"}, {Key: "Enter/e", Label: "expand"}, {Key: "G", Label: "bottom"}, {Key: "i/Esc", Label: "type"}}
+	}
+	return []KeyHint{{Key: "Enter", Label: "send"}, {Key: "Ctrl+J", Label: "newline"}, {Key: "PgUp/Dn", Label: "scroll"}, {Key: "Ctrl+P/N", Label: "tools"}, {Key: "Ctrl+E", Label: "expand"}, {Key: "?", Label: "help"}}
+}
+
+func (c *ChatView) Update(msg tea.Msg) (View, tea.Cmd) {
+	switch m := msg.(type) {
+	case spinner.TickMsg:
+		if c.running {
+			var cmd tea.Cmd
+			c.spin, cmd = c.spin.Update(m)
+			return c, cmd
+		}
+		return c, nil
+	case tea.KeyMsg:
+		return c.handleKey(m)
+	}
+	if !c.running && !c.transcriptFocus {
+		var cmd tea.Cmd
+		c.input, cmd = c.input.Update(msg)
+		return c, cmd
+	}
+	return c, nil
+}
+
+func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
+	ks := k.String()
+	switch ks {
+	case "pgup", "ctrl+u":
+		c.scrollBy(-max(1, c.viewportHeight()/2))
+		return c, nil
+	case "pgdown", "ctrl+d":
+		c.scrollBy(max(1, c.viewportHeight()/2))
+		return c, nil
+	case "end", "ctrl+g":
+		c.jumpToBottom()
+		return c, nil
+	case "ctrl+p", "ctrl+n":
+		d := 1
+		if ks == "ctrl+p" {
+			d = -1
+		}
+		c.selectToolDelta(d)
+		return c, nil
+	case "ctrl+e":
+		c.toggleSelectedTool()
+		return c, nil
+	}
+	if c.running || c.transcriptFocus {
+		switch ks {
+		case "up", "k":
+			c.scrollBy(-1)
+		case "down", "j":
+			c.scrollBy(1)
+		case "g", "home":
+			c.ensureLines()
+			c.scrollOffset, c.follow = 0, c.maxOffset() == 0
+		case "G":
+			c.jumpToBottom()
+		case "[", "]":
+			d := 1
+			if ks == "[" {
+				d = -1
+			}
+			c.selectToolDelta(d)
+		case "e", " ", "enter":
+			c.toggleSelectedTool()
+		case "i", "esc":
+			if !c.running {
+				c.transcriptFocus = false
+				return c, c.input.Focus()
+			}
+		}
+		return c, nil
+	}
+	empty := c.input.Value() == ""
+	switch ks {
+	case "esc":
+		c.transcriptFocus = true
+		c.input.Blur()
+		return c, nil
+	case "[", "]":
+		if empty {
+			d := 1
+			if ks == "[" {
+				d = -1
+			}
+			c.selectToolDelta(d)
+			return c, nil
+		}
+	case "e":
+		if empty && len(c.toolIndices) > 0 {
+			c.toggleSelectedTool()
+			return c, nil
+		}
+	case "ctrl+j", "alt+enter", "shift+enter":
+		c.input.InsertString("\n")
+		return c, nil
+	case "enter":
+		raw := strings.TrimSpace(c.input.Value())
+		if raw == "" {
+			return c, nil
+		}
+		c.input.Reset()
+		if raw == "/exit" || raw == "/quit" {
+			return c, tea.Quit
+		}
+		if raw == "/clear" {
+			c.ClearDisplay()
+			c.AppendNotice("Cleared display (session history is kept).")
+			return c, nil
+		}
+		c.jumpToBottom()
+		return c, func() tea.Msg { return SubmitPromptMsg{Prompt: raw} }
+	}
+	var cmd tea.Cmd
+	c.input, cmd = c.input.Update(k)
+	return c, cmd
+}
+
+func (c *ChatView) scrollBy(delta int) {
+	c.ensureLines()
+	maxOff := c.maxOffset()
+	c.scrollOffset = min(max(0, c.scrollOffset+delta), maxOff)
+	c.follow = c.scrollOffset >= maxOff
+	if c.follow {
+		c.hasNewOutput = false
+	}
+}
+
+func (c *ChatView) jumpToBottom() {
+	c.ensureLines()
+	c.scrollOffset, c.follow, c.hasNewOutput = c.maxOffset(), true, false
+}
+
+func (c *ChatView) selectToolDelta(delta int) {
+	if len(c.toolIndices) == 0 {
+		return
+	}
+	if c.selectedTool < 0 {
+		c.selectedTool = len(c.toolIndices) - 1
+	} else {
+		c.selectedTool = min(max(0, c.selectedTool+delta), len(c.toolIndices)-1)
+	}
+	c.dirty = true
+	c.ensureLines()
+	if rng, ok := c.toolLineRange[c.toolIndices[c.selectedTool]]; ok {
+		vh := c.viewportHeight()
+		if rng[0] < c.scrollOffset {
+			c.scrollOffset = rng[0]
+		} else if rng[1] > c.scrollOffset+vh {
+			c.scrollOffset = min(c.maxOffset(), rng[1]-vh)
+		}
+		c.follow = c.scrollOffset >= c.maxOffset()
+		if c.follow {
+			c.hasNewOutput = false
+		}
+	}
+}
+
+func (c *ChatView) toggleSelectedTool() {
+	if len(c.toolIndices) == 0 {
+		return
+	}
+	if c.selectedTool < 0 {
+		c.selectedTool = len(c.toolIndices) - 1
+	}
+	t := c.items[c.toolIndices[c.selectedTool]].tool
+	t.expanded = !t.expanded
+	c.dirty = true
+}
+
+func (c *ChatView) viewportHeight() int {
+	compH := 4
+	if c.height < 12 {
+		compH = 3
+	}
+	h := c.height - compH
+	if c.running || c.hasNewOutput || c.transcriptFocus {
+		h--
+	}
+	return max(1, h)
+}
+
+func (c *ChatView) maxOffset() int { return max(0, len(c.cachedLines)-c.viewportHeight()) }
+
+func (c *ChatView) ensureLines() {
+	if !c.dirty || c.width <= 0 {
+		return
+	}
+	c.toolLineRange = make(map[int][2]int)
+	if len(c.items) == 0 {
+		lines := []string{""}
+		for _, l := range wrapPlain(emptyStatePrompt, max(1, c.width-2)) {
+			lines = append(lines, " "+c.theme.Muted.Render(l))
+		}
+		c.cachedLines, c.dirty, c.scrollOffset = lines, false, 0
+		return
+	}
+	var lines []string
+	contentW, selectedItem := max(1, c.width-2), -1
+	if c.selectedTool >= 0 && c.selectedTool < len(c.toolIndices) {
+		selectedItem = c.toolIndices[c.selectedTool]
+	}
+	for i, it := range c.items {
+		if i > 0 && !(c.items[i-1].kind == itemTool && it.kind == itemTool) {
+			lines = append(lines, "")
+		}
+		switch it.kind {
+		case itemUser, itemAssistant:
+			lbl := c.theme.Accent.Render("You")
+			if it.kind == itemAssistant {
+				lbl = c.theme.Bold.Render("Assistant")
+			}
+			lines = append(lines, " "+lbl)
+			for _, wl := range wrapPlain(it.text, max(1, contentW-2)) {
+				lines = append(lines, "   "+c.theme.Body.Render(wl))
+			}
+		case itemNotice, itemError:
+			mark, st := "! ", c.theme.WarnBold
+			if it.kind == itemError {
+				mark, st = "✗ ", c.theme.ErrBold
+			}
+			for idx, wl := range wrapPlain(it.text, max(1, contentW-2)) {
+				if idx > 0 {
+					mark = "  "
+				}
+				lines = append(lines, " "+st.Render(mark+wl))
+			}
+		case itemTool:
+			start := len(lines)
+			lines = append(lines, c.renderToolLines(it.tool, i == selectedItem, contentW)...)
+			c.toolLineRange[i] = [2]int{start, len(lines)}
+		}
+	}
+	c.cachedLines, c.dirty = lines, false
+	if c.follow {
+		c.scrollOffset, c.hasNewOutput = c.maxOffset(), false
+	} else if c.scrollOffset > c.maxOffset() {
+		c.scrollOffset = c.maxOffset()
+	}
+}
+
+func (c *ChatView) renderToolLines(t *toolRecord, selected bool, width int) []string {
+	pointer, fold := " ", "[+]"
+	if selected {
+		pointer = "▸"
+	}
+	if t.expanded {
+		fold = "[-]"
+	}
+	header := "→ " + t.name
+	if t.summary != "" {
+		header += ": " + t.summary
+	}
+	if t.confinement == "confined" {
+		header += " (confined)"
+	} else if t.confinement == "unconfined" {
+		header += " (UNCONFINED)"
+	}
+	statusStr, st := c.formatToolOutcome(t)
+	if selected {
+		st = c.theme.Selected
+	}
+	out := []string{" " + st.Render(clipDisplay(fmt.Sprintf("%s %s %s · %s", pointer, fold, header, statusStr), max(1, width)))}
+	if !t.expanded {
+		return out
+	}
+	addKV := func(k, v string) {
+		if v == "" {
+			return
+		}
+		prefix := "     " + c.theme.Muted.Bold(true).Render(k+":") + " "
+		indent := "     " + strings.Repeat(" ", len(k)+2)
+		for idx, wl := range wrapPlain(v, max(8, width-6-len(k))) {
+			if idx == 0 {
+				out = append(out, prefix+c.theme.Body.Render(wl))
+			} else {
+				out = append(out, indent+c.theme.Body.Render(wl))
+			}
+		}
+	}
+	addKV("Summary", t.summary)
+	addKV("Confinement", fallback(t.confinement, "n/a"))
+	addKV("Decision", fallback(t.decision, "none"))
+	if !t.running {
+		outcome := string(t.status)
+		if t.detail != "" {
+			outcome += " — " + t.detail
+		}
+		addKV("Outcome", outcome)
+		meta := fmt.Sprintf("%d bytes, %s", t.bytes, pluralLines(t.lines))
+		if t.truncated {
+			meta += " (truncated)"
+		}
+		addKV("Output", meta)
+		if t.taint != "" {
+			addKV("Taint", "untrusted: "+t.taint)
+		} else {
+			addKV("Taint", "clean")
+		}
+	}
+	return out
+}
+
+func (c *ChatView) formatToolOutcome(t *toolRecord) (string, lipgloss.Style) {
+	if t.running {
+		return "running…", c.theme.Accent
+	}
+	lines := pluralLines(t.lines)
+	if t.truncated {
+		lines += " (truncated)"
+	}
+	if t.taint != "" {
+		lines += " [untrusted: " + clipDisplay(t.taint, 40) + "]"
+	}
+	switch t.status {
+	case agent.ToolOK:
+		return "✓ " + lines, c.theme.OK
+	case agent.ToolFailed:
+		return "✗ " + fallback(t.detail, "failed") + " · " + lines, c.theme.Err
+	case agent.ToolDenied:
+		return "✗ denied by policy: " + t.detail, c.theme.Err
+	case agent.ToolRefused:
+		return "✗ refused: " + t.detail, c.theme.Err
+	case agent.ToolRejected:
+		return "✗ " + fallback(t.detail, "rejected"), c.theme.Warn
+	case agent.ToolDeferred:
+		return "✗ skipped (approval required)", c.theme.Warn
+	case agent.ToolCancelled:
+		return "✗ cancelled", c.theme.Warn
+	case agent.ToolSkipped:
+		return "✗ not run: " + t.detail, c.theme.Warn
+	case agent.ToolCrashed:
+		return "✗ tool crashed; outcome unknown", c.theme.Err
+	default:
+		if t.detail != "" {
+			return "✗ error: " + t.detail, c.theme.Err
+		}
+		return "✗ error", c.theme.Err
+	}
+}
+
+func fallback(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func pluralLines(n int) string {
+	if n == 1 {
+		return "1 line"
+	}
+	return fmt.Sprintf("%d lines", n)
+}
+
+func (c *ChatView) View(width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	if c.width != width || c.height != height {
+		c.width, c.height, c.dirty = width, height, true
+	}
+	c.ensureLines()
+	vh := c.viewportHeight()
+	start := min(c.scrollOffset, c.maxOffset())
+	visible := append(make([]string, 0, vh), c.cachedLines[start:min(len(c.cachedLines), start+vh)]...)
+	for len(visible) < vh {
+		visible = append(visible, "")
+	}
+	sections := []string{strings.Join(visible, "\n")}
+	if c.running || c.hasNewOutput || c.transcriptFocus {
+		sections = append(sections, c.renderStatusRow(width))
+	}
+	compH := 2
+	if c.height < 12 {
+		compH = 1
+	}
+	innerW := max(4, width-2)
+	c.input.SetWidth(innerW)
+	c.input.SetHeight(compH)
+	border := c.theme.InputBorder
+	if !c.running && !c.transcriptFocus {
+		border = c.theme.InputBorderActive
+	}
+	sections = append(sections, border.Width(innerW).Render(c.input.View()))
+	return clampFrame(strings.Join(sections, "\n"), width)
+}
+
+func (c *ChatView) renderStatusRow(width int) string {
+	var parts []string
+	if c.running {
+		activity := "Thinking…"
+		if c.cancel {
+			activity = "Cancelling turn… (Ctrl+C again to quit)"
+		} else if c.activeToolIdx >= 0 && c.activeToolIdx < len(c.items) {
+			t := c.items[c.activeToolIdx].tool
+			activity = "Running " + t.name
+			if t.summary != "" {
+				activity += ": " + clipDisplay(t.summary, max(12, width/2))
+			}
+		}
+		parts = append(parts, c.spin.View()+" "+c.theme.Accent.Render(activity))
+	} else if c.transcriptFocus {
+		parts = append(parts, c.theme.Muted.Render("Transcript focus (i or Esc to return to input)"))
+	}
+	if c.hasNewOutput {
+		parts = append(parts, c.theme.Accent.Render("↓ New output below (End / G)"))
+	}
+	return clampFrame(" "+strings.Join(parts, "  ·  "), width)
+}

@@ -1,0 +1,143 @@
+package tui
+
+import (
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// ViewID identifies one of the four top-level workspace tabs.
+type ViewID string
+
+const (
+	ViewChat      ViewID = "chat"
+	ViewApprovals ViewID = "approvals"
+	ViewJobs      ViewID = "jobs"
+	ViewConfig    ViewID = "config"
+)
+
+// DefaultViewOrder defines the tab strip order and 1–4 number-key bindings.
+var DefaultViewOrder = []ViewID{ViewChat, ViewApprovals, ViewJobs, ViewConfig}
+
+// KeyHint is one short key/label pair rendered in the footer.
+type KeyHint struct{ Key, Label string }
+
+// View is a workspace tab hosted inside Shell. S3-08 (Approvals) and S3-09
+// (Jobs, Config) implement View and register via Options.Views or Shell.SetView.
+type View interface {
+	ID() ViewID
+	Title() string
+	Badge() string
+	Init() tea.Cmd
+	Update(tea.Msg) (View, tea.Cmd)
+	View(width, height int) string
+	Hints() []KeyHint
+	CapturesInput() bool
+}
+
+// Modal is a full-focus overlay rendered over the active view while keeping the
+// persistent top status bar visible. S3-08's approval card dialog implements
+// Modal and opens via OpenModalMsg or Shell.PushModal.
+type Modal interface {
+	Title() string
+	Update(tea.Msg) (Modal, bool, tea.Cmd)
+	View(maxWidth, maxHeight int) string
+	Hints() []KeyHint
+}
+
+// OpenModalMsg pushes Modal onto the shell's modal stack.
+type OpenModalMsg struct{ Modal Modal }
+
+// CloseModalMsg pops the topmost modal from the shell's modal stack.
+type CloseModalMsg struct{}
+
+// SwitchViewMsg switches the active workspace tab to ID.
+type SwitchViewMsg struct{ ID ViewID }
+
+// PlaceholderView is a one-line placeholder for tabs arriving in S3-08/S3-09.
+type PlaceholderView struct {
+	id             ViewID
+	title, message string
+	theme          Theme
+}
+
+// NewPlaceholderView creates a placeholder view for tab id.
+func NewPlaceholderView(id ViewID, title, message string, theme Theme) *PlaceholderView {
+	return &PlaceholderView{id: id, title: title, message: message, theme: theme}
+}
+
+func (p *PlaceholderView) ID() ViewID                     { return p.id }
+func (p *PlaceholderView) Title() string                  { return p.title }
+func (p *PlaceholderView) Badge() string                  { return "" }
+func (p *PlaceholderView) Init() tea.Cmd                  { return nil }
+func (p *PlaceholderView) CapturesInput() bool            { return false }
+func (p *PlaceholderView) Update(tea.Msg) (View, tea.Cmd) { return p, nil }
+func (p *PlaceholderView) Hints() []KeyHint {
+	return []KeyHint{{Key: "1-4/Tab", Label: "views"}, {Key: "?", Label: "help"}, {Key: "q", Label: "quit"}}
+}
+
+func (p *PlaceholderView) View(width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	lines := wrapPlain(SafeLine(p.message), max(1, width-2))
+	var b strings.Builder
+	if height > 2 {
+		b.WriteByte('\n')
+	}
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(" " + p.theme.Muted.Render(line))
+	}
+	return clampFrame(b.String(), width)
+}
+
+// HelpModal is the small '?' keyboard shortcut overlay.
+type HelpModal struct{ theme Theme }
+
+// NewHelpModal creates the built-in keyboard help overlay.
+func NewHelpModal(theme Theme) *HelpModal { return &HelpModal{theme: theme} }
+
+func (h *HelpModal) Title() string    { return "Keyboard Shortcuts" }
+func (h *HelpModal) Hints() []KeyHint { return []KeyHint{{Key: "Esc / ?", Label: "close help"}} }
+
+func (h *HelpModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
+	if k, ok := msg.(tea.KeyMsg); ok {
+		switch k.String() {
+		case "esc", "?", "q", "enter", "ctrl+c":
+			return h, true, nil
+		}
+	}
+	return h, false, nil
+}
+
+func (h *HelpModal) View(maxWidth, maxHeight int) string {
+	entries := [][2]string{
+		{"Enter", "Send message"},
+		{"Ctrl+J / Alt+Enter", "Insert newline"},
+		{"Esc / Ctrl+C", "Cancel running turn (2nd Ctrl+C quits)"},
+		{"Tab / Shift+Tab", "Switch views"},
+		{"1–4 / Alt+1–4", "Jump to Chat, Approvals, Jobs, Config"},
+		{"PgUp / PgDn", "Scroll transcript (pauses follow)"},
+		{"End / Ctrl+G", "Jump to bottom and resume follow"},
+		{"[ / ] or Ctrl+P/N", "Select previous / next tool call"},
+		{"e / Ctrl+E", "Expand or collapse selected tool call"},
+		{"/clear", "Clear visible transcript"},
+		{"/exit or q", "Quit (q on empty input)"},
+		{"?", "Toggle this help"},
+	}
+	innerW := min(max(24, maxWidth-6), 60)
+	rows := []string{h.theme.Accent.Render(h.Title()), ""}
+	for _, e := range entries {
+		keyStr := h.theme.Accent.Render(clipDisplay(e[0], 18))
+		pad := max(1, 20-lipgloss.Width(keyStr))
+		rows = append(rows, keyStr+strings.Repeat(" ", pad)+h.theme.Body.Render(clipDisplay(e[1], max(8, innerW-20))))
+	}
+	if maxHeight > 6 && len(rows) > maxHeight-4 {
+		rows = rows[:maxHeight-4]
+	}
+	return clampFrame(h.theme.ModalBorder.Width(min(maxWidth-2, innerW+4)).Render(strings.Join(rows, "\n")), maxWidth)
+}
