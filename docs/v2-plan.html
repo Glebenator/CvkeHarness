@@ -754,8 +754,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
     </p>
 
     <ul class="task-list" data-slice="s2">
-      <li class="task" id="S2-01" data-status="in-progress" data-note="wave 5">
-        <input type="checkbox" aria-label="S2-01" />
+      <li class="task" id="S2-01" data-status="done" data-note="Opus 5.5 · unit, Docker e2e (fault lab, NGINX, fleet) and QEMU VM e2e suites pass locally · review pending; agent wiring lands with the Slice 1 fix wave">
+        <input type="checkbox" checked aria-label="S2-01" />
         <div>
           <div class="task-head"><span class="task-id">S2-01</span><span class="task-title">Transplant <code>recovery/</code> package, <code>cmd/recovery*</code> &amp; <code>e2e/</code> labvm/docker tests</span></div>
           <div class="task-desc">Port <code>recovery/</code> (<code>engine.go</code>, <code>files_unix.go</code>, <code>ssh_supervisor_linux.go</code>, <code>btrfs_linux.go</code>, <code>fleet.go</code>, <code>fleet_ssh.go</code>) onto v2's SQLite store and <code>Authority</code>; wire model-independent recovery CLI and existing e2e test harnesses.</div>
@@ -772,7 +772,7 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-03" data-status="in-progress" data-note="wave 5">
+      <li class="task" id="S2-03" data-status="in-progress" data-note="merged, unreviewed and unregistered; review folded into Slice 1 fix wave">
         <input type="checkbox" aria-label="S2-03" />
         <div>
           <div class="task-head"><span class="task-id">S2-03</span><span class="task-title">Build <code>service_manage</code> adapter (<code>systemd</code> / <code>launchd</code>)</span></div>
@@ -790,7 +790,7 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-05" data-status="in-progress" data-note="wave 5">
+      <li class="task" id="S2-05" data-status="in-progress" data-note="merged, unreviewed and unregistered; review folded into Slice 1 fix wave">
         <input type="checkbox" aria-label="S2-05" />
         <div>
           <div class="task-head"><span class="task-id">S2-05</span><span class="task-title">Build simplified <code>package_manage</code> (<code>apt</code> / <code>dnf</code> / <code>brew</code>)</span></div>
