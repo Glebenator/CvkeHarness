@@ -197,6 +197,51 @@ func TestGenericDriftBeforeMintMintsNothing(t *testing.T) {
 	}
 }
 
+func TestResumedApprovalRechecksDigestBeforeConsumption(t *testing.T) {
+	f := newFixture(t, fixtureConfig{}, callTool("c1", "restart_demo", `{}`), say("ok"))
+	current := f.auth.Policy()
+	selection := sp.DefaultSelection()
+	if err := selection.SetOverride(sp.SettingFileDelete, string(sp.DecisionDeny)); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := sp.Resolve(selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := authority.New(t.Context(), f.store, authority.Options{
+		PolicyLoader: func() sp.EffectivePolicy { return current },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.auth.Authority = local
+	tool := &fakeTool{name: "restart_demo", effects: []sp.Effect{{Setting: sp.SettingServiceChanges}}, card: reversibleCard("restart_demo")}
+	f.register(t, reviewedTool{tool})
+
+	var grant authority.Grant
+	f.opts.ResumeApproval = func(_ context.Context, req approval.Request) (bool, error) {
+		if req.GrantDigest != grant.Digest {
+			t.Fatal("approval scope did not match the pre-minted grant")
+		}
+		current = changed
+		return true, nil
+	}
+	a := f.agent(t)
+	scope := a.genericScope(tool.Name(), json.RawMessage(`{}`), tool.effects)
+	grant, err = local.MintGrant(t.Context(), scope, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, a, "go")
+
+	if minted, consumed := f.auth.counts(); minted != 0 || len(consumed) != 0 || tool.runCount() != 0 {
+		t.Fatalf("policy drift after selecting a receipt: minted %d, consume calls %v, runs %d", minted, consumed, tool.runCount())
+	}
+	if out := lastToolResult(t, f.model.requests()[1]); !strings.Contains(out, "not run: the policy changed after approval") {
+		t.Fatalf("model told: %q", out)
+	}
+}
+
 // recordingReviewer records the argument values Effects, Review and Run see.
 type recordingReviewer struct {
 	*fakeTool

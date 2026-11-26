@@ -3,10 +3,12 @@ package cmd
 import (
 	"encoding/json"
 	"encoding/xml"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/glebenator/cvkeharness/scheduler"
+	"github.com/glebenator/cvkeharness/tools"
 )
 
 func TestJobsCLIAndDaemonStatus(t *testing.T) {
@@ -44,6 +46,47 @@ func TestJobsCLIAndDaemonStatus(t *testing.T) {
 	if code, _, errOut := runRootCmd(t, "jobs", "run-now", id); code == 0 || !strings.Contains(errOut, "active run") {
 		t.Fatalf("second run-now: exit %d, %s", code, errOut)
 	}
+}
+
+func TestScheduledSessionOffersConfiguredMemoryTools(t *testing.T) {
+	chat := &fakeChat{replies: []func(map[string]any) string{
+		func(map[string]any) string { return sseText("Finished.") },
+	}}
+	srv := httptest.NewServer(chat)
+	defer srv.Close()
+	_, work := setupRunHome(t, srv, "target: {id: lab, environment: staging}\n")
+	ctx := t.Context()
+	db, store, err := openJobs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	run, err := newDaemonRunner(db, store, work, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := scheduler.Claim{RunID: "fixture", Job: scheduler.Job{Definitions: scheduler.Definitions{Prompt: "Check the available tools."}}}
+	result, err := run(ctx, claim)
+	if err != nil || result.Summary != "Finished." {
+		t.Fatalf("scheduled result = %+v, %v", result, err)
+	}
+	chat.mu.Lock()
+	defer chat.mu.Unlock()
+	if len(chat.bodies) != 1 {
+		t.Fatalf("model requests = %d, want 1", len(chat.bodies))
+	}
+	specs, ok := chat.bodies[0]["tools"].([]any)
+	if !ok {
+		t.Fatal("scheduled model request did not include tool specs")
+	}
+	for _, spec := range specs {
+		entry, _ := spec.(map[string]any)
+		fn, _ := entry["function"].(map[string]any)
+		if fn["name"] == tools.MemoryRecallName {
+			return
+		}
+	}
+	t.Fatalf("scheduled model request did not offer %q", tools.MemoryRecallName)
 }
 
 func TestDaemonUnitDirectives(t *testing.T) {

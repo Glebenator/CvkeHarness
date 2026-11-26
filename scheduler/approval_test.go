@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +39,10 @@ func (p *scriptedModel) Chat(_ context.Context, _ provider.Request, _ func(provi
 	return provider.Response{Message: provider.Message{Role: provider.RoleAssistant, Content: "Finished."}, FinishReason: "stop"}, nil
 }
 
-type countedTool struct{ executions *int }
+type countedTool struct {
+	executions *int
+	plan       string
+}
 
 func (countedTool) Name() string            { return "fake_write" }
 func (countedTool) Description() string     { return "A test tool with an approvable effect" }
@@ -46,8 +50,8 @@ func (countedTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"o
 func (countedTool) Effects(json.RawMessage) ([]sp.Effect, error) {
 	return []sp.Effect{{Setting: sp.SettingFileOverwrite, Target: "fixture.txt"}}, nil
 }
-func (countedTool) Review(context.Context, json.RawMessage) (approval.EffectCard, error) {
-	return approval.EffectCard{Summary: "Change the fixture", Reversibility: approval.Reversible}, nil
+func (tool countedTool) Review(context.Context, json.RawMessage) (approval.EffectCard, error) {
+	return approval.EffectCard{Summary: "Change the fixture", Reversibility: approval.Reversible, PlanDigest: tool.plan}, nil
 }
 func (tool countedTool) Run(context.Context, json.RawMessage) (tools.Result, error) {
 	*tool.executions++
@@ -56,9 +60,14 @@ func (tool countedTool) Run(context.Context, json.RawMessage) (tools.Result, err
 
 func agentAttempt(t *testing.T, s *Store, c Claim, auth authority.Authority, count *int, args ...string) error {
 	t.Helper()
+	return attemptWithTool(t, s, c, auth, countedTool{executions: count}, args...)
+}
+
+func attemptWithTool(t *testing.T, s *Store, c Claim, auth authority.Authority, tool countedTool, args ...string) error {
+	t.Helper()
 	broker, bound := s.NewBroker(c, auth)
 	reg := tools.NewRegistry()
-	check(t, reg.Register(countedTool{count}))
+	check(t, reg.Register(tool))
 	p := &scriptedModel{}
 	for i, arg := range args {
 		p.calls = append(p.calls, provider.ToolCall{ID: string(rune('a' + i)), Name: "fake_write", Arguments: json.RawMessage(arg)})
@@ -190,6 +199,61 @@ func TestChangedActionRequestsNewApproval(t *testing.T) {
 	}
 	if count != 0 || onlyPending(t, s, auth).Request.GrantDigest == old.Request.GrantDigest {
 		t.Fatal("changed action inherited earlier approval")
+	}
+}
+
+func TestChangedPlanOrPolicyRequiresNewApprovalOnReplay(t *testing.T) {
+	for _, change := range []string{"plan", "policy"} {
+		t.Run(change, func(t *testing.T) {
+			s, _ := setup(t)
+			ctx := t.Context()
+			auth := testAuthority(t, s, sp.ProfileReasonable)
+			add(t, s, change, "at 2030-01-01T00:00:00Z")
+			executions := 0
+			tool := countedTool{executions: &executions, plan: strings.Repeat("a", 64)}
+			attempt := func(owner string) error {
+				t.Helper()
+				return attemptWithTool(t, s, take(t, s, owner), auth, tool, `{}`)
+			}
+			if err := attempt("worker:1:initial"); !errors.Is(err, agent.ErrApprovalDeferred) {
+				t.Fatalf("initial run: %v", err)
+			}
+			old := onlyPending(t, s, auth)
+			check(t, s.Decide(ctx, old, yes, auth))
+
+			switch change {
+			case "plan":
+				tool.plan = strings.Repeat("b", 64)
+			case "policy":
+				selection := sp.DefaultSelection()
+				check(t, selection.SetOverride(sp.SettingFileDelete, string(sp.DecisionDeny)))
+				policy, err := sp.Resolve(selection)
+				check(t, err)
+				// The overwrite still requires approval under the new policy.
+				auth, err = authority.New(ctx, s.db, authority.Options{Policy: policy, Now: s.now})
+				check(t, err)
+			}
+
+			if err := attempt("worker:1:changed"); !errors.Is(err, agent.ErrApprovalDeferred) {
+				t.Fatalf("changed run: %v", err)
+			}
+			next := onlyPending(t, s, auth)
+			if next.Request.ID == old.Request.ID || next.Request.GrantDigest == old.Request.GrantDigest || next.Request.Card.PlanDigest != tool.plan {
+				t.Fatal("replacement request did not bind the current scope and plan")
+			}
+			var consumed int
+			check(t, s.db.QueryRow(ctx, `SELECT consumed FROM authority_grants`).Scan(&consumed))
+			if consumed != 0 || executions != 0 {
+				t.Fatalf("stale grant consumed %d times, tool ran %d times", consumed, executions)
+			}
+
+			check(t, s.Decide(ctx, next, yes, auth))
+			check(t, attempt("worker:1:fresh"))
+			check(t, s.db.QueryRow(ctx, `SELECT sum(consumed) FROM authority_grants`).Scan(&consumed))
+			if consumed != 1 || executions != 1 {
+				t.Fatalf("after fresh approval, consumed %d grants and ran tool %d times", consumed, executions)
+			}
+		})
 	}
 }
 
