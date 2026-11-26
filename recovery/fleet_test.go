@@ -399,3 +399,43 @@ func TestFleetServiceCountAndCheckedByteTotals(t *testing.T) {
 		t.Fatal("overflowing target impact accepted")
 	}
 }
+
+// A rollout stopped before its first dispatch has restored nothing: neither
+// reconcile nor recover may report it Recovered while every target
+// operation is still prepared.
+func TestFleetStoppedBeforeDispatchIsNotRecovered(t *testing.T) {
+	f := makeFleet(t, 2)
+	b := f.prepare(t)
+	ctx := context.Background()
+	call, inspects := f.controller.fleetCall, 0
+	f.controller.fleetCall = func(ctx context.Context, h FleetHostPlan, c FleetCommand, payload []byte) (FleetResponse, error) {
+		if c.Verb == FleetInspect {
+			inspects++
+			if inspects == 3 { // host0's pre-dispatch re-inspection
+				return FleetResponse{}, errors.New("transport down")
+			}
+		}
+		return call(ctx, h, c, payload)
+	}
+	b, err := f.controller.ApplyBatch(ctx, b.ID, b.Digest)
+	if err == nil || b.Status != FleetStopped || b.Outcomes[0].Dispatched || b.Outcomes[1].Dispatched {
+		t.Fatalf("apply %s %v %+v", b.Status, err, b.Outcomes)
+	}
+	b, err = f.controller.ReconcileBatch(ctx, b.ID)
+	if err != nil || b.Status != FleetStopped {
+		t.Fatalf("reconcile of an undispatched batch: %s %v", b.Status, err)
+	}
+	if !strings.Contains(b.Problem, "still prepared") || !strings.Contains(b.Problem, "host0") || !strings.Contains(b.Problem, "host1") {
+		t.Fatalf("reconcile problem %q does not report the still-prepared operations", b.Problem)
+	}
+	b, err = f.controller.RecoverBatch(ctx, b.ID, b.Digest)
+	if err == nil || b.Status != FleetStopped {
+		t.Fatalf("recover of an undispatched batch: %s %v", b.Status, err)
+	}
+	for i, target := range f.targets {
+		op, err := target.Inspect(ctx, f.refs[i].ID)
+		if err != nil || op.Status != Ready {
+			t.Fatalf("target %d: %s %v", i, op.Status, err)
+		}
+	}
+}

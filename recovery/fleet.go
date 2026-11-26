@@ -597,13 +597,14 @@ func (e *Engine) ReconcileBatch(ctx context.Context, id string) (FleetBatch, err
 	if b.Status == Ready {
 		return b, nil
 	}
-	allCommitted, allRecovered := true, true
+	allCommitted, allRecovered, dispatched := true, true, 0
 	var problems []error
 	for i, en := range b.Plan.Entries {
 		if !b.Outcomes[i].Dispatched {
 			allCommitted = false
 			continue
 		}
+		dispatched++
 		op, err := e.inspectFleetEntry(ctx, &b, en)
 		if err != nil {
 			problems = append(problems, err)
@@ -618,9 +619,18 @@ func (e *Engine) ReconcileBatch(ctx context.Context, id string) (FleetBatch, err
 		allRecovered = allRecovered && b.Outcomes[i].State == Recovered
 	}
 	status, problem := FleetStopped, "inspected partial rollout; apply will not resume; explicit recovery remains available"
-	if allCommitted {
+	if dispatched == 0 {
+		problem = "rollout stopped before any host was dispatched; nothing was applied or restored"
+	}
+	if pending := undispatchedHosts(b); len(pending) > 0 {
+		problem += "; operations still prepared (never dispatched): " + strings.Join(pending, ", ")
+	}
+	// Recovered needs evidence: at least one dispatched host, and every
+	// dispatched host verified restored.
+	switch {
+	case allCommitted:
 		status, problem = Committed, ""
-	} else if allRecovered {
+	case allRecovered && dispatched > 0:
 		status, problem = Recovered, ""
 	}
 	if len(problems) > 0 {
@@ -629,6 +639,19 @@ func (e *Engine) ReconcileBatch(ctx context.Context, id string) (FleetBatch, err
 	err = e.saveBatch(ctx, &b, status, problem, nil)
 	return b, errors.Join(append(problems, err)...)
 }
+
+// undispatchedHosts names the hosts whose prepared operations the batch
+// never dispatched.
+func undispatchedHosts(b FleetBatch) []string {
+	var out []string
+	for i, en := range b.Plan.Entries {
+		if i < len(b.Outcomes) && !b.Outcomes[i].Dispatched {
+			out = append(out, en.Host.Config.Name)
+		}
+	}
+	return out
+}
+
 func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatch, error) {
 	unlock, err := e.locked()
 	if err != nil {
@@ -647,6 +670,9 @@ func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatc
 	}
 	if b.Status == Recovered {
 		return b, nil
+	}
+	if len(undispatchedHosts(b)) == len(b.Plan.Entries) {
+		return b, fmt.Errorf("no host of this batch was dispatched; nothing to restore (operations still prepared: %s)", strings.Join(undispatchedHosts(b), ", "))
 	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return b, err
