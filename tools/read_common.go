@@ -709,12 +709,13 @@ func (e *readEnv) route(tool, name string) (diagRoute, error) {
 }
 
 // diagEffects adds the unconfined-execution effect to a diagnostic's read
-// effect when it would run unconfined, or returns the required-mode
-// refusal.
+// effect when it would run unconfined. In required mode without
+// confinement it returns the read effect together with the refusal, as the
+// shell tool's Effects does.
 func (e *readEnv) diagEffects(tool, name string, effects []securitypolicy.Effect) ([]securitypolicy.Effect, error) {
 	r, err := e.route(tool, name)
 	if err != nil {
-		return nil, err
+		return effects, err
 	}
 	if !r.confined {
 		effects = append(effects, securitypolicy.Effect{Setting: securitypolicy.SettingUnknownCommands, Detail: unconfinedDetail, Target: name})

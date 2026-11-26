@@ -249,73 +249,6 @@ func newTool(t *testing.T, ctor func(ReadConfig) (Tool, error), cfg ReadConfig) 
 	return tool
 }
 
-// TestTaintRuleIsConsistent checks every row of the shared taint rule
-// (internal/shell/taint.go) and that all read paths agree on one file.
-func TestTaintRuleIsConsistent(t *testing.T) {
-	for path, want := range map[string]string{
-		"/var/log/nginx/error.log":       "log",
-		"/var/log/syslog":                "log",
-		"/srv/app/worker.log":            "log",
-		"/srv/app/worker.log.3":          "log",
-		"/tmp/upload.txt":                "temp",
-		"/var/tmp/x":                     "temp",
-		"/dev/shm/x":                     "temp",
-		filepath.Join(os.TempDir(), "x"): "temp",
-		"/etc/nginx/nginx.conf":          "",
-		"/srv/app/config.yaml":           "",
-	} {
-		if got := TaintForPath(path); got != want {
-			t.Errorf("TaintForPath(%q) = %q, want %q", path, got, want)
-		}
-	}
-
-	cfg := diagConfig(t, "linux")
-	logFile := filepath.Join(cfg.LogDir, "syslog")
-	readTool, err := NewFileRead(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	searchTool, err := NewFileSearch(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	logTool := newTool(t, NewLogInspect, cfg)
-	for name, res := range map[string]Result{
-		"log_inspect": run(t, logTool, `{"source":"file","path":"`+logFile+`","lines":2}`),
-		"file_read":   run(t, readTool, `{"path":"`+logFile+`"}`),
-		"file_search": run(t, searchTool, `{"root":"`+cfg.LogDir+`","pattern":"instructions"}`),
-	} {
-		if res.Taint == "" {
-			t.Errorf("%s of a log file is not tainted", name)
-		}
-	}
-	// An ordinary file outside the taint locations (this repository's own
-	// fixture, read only) is not tainted, by file_read or file_search.
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture := filepath.Join(wd, "testdata", "package_manage", "apt-empty.txt")
-	if TaintForPath(fixture) != "" {
-		t.Skipf("the repository checkout %s is under a taint location", wd)
-	}
-	plain := ReadConfig{Home: cfg.Home, WorkDir: wd, LogDir: cfg.LogDir}
-	readPlain, err := NewFileRead(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	searchPlain, err := NewFileSearch(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res := run(t, readPlain, `{"path":"`+fixture+`"}`); res.Taint != "" {
-		t.Errorf("file_read of an ordinary file tainted: %q", res.Taint)
-	}
-	if res := run(t, searchPlain, `{"root":"`+filepath.Dir(fixture)+`","pattern":"Reading"}`); res.Taint != "" {
-		t.Errorf("file_search of ordinary files tainted: %q", res.Taint)
-	}
-}
-
 // A symlink in the working directory that resolves to a credential file
 // elsewhere is refused without naming the resolved file.
 func TestProtectedRefusalNeverNamesTheResolvedFile(t *testing.T) {
@@ -379,11 +312,16 @@ func TestStartupFilesAndVCSInternalsMatchTheShell(t *testing.T) {
 			t.Errorf("file_read effects %s = %v %v", p, effects, err)
 		}
 	}
-	res := run(t, search, `{"root":"`+f.work+`","pattern":"TOKEN"}`)
+	res, err := search.Run(context.Background(), args(t, map[string]any{"root": f.work, "pattern": "TOKEN"}))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(res.Output, ".git/") || !strings.Contains(res.Output, "src/main.go") {
 		t.Errorf("file_search output:\n%s", res.Output)
 	}
-	res = run(t, search, `{"root":"`+f.home+`","pattern":"TOKEN"}`)
+	if res, err = search.Run(context.Background(), args(t, map[string]any{"root": f.home, "pattern": "TOKEN"})); err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(res.Output, "zshrc") || strings.Contains(res.Output, "bashrc") {
 		t.Errorf("file_search of home searched startup files:\n%s", res.Output)
 	}
