@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 )
 
 const maxInputLineBytes = 4096
+
+// ctrlC is the byte a raw-mode terminal delivers for Ctrl-C.
+const ctrlC = 0x03
 
 // CLIOption configures a CLIBroker.
 type CLIOption func(*CLIBroker)
@@ -116,7 +120,8 @@ func NewCLIBroker(in io.Reader, out io.Writer, opts ...CLIOption) *CLIBroker {
 
 // Decide evaluates req under plan 2.7 tier rules and prompts the operator when
 // required. Tier 0 returns Approved without prompting. Tier 1 requires the
-// single key 'a' on a terminal (a complete "a" line elsewhere). Tier 2
+// single key 'a' on a terminal (a complete "a" line elsewhere); Ctrl-C at
+// that prompt returns Outcome Cancelled with ErrOperatorCancelled. Tier 2
 // requires re-typing SalientTarget(req.Card) followed by Enter; when no
 // acceptable target exists the request is rejected without reading input.
 func (b *CLIBroker) Decide(ctx context.Context, req Request) (Decision, error) {
@@ -169,6 +174,10 @@ func (b *CLIBroker) Decide(ctx context.Context, req Request) (Decision, error) {
 		approved, err = b.promptTier2(ctx, style, target)
 	}
 	if err != nil {
+		if errors.Is(err, ErrOperatorCancelled) {
+			_, _ = io.WriteString(b.out, "Cancelled: the turn is stopped.\n")
+			return Decision{Outcome: Cancelled, Tier: tier, Channel: "cli", Note: "operator pressed Ctrl-C"}, ErrOperatorCancelled
+		}
 		if errors.Is(err, errFlush) {
 			return reject("cannot discard pending terminal input"), nil
 		}
@@ -223,6 +232,10 @@ func (b *CLIBroker) promptTier1(ctx context.Context, style cardStyler) (bool, er
 				return false, err
 			}
 			_, _ = io.WriteString(b.out, "\r\n")
+			if bytes.IndexByte(buf[:n], ctrlC) >= 0 {
+				// Raw mode turns Ctrl-C into a byte instead of SIGINT.
+				return false, ErrOperatorCancelled
+			}
 			return n == 1 && buf[0] == 'a', nil
 		}
 	}

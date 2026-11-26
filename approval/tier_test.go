@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -500,5 +501,40 @@ func TestEnvironmentNormalization(t *testing.T) {
 				t.Errorf("MinimumTier(env %q) = %v, want %v", tc.env, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDryRunEvidenceBeatsListedRemovals(t *testing.T) {
+	card := EffectCard{
+		Action: "package_manage", DryRun: true, Reversibility: Reversible,
+		Effects: []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands, Target: "nginx"}},
+		Changes: []Change{
+			{Kind: ChangePackage, Subject: "libfoo", Action: "remove"},
+			{Kind: ChangePackage, Subject: "db", Action: "upgrade", Stateful: true},
+		},
+	}
+	if got := MinimumTier(card); got != Tier0 {
+		t.Fatalf("dry-run preview listing removals = %v, want Tier0", got)
+	}
+	// Everything else about Tier 0 stays strict.
+	for name, mutate := range map[string]func(*EffectCard){
+		"mutating effect": func(c *EffectCard) {
+			c.Effects = append(c.Effects, securitypolicy.Effect{Setting: securitypolicy.SettingPackageChanges})
+		},
+		"delete effect": func(c *EffectCard) {
+			c.Effects = append(c.Effects, securitypolicy.Effect{Setting: securitypolicy.SettingFileDelete})
+		},
+		"no dry-run evidence": func(c *EffectCard) { c.DryRun = false },
+		"tainted":             func(c *EffectCard) { c.Taint = []TaintSource{{Label: "web_fetch:x.test"}} },
+		"prod":                func(c *EffectCard) { c.Target.Environment = "prod" },
+		"no effects":          func(c *EffectCard) { c.Effects = nil },
+	} {
+		c := card
+		c.Changes = slices.Clone(card.Changes)
+		c.Effects = slices.Clone(card.Effects)
+		mutate(&c)
+		if got := MinimumTier(c); got == Tier0 {
+			t.Errorf("%s: Tier0", name)
+		}
 	}
 }

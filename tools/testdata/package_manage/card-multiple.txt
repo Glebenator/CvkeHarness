@@ -2,8 +2,8 @@
 !! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!
 ========================================================================
 Target:        debian-lab · unknown env (unverified)
-Reversibility: Unknown (treated as irreversible)
-Why Tier 2:    destructive delete, unknown reversibility
+Reversibility: Cannot be undone automatically
+Why Tier 2:    destructive delete, cannot be undone automatically
 Action:        package_manage — Upgrade 3 packages with apt (1 install, 1 upgrade, 1 remove).
                Package changes are not automatically reversible. Download 112 kB. Expect a reboot or
                service restarts after core package updates.
@@ -13,19 +13,19 @@ Command:
   ↳ dist-upgrade
 
 Changes:
-  - [package] install fresh
-    after: 1.0
-  - [package] remove obsolete
-    before: 1.2
-  - [package] upgrade openssl
-    3.0.0 -> 3.0.1
-  - [other] plan SHA-256 debian-lab
-    after: c8ec8612f0a13e31193bdcf7e570b82aa1db5ad3282de968c1ab5b841302250d
+  1. [package] install fresh
+     after: 1.0
+  2. [package] remove obsolete
+     before: 1.2
+  3. [package] upgrade openssl
+     3.0.0 -> 3.0.1
+  4. [other] plan SHA-256 debian-lab
+     after: c8ec8612f0a13e31193bdcf7e570b82aa1db5ad3282de968c1ab5b841302250d
 
 Effects:
-  - system.package_changes: upgrade with apt (all upgradable)
-  - system.privilege_escalation: run the system package transaction with administrative privileges
-    (apt)
+  1. system.package_changes: upgrade with apt (all upgradable)
+  2. system.privilege_escalation: run the system package transaction with administrative privileges
+     (apt)
 
-Scope:         Single-use exact match
+Scope:         Single-use approval.
 ========================================================================

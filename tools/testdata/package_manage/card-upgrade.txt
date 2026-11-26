@@ -2,8 +2,8 @@
 !! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!
 ========================================================================
 Target:        debian-lab · unknown env (unverified)
-Reversibility: Unknown (treated as irreversible)
-Why Tier 2:    unknown reversibility
+Reversibility: Cannot be undone automatically
+Why Tier 2:    cannot be undone automatically
 Action:        package_manage — Upgrade 1 package with apt (0 install, 1 upgrade, 0 remove). Package
                changes are not automatically reversible.
 
@@ -12,15 +12,15 @@ Command:
   ↳ --only-upgrade install nginx
 
 Changes:
-  - [package] upgrade nginx
-    1.26.2 -> 1.26.3
-  - [other] plan SHA-256 debian-lab
-    after: 6b3580675bbceefd219ad0b418930873f836754a0949c8656637bfb3ad6f84d6
+  1. [package] upgrade nginx
+     1.26.2 -> 1.26.3
+  2. [other] plan SHA-256 debian-lab
+     after: 6b3580675bbceefd219ad0b418930873f836754a0949c8656637bfb3ad6f84d6
 
 Effects:
-  - system.package_changes: upgrade with apt (nginx)
-  - system.privilege_escalation: run the system package transaction with administrative privileges
-    (apt)
+  1. system.package_changes: upgrade with apt (nginx)
+  2. system.privilege_escalation: run the system package transaction with administrative privileges
+     (apt)
 
-Scope:         Single-use exact match
+Scope:         Single-use approval.
 ========================================================================

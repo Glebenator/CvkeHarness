@@ -28,8 +28,10 @@
 // DryRun only when it really runs in a no-change mode (prepare, --dry-run,
 // plan). Never derive either from tool arguments or model text. A Confined
 // card must list no Changes; a DryRun card may list the Changes it
-// previews. Without either flag a read is Tier 1 (Reversible/Recoverable)
-// or Tier 2 (unknown reversibility).
+// previews, removals and stateful rows included (a dry run changes nothing,
+// so its evidence wins over the rows it previews). Without either flag a
+// read is Tier 1 (Reversible/Recoverable) or Tier 2 (unknown
+// reversibility, shown as "Cannot be undone automatically").
 //
 // Environment labels are normalized before the PROD check (case-folded,
 // hidden characters removed, prod/production/prd/live words and *prod

@@ -2,6 +2,7 @@ package approval
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/glebenator/cvkeharness/securitypolicy"
@@ -172,7 +173,17 @@ const (
 	// Deferred means no operator is present; the headless queue persisted the
 	// request as waiting_approval and the caller must stop and resume later.
 	Deferred Outcome = "deferred"
+	// Cancelled means the operator pressed Ctrl-C at the prompt: nothing is
+	// approved and the whole turn must stop, not just this action. Decide
+	// returns it together with ErrOperatorCancelled.
+	Cancelled Outcome = "cancelled"
 )
+
+// ErrOperatorCancelled is returned by Broker.Decide (with Outcome
+// Cancelled) when the operator interrupted the prompt with Ctrl-C. A raw
+// mode terminal delivers Ctrl-C as the byte 0x03 instead of SIGINT, so the
+// broker reports it explicitly; the agent loop must end the turn.
+var ErrOperatorCancelled = errors.New("approval: operator cancelled the turn (Ctrl-C)")
 
 // Decision is a Broker's answer.
 type Decision struct {

@@ -19,8 +19,11 @@ import (
 //   - Tier 0: verified read-only execution only. The card must carry caller
 //     verified evidence (Confined or DryRun), at least one Effect, and only
 //     read-class Effects (commands.read). Confined cards must have no
-//     Changes; DryRun cards may list the Changes they preview. Never PROD,
-//     tainted or irreversible.
+//     Changes; DryRun cards may list the Changes they preview, including
+//     removals and stateful rows: a dry run changes nothing, so its
+//     evidence wins over the rows it previews (the destructive and stateful
+//     rules apply to the action, and a dry run's effects are read-class
+//     only). Never PROD, tainted or irreversible.
 //   - Tier 1: reversible or recoverable untainted mutations.
 //
 // Zero values of every field select the strict interpretation.
@@ -31,14 +34,14 @@ func MinimumTier(card EffectCard) Tier {
 	if card.Tainted() {
 		return Tier2
 	}
+	if isVerifiedReadOnly(card) {
+		return Tier0
+	}
 	if hasDestructiveDelete(card) {
 		return Tier2
 	}
 	if hasStatefulChange(card) {
 		return Tier2
-	}
-	if isVerifiedReadOnly(card) {
-		return Tier0
 	}
 	if card.Reversibility != Reversible && card.Reversibility != Recoverable {
 		return Tier2
@@ -178,19 +181,19 @@ func tier2Reasons(card EffectCard) []string {
 	if card.Tainted() {
 		reasons = append(reasons, "tainted session")
 	}
-	if hasDestructiveDelete(card) {
-		reasons = append(reasons, "destructive delete")
-	}
-	if hasStatefulChange(card) {
-		reasons = append(reasons, "stateful change")
-	}
 	if !isVerifiedReadOnly(card) {
+		if hasDestructiveDelete(card) {
+			reasons = append(reasons, "destructive delete")
+		}
+		if hasStatefulChange(card) {
+			reasons = append(reasons, "stateful change")
+		}
 		switch card.Reversibility {
 		case Reversible, Recoverable:
 		case Irreversible:
 			reasons = append(reasons, "irreversible action")
 		default:
-			reasons = append(reasons, "unknown reversibility")
+			reasons = append(reasons, "cannot be undone automatically")
 		}
 	}
 	if len(reasons) == 0 && card.Tier >= Tier2 {

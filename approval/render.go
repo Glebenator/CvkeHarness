@@ -85,19 +85,24 @@ func FormatCard(req Request, opts FormatOptions) string {
 		w.block("  ", cmd)
 	}
 
+	// A path is printed once: a later Change or Effect naming the same
+	// path refers back to where it was shown.
+	refs := pathRefs{}
 	if len(req.Card.Changes) > 0 {
 		w.blank()
 		w.line("", "", style.bold("Changes:"))
-		for _, ch := range req.Card.Changes {
-			writeChange(w, ch, style)
+		for i, ch := range req.Card.Changes {
+			writeChange(w, i+1, ch, style)
+			refs.note(ch.Subject, fmt.Sprintf("change %d", i+1))
 		}
 	}
 
 	if len(req.Card.Effects) > 0 {
 		w.blank()
 		w.line("", "", style.bold("Effects:"))
-		for _, eff := range req.Card.Effects {
-			writeEffect(w, eff)
+		for i, eff := range req.Card.Effects {
+			writeEffect(w, i+1, eff, refs)
+			refs.note(eff.Target, fmt.Sprintf("effect %d", i+1))
 		}
 	}
 
@@ -109,6 +114,9 @@ func FormatCard(req Request, opts FormatOptions) string {
 
 	w.blank()
 	writeKV(w, style, "Scope:", formatScope(req, opts.Now))
+	if digest := strings.TrimSpace(req.GrantDigest); digest != "" {
+		writeKV(w, style, "Binds action:", formatDigest(digest))
+	}
 
 	if tier == Tier2 {
 		w.line("", "", style.redBold(strings.Repeat("=", ruleLen)))
@@ -185,8 +193,29 @@ func formatReversibility(r Reversibility, style cardStyler) string {
 	case Irreversible:
 		return style.redBold("Irreversible (cannot be undone)")
 	default:
-		return style.redBold("Unknown (treated as irreversible)")
+		return style.redBold("Cannot be undone automatically")
 	}
+}
+
+// pathRefs remembers where each path-like subject or target (one holding a
+// "/") was first printed, so it is shown once and referenced after.
+type pathRefs map[string]string
+
+func (r pathRefs) note(value, where string) {
+	if key := strings.TrimSpace(value); strings.Contains(key, "/") {
+		if _, seen := r[key]; !seen {
+			r[key] = where
+		}
+	}
+}
+
+func (r pathRefs) ref(value string) string { return r[strings.TrimSpace(value)] }
+
+// itemPrefix numbers a Changes or Effects row and returns the matching
+// continuation indent.
+func itemPrefix(n int) (string, string) {
+	first := fmt.Sprintf("  %d. ", n)
+	return first, strings.Repeat(" ", len(first))
 }
 
 func formatActionSummary(card EffectCard) string {
@@ -202,7 +231,7 @@ func formatActionSummary(card EffectCard) string {
 	}
 }
 
-func writeChange(w *cardWriter, ch Change, style cardStyler) {
+func writeChange(w *cardWriter, n int, ch Change, style cardStyler) {
 	kind := displayLine(string(ch.Kind))
 	action := displayLine(ch.Action)
 	subject := displayLine(ch.Subject)
@@ -229,26 +258,27 @@ func writeChange(w *cardWriter, ch Change, style cardStyler) {
 		head.WriteByte(' ')
 		head.WriteString(style.redBold("(STATEFUL)"))
 	}
-	w.line("  - ", "    ", head.String())
+	first, indent := itemPrefix(n)
+	w.line(first, indent, head.String())
 
 	before := displayLine(ch.Before)
 	after := displayLine(ch.After)
 	switch {
 	case before != "" && after != "":
-		w.line("    ", "      ", before+" -> "+after)
+		w.line(indent, indent+"  ", before+" -> "+after)
 	case before != "":
-		w.line("    ", "      ", "before: "+before)
+		w.line(indent, indent+"  ", "before: "+before)
 	case after != "":
-		w.line("    ", "      ", "after: "+after)
+		w.line(indent, indent+"  ", "after: "+after)
 	}
 
 	if diff := displayBlock(ch.Diff, maxDiffField); diff != "" {
-		w.line("    ", "      ", "diff:")
-		w.block("      ", diff)
+		w.line(indent, indent+"  ", "diff:")
+		w.block(indent+"  ", diff)
 	}
 }
 
-func writeEffect(w *cardWriter, eff securitypolicy.Effect) {
+func writeEffect(w *cardWriter, n int, eff securitypolicy.Effect, refs pathRefs) {
 	setting := displayLine(eff.Setting)
 	detail := displayLine(eff.Detail)
 	target := displayLine(eff.Target)
@@ -263,31 +293,36 @@ func writeEffect(w *cardWriter, eff securitypolicy.Effect) {
 		b.WriteString(": ")
 		b.WriteString(detail)
 	}
-	if target != "" {
+	switch where := refs.ref(eff.Target); {
+	case target != "" && where != "":
+		b.WriteString(" (see " + where + ")")
+	case target != "":
 		b.WriteString(" (")
 		b.WriteString(target)
 		b.WriteByte(')')
 	}
-	w.line("  - ", "    ", b.String())
+	first, indent := itemPrefix(n)
+	w.line(first, indent, b.String())
 }
 
+// formatScope describes the pending request. No grant exists until the
+// operator approves, so the card states the response window (and, on its
+// own row, the digest of the exact action an approval would bind), never a
+// grant expiry.
 func formatScope(req Request, now time.Time) string {
-	parts := []string{"Single-use exact match"}
-	if digest := strings.TrimSpace(req.GrantDigest); digest != "" {
-		parts = append(parts, "grant "+formatDigest(digest))
-	}
+	head := "Single-use approval."
 	if !req.ExpiresAt.IsZero() {
 		if now.IsZero() {
 			now = time.Now()
 		}
 		d := req.ExpiresAt.Sub(now).Round(time.Second)
 		if d <= 0 {
-			parts = append(parts, "expired")
+			head += " This request has expired."
 		} else {
-			parts = append(parts, "expires in "+formatDuration(d))
+			head += " Respond within " + formatDuration(d) + "."
 		}
 	}
-	return strings.Join(parts, " · ")
+	return head
 }
 
 // formatDigest shortens a hex grant digest longer than 32 digits to its first
@@ -316,11 +351,19 @@ func isHex(s string) bool {
 }
 
 func formatDuration(d time.Duration) string {
-	if d%time.Minute == 0 && d >= time.Minute {
-		if d%time.Hour == 0 {
-			return fmt.Sprintf("%dh", int(d/time.Hour))
+	plural := func(n int, unit string) string {
+		if n == 1 {
+			return "1 " + unit
 		}
-		return fmt.Sprintf("%dm", int(d/time.Minute))
+		return fmt.Sprintf("%d %ss", n, unit)
+	}
+	switch {
+	case d >= time.Hour && d%time.Hour == 0:
+		return plural(int(d/time.Hour), "hour")
+	case d >= time.Minute && d%time.Minute == 0:
+		return plural(int(d/time.Minute), "minute")
+	case d < time.Minute && d%time.Second == 0:
+		return plural(int(d/time.Second), "second")
 	}
 	return d.String()
 }

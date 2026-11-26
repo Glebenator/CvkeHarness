@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/termui"
+	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
 // conservativeWidth is an upper bound on terminal columns, independent of the
@@ -142,7 +144,52 @@ func TestFormatCardDigestNeverSplitsRunes(t *testing.T) {
 	if strings.Contains(out, strings.Repeat("é", 40)) {
 		t.Errorf("non-hex digest was not shortened:\n%s", out)
 	}
-	if !strings.Contains(out, "grant (not hex)") {
+	if !strings.Contains(out, "Binds action:  (not hex)") {
 		t.Errorf("non-hex digest is not flagged:\n%s", out)
+	}
+}
+
+func TestFormatCardPendingWording(t *testing.T) {
+	req := sampleTier1Request()
+	req.Card.Reversibility = ReversibilityUnknown
+	out := FormatCard(req, FormatOptions{Now: fixedNow, Width: 100})
+	for _, banned := range []string{"expires in", "grant ", "treated as irreversible", "Unknown"} {
+		if strings.Contains(out, banned) {
+			t.Errorf("pending card says %q:\n%s", banned, out)
+		}
+	}
+	for _, want := range []string{"Single-use approval. Respond within 15 minutes.", "Cannot be undone automatically"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("pending card lacks %q:\n%s", want, out)
+		}
+	}
+	req.ExpiresAt = fixedNow.Add(-time.Second)
+	if out := FormatCard(req, FormatOptions{Now: fixedNow}); !strings.Contains(out, "This request has expired.") {
+		t.Errorf("expired request:\n%s", out)
+	}
+}
+
+func TestFormatCardShowsEachPathOnce(t *testing.T) {
+	const path = "/srv/app/data/state.db"
+	req := Request{Card: EffectCard{
+		Action: "shell", Target: Target{Host: "localhost"},
+		Changes: []Change{{Kind: ChangeFile, Subject: path, Action: "delete"}},
+		Effects: []securitypolicy.Effect{
+			{Setting: securitypolicy.SettingFileDelete, Detail: "rm deletion", Target: path},
+			{Setting: securitypolicy.SettingReadCommands, Detail: "read", Target: "/srv/other"},
+			{Setting: securitypolicy.SettingFileCreate, Detail: "create", Target: "/srv/other"},
+		},
+	}}
+	out := FormatCard(req, FormatOptions{Now: fixedNow, Width: 100})
+	if n := strings.Count(out, path); n != 1 {
+		t.Errorf("%s printed %d times:\n%s", path, n, out)
+	}
+	if n := strings.Count(out, "/srv/other"); n != 1 {
+		t.Errorf("/srv/other printed %d times:\n%s", n, out)
+	}
+	for _, want := range []string{"1. filesystem.delete: rm deletion (see change 1)", "3. filesystem.create: create (see effect 2)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
 	}
 }

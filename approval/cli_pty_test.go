@@ -230,3 +230,21 @@ func assertCanonical(t *testing.T, tty *os.File) {
 		t.Fatalf("terminal left in raw mode after a cancelled prompt (lflag=%#x)", tio.Lflag)
 	}
 }
+
+func TestPTYTier1CtrlCCancelsTheTurn(t *testing.T) {
+	master, tty := ptyPair(t)
+	active := make(chan struct{}, 1)
+	var out syncWriter
+	done := decideOnPTY(t, context.Background(), newPTYBroker(tty, &out, active), sampleTier1Request())
+	waitActive(t, active)
+	if _, err := master.Write([]byte{0x03}); err != nil {
+		t.Fatal(err)
+	}
+	r := waitResult(t, done)
+	if r.dec.Outcome != Cancelled || !errors.Is(r.err, ErrOperatorCancelled) {
+		t.Fatalf("Ctrl-C = (%+v, %v), want Cancelled and ErrOperatorCancelled", r.dec, r.err)
+	}
+	if !strings.Contains(out.String(), "Cancelled") {
+		t.Errorf("no cancellation notice: %q", out.String())
+	}
+}
