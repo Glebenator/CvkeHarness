@@ -1,0 +1,30 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+1 Chat · 2 Approvals (1) · [3 Jobs] · 4 Config                                         claude-sonnet
+ The scheduler daemon is not running — start it with `cvkeharness daemon run`
+ ▪ Scheduled jobs (1)  (add via cvkeharness jobs add)
+ ▸ check-nginx-health [waiting for approval] · Every 15m · next in 15m (12:15 UTC) · last waiting …
+   Prompt: Verify nginx workers and TLS expiry
+   Pinned policy: f4e3d2c1b0a9 (current)
+   Pinned tools: shell,file_read
+   Probe: http://127.0.0.1:8080/healthz · health: ok (200)
+   Last summary: Operator approval required.
+   Blocked work (1)  (Enter opens Effect Card)
+   [Tier 1] check-nginx-health — Restart nginx service · age 4m ago · expires in 15m
+   Recovery (1)  (i inspect · R recover)
+   op-998877665 [committed] · 12m ago · 2 path(s)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+←→/s section · ↑↓/jk select · p pause/resume · x run now · r refresh · ? help

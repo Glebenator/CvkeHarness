@@ -1,0 +1,30 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+[1 Setup] · 2 Approvals · 3 Jobs · 4 Config
+ Setup · Step 5 of 5 — Review and save
+ This exact YAML will be written to ~/.cvkeharness/config.yaml (mode 0600, no secrets).
+
+   version: 2
+   connections:
+       openrouter:
+           name: OpenRouter
+           provider: openrouter
+           api_key: env://OPENROUTER_API_KEY
+   models:
+       primary:
+           connection: openrouter
+           model: anthropic/claude-sonnet-4.6
+       fast:
+           connection: openrouter
+           model: anthropic/claude-haiku-4.5
+   security:
+       version: 2
+       profile: reasonable
+
+ Press Enter to write ~/.cvkeharness/config.yaml and run doctor · Esc goes back
+
+
+
+
+
+
+Enter write config · ↑↓ scroll · Esc back

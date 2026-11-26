@@ -1,0 +1,30 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+[1 Setup] · 2 Approvals · 3 Jobs · 4 Config
+ Setup · Step 2 of 5 — Where your API key lives
+ CvkeHarness never stores raw API keys in config.yaml. Point to an environment variable, a 0600
+ file, or Keychain.
+
+ ▸ (*) env://OPENROUTER_API_KEY_  (not currently set)
+   ( ) file:///abs/path/to/key
+   ( ) keychain://service/account
+
+ Type the environment variable name only (for example: OPENROUTER_API_KEY).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+↑↓ choose · Enter next · Esc back

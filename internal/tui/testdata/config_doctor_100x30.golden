@@ -1,0 +1,30 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+1 Chat · 2 Approvals · 3 Jobs · [4 Config]                                             claude-sonnet
+ Settings
+   Config file: ~/.cvkeharness/config.yaml (edit this file, then press r)
+   Models: Primary: openrouter / anthropic/claude-sonnet-4.6 · Fast/Advisor: Fast uses Primary
+   Connections: openrouter (openrouter · env://OPENROUTER_API_KEY)
+   Security: reasonable · hash c8a54ba392b2 — Allows routine reads; asks for approval before file…
+   Sandbox: interactive: preferred (asks before unconfined reads), unattended: required (blocks u…
+   Target: web-01 (staging)
+
+ Doctor (darwin/arm64) — 11 ok, 0 warning(s), 0 problem(s)
+   Secret helpers skipped (--no-resolve). Press v to also verify exec:// and keychain:// helpers.
+   Sandbox
+     [OK]   Mechanism: seatbelt (darwin 25.5.0) — Tier A confinement active
+     [OK]   Sandbox mode: interactive: preferred (config), unattended: required (always)
+     [OK]   Privileges & sockets: not root, not in docker group, no reachable container sockets
+     [OK]   Tier A caveat: ps, top and lsof cannot run in Tier A (setuid binaries and other proce…
+     [OK]   Container TCP API: nothing listening on localhost ports 2375 or 2376
+   Configuration & State
+     [OK]   Config directory: ~/.cvkeharness (owner-only 0700)
+     [OK]   Config file: ~/.cvkeharness/config.yaml (owner-only 0600, schema v2)
+     [OK]   State files: state.db (0600)
+   Security Policy
+     [OK]   Effective policy: reasonable (policy_hash: c8a54ba392b2fc0169c8db4b75df9056827a89fcde…
+   Secrets
+     [OK]   connections.openrouter.api_key: env://OPENROUTER_API_KEY not checked (--no-resolve)
+   Trusted PATH
+     [OK]   Core binaries: sh=/usr/bin/sh, cat=/usr/bin/cat, ls=/usr/bin/ls, grep=/usr/bin/grep, …
+
+r refresh · v verify secret helpers · p profile · w setup wizard · ↑↓ scroll · ? help

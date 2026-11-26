@@ -12,12 +12,12 @@ import (
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"gopkg.in/yaml.v3"
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/doctor"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/termui"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -601,10 +601,10 @@ func (v *OnboardingView) View(width, height int) string {
 		rows = head(5, "Review and save", explain)
 		if cfg, err := v.BuildConfig(); err != nil {
 			rows = append(rows, " "+v.theme.ErrBold.Render(clipDisplay("Validation error: "+SafeLine(err.Error()), w)))
-		} else if raw, merr := yaml.Marshal(cfg); merr != nil {
+		} else if raw, merr := cfg.MaskedYAML(); merr != nil {
 			rows = append(rows, " "+v.theme.ErrBold.Render(clipDisplay("Marshal error: "+SafeLine(merr.Error()), w)))
 		} else {
-			yl := strings.Split(strings.TrimRight(SafeText(string(raw)), "\n"), "\n")
+			yl := strings.Split(strings.TrimRight(termui.Sanitize(string(raw)), "\n"), "\n")
 			avail := max(3, height-len(rows)-4)
 			v.scr = min(max(0, v.scr), max(0, len(yl)-avail))
 			for _, l := range yl[v.scr:min(len(yl), v.scr+avail)] {
