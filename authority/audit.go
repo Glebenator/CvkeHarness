@@ -21,7 +21,10 @@ const (
 	AuditGrantConsumed = "grant.consumed"
 	// AuditGrantTamper records a grant row that failed MAC verification or
 	// an authentic row restored after it was spent. It carries the row id.
-	AuditGrantTamper     = "grant.tamper"
+	AuditGrantTamper = "grant.tamper"
+	// AuditGrantRevoked records a minted grant retired unconsumed (see
+	// Authority.RevokeGrant).
+	AuditGrantRevoked    = "grant.revoked"
 	AuditApprovalDecided = "approval.decided"
 	AuditPolicyLoaded    = "policy.loaded"
 	AuditToolDenied      = "tool.denied"
@@ -32,6 +35,9 @@ const (
 	// recovery_failed, ...), so the audit trail does not depend on the
 	// recovery journal in the same database it describes.
 	AuditRecoveryOutcome = "recovery.outcome"
+	// AuditToolCrashed records a tool whose Run panicked: its outcome on
+	// the host is unknown.
+	AuditToolCrashed = "tool.crashed"
 )
 
 const (
@@ -87,7 +93,8 @@ func (a *localAuthority) auditAutomatic(ctx context.Context, events ...AuditEven
 
 func (a *localAuthority) Audit(ctx context.Context, event AuditEvent) error {
 	switch event.Kind {
-	case AuditGrantMinted, AuditGrantConsumed, AuditGrantTamper, AuditApprovalDecided, AuditPolicyLoaded, AuditToolDenied, AuditRecoveryOutcome:
+	case AuditGrantMinted, AuditGrantConsumed, AuditGrantTamper, AuditGrantRevoked, AuditApprovalDecided,
+		AuditPolicyLoaded, AuditToolDenied, AuditToolCrashed, AuditRecoveryOutcome:
 	default:
 		return errors.New("authority: unknown audit event kind")
 	}
@@ -104,6 +111,8 @@ func (a *localAuthority) Audit(ctx context.Context, event AuditEvent) error {
 	event.Decision = auditText(event.Decision)
 	event.Reason = auditText(event.Reason)
 	event.GrantID = auditText(event.GrantID)
+	event.Tier = auditText(event.Tier)
+	event.Channel = auditText(event.Channel)
 
 	// Any journal failure (absent or stale socket, permissions, message
 	// size, timeout) falls back to the JSONL file so the event is kept.

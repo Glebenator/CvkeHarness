@@ -55,6 +55,8 @@ func writeJournal(ctx context.Context, socket string, event AuditEvent) error {
 		{"CVKE_DECISION", event.Decision},
 		{"CVKE_REASON", event.Reason},
 		{"CVKE_GRANT_ID", event.GrantID},
+		{"CVKE_TIER", event.Tier},
+		{"CVKE_CHANNEL", event.Channel},
 	} {
 		if field.value != "" {
 			entry.WriteString(field.name)

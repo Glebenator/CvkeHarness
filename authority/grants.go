@@ -5,12 +5,14 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/glebenator/cvkeharness/state"
@@ -196,6 +198,81 @@ func (a *localAuthority) ConsumeGrant(ctx context.Context, scope GrantScope) (bo
 	}
 	a.auditAutomatic(ctx, AuditEvent{Kind: AuditGrantConsumed, ActionKind: scope.ActionKind, Target: scope.Host, GrantID: consumed.id})
 	return true, nil
+}
+
+// revokeTimeout bounds a revocation, which runs detached from the caller's
+// cancellation.
+const revokeTimeout = 5 * time.Second
+
+func validGrantID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil && strings.ToLower(id) == id
+}
+
+func (a *localAuthority) RevokeGrant(ctx context.Context, grantID string) error {
+	if !validGrantID(grantID) {
+		return errors.New("authority: revoke grant: malformed grant id")
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
+	now := a.now().UnixNano()
+	var revoked grantRow
+	var suspects []suspectRow
+	err := a.store.InTx(ctx, func(tx *state.Tx) error {
+		var row grantRow
+		var scopeDigest string
+		err := tx.QueryRow(ctx, `
+			SELECT scope_digest, issued_at, expires_at, consumed, mac FROM authority_grants WHERE id = ?`, grantID).
+			Scan(&scopeDigest, &row.issuedAt, &row.expiresAt, &row.consumed, &row.mac)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		row.id = grantID
+		if row.consumed || row.expiresAt <= now {
+			return nil
+		}
+		if !hmac.Equal([]byte(a.grantMAC(scopeDigest, row)), []byte(row.mac)) {
+			// A forged row is never consumable; leave it for inspection.
+			suspects = append(suspects, suspectRow{row.id, "row MAC verification failed"})
+			return nil
+		}
+		row.consumed = true
+		result, err := tx.Exec(ctx, `
+			UPDATE authority_grants SET consumed = 1, mac = ?
+			WHERE id = ? AND consumed = 0 AND mac = ?`,
+			a.grantMAC(scopeDigest, row), row.id, row.mac)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			return fmt.Errorf("expected to revoke one grant, updated %d", count)
+		}
+		revoked = row
+		return nil
+	})
+	a.auditAutomatic(ctx, tamperEvents(suspects)...)
+	if err != nil {
+		// The database may still hold the row unspent: the in-memory set
+		// refuses it for the longest lifetime a grant can have.
+		a.spent.add(grantID, now+int64(MaxGrantTTL), now)
+		return fmt.Errorf("authority: revoke grant: %w", err)
+	}
+	if revoked.id == "" {
+		return nil
+	}
+	a.spent.add(revoked.id, revoked.expiresAt, now)
+	a.auditAutomatic(ctx, AuditEvent{Kind: AuditGrantRevoked, GrantID: revoked.id})
+	return nil
 }
 
 // findGrant returns the first authentic, unspent candidate and every

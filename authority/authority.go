@@ -32,6 +32,15 @@ type Authority interface {
 	// one existed. Rows failing HMAC verification are never consumed.
 	ConsumeGrant(ctx context.Context, scope GrantScope) (bool, error)
 
+	// RevokeGrant retires the grant with this ID so it can never be
+	// consumed: the caller minted it and the action it was minted for did
+	// not consume it (the reviewed state drifted, the run failed or was
+	// cancelled). The row is re-signed in its consumed state and the ID
+	// joins the in-memory spent set. Revoking an unknown, expired or
+	// already consumed grant is a no-op. Revocation only ever tightens, so
+	// it proceeds even when ctx is already cancelled.
+	RevokeGrant(ctx context.Context, grantID string) error
+
 	// ResolveSecret resolves a secret_ref (env://, file://, exec://,
 	// keychain://; syntax owned by S1-04). The value must never be logged,
 	// persisted or rendered.
@@ -86,4 +95,8 @@ type AuditEvent struct {
 	Decision string `json:"decision,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 	GrantID  string `json:"grant_id,omitempty"`
+	// Tier and Channel record, for approval.decided, the confirmation tier
+	// the broker enforced and which broker decided ("cli", "queue", ...).
+	Tier    string `json:"tier,omitempty"`
+	Channel string `json:"channel,omitempty"`
 }
