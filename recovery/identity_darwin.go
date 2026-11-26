@@ -1,15 +1,19 @@
 package recovery
 
 import (
+	"context"
 	"fmt"
-	"os/exec"
 	"regexp"
+	"time"
+
+	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
 func platformMachineID() ([]byte, error) {
-	b, err := exec.Command("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output()
+	run := fixedCommand{tier: proc.TierA, timeout: 10 * time.Second, stdoutCap: 1 << 20}
+	b, err := run.run(context.Background(), "/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read local machine identity: %w", err)
 	}
 	m := regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([A-Fa-f0-9-]+)"`).FindSubmatch(b)
 	if len(m) != 2 {

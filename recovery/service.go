@@ -8,12 +8,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
 // NGINXService is operator configuration, never supplied by a model. This
@@ -267,16 +268,10 @@ func validateServiceConfig(ctx context.Context, p ServicePlan, path string) erro
 	if err := verifyServiceIdentity(p); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.Config.TimeoutSeconds)*time.Second)
-	defer cancel()
-	command := exec.CommandContext(ctx, p.Config.Binary, "-t", "-e", "stderr", "-p", p.Config.Prefix, "-c", path)
-	command.Dir = p.Config.Prefix
-	command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
 	// NGINX diagnostics can include raw configuration. Never return or persist
 	// them, and never accumulate unbounded child output in memory.
-	command.Stdout, command.Stderr = io.Discard, io.Discard
-	command.WaitDelay = time.Second
-	if err := command.Run(); err != nil {
+	run := fixedCommand{tier: proc.TierB, timeout: time.Duration(p.Config.TimeoutSeconds) * time.Second, dir: p.Config.Prefix}
+	if _, err := run.run(ctx, p.Config.Binary, "-t", "-e", "stderr", "-p", p.Config.Prefix, "-c", path); err != nil {
 		return fmt.Errorf("NGINX syntax validation failed (diagnostic content suppressed): %w", err)
 	}
 	return nil

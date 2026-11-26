@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
+
+	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
 // SuperviseSSH owns one dedicated foreground sshd. An init manager must restart
@@ -64,7 +65,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 			unlock()
 		}
 	}()
-	_, pendingRaw, err := e.store.RecoveryGuard(ctx, e.target, s.Name)
+	_, pendingRaw, err := e.journal.guard(ctx, e.target, s.Name)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -82,7 +83,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 			return fmt.Errorf("pending SSH plan does not match this supervisor")
 		}
 		if op.Status == Committed || op.Status == Recovered {
-			if err = e.store.ClearRecoveryGuard(ctx, e.target, s.Name, pendingRaw); err != nil {
+			if err = e.journal.clearGuard(ctx, e.target, s.Name, pendingRaw); err != nil {
 				return err
 			}
 			pendingRaw = nil
@@ -116,19 +117,28 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	// that thread while an arbitrary goroutine migrates between OS threads.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	command := exec.Command(s.Binary, "-D", "-e", "-f", s.ConfigPath)
-	command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-	command.Stdout, command.Stderr = io.Discard, io.Discard
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
-	if err = command.Start(); err != nil {
+	env, err := proc.Env(proc.TierB, proc.EnvOptions{})
+	if err != nil {
+		return err
+	}
+	defer env.Cleanup()
+	command := exec.CommandContext(ctx, s.Binary, "-D", "-e", "-f", s.ConfigPath)
+	command.Env = env.Vars
+	// stdout/stderr stay nil (the null device). proc.Harden gives the
+	// listener its own session (Setsid only) and kills that whole group on
+	// cancel or exit; Pdeathsig, kept by Harden, stops it if this
+	// supervisor dies first.
+	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	listener := proc.Harden(proc.TierB, command)
+	if err = listener.Start(); err != nil {
 		return err
 	}
 	exited := make(chan error, 1)
-	go func() { exited <- command.Wait() }()
+	go func() { exited <- listener.Wait() }()
 	reaped := false
 	defer func() {
 		if !reaped {
-			_ = command.Process.Kill()
+			_ = listener.Kill()
 			select {
 			case <-exited:
 			case <-time.After(3 * time.Second):
@@ -149,7 +159,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 		if err = e.save(ctx, restoring, Recovered, ""); err != nil {
 			return err
 		}
-		if err = e.store.ClearRecoveryGuard(ctx, e.target, s.Name, pendingRaw); err != nil {
+		if err = e.journal.clearGuard(ctx, e.target, s.Name, pendingRaw); err != nil {
 			return err
 		}
 	}
@@ -163,7 +173,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 		if err != nil {
 			return err
 		}
-		return e.store.PutRecoveryGuard(ctx, e.target, s.Name, data)
+		return e.journal.putGuard(ctx, e.target, s.Name, data)
 	}
 	if err = heartbeat(); err != nil {
 		return err
@@ -183,7 +193,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 			// Heartbeats only update the lease column. Take the executor
 			// lock when a deadline actually needs reconciliation, avoiding
 			// contention with ordinary file operations while SSH is idle.
-			_, raw, err := e.store.RecoveryGuard(ctx, e.target, s.Name)
+			_, raw, err := e.journal.guard(ctx, e.target, s.Name)
 			if err != nil {
 				return err
 			}
@@ -215,7 +225,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 }
 
 func (e *Engine) sshGuardTick(ctx context.Context, lease *SSHLease) error {
-	_, raw, err := e.store.RecoveryGuard(ctx, e.target, lease.Config.Name)
+	_, raw, err := e.journal.guard(ctx, e.target, lease.Config.Name)
 	if err != nil {
 		return err
 	}
@@ -234,7 +244,7 @@ func (e *Engine) sshGuardTick(ctx context.Context, lease *SSHLease) error {
 		return fmt.Errorf("SSH watchdog pending binding changed")
 	}
 	if op.Status == Committed || op.Status == Recovered {
-		return e.store.ClearRecoveryGuard(ctx, e.target, lease.Config.Name, raw)
+		return e.journal.clearGuard(ctx, e.target, lease.Config.Name, raw)
 	}
 	// Failed automatic restoration is sticky. Do not keep repairing or
 	// overwriting a conflicting writer every time the watchdog wakes up.

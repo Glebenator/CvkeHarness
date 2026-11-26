@@ -27,7 +27,7 @@ func TestModelRepairBudgetSurvivesRestartAndLeavesOperatorRecovery(t *testing.T)
 			t.Fatal("writer conflict ignored")
 		}
 	}
-	reloaded, err := New(e.store, Options{})
+	reloaded, err := New(context.Background(), e.journal.store, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/glebenator/cvkeharness/state"
 )
 
 type fleetFixture struct {
@@ -26,7 +24,7 @@ func makeFleet(t *testing.T, n int) *fleetFixture {
 	t.Helper()
 	c, _ := fixture(t)
 	f := &fleetFixture{controller: c}
-	dir := filepath.Dir(c.store.Path())
+	dir := filepath.Dir(c.journal.store.Path())
 	bin := filepath.Join(dir, "ssh-fixture")
 	if err := os.WriteFile(bin, []byte("fixture"), 0700); err != nil {
 		t.Fatal(err)
@@ -107,7 +105,7 @@ func TestFleetLostAckStopsLaterHostAndOfflineRecovery(t *testing.T) {
 	}
 	// Reload the persisted controller without model/fleet config; saved identity
 	// bindings and exact target references still support inspection/restoration.
-	e, err := New(f.controller.store, Options{})
+	e, err := New(context.Background(), f.controller.journal.store, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +157,7 @@ func TestFleetRepairBudgetDurableAndNoRewrap(t *testing.T) {
 		}
 	}
 	// A different controller engine sharing the durable store cannot reset count.
-	e, err := New(f.controller.store, Options{})
+	e, err := New(context.Background(), f.controller.journal.store, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,22 +341,22 @@ func TestFleetStoreRejectsImmutableRewrite(t *testing.T) {
 	if err := f.controller.saveBatch(context.Background(), &b, Applying, "", nil); err == nil {
 		t.Fatal("immutable plan rewritten")
 	}
-	r, err := f.controller.store.GetRecoveryBatch(context.Background(), b.ID)
+	r, err := f.controller.journal.getBatch(context.Background(), b.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stale := r
 	r.Status = Applying
-	if err = f.controller.store.SaveRecoveryBatch(context.Background(), &r, nil); err != nil {
+	if err = f.controller.journal.saveBatch(context.Background(), &r, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.controller.store.SaveRecoveryBatch(context.Background(), &stale, []state.RecoveryBatchClaim{}); err == nil {
+	if err = f.controller.journal.saveBatch(context.Background(), &stale, []BatchClaim{}); err == nil {
 		t.Fatal("stale state update accepted")
 	}
 }
 
 func TestFleetServiceCountAndCheckedByteTotals(t *testing.T) {
-	entries := []FleetEntry{{Operation: Operation{RecoveryOperation: state.RecoveryOperation{Target: "one"}, Plan: Manifest{Service: &ServicePlan{}, Entries: []Entry{{Before: Fingerprint{Bytes: 8}, After: Fingerprint{Bytes: 7}}}}}}, {Operation: Operation{RecoveryOperation: state.RecoveryOperation{Target: "two"}, Plan: Manifest{Service: &ServicePlan{}, Entries: []Entry{{Before: Fingerprint{Bytes: 8}, After: Fingerprint{Bytes: 7}}}}}}}
+	entries := []FleetEntry{{Operation: Operation{OperationRecord: OperationRecord{Target: "one"}, Plan: Manifest{Service: &ServicePlan{}, Entries: []Entry{{Before: Fingerprint{Bytes: 8}, After: Fingerprint{Bytes: 7}}}}}}, {Operation: Operation{OperationRecord: OperationRecord{Target: "two"}, Plan: Manifest{Service: &ServicePlan{}, Entries: []Entry{{Before: Fingerprint{Bytes: 8}, After: Fingerprint{Bytes: 7}}}}}}}
 	i, err := measureFleet(entries)
 	if err != nil || i.Services != 2 || i.Bytes != 30 {
 		t.Fatalf("%+v %v", i, err)

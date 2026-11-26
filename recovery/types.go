@@ -6,10 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"time"
-
-	"github.com/glebenator/cvkeharness/state"
 )
 
 const (
@@ -105,9 +105,9 @@ type Manifest struct {
 }
 
 type Operation struct {
-	state.RecoveryOperation
-	Plan   Manifest              `json:"plan"`
-	Checks []state.RecoveryCheck `json:"checks,omitempty"`
+	OperationRecord
+	Plan   Manifest `json:"plan"`
+	Checks []Check  `json:"checks,omitempty"`
 }
 
 func sum(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
@@ -125,3 +125,5 @@ func encodePlan(op *Operation) error {
 	op.Manifest = b
 	return err
 }
+
+func isNotExist(err error) bool { return errors.Is(err, fs.ErrNotExist) }

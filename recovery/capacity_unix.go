@@ -39,7 +39,7 @@ func (e *Engine) checkCapacity(ctx context.Context, op *Operation) error {
 			return err
 		}
 		var fs unix.Statfs_t
-		err = unix.Fstatfs(int(d.Fd()), &fs)
+		err = unix.Fstatfs(dirFD(d), &fs)
 		d.Close()
 		if err != nil {
 			return fmt.Errorf("measure target capacity: %w", err)
@@ -83,7 +83,7 @@ func (e *Engine) checkCapacity(ctx context.Context, op *Operation) error {
 	if err != nil {
 		return err
 	}
-	check, err := e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "file_capacity", b)
+	check, err := e.journal.recordCheck(ctx, op.OperationRecord, "file_capacity", b)
 	if err != nil {
 		return err
 	}

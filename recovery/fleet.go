@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/glebenator/cvkeharness/state"
 )
 
 // Fleet deliberately supports one pre-prepared file or NGINX operation per
@@ -124,7 +122,7 @@ type FleetOutcome struct {
 	ObservedRevision int64  `json:"observed_revision,omitempty"`
 }
 type FleetBatch struct {
-	state.RecoveryBatch
+	BatchRecord
 	Plan     FleetPlan      `json:"plan"`
 	Outcomes []FleetOutcome `json:"outcomes"`
 }
@@ -138,7 +136,7 @@ func batchDigest(target, policy string, p FleetPlan) string {
 	}{target, policy, p})
 	return sum(b)
 }
-func (e *Engine) saveBatch(ctx context.Context, b *FleetBatch, status, problem string, claims []state.RecoveryBatchClaim) error {
+func (e *Engine) saveBatch(ctx context.Context, b *FleetBatch, status, problem string, claims []BatchClaim) error {
 	b.Status, b.Problem = status, problem
 	var err error
 	b.Manifest, err = json.Marshal(b.Plan)
@@ -149,14 +147,14 @@ func (e *Engine) saveBatch(ctx context.Context, b *FleetBatch, status, problem s
 	if err != nil {
 		return err
 	}
-	return e.store.SaveRecoveryBatch(ctx, &b.RecoveryBatch, claims)
+	return e.journal.saveBatch(ctx, &b.BatchRecord, claims)
 }
 func (e *Engine) InspectBatch(ctx context.Context, id string) (FleetBatch, error) {
-	r, err := e.store.GetRecoveryBatch(ctx, id)
+	r, err := e.journal.getBatch(ctx, id)
 	if err != nil {
 		return FleetBatch{}, err
 	}
-	b := FleetBatch{RecoveryBatch: r}
+	b := FleetBatch{BatchRecord: r}
 	if err = json.Unmarshal(r.Manifest, &b.Plan); err != nil {
 		return b, err
 	}
@@ -173,8 +171,8 @@ func (e *Engine) InspectBatch(ctx context.Context, id string) (FleetBatch, error
 	}
 	return b, nil
 }
-func (e *Engine) ListBatches(ctx context.Context) ([]state.RecoveryBatch, error) {
-	return e.store.ListRecoveryBatches(ctx)
+func (e *Engine) ListBatches(ctx context.Context) ([]BatchRecord, error) {
+	return e.journal.listBatches(ctx)
 }
 func (e *Engine) callFleet(ctx context.Context, h FleetHostPlan, action, id, digest string) (Operation, error) {
 	if e.fleetCall != nil {
@@ -229,8 +227,8 @@ func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference) (Fleet
 	if len(refs) < 1 || len(refs) > e.fleet.Limits.MaxHosts {
 		return FleetBatch{}, fmt.Errorf("batch exceeds configured host limit")
 	}
-	b := FleetBatch{RecoveryBatch: state.RecoveryBatch{Target: e.target, Policy: e.policy}, Plan: FleetPlan{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.fleet.Limits}}
-	var claims []state.RecoveryBatchClaim
+	b := FleetBatch{BatchRecord: BatchRecord{Target: e.target, Policy: e.policy}, Plan: FleetPlan{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.fleet.Limits}}
+	var claims []BatchClaim
 	for _, ref := range refs {
 		var host FleetHost
 		for _, h := range e.fleet.Hosts {
@@ -261,7 +259,7 @@ func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference) (Fleet
 		op.Checks = nil
 		b.Plan.Entries = append(b.Plan.Entries, FleetEntry{h, op})
 		b.Outcomes = append(b.Outcomes, FleetOutcome{State: Ready})
-		claims = append(claims, state.RecoveryBatchClaim{Target: op.Target, OperationID: op.ID})
+		claims = append(claims, BatchClaim{Target: op.Target, OperationID: op.ID})
 	}
 	b.Plan.Impact, err = measureFleet(b.Plan.Entries)
 	if err != nil {

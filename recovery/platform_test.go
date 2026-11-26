@@ -1,12 +1,13 @@
 package recovery
 
 import (
+	"context"
 	"errors"
 	"testing"
 )
 
 func TestRecoveryPlatformContract(t *testing.T) {
-	engine, err := New(nil, Options{})
+	engine, err := New(context.Background(), nil, Options{})
 	if engine != nil || err == nil {
 		t.Fatalf("engine created without a persistent store: %v", err)
 	}

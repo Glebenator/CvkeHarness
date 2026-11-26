@@ -14,11 +14,11 @@ func TestArmedSSHBlocksCompetingRecoveryMutations(t *testing.T) {
 	path := filepath.Join(root, "config")
 	put(t, path, "original")
 	op := prepare(t, e, Change{Action: "replace", Path: path, Content: "changed"})
-	if err := e.store.PutRecoveryGuard(ctx, e.target, "ssh", json.RawMessage(`{"heartbeat":1}`)); err != nil {
+	if err := e.journal.putGuard(ctx, e.target, "ssh", json.RawMessage(`{"heartbeat":1}`)); err != nil {
 		t.Fatal(err)
 	}
 	armed := json.RawMessage(`{"id":"pending-ssh"}`)
-	if err := e.store.ArmRecoveryGuard(ctx, e.target, "ssh", armed); err != nil {
+	if err := e.journal.armGuard(ctx, e.target, "ssh", armed); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.Apply(ctx, op.ID, op.Digest); err == nil || !strings.Contains(err.Error(), "SSH rollback is armed") {
@@ -34,7 +34,7 @@ func TestArmedSSHBlocksCompetingRecoveryMutations(t *testing.T) {
 	if _, err := e.Inspect(ctx, op.ID); err != nil {
 		t.Fatalf("inspection stranded by armed guard: %v", err)
 	}
-	if err := e.store.ClearRecoveryGuard(ctx, e.target, "ssh", armed); err != nil {
+	if err := e.journal.clearGuard(ctx, e.target, "ssh", armed); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.Apply(ctx, op.ID, op.Digest); err != nil {

@@ -45,7 +45,7 @@ func TestRecoveryPlatformRefusesFilesystemOperations(t *testing.T) {
 	engine := &Engine{}
 	check(engine.checkCapacity(context.Background(), nil))
 	check(engine.checkSnapshotCapacity(context.Background(), nil, nil))
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
+	if _, err := os.Stat(path); !isNotExist(err) {
 		t.Fatalf("unsupported operation created an artifact: %v", err)
 	}
 }

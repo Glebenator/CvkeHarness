@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/state"
 )
 
@@ -30,7 +31,7 @@ type Options struct {
 }
 
 type Engine struct {
-	store       *state.Store
+	journal     *journal
 	assets      string
 	executable  string
 	roots       []string
@@ -46,11 +47,14 @@ type Engine struct {
 	fleetCall func(context.Context, FleetHostPlan, string, string, string) (Operation, error)
 }
 
-func New(store *state.Store, opts Options) (*Engine, error) {
+// New opens the executor over the v2 state database. Private recovery
+// assets live in <state dir>/recovery (mode 0700); the whole state directory
+// is outside every recovery root. The recovery schema is migrated here.
+func New(ctx context.Context, store *state.Store, opts Options) (*Engine, error) {
 	if !Supported() {
 		return nil, ErrUnsupportedPlatform
 	}
-	if !store.Available() || store.Path() == "" {
+	if store == nil || store.Path() == "" {
 		return nil, fmt.Errorf("recovery requires a persistent state database")
 	}
 	if opts.Limits == (Limits{}) {
@@ -63,7 +67,11 @@ func New(store *state.Store, opts Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{store: store, assets: filepath.Join(base, "recovery"), limits: opts.Limits, policy: opts.Policy, fault: opts.Fault}
+	j, err := newJournal(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{journal: j, assets: filepath.Join(base, "recovery"), limits: opts.Limits, policy: opts.Policy, fault: opts.Fault}
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("identify recovery executable: %w", err)
@@ -148,7 +156,7 @@ func New(store *state.Store, opts Options) (*Engine, error) {
 func (e *Engine) Target() string { return e.target }
 
 func (e *Engine) noArmedSSH(ctx context.Context) error {
-	armed, err := e.store.RecoveryGuardArmed(ctx, e.target)
+	armed, err := e.journal.guardArmed(ctx, e.target)
 	if err != nil {
 		return err
 	}
@@ -228,7 +236,7 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 	if _, err = rand.Read(idBytes); err != nil {
 		return Operation{}, err
 	}
-	op := Operation{RecoveryOperation: state.RecoveryOperation{ID: hex.EncodeToString(idBytes), Target: e.target, Policy: e.policy, Status: Preparing}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits}}
+	op := Operation{OperationRecord: OperationRecord{ID: hex.EncodeToString(idBytes), Target: e.target, Policy: e.policy, Status: Preparing}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits}}
 	seen := map[string]bool{}
 	original := make([][]byte, 0, len(req.Changes))
 	candidates := make([][]byte, 0, len(req.Changes))
@@ -384,7 +392,7 @@ func (e *Engine) save(ctx context.Context, op *Operation, status, problem string
 	if err := encodePlan(op); err != nil {
 		return err
 	}
-	return e.store.SaveRecoveryOperation(ctx, &op.RecoveryOperation)
+	return e.journal.save(ctx, &op.OperationRecord)
 }
 
 func (e *Engine) checkpoint(stage string, index int) error {
@@ -401,11 +409,11 @@ func (e *Engine) preparationFailed(ctx context.Context, op *Operation, cause err
 }
 
 func (e *Engine) Inspect(ctx context.Context, id string) (Operation, error) {
-	r, err := e.store.GetRecoveryOperation(ctx, id)
+	r, err := e.journal.get(ctx, id)
 	if err != nil {
 		return Operation{}, err
 	}
-	op := Operation{RecoveryOperation: r}
+	op := Operation{OperationRecord: r}
 	if err = json.Unmarshal(r.Manifest, &op.Plan); err != nil {
 		return op, err
 	}
@@ -415,7 +423,7 @@ func (e *Engine) Inspect(ctx context.Context, id string) (Operation, error) {
 	if op.Target != e.target {
 		return op, fmt.Errorf("operation belongs to a different machine or principal")
 	}
-	op.Checks, err = e.store.RecoveryChecks(ctx, id)
+	op.Checks, err = e.journal.checks(ctx, id)
 	if err != nil {
 		return op, err
 	}
@@ -423,8 +431,8 @@ func (e *Engine) Inspect(ctx context.Context, id string) (Operation, error) {
 }
 
 // List returns summaries including the immutable manifests, never file bytes.
-func (e *Engine) List(ctx context.Context) ([]state.RecoveryOperation, error) {
-	return e.store.ListRecoveryOperations(ctx)
+func (e *Engine) List(ctx context.Context) ([]OperationRecord, error) {
+	return e.journal.list(ctx)
 }
 
 func (e *Engine) Apply(ctx context.Context, id, digest string) (Operation, error) {
@@ -576,7 +584,7 @@ func matches(actual, want Fingerprint, identity bool) bool {
 	return !identity || (actual.Device == want.Device && actual.Inode == want.Inode && actual.ModifiedNS == want.ModifiedNS)
 }
 
-func (e *Engine) entryParent(en Entry) (*os.File, error) {
+func (e *Engine) entryParent(en Entry) (*safefs.Dir, error) {
 	p, err := parentFor(en.Path)
 	if err != nil {
 		return nil, err
@@ -822,7 +830,7 @@ func (e *Engine) restoreEntry(op Operation, en Entry, index int) error {
 	}
 	if en.Action == "delete" {
 		qd, qerr := childPrivateDirectory(p, en.Quarantine, false)
-		if qerr != nil && !os.IsNotExist(qerr) {
+		if qerr != nil && !isNotExist(qerr) {
 			return qerr
 		}
 		if qerr == nil {

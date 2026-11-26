@@ -36,6 +36,14 @@ type dirSys struct {
 
 func (s dirSys) close() error { return s.file.Close() }
 
+// File returns the open directory (O_RDONLY|O_DIRECTORY) behind d, for
+// callers that own a descriptor-relative write discipline of their own (the
+// recovery engine: openat/renameat/unlinkat/fsync/flock and Btrfs ioctls
+// relative to a directory this walk resolved). It shares d's descriptor:
+// close d, not the returned file. Reads should keep going through d so the
+// type and pseudo-filesystem checks apply.
+func (d *Dir) File() *os.File { return d.sys.file }
+
 func (s dirSys) readDir(_ string, n int) ([]fs.DirEntry, error) { return s.file.ReadDir(n) }
 
 // walker holds the directory reached so far and its real path components.

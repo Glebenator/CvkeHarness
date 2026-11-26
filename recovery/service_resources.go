@@ -71,7 +71,7 @@ func (e *Engine) checkServiceResources(ctx context.Context, op *Operation) error
 	if err != nil {
 		return err
 	}
-	check, err := e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "service_resources", b)
+	check, err := e.journal.recordCheck(ctx, op.OperationRecord, "service_resources", b)
 	if err != nil {
 		return err
 	}

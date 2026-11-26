@@ -43,6 +43,6 @@ func (e *Engine) ReserveModelRepair(ctx context.Context, id, digest string) erro
 		return fmt.Errorf("model repair-attempt budget exhausted; inspect and use the provider-independent operator recovery CLI")
 	}
 	evidence, _ := json.Marshal(struct{ Attempt, Limit int }{used + 1, ceiling})
-	_, err = e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "model_repair_attempt", evidence)
+	_, err = e.journal.recordCheck(ctx, op.OperationRecord, "model_repair_attempt", evidence)
 	return err
 }

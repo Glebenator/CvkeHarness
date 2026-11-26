@@ -141,7 +141,7 @@ func verifySSHInputs(p SSHPlan, identity bool) error {
 }
 
 func (e *Engine) sshLease(ctx context.Context, name string, fresh bool) (SSHLease, json.RawMessage, error) {
-	b, pending, err := e.store.RecoveryGuard(ctx, e.target, name)
+	b, pending, err := e.journal.guard(ctx, e.target, name)
 	var lease SSHLease
 	if err != nil {
 		return lease, nil, fmt.Errorf("target-local SSH supervisor unavailable: %w", err)
@@ -273,12 +273,12 @@ func (e *Engine) ApplySSH(ctx context.Context, id, digest string) (Operation, er
 	// The durable guard reference is installed before either journal arming or
 	// target mutation. A crash in between still leaves the watchdog an exact
 	// plan to reconcile; the shared executor lock prevents premature handling.
-	if err = e.store.ArmRecoveryGuard(ctx, e.target, p.Config.Name, raw); err != nil {
+	if err = e.journal.armGuard(ctx, e.target, p.Config.Name, raw); err != nil {
 		return op, err
 	}
 	// Persist the same deadline in inspectable operation evidence. The UTC
 	// estimate is for display only; boot-relative time governs every decision.
-	deadlineCheck, err := e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "ssh_deadline", raw)
+	deadlineCheck, err := e.journal.recordCheck(ctx, op.OperationRecord, "ssh_deadline", raw)
 	if err != nil {
 		return e.sshApplyFailure(ctx, op, err)
 	}
@@ -318,7 +318,7 @@ func (e *Engine) ApplySSH(ctx context.Context, id, digest string) (Operation, er
 		return e.sshApplyFailure(ctx, op, err)
 	}
 	evidence, _ := json.Marshal(SSHReloadEvidence{AfterTicks: ticks, Boot: boot, Port: p.NewPort})
-	check, err := e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "ssh_reloaded", evidence)
+	check, err := e.journal.recordCheck(ctx, op.OperationRecord, "ssh_reloaded", evidence)
 	if err != nil {
 		return e.sshApplyFailure(ctx, op, err)
 	}
@@ -400,7 +400,7 @@ func (e *Engine) ConfirmSSH(ctx context.Context, id, digest string) (Operation, 
 		return op, err
 	}
 	b, _ := json.Marshal(proof)
-	check, err := e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "ssh_new_connection", b)
+	check, err := e.journal.recordCheck(ctx, op.OperationRecord, "ssh_new_connection", b)
 	if err != nil {
 		return op, err
 	}
@@ -416,7 +416,7 @@ func (e *Engine) ConfirmSSH(ctx context.Context, id, digest string) (Operation, 
 	if err = e.checkpoint("ssh_confirmed", -1); err != nil {
 		return op, err
 	}
-	return op, e.store.ClearRecoveryGuard(ctx, e.target, p.Config.Name, raw)
+	return op, e.journal.clearGuard(ctx, e.target, p.Config.Name, raw)
 }
 
 func (e *Engine) RecoverSSH(ctx context.Context, id, digest string) (Operation, error) {
@@ -499,7 +499,7 @@ func (e *Engine) rollbackSSH(ctx context.Context, op Operation, lease *SSHLease)
 	if err := e.save(ctx, &op, Recovered, ""); err != nil {
 		return op, err
 	}
-	_, raw, err := e.store.RecoveryGuard(ctx, e.target, p.Config.Name)
+	_, raw, err := e.journal.guard(ctx, e.target, p.Config.Name)
 	if err != nil {
 		return op, err
 	}
@@ -508,7 +508,7 @@ func (e *Engine) rollbackSSH(ctx context.Context, op Operation, lease *SSHLease)
 		if json.Unmarshal(raw, &pending) != nil || pending.ID != op.ID {
 			return op, fmt.Errorf("different SSH operation is pending")
 		}
-		if err = e.store.ClearRecoveryGuard(ctx, e.target, p.Config.Name, raw); err != nil {
+		if err = e.journal.clearGuard(ctx, e.target, p.Config.Name, raw); err != nil {
 			return op, err
 		}
 	}

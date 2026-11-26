@@ -7,13 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/glebenator/cvkeharness/state"
+	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
 type SnapshotTarget struct {
@@ -63,7 +62,7 @@ type SnapshotNamespace struct {
 }
 
 type snapshotHandles struct {
-	source, parent, store *os.File
+	source, parent, store *safefs.Dir
 	identity              SubvolumeIdentity
 }
 
@@ -161,7 +160,7 @@ func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = nativeSameMount(h.source, h.parent); err != nil {
+	if err = nativeSameMount(osFile(h.source), osFile(h.parent)); err != nil {
 		return nil, err
 	}
 	fs, err := nativeFilesystem(h.parent)
@@ -176,7 +175,7 @@ func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
 	if err != nil || fs != h.identity.Filesystem {
 		return nil, fmt.Errorf("snapshot store must use the same Btrfs filesystem")
 	}
-	if err = nativeSameMount(h.store, h.parent); err != nil {
+	if err = nativeSameMount(osFile(h.store), osFile(h.parent)); err != nil {
 		return nil, err
 	}
 	parentNS, err := nativeNamespace(h.parent)
@@ -196,7 +195,7 @@ func newSnapshotOperation(e *Engine, p SnapshotPlan) (Operation, error) {
 	if _, err := rand.Read(id); err != nil {
 		return Operation{}, err
 	}
-	op := Operation{RecoveryOperation: state.RecoveryOperation{ID: hex.EncodeToString(id), Target: e.target, Policy: e.policy}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits, Snapshot: &p}}
+	op := Operation{OperationRecord: OperationRecord{ID: hex.EncodeToString(id), Target: e.target, Policy: e.policy}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits, Snapshot: &p}}
 	op.Digest = planDigest(op.Target, op.Policy, op.Plan)
 	return op, nil
 }
@@ -439,7 +438,7 @@ func (e *Engine) createCheckpoint(ctx context.Context, op *Operation, h *snapsho
 	p := op.Plan.Snapshot
 	name := snapshotArtifact(*op)
 	artifact, identity, err := openSnapshotArtifact(h.store, name)
-	if os.IsNotExist(err) {
+	if isNotExist(err) {
 		if err = matchingSnapshotSource(ctx, h, p); err != nil {
 			return err
 		}
@@ -474,7 +473,7 @@ func (e *Engine) createCheckpoint(ctx context.Context, op *Operation, h *snapsho
 		}
 	}
 	b, _ := json.Marshal(identity)
-	check, err := e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "snapshot_identity", b)
+	check, err := e.journal.recordCheck(ctx, op.OperationRecord, "snapshot_identity", b)
 	if err != nil {
 		return err
 	}
@@ -511,7 +510,7 @@ func (e *Engine) restoreSnapshot(ctx context.Context, op *Operation, h *snapshot
 	}
 	name := snapshotArtifact(*op)
 	staged, si, err := openSnapshotArtifact(h.store, name)
-	if os.IsNotExist(err) {
+	if isNotExist(err) {
 		if err = matchingSnapshotSource(ctx, h, p); err != nil {
 			return err
 		}

@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/glebenator/cvkeharness/state"
 )
 
 func fixture(t *testing.T) (*Engine, string) {
@@ -21,9 +19,8 @@ func fixture(t *testing.T) (*Engine, string) {
 	if err = os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	s := state.Open(filepath.Join(base, "state", "state.db"))
-	t.Cleanup(func() { s.Close() })
-	e, err := New(s, Options{Roots: []string{root}, Policy: "test-policy"})
+	s := openStore(t, filepath.Join(base, "state", "state.db"))
+	e, err := New(context.Background(), s, Options{Roots: []string{root}, Policy: "test-policy"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +70,7 @@ func TestReplaceCreateDeleteRecover(t *testing.T) {
 	}
 	content(t, old, "new config")
 	content(t, created, "created")
-	if _, err = os.Stat(deleted); !os.IsNotExist(err) {
+	if _, err = os.Stat(deleted); !isNotExist(err) {
 		t.Fatalf("deleted path still exists: %v", err)
 	}
 	op, err = e.Recover(ctx, op.ID, op.Digest)
@@ -85,7 +82,7 @@ func TestReplaceCreateDeleteRecover(t *testing.T) {
 	}
 	content(t, old, "old config")
 	content(t, deleted, "keep recoverable")
-	if _, err = os.Stat(created); !os.IsNotExist(err) {
+	if _, err = os.Stat(created); !isNotExist(err) {
 		t.Fatalf("created file still exists: %v", err)
 	}
 	if info, _ := os.Stat(old); info.Mode().Perm() != 0640 {
@@ -155,7 +152,7 @@ func TestCrashStagesReconcileWithoutRetryingMutation(t *testing.T) {
 				t.Fatalf("fault did not fire: %v", err)
 			}
 			// A fresh executor has no in-memory progress or provider dependency.
-			fresh, err := New(e.store, Options{Roots: []string{root}, Policy: "test-policy"})
+			fresh, err := New(context.Background(), e.journal.store, Options{Roots: []string{root}, Policy: "test-policy"})
 			if err != nil {
 				t.Fatal(err)
 			}

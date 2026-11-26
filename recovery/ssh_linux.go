@@ -9,11 +9,11 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/proc"
 	"golang.org/x/sys/unix"
 )
 
@@ -107,13 +107,8 @@ func sshReload(expected ServiceProcess, executable string) error {
 }
 
 func validateSSHConfig(ctx context.Context, s SSHService, path string) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(s.TimeoutSeconds)*time.Second)
-	defer cancel()
-	command := exec.CommandContext(ctx, s.Binary, "-t", "-f", path)
-	command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-	command.Stdout, command.Stderr = io.Discard, io.Discard
-	command.WaitDelay = time.Second
-	if err := command.Run(); err != nil {
+	run := fixedCommand{tier: proc.TierB, timeout: time.Duration(s.TimeoutSeconds) * time.Second}
+	if _, err := run.run(ctx, s.Binary, "-t", "-f", path); err != nil {
 		return fmt.Errorf("managed SSH syntax/key validation failed: %w", err)
 	}
 	return nil
