@@ -43,4 +43,13 @@ type Result struct {
 	// (web pages, logs, remote telemetry); it is the provenance label fed to
 	// the TaintTracker (S3-06), e.g. "web_fetch:example.com".
 	Taint string `json:"taint,omitempty"`
+	// Failed reports that the action ran but did not succeed: a command
+	// exited non-zero, timed out, or a post-action check failed. The output
+	// is still returned to the model; the UI must not show it as a success.
+	// A tool whose non-zero result is an ordinary answer (an inactive
+	// service, no search matches) leaves Failed false.
+	Failed bool `json:"failed,omitempty"`
+	// FailDetail is a short operator-facing reason when Failed is set, such
+	// as "exit status 1" or "timed out after 30s".
+	FailDetail string `json:"fail_detail,omitempty"`
 }
