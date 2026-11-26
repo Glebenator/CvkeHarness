@@ -22,6 +22,7 @@ import (
 	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/shell"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -263,6 +264,23 @@ func (e *readEnv) absPath(p string) (string, error) {
 		return "", errors.New("path longer than 4096 bytes")
 	}
 	return p, nil
+}
+
+// TaintForPath applies the shared taint rule (documented once, in
+// internal/shell/taint.go) to a resolved file path: it returns "log" for a
+// log file (under a log directory or named *.log / *.log.*), "temp" for a
+// file under a shared temp location, and "" for an ordinary file.
+// file_read, file_search, log_inspect and the shell all use it.
+func TaintForPath(realPath string) string { return shell.PathTaint(realPath) }
+
+// taintFor is TaintForPath with this configuration's log_inspect root as
+// an additional log directory; it returns the Result.Taint label
+// "<tool>:<kind>:<path>" or "".
+func (e *readEnv) taintFor(tool, realPath string) string {
+	if kind := shell.PathTaint(realPath, e.logDir); kind != "" {
+		return tool + ":" + kind + ":" + realPath
+	}
+	return ""
 }
 
 // readEffects classifies reading target: a known read, plus credential

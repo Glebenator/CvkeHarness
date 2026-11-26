@@ -384,3 +384,63 @@ func TestRunReportsFailedExecutions(t *testing.T) {
 		t.Fatalf("canceled: %+v %v", out, err)
 	}
 }
+
+func TestOutputTaintRule(t *testing.T) {
+	e, _ := executionEngine(t, "cat", "uname", "ls")
+	// The fixture lives in the OS temp dir; put the ordinary files in a
+	// directory the rule treats as ordinary by pointing it elsewhere.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	if PathTaint(filepath.Join(home, "notes.txt")) != "" {
+		t.Skip("home directory is under a taint location")
+	}
+	for _, tc := range []struct {
+		command string
+		tainted bool
+	}{
+		{"uname -a", false},
+		{"ls " + home, false},
+		{"cat /var/log/system.log", true},
+		{"ls /tmp", true},
+		{"ls " + os.TempDir(), true},
+	} {
+		x, err := e.Preflight(tc.command)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.command, err)
+		}
+		if got := x.outputTaint(); (got != "") != tc.tainted {
+			t.Errorf("%q: taint %q, want tainted=%v", tc.command, got, tc.tainted)
+		}
+	}
+	x, err := e.Preflight("uname -a; uname -a")
+	if err != nil || x.outputTaint() != "shell:approved" {
+		t.Errorf("approved command taint %q %v", x.outputTaint(), err)
+	}
+}
+
+func TestPathTaintTable(t *testing.T) {
+	for path, want := range map[string]string{
+		"/var/log/syslog":                TaintLog,
+		"/private/var/log/system.log":    TaintLog,
+		"/Library/Logs/x":                TaintLog,
+		"/srv/app/current.log":           TaintLog,
+		"/srv/app/current.log.1":         TaintLog,
+		"/srv/app/current.log.gz":        TaintLog,
+		"/opt/logs/x":                    TaintLog, // extra log dir below
+		"/tmp/upload":                    TaintTemp,
+		"/var/tmp/x":                     TaintTemp,
+		"/dev/shm/x":                     TaintTemp,
+		"/private/tmp/x":                 TaintTemp,
+		filepath.Join(os.TempDir(), "x"): TaintTemp,
+		"/etc/hosts":                     "",
+		"/srv/app/config.yaml":           "",
+		"/srv/app/catalog":               "",
+		"relative.log":                   "",
+	} {
+		if got := PathTaint(path, "/opt/logs"); got != want {
+			t.Errorf("PathTaint(%q) = %q, want %q", path, got, want)
+		}
+	}
+}

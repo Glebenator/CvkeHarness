@@ -180,6 +180,10 @@ type searchRun struct {
 	budget  time.Duration
 	stopped string
 	skipped map[string]int
+	// taint is the label of the first file whose matched lines are shown
+	// and that the shared taint rule marks (a log or temp file).
+	taint string
+	env   *readEnv
 }
 
 func (t *fileSearchTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
@@ -198,11 +202,13 @@ func (t *fileSearchTool) run(ctx context.Context, raw json.RawMessage) (Result, 
 	ctx, cancel := context.WithTimeout(ctx, t.env.timeout)
 	defer cancel()
 	s := &searchRun{ctx: ctx, plan: plan, set: &t.env.set, root: dir.RealPath(), keep: t.env.outputBytes + maskSlack,
-		budget: t.env.timeout, skipped: map[string]int{}}
+		budget: t.env.timeout, skipped: map[string]int{}, env: t.env}
 	s.walk(dir, "", 0)
 	dir.Close()
 	header := fmt.Sprintf("search %s for %q\n", s.root, plan.re.String())
-	return finish(header, s.out.String()+s.summary(), s.stopped != "", false, t.env.outputBytes), nil
+	res := finish(header, s.out.String()+s.summary(), s.stopped != "", false, t.env.outputBytes)
+	res.Taint = s.taint
+	return res, nil
 }
 
 func (s *searchRun) stop(reason string) {
@@ -380,6 +386,9 @@ func (s *searchRun) searchFile(dir *safefs.Dir, name, rel string) {
 			text = strings.ToValidUTF8(text[:searchMaxLineBytes], "") + "…"
 		}
 		fmt.Fprintf(&s.out, "%s:%d: %s\n", rel, n+1, text)
+		if s.taint == "" {
+			s.taint = s.env.taintFor("file_search", f.RealPath())
+		}
 		s.matches++
 		if s.matches >= s.plan.maxMatches {
 			s.stop(fmt.Sprintf("reached max_matches %d", s.plan.maxMatches))

@@ -1,0 +1,111 @@
+package shell
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/glebenator/cvkeharness/internal/secrets"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+// The taint rule. A tool result is tainted (Result.Taint is set, the
+// session's later approvals become Tier 2) exactly when its output carries
+// content a third party can write. It is the one rule for every read path:
+// file_read, file_search, log_inspect, service_inspect and the shell all
+// apply it, through PathTaint for files.
+//
+//	source                                         tainted   label kind
+//	web_search / web_fetch results                 yes       web
+//	the systemd journal, systemctl status          yes       journal
+//	a file under a log directory (/var/log,         yes       log
+//	  /private/var/log, /Library/Logs, the
+//	  configured log_inspect root)
+//	a file named *.log or *.log.* anywhere          yes       log
+//	a file under a shared temp location (/tmp,      yes       temp
+//	  /var/tmp, /dev/shm, the OS temp dir, and
+//	  their /private aliases on macOS)
+//	remote output (ssh)                            yes       ssh
+//	a shell command that was not direct-exec        yes       approved
+//	  (an approved Tier B command: its reads are
+//	  not known)
+//	local system-state commands that read no        no
+//	  files (uname, uptime, df, pwd, id, whoami,
+//	  free, date, hostname, ps)
+//	reads and listings (cat, ls, stat, find, du,    no        (unless a
+//	  ...) of ordinary paths outside the rows                   path operand
+//	  above                                                     matches a row)
+//
+// For a shell pipeline the rule is applied to every path operand of every
+// stage, after symlinks are resolved: a listing of /tmp is tainted (the
+// names in it are third-party content), cat ./notes.txt is not.
+
+// Taint kinds returned by PathTaint.
+const (
+	TaintLog  = "log"
+	TaintTemp = "temp"
+)
+
+// logRoots and tempRoots are the fixed rows of the taint rule.
+var (
+	logRoots  = []string{"/var/log", "/private/var/log", "/Library/Logs"}
+	tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp"}
+)
+
+// PathTaint applies the taint rule to one resolved (symlink-free) path and
+// returns its kind (TaintLog, TaintTemp) or "" for an ordinary file.
+// extraLogDirs are further log directories (log_inspect's configured root).
+func PathTaint(real string, extraLogDirs ...string) string {
+	if real == "" || !filepath.IsAbs(real) {
+		return ""
+	}
+	clean := filepath.Clean(real)
+	for _, root := range append(append([]string(nil), logRoots...), extraLogDirs...) {
+		if root != "" && keyUnder(clean, filepath.Clean(root)) {
+			return TaintLog
+		}
+	}
+	base := strings.ToLower(filepath.Base(clean))
+	if strings.HasSuffix(base, ".log") || strings.Contains(base, ".log.") {
+		return TaintLog
+	}
+	temps := tempRoots
+	if dir := os.TempDir(); filepath.IsAbs(dir) {
+		temps = append(append([]string(nil), tempRoots...), filepath.Clean(dir))
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			temps = append(temps, real)
+		}
+	}
+	for _, root := range temps {
+		if keyUnder(clean, root) {
+			return TaintTemp
+		}
+	}
+	return ""
+}
+
+// outputTaint is the taint label of this execution's output (see the taint
+// rule above): "shell:ssh:<host>" for a remote read, "shell:approved" for
+// an approved shell or sudo command, "shell:<kind>:<path>" for a direct
+// command reading a log or temp path, and "" otherwise.
+func (x *Execution) outputTaint() string {
+	switch x.mode {
+	case remoteRead:
+		return "shell:ssh:" + secrets.Mask(x.assessment.Host)
+	case approvedShell, approvedSudo:
+		return "shell:approved"
+	}
+	for _, e := range x.assessment.Effects {
+		if e.Setting != sp.SettingReadCommands || !filepath.IsAbs(e.Target) {
+			continue
+		}
+		real := e.Target
+		if r, ok := x.reals[e.Target]; ok {
+			real = r
+		}
+		if kind := PathTaint(real); kind != "" {
+			return "shell:" + kind + ":" + real
+		}
+	}
+	return ""
+}

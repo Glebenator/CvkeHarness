@@ -81,6 +81,10 @@ func (x *Execution) checkPaths() []string {
 		}
 		real := res.real
 		bindings = append(bindings, abs, real)
+		if x.reals == nil {
+			x.reals = make(map[string]string)
+		}
+		x.reals[secrets.Mask(lexical)] = real
 		if !rawPath(lexical) && (rawPath(real) || res.device) {
 			x.addRuntimeEffect(sp.SettingRawDeviceAccess, "path resolves to a raw device", p)
 		}

@@ -94,12 +94,8 @@ func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Out
 		// Everything here is already masked, so a hard clip is safe.
 		text, truncated = clipRunes(text, limit), true
 	}
-	taint := "shell:localhost"
-	if x.assessment.Host != "localhost" {
-		taint = "shell:ssh:" + secrets.Mask(x.assessment.Host)
-	}
 	return Output{
-		Text: text, Truncated: truncated, Taint: taint, Confined: x.Confined(),
+		Text: text, Truncated: truncated, Taint: x.outputTaint(), Confined: x.Confined(),
 		ExitCode: exit, StageExitCodes: codes,
 	}
 }

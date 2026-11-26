@@ -252,6 +252,8 @@ func (t *logInspectTool) runFile(ctx context.Context, plan logPlan) (Result, err
 	}
 	header := untrustedHeader(fmt.Sprintf("%s, %s", f.RealPath(), body.span))
 	res := finish(header, body.text+untrustedFooter, body.truncated, true, t.env.outputBytes)
+	// Every log file is tainted; the shared rule (TaintForPath) agrees for
+	// anything under the log root.
 	res.Taint = "log_inspect:file:" + f.RealPath()
 	return res, nil
 }

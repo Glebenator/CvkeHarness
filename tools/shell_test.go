@@ -728,3 +728,25 @@ func TestShellToolCardShowsSymlinkedWriteTarget(t *testing.T) {
 		t.Errorf("re-type target %q, want the real path %q", got, want)
 	}
 }
+
+func TestShellToolTaint(t *testing.T) {
+	requireSystem(t, "printf", "uname", "cat")
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	if err := os.WriteFile(filepath.Join(f.dir, "app.log"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for command, tainted := range map[string]bool{
+		"uname -a":    false,
+		"printf ok":   false,
+		"cat app.log": true,
+	} {
+		args, _ := json.Marshal(map[string]string{"command": command})
+		res, err := f.tool.Run(t.Context(), args)
+		if err != nil {
+			t.Fatalf("%q: %v", command, err)
+		}
+		if (res.Taint != "") != tainted {
+			t.Errorf("%q: taint %q, want tainted=%v", command, res.Taint, tainted)
+		}
+	}
+}

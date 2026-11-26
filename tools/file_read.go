@@ -146,7 +146,9 @@ func (t *fileReadTool) run(ctx context.Context, raw json.RawMessage) (Result, er
 	if a.MaxBytes > 0 {
 		limit = min(limit, len(header)+len(truncationNote)+a.MaxBytes)
 	}
-	return finish(header, body.text, body.truncated, a.TailLines > 0, limit), nil
+	res := finish(header, body.text, body.truncated, a.TailLines > 0, limit)
+	res.Taint = t.env.taintFor(t.Name(), f.RealPath())
+	return res, nil
 }
 
 // textRead is a bounded, already line-masked slice of a text file.
