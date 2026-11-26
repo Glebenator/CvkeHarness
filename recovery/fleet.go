@@ -63,7 +63,29 @@ func plainName(s string) bool {
 func fleetPath(s string) bool {
 	return filepath.IsAbs(s) && filepath.Clean(s) == s && len(s) <= 1024 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-") == ""
 }
+
+// validate checks f and that every fleet credential lives inside the
+// protected state directory base.
 func (f FleetConfig) validate(base string) error {
+	if err := f.validateStatic(); err != nil {
+		return err
+	}
+	for _, h := range f.Hosts {
+		// The controller's recovery root protection also protects these credentials
+		// from typed file, service and snapshot workflows.
+		if !within(h.IdentityFile, base) || !within(h.KnownHostsFile, base) {
+			return fmt.Errorf("fleet identity and host-key files must be inside the protected state directory")
+		}
+	}
+	return nil
+}
+
+// validateStatic checks f without reference to the state directory. Zero
+// limits select DefaultFleetLimits.
+func (f FleetConfig) validateStatic() error {
+	if f.Limits == (FleetLimits{}) {
+		f.Limits = DefaultFleetLimits()
+	}
 	if err := f.Limits.validate(); err != nil {
 		return err
 	}
@@ -81,10 +103,8 @@ func (f FleetConfig) validate(base string) error {
 				return fmt.Errorf("fleet paths must be clean absolute paths with simple literal characters")
 			}
 		}
-		// The controller's recovery root protection also protects these credentials
-		// from typed file, service and snapshot workflows.
-		if !within(h.IdentityFile, base) || !within(h.KnownHostsFile, base) || h.IdentityFile == h.KnownHostsFile {
-			return fmt.Errorf("fleet identity and host-key files must be distinct and inside the protected state directory")
+		if h.IdentityFile == h.KnownHostsFile {
+			return fmt.Errorf("fleet identity and host-key files must be distinct")
 		}
 	}
 	return nil

@@ -87,6 +87,14 @@ func (e *Engine) SnapshotTargets() []SnapshotTarget {
 	return out
 }
 
+// validate checks the operator's snapshot target statically.
+func (cfg SnapshotTarget) validate() error {
+	if cfg.Name == "" || len(cfg.Name) > 64 || strings.Trim(cfg.Name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" || !filepath.IsAbs(cfg.Path) || filepath.Clean(cfg.Path) != cfg.Path || cfg.Path == "/" || strings.ContainsAny(cfg.Path, "\x00\n\r") || cfg.Store != filepath.Join(filepath.Dir(cfg.Path), ".cvkeharness-snapshots") || cfg.MaxEntries < 1 || cfg.MaxEntries > 10000 || cfg.MaxLogicalBytes < 1 || cfg.MaxLogicalBytes > 1<<30 {
+		return fmt.Errorf("invalid snapshot target (dedicated subvolume, private sibling store, at most 10000 entries/1 GiB)")
+	}
+	return protectedSnapshotEntry(cfg.Path)
+}
+
 func protectedSnapshotEntry(path string) error {
 	for _, part := range strings.Split(path, "/") {
 		switch part {
@@ -106,8 +114,8 @@ func protectedSnapshotEntry(path string) error {
 }
 
 func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
-	if cfg.Name == "" || len(cfg.Name) > 64 || strings.Trim(cfg.Name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" || !filepath.IsAbs(cfg.Path) || filepath.Clean(cfg.Path) != cfg.Path || cfg.Path == "/" || strings.ContainsAny(cfg.Path, "\x00\n\r") || cfg.Store != filepath.Join(filepath.Dir(cfg.Path), ".cvkeharness-snapshots") || cfg.MaxEntries < 1 || cfg.MaxEntries > 10000 || cfg.MaxLogicalBytes < 1 || cfg.MaxLogicalBytes > 1<<30 {
-		return nil, fmt.Errorf("invalid snapshot target (dedicated subvolume, private sibling store, at most 10000 entries/1 GiB)")
+	if err := cfg.validate(); err != nil {
+		return nil, err
 	}
 	for _, protected := range []string{filepath.Dir(e.assets), "/proc", "/sys", "/dev", "/boot"} {
 		if within(protected, cfg.Path) || within(cfg.Path, protected) {
