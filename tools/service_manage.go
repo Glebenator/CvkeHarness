@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -558,25 +557,8 @@ func (t *serviceManageTool) execArgv(a serviceManageArgs) (argv, rawCmd []string
 }
 
 func (t *serviceManageTool) runProc(ctx context.Context, argv, extraEnv []string, timeout time.Duration) (*proc.Result, error) {
-	env, err := proc.Env(proc.TierB, proc.EnvOptions{})
-	if err != nil {
-		return nil, err
-	}
-	defer env.Cleanup()
-	vars := env.Vars
-	if len(t.trustedPath) > 0 {
-		vars = setEnv(vars, "PATH", strings.Join(t.trustedPath, string(os.PathListSeparator)))
-	}
-	for _, kv := range diagEnvFixed {
-		vars = setEnv(vars, kv[0], kv[1])
-	}
-	for _, kv := range extraEnv {
-		k, v, _ := strings.Cut(kv, "=")
-		vars = setEnv(vars, k, v)
-	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Env, cmd.Dir = vars, string(filepath.Separator)
-	return proc.Run(ctx, proc.Options{Tier: proc.TierB, Timeout: timeout, StdoutCap: t.outputBytes + maskSlack, StderrCap: 8192}, cmd)
+	return fixedRun{path: t.trustedPath, vars: append(slices.Clone(diagEnvFixed), envPairs(extraEnv)...), timeout: timeout,
+		stdoutCap: t.outputBytes + maskSlack, stderrCap: 8192}.run(ctx, argv...)
 }
 
 func (t *serviceManageTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {

@@ -9,10 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1047,22 +1045,8 @@ func (t *composeManageTool) docker(ctx context.Context, timeout time.Duration, c
 
 func (t *composeManageTool) dockerInput(ctx context.Context, timeout time.Duration, capBytes int, input []byte, argv ...string) (*proc.Result, error) {
 	failed := &proc.Result{Stages: []proc.Stage{{ExitCode: -1}}}
-	env, err := proc.Env(proc.TierB, t.envOpts)
-	if err != nil {
-		return failed, fmt.Errorf("compose_manage: %w", err)
-	}
-	defer env.Cleanup()
-	vars := setEnv(env.Vars, "PATH", strings.Join(t.trustedPath, string(os.PathListSeparator)))
-	for _, kv := range diagEnvFixed {
-		vars = setEnv(vars, kv[0], kv[1])
-	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Env, cmd.Dir = vars, string(filepath.Separator)
-	var stdin io.Reader
-	if input != nil {
-		stdin = bytes.NewReader(input)
-	}
-	pr, err := proc.Run(ctx, proc.Options{Tier: proc.TierB, Timeout: timeout, StdoutCap: capBytes, StderrCap: 64 << 10, Stdin: stdin}, cmd)
+	pr, err := fixedRun{env: t.envOpts, path: t.trustedPath, vars: diagEnvFixed, stdin: input, timeout: timeout,
+		stdoutCap: capBytes, stderrCap: 64 << 10}.run(ctx, argv...)
 	switch {
 	case err != nil:
 		return failed, fmt.Errorf("compose_manage: run docker: %w", err)

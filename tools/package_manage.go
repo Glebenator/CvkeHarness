@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -489,29 +488,14 @@ func packageBtrfsRoot() bool {
 	return root == "btrfs"
 }
 
-var packageEnv = []string{
-	"LC_ALL=C", "LANG=C", "TERM=dumb", "NO_COLOR=1", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=l",
-	"NONINTERACTIVE=1", "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_INSTALL_CLEANUP=1", "HOMEBREW_NO_AUTOREMOVE=1",
-	"HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1", "HOMEBREW_NO_ASK=1", "HOMEBREW_NO_ANALYTICS=1", "HOMEBREW_NO_ENV_HINTS=1",
+var packageEnv = [][2]string{
+	{"LC_ALL", "C"}, {"LANG", "C"}, {"TERM", "dumb"}, {"NO_COLOR", "1"}, {"DEBIAN_FRONTEND", "noninteractive"}, {"NEEDRESTART_MODE", "l"},
+	{"NONINTERACTIVE", "1"}, {"HOMEBREW_NO_AUTO_UPDATE", "1"}, {"HOMEBREW_NO_INSTALL_CLEANUP", "1"}, {"HOMEBREW_NO_AUTOREMOVE", "1"},
+	{"HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK", "1"}, {"HOMEBREW_NO_ASK", "1"}, {"HOMEBREW_NO_ANALYTICS", "1"}, {"HOMEBREW_NO_ENV_HINTS", "1"},
 }
 
 func (t *packageManageTool) command(ctx context.Context, argv []string, timeout time.Duration, cap int) (*proc.Result, error) {
-	env, err := proc.Env(proc.TierB, proc.EnvOptions{})
-	if err != nil {
-		return nil, err
-	}
-	defer env.Cleanup()
-	if len(t.cfg.TrustedPath) > 0 {
-		env.Vars = setEnv(env.Vars, "PATH", strings.Join(t.cfg.TrustedPath, string(os.PathListSeparator)))
-	}
-	for _, kv := range packageEnv {
-		k, v, _ := strings.Cut(kv, "=")
-		env.Vars = setEnv(env.Vars, k, v)
-	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = string(filepath.Separator)
-	cmd.Env = env.Vars
-	r, err := proc.Run(ctx, proc.Options{Tier: proc.TierB, Timeout: timeout, StdoutCap: cap, StderrCap: cap}, cmd)
+	r, err := fixedRun{path: t.cfg.TrustedPath, vars: packageEnv, timeout: timeout, stdoutCap: cap, stderrCap: cap}.run(ctx, argv...)
 	if err != nil {
 		return nil, err
 	}
