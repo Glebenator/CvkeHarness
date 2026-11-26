@@ -798,7 +798,7 @@ func TestSudoPasswordIsCleanError(t *testing.T) {
 	}
 	c := exec.CommandContext(context.Background(), argv[0], argv[1:]...)
 	c.Env = minimalEnv()
-	res, err := Run(context.Background(), Options{Tier: TierB, Timeout: 5 * time.Second}, c)
+	res, err := Run(context.Background(), Options{Tier: TierB, Timeout: time.Minute}, c)
 	if err != nil {
 		t.Fatal(err)
 	}

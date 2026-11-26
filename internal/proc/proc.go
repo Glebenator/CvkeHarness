@@ -31,7 +31,10 @@
 // NOTE_EXIT filter; neither reaps. Other Unixes fall back to killing the
 // pgid right after Wait reaps the leader, which leaves a small window in
 // which the pgid could be reused once every member has died. Signal errors
-// other than ESRCH (already gone) are returned from Kill and Wait.
+// other than ESRCH (already gone) are returned from Kill and Wait, except
+// EPERM after the leader's exit has been observed: XNU reports EPERM for a
+// group whose remaining members are already exiting, so the post-exit kill
+// re-checks for a moment and then accepts it.
 //
 // Pipelines: Run starts each stage in its own session. POSIX setpgid cannot
 // move a process into a group in another session, and the harness is not in
@@ -191,30 +194,41 @@ func (p *Process) Start() error {
 // returns exec.ErrWaitDelay (the output may be incomplete). Signal failures
 // other than "already gone" are joined to the returned error.
 func (p *Process) Wait() error {
-	p.mu.Lock()
-	proc := p.proc
-	p.mu.Unlock()
-	if proc == nil {
-		return p.Cmd.Wait() // exec reports "not started"
-	}
-	if p.plat.waitExit(proc) {
-		p.cleanup() // leader is a zombie: its pgid cannot be reused yet
-	}
-	err := p.Cmd.Wait()
-	p.cleanup() // fallback where exit cannot be observed without reaping
-	if kerr := p.cleanupErr(); kerr != nil {
+	err, kerr := p.wait()
+	if kerr != nil {
 		return errors.Join(err, kerr)
 	}
 	return err // unwrapped, so err == exec.ErrWaitDelay and type checks work
 }
 
+// wait is Wait with the command's own error and the group-signal errors
+// reported separately.
+func (p *Process) wait() (err, killErr error) {
+	p.mu.Lock()
+	proc := p.proc
+	p.mu.Unlock()
+	if proc == nil {
+		return p.Cmd.Wait(), nil // exec reports "not started"
+	}
+	if p.plat.waitExit(proc) {
+		p.cleanup() // leader is a zombie: its pgid cannot be reused yet
+	}
+	err = p.Cmd.Wait()
+	p.cleanup() // fallback where exit cannot be observed without reaping
+	return err, p.cleanupErr()
+}
+
+// cleanup kills the group after the leader's exit has been observed (or
+// after it was reaped where exit cannot be observed first). At that point
+// a group that refuses the signal holds no member the harness may still
+// signal, so killExited does not treat EPERM as a failure.
 func (p *Process) cleanup() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.done {
 		return
 	}
-	p.killErr = errors.Join(p.killErr, p.plat.kill(p.proc))
+	p.killErr = errors.Join(p.killErr, p.plat.killExited(p.proc))
 	p.plat.release()
 	p.done = true
 }
@@ -262,15 +276,36 @@ type Options struct {
 	Timeout time.Duration
 	// StdoutCap and StderrCap bound captured bytes; zero means default.
 	StdoutCap, StderrCap int
+	// Redirects lists, for cmds[i], descriptor operations applied in order
+	// (POSIX left-to-right) on top of Run's default wiring: stdout to the
+	// next stage (the capture for the last stage), stderr to the stderr
+	// capture. Missing entries mean no redirection.
+	Redirects [][]Redirect
 }
+
+// Redirect is a descriptor operation on one Run stage.
+type Redirect uint8
+
+const (
+	// StdoutToNull is ">/dev/null": the stage's stdout goes to the null
+	// device.
+	StdoutToNull Redirect = iota + 1
+	// StderrToStdout is "2>&1": the stage's stderr goes wherever its stdout
+	// goes at that point in the list.
+	StderrToStdout
+)
 
 // Stage is the outcome of one pipeline stage.
 type Stage struct {
 	// ExitCode is the exit status, or -1 if killed by a signal or never run.
 	ExitCode int
 	// Err is set for failures other than a plain non-zero exit (I/O wait
-	// timeout, group-kill failure, sudo password required, ...).
+	// timeout, sudo password required, ...).
 	Err error
+	// Cleanup reports a failure to signal the stage's process group (on a
+	// kill or after the leader exited). The stage itself ran to the
+	// reported status; a member may have outlived it.
+	Cleanup error
 }
 
 // Result is the outcome of Run.
@@ -292,13 +327,29 @@ func (r *Result) ExitCode() int { return r.Stages[len(r.Stages)-1].ExitCode }
 // privilege launchers) before any starts. Each stage leads its own session
 // (see the package doc), and all stages' groups are killed together on
 // timeout or ctx cancel. The last stage's stdout and every stage's stderr
-// are captured with caps. Run owns stdio wiring: cmds must have nil Stdin,
-// Stdout and Stderr. A non-zero exit is reported in Stages, not as an
-// error; the error is for invalid input or start failure, in which case
-// every started stage has been killed and reaped and every pipe closed.
+// are captured with caps, after Options.Redirects. Run owns stdio wiring:
+// cmds must have nil Stdin, Stdout and Stderr. A non-zero exit is reported
+// in Stages, not as an error; the error is for invalid input or start
+// failure, in which case every started stage has been killed and reaped
+// and every pipe closed.
 func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) {
 	if len(cmds) == 0 {
 		return nil, errors.New("proc: no commands")
+	}
+	if len(opts.Redirects) > len(cmds) {
+		return nil, errors.New("proc: more redirect lists than commands")
+	}
+	needNull := false
+	for _, list := range opts.Redirects {
+		for _, r := range list {
+			switch r {
+			case StdoutToNull:
+				needNull = true
+			case StderrToStdout:
+			default:
+				return nil, fmt.Errorf("proc: unknown redirect %d", r)
+			}
+		}
 	}
 	for _, c := range cmds {
 		if c.Stdin != nil || c.Stdout != nil || c.Stderr != nil {
@@ -318,6 +369,15 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 		}
 		parentEnds = nil
 	}
+	var null *os.File
+	if needNull {
+		f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err != nil {
+			return nil, err
+		}
+		null = f
+		parentEnds = append(parentEnds, f)
+	}
 	var pump *stdinPump
 	switch in := opts.Stdin.(type) {
 	case nil:
@@ -326,12 +386,14 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 	default:
 		r, w, err := os.Pipe()
 		if err != nil {
+			closeEnds()
 			return nil, err
 		}
 		parentEnds = append(parentEnds, r)
 		cmds[0].Stdin = r
 		pump = &stdinPump{src: in, w: w}
 	}
+	outs := make([]io.Writer, len(cmds))
 	for i := 0; i < len(cmds)-1; i++ {
 		r, w, err := os.Pipe()
 		if err != nil {
@@ -340,13 +402,24 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 			return nil, err
 		}
 		parentEnds = append(parentEnds, r, w)
-		cmds[i].Stdout = w
+		outs[i] = w
 		cmds[i+1].Stdin = r
 	}
-	cmds[len(cmds)-1].Stdout = stdout
+	outs[len(cmds)-1] = stdout
 	procs := make([]*Process, len(cmds))
 	for i, c := range cmds {
-		c.Stderr = stderr
+		out, errw := outs[i], io.Writer(stderr)
+		if i < len(opts.Redirects) {
+			for _, r := range opts.Redirects[i] {
+				switch r {
+				case StdoutToNull:
+					out = null
+				case StderrToStdout:
+					errw = out
+				}
+			}
+		}
+		c.Stdout, c.Stderr = out, errw
 		procs[i] = Harden(opts.Tier, c)
 	}
 
@@ -384,16 +457,14 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 
 	res := &Result{Stages: make([]Stage, len(cmds))}
 	for i, p := range procs {
-		err := p.Wait()
-		st := Stage{ExitCode: -1}
+		err, kerr := p.wait()
+		st := Stage{ExitCode: -1, Cleanup: kerr}
 		if ps := p.Cmd.ProcessState; ps != nil {
 			st.ExitCode = ps.ExitCode()
 		}
 		var ee *exec.ExitError
 		if err != nil && !errors.As(err, &ee) {
 			st.Err = err
-		} else if kerr := p.cleanupErr(); kerr != nil {
-			st.Err = kerr
 		}
 		res.Stages[i] = st
 	}

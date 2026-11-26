@@ -103,6 +103,9 @@ func (pl *platform) release() {
 	}
 }
 
+// killExited is kill: a Job Object has no exiting-member EPERM case.
+func (pl *platform) killExited(p *os.Process) error { return pl.kill(p) }
+
 func (pl *platform) kill(p *os.Process) error {
 	if pl.job != 0 {
 		if err := windows.TerminateJobObject(pl.job, 1); err != nil {

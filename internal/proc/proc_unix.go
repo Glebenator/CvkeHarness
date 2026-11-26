@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 )
 
 // platform needs no state on Unix: the group id is the child's pid.
@@ -41,6 +42,37 @@ func (platform) kill(p *os.Process) error {
 		return nil
 	}
 	return killGroup(p.Pid, syscall.SIGKILL)
+}
+
+// killExited kills the group of a leader whose exit has already been
+// observed. A member may still be exiting then: XNU's killpg skips
+// processes that are past exit1 but not yet zombies and returns EPERM when
+// it signalled nobody. EPERM is re-checked briefly and then accepted: what
+// is left is exiting or runs under an identity the harness may not signal
+// (see "Kill contract"), and neither makes the finished stage a failure.
+func (platform) killExited(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+	return killExitedGroup(p.Pid)
+}
+
+// exitedGroupGrace bounds how long killExitedGroup re-checks a group that
+// answers EPERM after its leader exited.
+const exitedGroupGrace = 50 * time.Millisecond
+
+func killExitedGroup(pgid int) error {
+	deadline := time.Now().Add(exitedGroupGrace)
+	for {
+		err := killGroup(pgid, syscall.SIGKILL)
+		if err == nil || !errors.Is(err, syscall.EPERM) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func killGroup(pgid int, sig syscall.Signal) error {
