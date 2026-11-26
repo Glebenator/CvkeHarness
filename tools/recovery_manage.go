@@ -284,7 +284,9 @@ func (t *RecoveryManageTool) Run(ctx context.Context, raw json.RawMessage) (Resu
 	case "apply_snapshot":
 		result, err = e.ApplySnapshot(ctx, a.ID, a.Digest)
 	case "recover_snapshot":
-		result, err = e.RecoverSnapshot(ctx, a.ID, a.Digest)
+		// The agent loop authorizes every call like apply (policy, approval,
+		// audit), so the model's recover_snapshot may finish forward work.
+		result, err = e.ResumeSnapshot(ctx, a.ID, a.Digest)
 	case "prepare":
 		result, err = e.Prepare(ctx, recovery.Request{Changes: a.Changes, Service: a.Service, SSHService: a.SSHService})
 	case "services":

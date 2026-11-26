@@ -107,6 +107,20 @@ func (r *recoveryCLI) authority(ctx context.Context) (authority.Authority, error
 	return auth, nil
 }
 
+// manageTool and fleetTool are the recovery tools whose Effects the CLI
+// evaluates and whose cards it shows, bound to the opened engine. The
+// operator CLI always runs on the executor it changes.
+func (r *recoveryCLI) manageTool(e *recovery.Engine) tools.Tool { return r.recoveryTool(e, 0) }
+func (r *recoveryCLI) fleetTool(e *recovery.Engine) tools.Tool  { return r.recoveryTool(e, 1) }
+
+func (r *recoveryCLI) recoveryTool(e *recovery.Engine, i int) tools.Tool {
+	list, err := tools.NewRecoveryTools(tools.RecoveryToolsConfig{Engine: e})
+	if err != nil {
+		panic(err) // unreachable: e is non-nil
+	}
+	return list[i]
+}
+
 // authorization describes one mutating CLI action.
 type authorization struct {
 	tool tools.Tool
@@ -116,11 +130,14 @@ type authorization struct {
 	digest string
 	// confirm is the operator's --confirm value; empty asks interactively.
 	confirm string
-	// checkPolicy refuses an action the effective policy denies. Restoration
-	// (recover) skips it so operator recovery stays available.
-	checkPolicy bool
-	// auditRequired refuses the action when its approval cannot be audited
-	// (as the agent loop does); restoration only warns.
+	// checkPolicy refuses an action the effective policy denies, and
+	// auditRequired refuses it when its approval cannot be audited (as the
+	// agent loop does). Both hold for forward work: apply, SSH
+	// confirmation, and a recover that would finish forward work (see
+	// forwardRecovery). Restoring prior state skips the policy gate beyond
+	// the operator's confirmation and only warns about a failed audit write,
+	// so operator recovery stays available.
+	checkPolicy   bool
 	auditRequired bool
 }
 
@@ -393,6 +410,20 @@ func newRecoveryCommand() *cobra.Command {
 	return root
 }
 
+// forwardRecovery reports whether action on op performs forward work and
+// therefore needs apply's rules. apply always does. recover restores prior
+// state, except recover_snapshot, which can finish an interrupted
+// checkpoint or a namespace exchange that had not happened yet.
+func forwardRecovery(ctx context.Context, e *recovery.Engine, action, kind string, op recovery.Operation) (bool, error) {
+	switch {
+	case action == "apply":
+		return true, nil
+	case kind == "recover_snapshot":
+		return e.SnapshotResumeForward(ctx, op.ID, op.Digest)
+	}
+	return false, nil
+}
+
 // toolAction names the recovery_manage action for an operation's kind.
 func toolAction(base string, op recovery.Operation) string {
 	switch {
@@ -413,11 +444,14 @@ func (r *recoveryCLI) applyOrRecover(cmd *cobra.Command, e *recovery.Engine, act
 		return printRecovery(cmd, nil, err)
 	}
 	kind := toolAction(action, op)
-	tool := &tools.RecoveryManageTool{}
+	forward, err := forwardRecovery(ctx, e, action, kind, op)
+	if err != nil {
+		return printRecovery(cmd, nil, err)
+	}
 	err = r.authorize(cmd, authorization{
-		tool: tool, args: tools.RecoveryArguments{Action: kind, ID: id, Digest: op.Digest},
+		tool: r.manageTool(e), args: tools.RecoveryArguments{Action: kind, ID: id, Digest: op.Digest},
 		card: tools.RecoveryCard(kind, op), digest: op.Digest, confirm: confirm,
-		checkPolicy: action == "apply", auditRequired: action == "apply",
+		checkPolicy: forward, auditRequired: forward,
 	})
 	if err != nil {
 		return displayError(err)
@@ -435,7 +469,13 @@ func (r *recoveryCLI) applyOrRecover(cmd *cobra.Command, e *recovery.Engine, act
 	case "recover_ssh":
 		op, err = e.RecoverSSH(ctx, id, digest)
 	case "recover_snapshot":
-		op, err = e.RecoverSnapshot(ctx, id, digest)
+		if forward {
+			op, err = e.ResumeSnapshot(ctx, id, digest)
+		} else {
+			// Refuses (ErrForwardWork) if the operation moved on since it
+			// was classified; nothing forward runs under restoration rules.
+			op, err = e.RecoverSnapshot(ctx, id, digest)
+		}
 	case "recover_service":
 		op, err = e.RecoverService(ctx, id, digest)
 	default:

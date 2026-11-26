@@ -328,14 +328,81 @@ func (e *Engine) PrepareSnapshotRestore(ctx context.Context, id, digest string) 
 	return op, err
 }
 
+// snapshotMode selects what runSnapshot may do.
+type snapshotMode int
+
+const (
+	snapshotApply       snapshotMode = iota // a fresh reviewed plan
+	snapshotResume                          // finish an interrupted action, forward work included
+	snapshotRestoreOnly                     // finish an interrupted action only where no forward mutation remains
+)
+
+// ErrForwardWork is returned by RecoverSnapshot when finishing the
+// interrupted operation would perform forward work rather than restore or
+// verify state: creating a checkpoint, or the namespace exchange of a
+// restore that had not happened yet. ResumeSnapshot does that work; callers
+// must authorize it like apply (current policy, approval, audit).
+var ErrForwardWork = errors.New("finishing this snapshot operation would complete forward work (create its checkpoint or exchange the subvolume namespace); resume it under apply authorization instead")
+
 func (e *Engine) ApplySnapshot(ctx context.Context, id, digest string) (Operation, error) {
-	return e.runSnapshot(ctx, id, digest, false)
-}
-func (e *Engine) RecoverSnapshot(ctx context.Context, id, digest string) (Operation, error) {
-	return e.runSnapshot(ctx, id, digest, true)
+	return e.runSnapshot(ctx, id, digest, snapshotApply)
 }
 
-func (e *Engine) runSnapshot(ctx context.Context, id, digest string, resume bool) (Operation, error) {
+// RecoverSnapshot finishes an interrupted native operation only when what
+// remains restores or verifies state: a restore whose namespace exchange
+// already happened. Anything else is refused with ErrForwardWork and
+// leaves the journal unchanged.
+func (e *Engine) RecoverSnapshot(ctx context.Context, id, digest string) (Operation, error) {
+	return e.runSnapshot(ctx, id, digest, snapshotRestoreOnly)
+}
+
+// ResumeSnapshot finishes an interrupted native operation, completing its
+// forward work if needed (a fresh identity is required).
+func (e *Engine) ResumeSnapshot(ctx context.Context, id, digest string) (Operation, error) {
+	return e.runSnapshot(ctx, id, digest, snapshotResume)
+}
+
+// SnapshotResumeForward reports whether finishing snapshot operation id
+// would perform forward work (see ErrForwardWork). It changes nothing; the
+// answer is re-established under the executor lock by RecoverSnapshot.
+func (e *Engine) SnapshotResumeForward(ctx context.Context, id, digest string) (bool, error) {
+	unlock, err := e.locked()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	op, err := e.Inspect(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	p := op.Plan.Snapshot
+	if p == nil || op.Digest != digest {
+		return false, fmt.Errorf("invalid native snapshot action or digest")
+	}
+	if op.Status == Committed || op.Status == Recovered {
+		return false, nil
+	}
+	if p.Action != "restore" {
+		return true, nil
+	}
+	h, err := e.snapshotHandles(p.Config)
+	if err != nil {
+		return false, err
+	}
+	defer h.close()
+	return snapshotForward(p, h), nil
+}
+
+// snapshotForward reports whether finishing p from the current handles
+// would mutate forward: every checkpoint (the source was never changed, so
+// there is nothing to restore), and a restore whose source is still the
+// reviewed original (the exchange has not happened).
+func snapshotForward(p *SnapshotPlan, h *snapshotHandles) bool {
+	return p.Action != "restore" || h.identity.UUID == p.Source.UUID
+}
+
+func (e *Engine) runSnapshot(ctx context.Context, id, digest string, mode snapshotMode) (Operation, error) {
+	resume := mode != snapshotApply
 	unlock, err := e.locked()
 	if err != nil {
 		return Operation{}, err
@@ -368,11 +435,22 @@ func (e *Engine) runSnapshot(ctx context.Context, id, digest string, resume bool
 	} else if op.Status != Unknown && op.Status != Applying && op.Status != Verifying && op.Status != RecoveryFailed {
 		return op, fmt.Errorf("snapshot recovery requires an interrupted or failed action")
 	}
+	switch {
+	case mode == snapshotRestoreOnly && p.Action != "restore":
+		return op, ErrForwardWork
+	case mode == snapshotResume:
+		if err = e.fresh(); err != nil {
+			return op, err
+		}
+	}
 	h, err := e.snapshotHandles(p.Config)
 	if err != nil {
 		return op, err
 	}
 	defer h.close()
+	if mode == snapshotRestoreOnly && snapshotForward(p, h) {
+		return op, ErrForwardWork
+	}
 	ns, err := nativeNamespace(h.parent)
 	if err != nil || ns != p.Parent {
 		return op, fmt.Errorf("snapshot parent changed")

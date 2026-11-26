@@ -40,7 +40,7 @@ func newRecoverySSHCommand(r *recoveryCLI, run recoveryRunner) *cobra.Command {
 				return printRecovery(cmd, nil, err)
 			}
 			err = r.authorize(cmd, authorization{
-				tool: &tools.RecoveryManageTool{}, args: tools.RecoveryArguments{Action: "confirm_ssh", ID: args[0], Digest: op.Digest},
+				tool: r.manageTool(e), args: tools.RecoveryArguments{Action: "confirm_ssh", ID: args[0], Digest: op.Digest},
 				card: tools.RecoveryCard("confirm_ssh", op), digest: op.Digest, confirm: confirm, checkPolicy: true, auditRequired: true,
 			})
 			if err != nil {

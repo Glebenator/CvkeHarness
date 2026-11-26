@@ -50,7 +50,7 @@ func newRecoveryFleetCommand(r *recoveryCLI, run recoveryRunner) *cobra.Command 
 					return printRecovery(cmd, nil, err)
 				}
 				err = r.authorize(cmd, authorization{
-					tool: &tools.RecoveryFleetTool{}, args: tools.FleetArguments{Action: action, ID: args[0], Digest: b.Digest},
+					tool: r.fleetTool(e), args: tools.FleetArguments{Action: action, ID: args[0], Digest: b.Digest},
 					card: tools.FleetCard(action, b), digest: b.Digest, confirm: confirm,
 					checkPolicy: action == "apply", auditRequired: action == "apply",
 				})
