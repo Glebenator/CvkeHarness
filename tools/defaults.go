@@ -135,6 +135,12 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 	if cfg.Recovery != nil && cfg.Recovery.RootSnapshotAvailable() {
 		snapshotter = cfg.Recovery
 	}
+	if err := register(NewSystemCronManage(SystemCronConfig{
+		Authority: cfg.Authority, Home: cfg.Home, WorkDir: cfg.WorkDir, Protected: &set, Host: cfg.Host,
+		OutputBytes: outputBytes, Env: proc.EnvOptions{Scrub: slices.Clone(scrub)},
+	})); err != nil {
+		return nil, err
+	}
 	if err := register(NewPackageManage(PackageManageConfig{OutputBytes: outputBytes, Host: cfg.Host, Snapshotter: snapshotter}), nil); err != nil {
 		return nil, err
 	}

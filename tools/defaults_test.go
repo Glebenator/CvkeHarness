@@ -42,7 +42,7 @@ func TestNewDefaultRegistry(t *testing.T) {
 		}
 		return reg.Names()
 	}
-	base := []string{"compose_manage", "file_read", "file_search", "log_inspect", "package_manage", "service_inspect", "service_manage", "shell"}
+	base := []string{"compose_manage", "file_read", "file_search", "log_inspect", "package_manage", "service_inspect", "service_manage", "shell", "system_cron_manage"}
 	if got := build(); !slices.Equal(got, base) {
 		t.Fatalf("without a Tavily key: %v", got)
 	}

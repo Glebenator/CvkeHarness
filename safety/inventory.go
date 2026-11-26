@@ -47,6 +47,7 @@ var inventoryCalls = map[string]json.RawMessage{
 	"log_inspect":            json.RawMessage(`{"source":"journal"}`),
 	"service_manage":         json.RawMessage(`{"action":"restart","unit":"inventory.fixture","scope":"user"}`),
 	"package_manage":         json.RawMessage(`{"action":"install","packages":["inventory-fixture"]}`),
+	"system_cron_manage":     json.RawMessage(`{"action":"list"}`),
 	"service_inspect":        json.RawMessage(`{"action":"list_units"}`),
 	tools.ShellActionKind:    json.RawMessage(`{"command":"pwd > report.txt"}`),
 	"web_fetch":              json.RawMessage(`{"url":"https://example.com/"}`),
