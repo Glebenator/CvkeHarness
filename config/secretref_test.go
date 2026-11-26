@@ -198,6 +198,12 @@ func TestResolveFileRef(t *testing.T) {
 
 	r := (&Config{}).SecretResolver()
 	got, err := r.Resolve(context.Background(), ref)
+	if runtime.GOOS == "windows" {
+		if got != "" || err == nil || !strings.Contains(err.Error(), "file:// secrets are unavailable on Windows") {
+			t.Fatal("expected Windows file secret refusal")
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("Resolve(file 0600) error: %v", err)
 	}

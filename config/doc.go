@@ -12,7 +12,9 @@
 // every directory above them owned by root or the operator and not
 // group/other-writable (see trust.go). The checks are made on what is
 // actually opened: a descriptor-relative, no-follow walk (internal/safefs)
-// and fstat of the open file. env_passthrough is judged by
+// and fstat of the open file. On Windows, configuration privacy relies on
+// the profile ACL and file:// secret resolution is disabled. Unattended
+// runs always require confinement. env_passthrough is judged by
 // internal/proc.ValidatePassthrough alone; exec:// helpers run through
 // internal/proc (trust verdict, sanitized environment, group kill).
 package config

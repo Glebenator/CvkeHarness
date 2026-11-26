@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 
 	"github.com/glebenator/cvkeharness/internal/safefs"
-	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
 // safefsUnguarded opens the descriptor-relative walker without the
@@ -56,10 +55,3 @@ func CheckFilePermissions(path string) error {
 // NewResolver returns a secret_ref resolver that is not bound to a loaded
 // config, for diagnostics that run before a config exists.
 func NewResolver() *Resolver { return DefaultConfig().SecretResolver() }
-
-// Policy returns the effective security policy, or the zero policy (which
-// denies everything) when the selection does not resolve.
-func (c *Config) Policy() securitypolicy.EffectivePolicy {
-	p, _ := c.EffectiveSecurity()
-	return p
-}

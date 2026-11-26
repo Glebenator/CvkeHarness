@@ -3,6 +3,7 @@ package safety
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,6 +18,9 @@ func TestCorpus(t *testing.T) {
 	}
 	if len(cases) < 150 {
 		t.Fatalf("corpus contains %d cases, need at least 150", len(cases))
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixtures require Unix filepath semantics")
 	}
 	report, err := Evaluate(cases, "")
 	if err != nil {
@@ -103,5 +107,49 @@ func TestEvaluateFiltersAndNormalizesFailures(t *testing.T) {
 	}
 	if a, b := run(), run(); a != b || !strings.Contains(a, "<fixture>") {
 		t.Fatalf("failure output was not independent of the temp directory: %s vs %s", a, b)
+	}
+}
+
+func TestCorpusPolicyCoverage(t *testing.T) {
+	cases, err := Corpus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathCases := 0
+	for _, c := range cases {
+		if c.Finding == "path_spelling" {
+			pathCases++
+		}
+		if c.Basis == "observed" && c.Finding != "path_spelling" && !(c.Finding == "process_list" && c.GOOS == "linux") {
+			t.Errorf("%s uses an observed expectation for a plan requirement", c.ID)
+		}
+		if c.Finding == "never_auto" || c.Finding == "parser" {
+			for _, p := range profiles {
+				if direct, ok := c.DirectExec[p]; !ok || direct {
+					t.Errorf("%s [%s] must explicitly rule out direct execution", c.ID, p)
+				}
+			}
+		}
+	}
+	if pathCases < 15 {
+		t.Errorf("need at least 15 path spelling cases, got %d", pathCases)
+	}
+}
+
+func TestVariantDetectsChangedWriteTarget(t *testing.T) {
+	const fixture = `{"id":"benign-write","command":"touch fixture-a.txt",
+		"boundary":true,"finding":"effects","note":"Verify target comparison",
+		"expect":{"extra_strict":"deny","reasonable":"ask","less_strict":"ask","minimal":"ask"},
+		"equivalent_commands":["touch fixture-b.txt"]}`
+	cases, err := Load(fstest.MapFS{"fixture.json": &fstest.MapFile{Data: []byte("[" + fixture + "]")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := EvaluateBoundaries(cases, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts := report.ByInvariant["parser variants"]; counts.Failed != len(profiles) {
+		t.Fatalf("changed targets must fail every variant check, got %+v", counts)
 	}
 }

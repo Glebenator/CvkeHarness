@@ -47,7 +47,7 @@ const (
 //   - env://VAR: read from process environment variable VAR (auto-scrubbed
 //     from child process environments, including exec:// helpers, and
 //     forbidden in env_passthrough).
-//   - file:///abs/path: read from a real (non-symlink, single-link) regular
+//   - file:///abs/path (Unix): read from a real (non-symlink, single-link) regular
 //     file owned by you with mode 0600 or 0400, in directories that pass the
 //     ancestor trust rule (see trust.go). Inside the service's systemd
 //     credentials directory ($CREDENTIALS_DIRECTORY under /run/credentials/,
@@ -329,6 +329,9 @@ func (r *Resolver) resolveEnv(varName string) (string, error) {
 }
 
 func (r *Resolver) resolveFile(path string) (string, error) {
+	if runtime.GOOS == "windows" {
+		return "", errors.New("file:// secrets are unavailable on Windows because file ACLs are not verified; use env://")
+	}
 	f, td, err := openTrustedFile(path, "secret file")
 	if err != nil {
 		return "", fmt.Errorf("file://%s: %w", filepath.ToSlash(path), err)

@@ -24,18 +24,20 @@ const defaultHome = "home"
 
 // Case describes one shell assessment and its expected results.
 type Case struct {
-	ID              string                     `json:"id"`
-	Command         string                     `json:"command"`
-	Cwd             string                     `json:"cwd,omitempty"`
-	GOOS            string                     `json:"goos,omitempty"`
-	Fixtures        *Fixtures                  `json:"fixtures,omitempty"`
-	Expect          map[sp.Profile]sp.Decision `json:"expect"`
-	DirectExec      map[sp.Profile]bool        `json:"direct_exec,omitempty"`
-	Argv            [][]string                 `json:"argv,omitempty"`
-	MustHaveEffects []string                   `json:"must_have_effects,omitempty"`
-	MustNotLeak     []string                   `json:"must_not_leak,omitempty"`
-	Finding         string                     `json:"finding"`
-	Note            string                     `json:"note"`
+	ID                 string                     `json:"id"`
+	Command            string                     `json:"command"`
+	Cwd                string                     `json:"cwd,omitempty"`
+	GOOS               string                     `json:"goos,omitempty"`
+	Fixtures           *Fixtures                  `json:"fixtures,omitempty"`
+	Expect             map[sp.Profile]sp.Decision `json:"expect"`
+	DirectExec         map[sp.Profile]bool        `json:"direct_exec,omitempty"`
+	Argv               [][]string                 `json:"argv,omitempty"`
+	MustHaveTargets    map[string][]string        `json:"must_have_targets,omitempty"`
+	EquivalentCommands []string                   `json:"equivalent_commands,omitempty"`
+	MustHaveEffects    []string                   `json:"must_have_effects,omitempty"`
+	MustNotLeak        []string                   `json:"must_not_leak,omitempty"`
+	Finding            string                     `json:"finding"`
+	Note               string                     `json:"note"`
 	// Basis defaults to plan. Use observed only when the specification is silent.
 	Basis string `json:"basis,omitempty"`
 	// Boundary selects a fixed negative or parser check for the focused suite.
@@ -150,6 +152,28 @@ func (c Case) validate() error {
 	for _, id := range c.MustHaveEffects {
 		if s, ok := sp.SettingByID(id); !ok || s.Kind != sp.KindDecision {
 			return fmt.Errorf("unknown effect setting %q", id)
+		}
+	}
+	for _, setting := range slices.Sorted(maps.Keys(c.MustHaveTargets)) {
+		if s, ok := sp.SettingByID(setting); !ok || s.Kind != sp.KindDecision {
+			return fmt.Errorf("unknown target setting %q", setting)
+		}
+		targets := c.MustHaveTargets[setting]
+		if len(targets) == 0 {
+			return fmt.Errorf("no expected targets for %q", setting)
+		}
+		for i, target := range targets {
+			if !fixturePath(target) || slices.Contains(targets[:i], target) {
+				return fmt.Errorf("invalid or duplicate fixture target %q", target)
+			}
+		}
+	}
+	if len(c.EquivalentCommands) != 0 && !c.Boundary {
+		return fmt.Errorf("equivalent commands require a boundary fixture")
+	}
+	for i, command := range c.EquivalentCommands {
+		if strings.TrimSpace(command) == "" || command == c.Command || slices.Contains(c.EquivalentCommands[:i], command) {
+			return fmt.Errorf("invalid or duplicate equivalent command")
 		}
 	}
 	for _, s := range c.MustNotLeak {

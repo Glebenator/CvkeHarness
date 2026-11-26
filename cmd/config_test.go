@@ -120,6 +120,9 @@ func TestConfigInitCommand(t *testing.T) {
 	if code != 0 || strings.TrimSpace(out) != path {
 		t.Fatalf("config init exited %d, stdout: %s, stderr: %s", code, out, errOut)
 	}
+	if !strings.Contains(errOut, "Next: set connections.main and models.primary in this file, then run cvkeharness doctor.") {
+		t.Fatalf("config init stderr: %s", errOut)
+	}
 	if runtime.GOOS != "windows" {
 		for name, want := range map[string]os.FileMode{path: 0o600, cfgDir: 0o700} {
 			fi, err := os.Stat(name)
@@ -153,5 +156,20 @@ func TestConfigInitCommand(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("config init changed the existing file")
+	}
+}
+
+func TestConfigShowMissingConfig(t *testing.T) {
+	_, cfgDir := setupCmdHome(t)
+	for _, createDir := range []bool{false, true} {
+		if createDir {
+			if err := os.Mkdir(cfgDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, _, errOut := runRootCmd(t, "config", "show")
+		if code != 1 || !strings.Contains(errOut, "No configuration found. Run cvkeharness config init, then set a connection and a primary model.") {
+			t.Fatalf("config show returned %d, stderr: %s", code, errOut)
+		}
 	}
 }

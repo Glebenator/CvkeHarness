@@ -18,11 +18,14 @@ version: 2
 
 # Add named provider connections. Uncomment the example and remove the {}.
 # For credentials, use a reference such as env://OPENAI_API_KEY or
-# file:///abs/path (the file must have mode 0600).
+# file:///abs/path on Unix (the file must have mode 0600).
 connections: {}
 #  main:
 #    provider: openai
 #    api_key: env://OPENAI_API_KEY
+#  anthropic:
+#    provider: anthropic
+#    api_key: env://ANTHROPIC_API_KEY
 
 # Primary runs the agent. Set its connection name and provider's model ID.
 # Fast handles quick tasks and writes advice on approvals with llm_advisor.
@@ -40,8 +43,9 @@ security:
   version: 2
   profile: reasonable
 
-# Leave unset to require confinement for unattended runs and prefer it for
-# interactive runs. Set "required" to require confinement in both cases.
+# Unattended runs always require confinement. Interactive runs default to
+# "preferred", which asks before running unconfined when the sandbox is
+# unavailable. Set "required" to require confinement for interactive runs too.
 # sandbox: required
 
 # Names of extra environment variables to pass to eligible tool subprocesses.

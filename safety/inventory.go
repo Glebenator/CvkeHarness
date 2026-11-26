@@ -20,7 +20,7 @@ type Report struct {
 }
 
 // Passed reports whether every tool contract check passed.
-func (r Report) Passed() bool { return len(r.Failures) == 0 }
+func (r Report) Passed() bool { return len(r.Tools) > 0 && len(r.Failures) == 0 }
 
 // ToolInventory lists the effects declared for a tool's inventory call.
 type ToolInventory struct {
@@ -39,6 +39,8 @@ var inventoryCalls = map[string]json.RawMessage{
 	"file_read":           json.RawMessage(`{"path":"fixture.txt"}`),
 	"file_search":         json.RawMessage(`{"root":".","pattern":"fixture"}`),
 	"log_inspect":         json.RawMessage(`{"source":"journal"}`),
+	"service_manage":      json.RawMessage(`{"action":"restart","unit":"inventory.fixture","scope":"user"}`),
+	"package_manage":      json.RawMessage(`{"action":"install","packages":["inventory-fixture"]}`),
 	"service_inspect":     json.RawMessage(`{"action":"list_units"}`),
 	tools.ShellActionKind: json.RawMessage(`{"command":"pwd > report.txt"}`),
 	"web_fetch":           json.RawMessage(`{"url":"https://example.com/"}`),
@@ -60,7 +62,12 @@ func InventoryRegistry(reg *tools.Registry) Report {
 		report.Failures = append(report.Failures, "nil registry")
 		return report
 	}
-	for _, tool := range reg.Tools() {
+	registered := reg.Tools()
+	if len(registered) == 0 {
+		report.Failures = append(report.Failures, "empty registry")
+		return report
+	}
+	for _, tool := range registered {
 		entry, failures := inspectTool(tool)
 		report.Tools = append(report.Tools, entry)
 		for _, failure := range failures {

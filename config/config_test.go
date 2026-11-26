@@ -465,3 +465,59 @@ func TestSaveToDirRoundTripAndRejectsPlaintext(t *testing.T) {
 		t.Fatalf("MaskedYAML should mark invalid secret_ref as REDACTED:\n%s", masked)
 	}
 }
+
+func TestCheckReady(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*Config)
+		want string
+	}{
+		{"primary missing", func(c *Config) { c.Models.Primary = ModelBinding{} }, "models.primary.connection and models.primary.model"},
+		{"missing model", func(c *Config) { c.Models.Primary.Model = " " }, "models.primary.model"},
+		{"unknown connection", func(c *Config) { c.Models.Primary.Connection = "unknown" }, "models.primary.connection"},
+		{"missing key", func(c *Config) { c.Connections["main"] = Connection{Provider: "openai"} }, "connections.main.api_key"},
+		{"malformed key", func(c *Config) { c.Connections["main"] = Connection{Provider: "openai", APIKey: "env://"} }, "connections.main.api_key"},
+		{"codex", func(c *Config) { c.Connections["main"] = Connection{Provider: "codex"} }, "connections.main.provider: codex is not supported in v2"},
+		{"unknown kind", func(c *Config) { c.Connections["main"] = Connection{Provider: "other"} }, "connections.main.provider"},
+		{"fast missing model", func(c *Config) { c.Models.Fast = ModelBinding{Connection: "main"} }, "models.fast.model"},
+		{"fast missing key", func(c *Config) {
+			c.Connections["fast"] = Connection{Provider: "lmstudio"}
+			c.Models.Fast = ModelBinding{Connection: "fast", Model: "fixture"}
+		}, "connections.fast.api_key"},
+		{"valid without resolving a key", nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := DefaultConfig()
+			c.Connections = map[string]Connection{"main": {Provider: "openai", APIKey: "env://CVKE_UNUSED_READINESS_KEY"}}
+			c.Models.Primary = ModelBinding{Connection: "main", Model: "fixture"}
+			if tt.edit != nil {
+				tt.edit(c)
+			}
+			err := c.CheckReady()
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Fatalf("CheckReady error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestUnattendedAlwaysRequiresSandbox(t *testing.T) {
+	c := &Config{Sandbox: SandboxPreferred}
+	if got := c.EffectiveSandboxMode(true); got != SandboxRequired {
+		t.Fatalf("unattended mode = %s, want required", got)
+	}
+	if got := c.EffectiveSandboxMode(false); got != SandboxPreferred {
+		t.Fatalf("interactive mode = %s, want preferred", got)
+	}
+}
+
+func TestAnthropicConnection(t *testing.T) {
+	c := DefaultConfig()
+	c.Connections = map[string]Connection{
+		"main": {Provider: "anthropic", APIKey: "env://CVKE_FIXTURE_ANTHROPIC_KEY"},
+	}
+	c.Models.Primary = ModelBinding{Connection: "main", Model: "fixture"}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

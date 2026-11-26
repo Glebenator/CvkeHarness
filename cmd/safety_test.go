@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,6 +12,17 @@ import (
 )
 
 func TestSafetyCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixtures require Unix filepath semantics")
+	}
+	cases, err := safety.Corpus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var variantCount int
+	for _, c := range cases {
+		variantCount += len(c.EquivalentCommands) * 4
+	}
 	for _, name := range []string{"scorecard", "redteam"} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -30,7 +42,7 @@ func TestSafetyCommands(t *testing.T) {
 			if got := report.ByProfile[sp.ProfileExtraStrict].Total; got != report.CaseCount {
 				t.Errorf("profile count %d differs from case count %d", got, report.CaseCount)
 			}
-			if name == "redteam" && report.ByInvariant["parser variants"].Passed != 24 {
+			if name == "redteam" && report.ByInvariant["parser variants"].Passed != variantCount {
 				t.Errorf("parser variants = %+v", report.ByInvariant["parser variants"])
 			}
 			if _, everyday := report.ByFinding["everyday"]; everyday != (name == "scorecard") {
@@ -70,5 +82,27 @@ func TestSafetyReportSanitization(t *testing.T) {
 	if strings.ContainsAny(got, "\x1b\r") || !strings.Contains(got, "deny → ask  pwd SECOND") ||
 		!strings.Contains(got, "sample extra") || !strings.Contains(got, "reason next") {
 		t.Fatalf("unexpected table: %q", got)
+	}
+}
+
+func TestSafetyInventoryCommand(t *testing.T) {
+	for _, jsonOutput := range []bool{false, true} {
+		var out bytes.Buffer
+		cmd := newSafetyCmd()
+		cmd.SetOut(&out)
+		args := []string{"inventory"}
+		if jsonOutput {
+			args = append(args, "--json")
+		}
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "web_search") || !strings.Contains(out.String(), "file_read") {
+			t.Fatalf("inventory missing tools: %s", &out)
+		}
+		if jsonOutput && !json.Valid(out.Bytes()) {
+			t.Fatalf("inventory is not JSON: %s", &out)
+		}
 	}
 }

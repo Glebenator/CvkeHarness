@@ -79,7 +79,10 @@ func newConfigInitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), termui.SanitizeLine(path))
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), termui.SanitizeLine(path)); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.ErrOrStderr(), "Next: set connections.main and models.primary in this file, then run cvkeharness doctor.")
 			return err
 		},
 	}

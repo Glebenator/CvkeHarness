@@ -33,15 +33,6 @@ func Path() (string, error) {
 	return PathIn(dir), nil
 }
 
-// SecretsDir returns the absolute path of ~/.cvkeharness/secrets.
-func SecretsDir() (string, error) {
-	dir, err := Dir()
-	if err != nil {
-		return "", err
-	}
-	return SecretsDirIn(dir), nil
-}
-
 // PathIn returns the config.yaml path inside dir.
 func PathIn(dir string) string {
 	return filepath.Join(dir, FileName)

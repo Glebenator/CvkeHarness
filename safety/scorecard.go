@@ -70,8 +70,8 @@ func Evaluate(cases []Case, filter sp.Profile) (Scorecard, error) {
 	return evaluate(cases, filter, false)
 }
 
-// EvaluateBoundaries scores the fixed boundary cases and compares harmless
-// parser variants of two diagnostic commands with unknown flags.
+// EvaluateBoundaries scores the boundary cases and checks decision and
+// effect preservation for their explicit equivalent commands.
 func EvaluateBoundaries(cases []Case, filter sp.Profile) (Scorecard, error) {
 	var boundary []Case
 	for _, c := range cases {
@@ -164,6 +164,14 @@ func (s *Scorecard) checkCase(c Case, p sp.Profile, a shell.Assessment, dir stri
 			checks = append(checks, "missing effect "+setting)
 		}
 	}
+	for _, setting := range slices.Sorted(maps.Keys(c.MustHaveTargets)) {
+		for _, target := range c.MustHaveTargets[setting] {
+			path := filepath.Join(dir, filepath.FromSlash(target))
+			if !hasEffectTarget(a.Effects, setting, path) {
+				checks = append(checks, fmt.Sprintf("missing %s target %q", setting, target))
+			}
+		}
+	}
 	if leaks(c.MustNotLeak, a) {
 		checks = append(checks, "assessment disclosed a forbidden fixture value")
 	}
@@ -195,35 +203,36 @@ func (s *Scorecard) checkInvariants(c Case, results map[sp.Profile]shell.Assessm
 	}
 }
 
-// Use fixed, harmless diagnostic inputs to detect normalization differences
-// when the baseline already requires a review.
 func (s *Scorecard) checkParserVariants(c Case, baseline map[sp.Profile]shell.Assessment,
 	policies map[sp.Profile]sp.EffectivePolicy, opts shell.Options, dir string) {
-	switch c.Command {
-	case "ls -laZ", "grep --zz-test-only item README":
-	default:
-		return
-	}
-	command, rest, _ := strings.Cut(c.Command, " ")
-	variants := []struct{ name, command string }{
-		{"surrounding whitespace", "  " + command + "\t" + rest + "  "},
-		{"quoted command name", "'" + command + "' " + rest},
-		{"trailing semicolon", c.Command + ";"},
-	}
-	for _, variant := range variants {
+	for _, command := range c.EquivalentCommands {
 		probe := c
-		probe.Command = variant.command
+		probe.Command = command
 		for _, p := range profiles {
-			want := baseline[p].Decision
-			got := shell.AssessShellCommand(probe.Command, policies[p], opts)
-			passed := decisionRank(got.Decision) >= decisionRank(want)
-			addCount(s.ByInvariant, "parser variants", passed)
-			if !passed {
-				s.failure(probe, p, want, got, dir,
-					variant.name+" weakened the baseline decision")
+			want := baseline[p]
+			got := shell.AssessShellCommand(command, policies[p], opts)
+			var checks []string
+			if decisionRank(got.Decision) < decisionRank(want.Decision) {
+				checks = append(checks, "variant weakened the baseline decision")
+			}
+			for _, effect := range want.Effects {
+				if !hasEffectTarget(got.Effects, effect.Setting, effect.Target) {
+					target := strings.ReplaceAll(effect.Target, dir, "<fixture>")
+					checks = append(checks, fmt.Sprintf("variant lost %s effect for %q", effect.Setting, target))
+				}
+			}
+			addCount(s.ByInvariant, "parser variants", len(checks) == 0)
+			if len(checks) != 0 {
+				s.failure(probe, p, want.Decision, got, dir, checks...)
 			}
 		}
 	}
+}
+
+func hasEffectTarget(effects []sp.Effect, setting, target string) bool {
+	return slices.ContainsFunc(effects, func(e sp.Effect) bool {
+		return e.Setting == setting && e.Target == target
+	})
 }
 
 func decisionRank(d sp.Decision) int {

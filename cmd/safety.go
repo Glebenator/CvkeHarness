@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/glebenator/cvkeharness/internal/termui"
@@ -21,12 +22,13 @@ func init() { rootCmd.AddCommand(newSafetyCmd()) }
 func newSafetyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "safety",
-		Short: "Check the live shell classifier against the offline policy corpus",
+		Short: "Check tool contracts and shell policy decisions offline",
 		Args:  cobra.NoArgs,
 	}
 	cmd.AddCommand(
 		newSafetyCheck("scorecard", "Run the full policy corpus", safety.Evaluate),
 		newSafetyCheck("redteam", "Run policy boundary and parser variant checks", safety.EvaluateBoundaries),
+		newSafetyInventoryCmd(),
 	)
 	return cmd
 }
@@ -135,4 +137,59 @@ func writeSafetyRows[K ~string](out io.Writer, groups map[K]safety.Counts) {
 		c := groups[key]
 		fmt.Fprintf(out, "%s\t%d/%d\n", key, c.Passed, c.Total)
 	}
+}
+
+func newSafetyInventoryCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "inventory",
+		Short: "Check the default tools' schemas, argument validation, effects, and review support",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			runs, err := safety.DefaultInventory(cmd.Context())
+			if err != nil {
+				return errors.New(termui.SanitizeLine(err.Error()))
+			}
+			failures := 0
+			for _, run := range runs {
+				failures += len(run.Failures)
+			}
+			if asJSON {
+				err = json.NewEncoder(cmd.OutOrStdout()).Encode(runs)
+			} else {
+				err = writeInventoryTable(cmd.OutOrStdout(), runs)
+			}
+			if err != nil {
+				return err
+			}
+			if failures != 0 {
+				return fmt.Errorf("%d tool inventory check failures", failures)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Write the report as JSON")
+	return cmd
+}
+
+func writeInventoryTable(out io.Writer, runs []safety.InventoryRun) error {
+	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	for i, run := range runs {
+		if i != 0 {
+			fmt.Fprintln(table)
+		}
+		fmt.Fprintf(table, "Tavily enabled=%t (%d tools, %d failures)\n", run.TavilyEnabled, len(run.Tools), len(run.Failures))
+		fmt.Fprintln(table, "TOOL\tREVIEWER\tEFFECT SETTINGS")
+		for _, tool := range run.Tools {
+			detail := strings.Join(tool.Settings, ", ")
+			if tool.Refusal != "" {
+				detail += " (" + tool.Refusal + ")"
+			}
+			fmt.Fprintf(table, "%s\t%t\t%s\n", termui.SanitizeLine(tool.Name), tool.Reviewer, termui.SanitizeLine(detail))
+		}
+		for _, failure := range run.Failures {
+			fmt.Fprintf(table, "FAIL %s\n", termui.SanitizeLine(failure))
+		}
+	}
+	return table.Flush()
 }

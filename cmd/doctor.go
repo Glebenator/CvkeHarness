@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -43,6 +42,7 @@ type DoctorCheck struct {
 	Status   DoctorStatus `json:"status"`
 	Message  string       `json:"message"`
 	NextStep string       `json:"next_step,omitempty"`
+	Detail   string       `json:"detail,omitempty"`
 }
 
 // DoctorSummary counts checks by severity.
@@ -205,8 +205,10 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 	} else {
 		report.Notes = []string{"doctor runs configured exec:// and keychain:// helpers to verify them (--no-resolve skips this)"}
 	}
+	realHome, _ := filepath.EvalSymlinks(homeDir)
 	clean := func(s string) string {
-		return shortenLine(termui.SanitizeLine(secrets.Mask(tildePath(homeDir, s))))
+		s = tildePath(homeDir, s)
+		return shortenLine(termui.SanitizeLine(secrets.Mask(tildePath(realHome, s))))
 	}
 	add := func(c DoctorCheck) {
 		c.Group = termui.SanitizeLine(c.Group)
@@ -214,6 +216,7 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 		c.Name = termui.SanitizeLine(c.Name)
 		c.Message = clean(c.Message)
 		c.NextStep = clean(c.NextStep)
+		c.Detail = clean(c.Detail)
 		switch c.Status {
 		case DoctorOK:
 			report.Summary.OK++
@@ -244,6 +247,15 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 	// 2. Configuration & State group.
 	for _, c := range cfgChecks {
 		add(c)
+	}
+	if goos == "windows" {
+		add(DoctorCheck{
+			Group:   "Configuration & State",
+			ID:      "config.privacy",
+			Name:    "Config privacy",
+			Status:  DoctorWarning,
+			Message: "Config privacy relies on the Windows profile ACL. Use env:// for secrets. Windows refuses file:// secret references.",
+		})
 	}
 	checkEnvPassthrough(add, cfg)
 	add(checkStateFiles(cfgDir, goos))
@@ -295,26 +307,23 @@ func checkSandbox(
 		if iMode == config.SandboxRequired {
 			status = DoctorProblem
 		}
-		msg := fmt.Sprintf("%s unavailable — commands will run UNCONFINED", mech)
-		if st.Reason != "" {
-			msg = fmt.Sprintf("%s unavailable (%s) — commands will run UNCONFINED", mech, st.Reason)
-		}
 		var next string
 		switch goos {
 		case "linux":
-			next = "Enable kernel Landlock (ABI v1+) or set sandbox: preferred in config.yaml for interactive use."
+			next = "Enable kernel Landlock (ABI v1+)."
 		case "darwin":
-			next = "Ensure /usr/bin/sandbox-exec is present and executable, or set sandbox: preferred in config.yaml for interactive use."
+			next = "Ensure /usr/bin/sandbox-exec is present and executable."
 		default:
-			next = "Tier A OS sandboxing is unavailable on this platform; set sandbox: preferred for interactive use or run on Linux/macOS."
+			next = "Run on Linux or macOS for read confinement."
 		}
 		add(DoctorCheck{
 			Group:    group,
 			ID:       "sandbox.mechanism",
 			Name:     "Mechanism",
 			Status:   status,
-			Message:  msg,
+			Message:  "The read sandbox is unavailable. In required mode, commands that need it are blocked. In preferred mode, each one asks for approval before running unconfined. Unattended runs always require the sandbox.",
 			NextStep: next,
+			Detail:   st.Reason,
 		})
 	}
 
@@ -325,60 +334,34 @@ func checkSandbox(
 		if strings.TrimSpace(w) == "" || (goos == "darwin" && strings.HasPrefix(w, darwinProcToolsWarning)) {
 			continue
 		}
+		message, detail := w, ""
+		if goos == "darwin" && strings.HasPrefix(w, "Tier A on macOS can see other processes' command lines") {
+			message = darwinCommandLinesMessage
+			detail = w
+		}
 		add(DoctorCheck{
 			Group:    group,
 			ID:       fmt.Sprintf("sandbox.warning.%d", i+1),
 			Name:     "Sandbox warning",
 			Status:   DoctorWarning,
-			Message:  w,
+			Message:  message,
 			NextStep: sandboxWarningNextStep(w),
+			Detail:   detail,
 		})
 	}
 
-	// Effective sandbox mode.
-	explicit := cfg != nil && cfg.Sandbox != ""
+	// Effective sandbox mode is reported separately from sandbox availability.
 	src := "default"
-	if explicit {
+	if cfg != nil && cfg.Sandbox != "" {
 		src = "config"
 	}
-	modeMsg := fmt.Sprintf("interactive: %s (%s), unattended: %s (%s)", iMode, src, uMode, src)
-	switch {
-	case st.Available:
-		add(DoctorCheck{
-			Group:   group,
-			ID:      "sandbox.mode",
-			Name:    "Sandbox mode",
-			Status:  DoctorOK,
-			Message: modeMsg,
-		})
-	case iMode == config.SandboxRequired:
-		add(DoctorCheck{
-			Group:    group,
-			ID:       "sandbox.mode",
-			Name:     "Sandbox mode",
-			Status:   DoctorProblem,
-			Message:  modeMsg + " — Tier A commands will be refused while sandbox is unavailable",
-			NextStep: "Enable the platform sandbox or set sandbox: preferred in config.yaml for interactive runs.",
-		})
-	case uMode == config.SandboxRequired:
-		add(DoctorCheck{
-			Group:    group,
-			ID:       "sandbox.mode",
-			Name:     "Sandbox mode",
-			Status:   DoctorWarning,
-			Message:  modeMsg + " — interactive runs UNCONFINED; unattended jobs will refuse Tier A",
-			NextStep: "Enable the platform sandbox before running unattended/scheduled jobs, or set sandbox: preferred explicitly.",
-		})
-	default:
-		add(DoctorCheck{
-			Group:    group,
-			ID:       "sandbox.mode",
-			Name:     "Sandbox mode",
-			Status:   DoctorWarning,
-			Message:  modeMsg + " — interactive and unattended runs will execute UNCONFINED",
-			NextStep: "Run on a host with Linux Landlock or macOS Seatbelt to restore Tier A confinement.",
-		})
-	}
+	add(DoctorCheck{
+		Group:   group,
+		ID:      "sandbox.mode",
+		Name:    "Sandbox mode",
+		Status:  DoctorOK,
+		Message: fmt.Sprintf("interactive: %s (%s), unattended: %s (always)", iMode, src, uMode),
+	})
 
 	// Privileges (euid 0 / docker group) and reachable container sockets.
 	reachable := findReachableContainerSockets(goos, homeDir, privs.EUID, sockProbe)
@@ -402,7 +385,7 @@ func checkSandbox(
 			Name:     "Privileges & sockets",
 			Status:   DoctorWarning,
 			Message:  msg,
-			NextStep: "Run CvkeHarness as an unprivileged user outside the docker group, and use typed container tools for Docker access.",
+			NextStep: "Run CvkeHarness as an unprivileged user outside the docker group.",
 		})
 	case len(reachable) > 0:
 		if goos == "darwin" && st.Available && st.Mechanism == "seatbelt" {
@@ -420,7 +403,7 @@ func checkSandbox(
 				Name:     "Privileges & sockets",
 				Status:   DoctorWarning,
 				Message:  fmt.Sprintf("reachable container sockets (%s) may be accessible in Tier A", strings.Join(reachable, ", ")),
-				NextStep: "Restrict container socket permissions or route container operations through typed tools (Tier B).",
+				NextStep: "Restrict container socket permissions.",
 			})
 		}
 	case goos == "windows":
@@ -464,6 +447,8 @@ func checkSandbox(
 // darwinProcToolsWarning starts the macOS runner's Status().Warnings entry
 // about process tools, which the Tier A caveat check restates.
 const darwinProcToolsWarning = "ps, top and lsof are unavailable in Tier A"
+
+const darwinCommandLinesMessage = "Confined programs can read command lines from other processes running as you. Keep secrets out of command-line arguments."
 
 // sandboxWarningNextStep picks an actionable next step for one
 // Status().Warnings entry.
@@ -574,63 +559,40 @@ func findReachableContainerSockets(goos, homeDir string, euid int, probe func(st
 func checkConfigDirAndFile(cfgDir, goos string) (cfg *config.Config, checks []DoctorCheck, missing bool) {
 	const group = "Configuration & State"
 	cfgPath := config.PathIn(cfgDir)
-
 	dirErr := config.CheckDirPermissions(cfgDir)
 	dirCheck := configDirCheck(cfgDir, goos, dirErr)
-	fileErr := config.CheckFilePermissions(cfgPath)
-	if errors.Is(fileErr, os.ErrNotExist) {
-		notFound := DoctorCheck{
-			Group:    group,
-			ID:       "config.file",
-			Name:     "Config",
-			Status:   DoctorWarning,
-			Message:  cfgPath + " not found",
-			NextStep: "cvkeharness config init",
-		}
-		// A healthy or absent directory adds nothing to "not found".
-		if dirCheck.Status != DoctorProblem {
-			return nil, []DoctorCheck{notFound}, true
-		}
-		return nil, []DoctorCheck{dirCheck, notFound}, true
+	if dirCheck.Status == DoctorProblem {
+		return nil, []DoctorCheck{dirCheck}, false
 	}
 
-	if fileErr != nil {
-		msg, next := splitPermError(fileErr.Error(), fmt.Sprintf("chmod 600 %s", cfgPath))
-		return nil, []DoctorCheck{dirCheck, {
-			Group:    group,
-			ID:       "config.file",
-			Name:     "Config file",
-			Status:   DoctorProblem,
-			Message:  msg,
-			NextStep: next,
-		}}, false
+	loaded, err := config.LoadFromDir(cfgDir)
+	var readyErr error
+	if err == nil {
+		readyErr = loaded.CheckReady()
 	}
-
-	// Permissions on config.yaml are valid; decode and validate even if the
-	// config dir had a separate permission problem so all checks run.
-	loaded, loadErr := loadConfigFile(cfgPath)
-	if loadErr != nil {
-		msg, next := describeConfigError(cfgPath, loadErr)
-		return nil, []DoctorCheck{dirCheck, {
-			Group:    group,
-			ID:       "config.file",
-			Name:     "Config file",
-			Status:   DoctorProblem,
-			Message:  msg,
-			NextStep: next,
-		}}, false
+	fileCheck := DoctorCheck{Group: group, ID: "config.file", Name: "Config file"}
+	switch {
+	case errors.Is(err, config.ErrNoConfig):
+		fileCheck.Name = "Config"
+		fileCheck.Status = DoctorWarning
+		fileCheck.Message = err.Error()
+		return nil, []DoctorCheck{fileCheck}, true
+	case err != nil:
+		fileCheck.Status = DoctorProblem
+		fileCheck.Message = err.Error()
+		fileCheck.NextStep = fmt.Sprintf("Review %s, then rerun cvkeharness doctor.", cfgPath)
+	case readyErr != nil:
+		fileCheck.Name = "Setup incomplete"
+		fileCheck.Status = DoctorProblem
+		fileCheck.Message = strings.TrimPrefix(readyErr.Error(), loaded.SourcePath()+": ")
+	default:
+		fileCheck.Status = DoctorOK
+		fileCheck.Message = fmt.Sprintf("%s (owner-only 0600, schema v%d)", cfgPath, loaded.Version)
+		if goos == "windows" {
+			fileCheck.Message = fmt.Sprintf("%s (valid, schema v%d)", cfgPath, loaded.Version)
+		}
 	}
-	desc := fmt.Sprintf("%s (owner-only 0600, schema v%d)", cfgPath, loaded.Version)
-	if goos == "windows" {
-		desc = fmt.Sprintf("%s (valid, schema v%d)", cfgPath, loaded.Version)
-	}
-	return loaded, []DoctorCheck{dirCheck, {
-		Group:   group,
-		ID:      "config.file",
-		Name:    "Config file",
-		Status:  DoctorOK,
-		Message: desc,
-	}}, false
+	return loaded, []DoctorCheck{dirCheck, fileCheck}, false
 }
 
 func configDirCheck(cfgDir, goos string, dirErr error) DoctorCheck {
@@ -651,76 +613,6 @@ func configDirCheck(cfgDir, goos string, dirErr error) DoctorCheck {
 		c.Message, c.NextStep = splitPermError(dirErr.Error(), fmt.Sprintf("chmod 700 %s", cfgDir))
 	}
 	return c
-}
-
-// v1Hint is the sentence the config package appends when the unknown
-// top-level fields look like a v1 config.yaml.
-const v1Hint = "does not read v1 configuration"
-
-var unknownTopLevelRE = regexp.MustCompile(`^(\d+) unknown top-level (fields?) \((.*)\)$`)
-
-// describeConfigError turns a config load error into one short line. It
-// reuses the config package's message, which never echoes secret values,
-// and only reshapes it: the path prefix is dropped, an unknown-fields list
-// is shown as "N unknown fields, e.g. a, b, c", and a v1 file gets the
-// v1-specific next step.
-func describeConfigError(cfgPath string, err error) (msg, next string) {
-	detail := strings.TrimPrefix(err.Error(), cfgPath+": ")
-	v1 := false
-	if i := strings.Index(detail, v1Hint); i >= 0 {
-		v1 = true
-		// Cut the whole hint sentence ("... CvkeHarness v2 does not read ...").
-		if j := strings.LastIndex(detail[:i], ". "); j >= 0 {
-			detail = detail[:j]
-		}
-	}
-	if strings.Contains(detail, "unsupported config schema version 1 ") {
-		v1 = true
-	}
-	if m := unknownTopLevelRE.FindStringSubmatch(detail); m != nil {
-		examples := strings.Split(m[3], ", ")
-		for i, e := range examples {
-			if u, err := strconv.Unquote(e); err == nil {
-				examples[i] = u
-			}
-		}
-		n, _ := strconv.Atoi(m[1])
-		label := "unknown field"
-		if m[2] == "fields" {
-			label = "unknown fields"
-		}
-		if n > len(examples) {
-			detail = fmt.Sprintf("%d %s, e.g. %s", n, label, strings.Join(examples, ", "))
-		} else {
-			detail = fmt.Sprintf("%d %s: %s", n, label, strings.Join(examples, ", "))
-		}
-	}
-	msg = fmt.Sprintf("%s is not a valid v2 config (%s)", cfgPath, truncateRunes(detail, maxConfigDetail))
-	if v1 {
-		return msg, "v2 does not read v1 configuration: move this file aside, then run cvkeharness config init"
-	}
-	return msg, fmt.Sprintf("Fix %s, then re-run cvkeharness doctor.", cfgPath)
-}
-
-// maxConfigDetail bounds the config error shown inside the config check.
-const maxConfigDetail = 160
-
-func loadConfigFile(path string) (*config.Config, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open config file %s: %w", path, err)
-	}
-	defer f.Close()
-
-	const maxBytes = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read config file %s: %w", path, err)
-	}
-	if len(data) > maxBytes {
-		return nil, fmt.Errorf("config file %s exceeds %d byte limit", path, maxBytes)
-	}
-	return config.DecodeStrict(data, path)
 }
 
 // checkEnvPassthrough reports env_passthrough entries that are allowed but
@@ -903,6 +795,12 @@ func checkSecrets(ctx context.Context, add func(DoctorCheck), cfg *config.Config
 
 func secretNextStep(ref config.SecretRef) string {
 	kind, err := ref.Kind()
+	if runtime.GOOS == "windows" {
+		if kind == config.SecretRefEnv {
+			return "Set the referenced environment variable to a non-empty value."
+		}
+		return "Switch the secret reference to env://."
+	}
 	if err != nil {
 		return "Replace it with a valid secret_ref (env://, file://, exec://, or keychain://)."
 	}

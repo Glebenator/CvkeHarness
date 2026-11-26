@@ -39,7 +39,7 @@ func checkSecretFileInfo(path string, fi fs.FileInfo, _ bool) error {
 // checkHelperFile fails closed: without an ACL check nothing establishes
 // who can replace a helper binary on Windows.
 func checkHelperFile(path string, _ fs.FileInfo) error {
-	return fmt.Errorf("%s cannot be verified on this platform (no owner/ACL check is implemented); use env:// or file:// instead of exec://", path)
+	return fmt.Errorf("%s cannot be verified on this platform (no owner/ACL check is implemented); use env:// instead of exec://", path)
 }
 
 func chmodVerifiedDir(string, fs.FileInfo, fs.FileMode) error { return nil }

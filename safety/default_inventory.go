@@ -1,0 +1,94 @@
+package safety
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/state"
+	"github.com/glebenator/cvkeharness/tools"
+)
+
+// InventoryRun reports the default tool contracts in one feature configuration.
+type InventoryRun struct {
+	TavilyEnabled bool `json:"tavily_enabled"`
+	Report
+}
+
+// DefaultInventory checks the real default registry with and without the web
+// tools. All authority state and paths are ephemeral and no tool is run.
+func DefaultInventory(ctx context.Context) ([]InventoryRun, error) {
+	root, err := os.MkdirTemp("", "cvkeharness-inventory-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(root)
+	home, work := filepath.Join(root, "home"), filepath.Join(root, "work")
+	for _, dir := range []string{home, work} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+
+	store, err := state.Open(filepath.Join(root, "state.db"))
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	cfg := config.DefaultConfig()
+	policy, err := cfg.EffectiveSecurity()
+	if err != nil {
+		return nil, err
+	}
+	const tavilyRef config.SecretRef = "env://CVKE_INVENTORY_TAVILY_KEY"
+	auth, err := authority.New(ctx, store, authority.Options{
+		Policy: policy,
+		ResolveSecret: func(_ context.Context, ref string) (string, error) {
+			if ref != string(tavilyRef) {
+				return "", errors.New("inventory: unexpected secret reference")
+			}
+			return "cvke-inventory-fake-tavily-key", nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var runs []InventoryRun
+	for _, enabled := range []bool{false, true} {
+		snapshot := cfg.Clone()
+		if enabled {
+			snapshot.Tools.TavilyAPIKey = tavilyRef
+		}
+		runner := &inventoryRunner{}
+		reg, err := tools.NewDefaultRegistry(ctx, tools.DefaultsConfig{
+			Config: snapshot, Authority: auth, Sandbox: runner,
+			Home: home, WorkDir: work, LogDir: work, Principal: "inventory",
+		})
+		if err != nil {
+			return nil, fmt.Errorf("build default registry (Tavily enabled=%t): %w", enabled, err)
+		}
+		report := InventoryRegistry(reg)
+		if runner.prepares != 0 {
+			report.Failures = append(report.Failures, "inventory attempted to prepare a subprocess")
+		}
+		runs = append(runs, InventoryRun{TavilyEnabled: enabled, Report: report})
+	}
+	return runs, nil
+}
+
+type inventoryRunner struct{ prepares int }
+
+func (*inventoryRunner) Status() sandbox.Status {
+	return sandbox.Status{Available: true, Mechanism: "inventory fixture"}
+}
+
+func (r *inventoryRunner) Prepare(context.Context, sandbox.Spec) (*sandbox.Prepared, error) {
+	r.prepares++
+	return nil, errors.New("inventory must never prepare commands")
+}

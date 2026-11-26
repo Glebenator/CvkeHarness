@@ -34,10 +34,10 @@ type SandboxMode string
 
 const (
 	// SandboxRequired refuses to execute Tier A commands if confinement is
-	// unavailable. Default for unattended/scheduled daemon runs.
+	// unavailable. Required for all unattended runs.
 	SandboxRequired SandboxMode = "required"
 	// SandboxPreferred uses Tier A confinement when available and degrades with
-	// a persistent UNCONFINED badge otherwise. Default for interactive runs.
+	// per-command approval for unconfined reads otherwise. Default for interactive runs.
 	SandboxPreferred SandboxMode = "preferred"
 )
 
@@ -48,14 +48,6 @@ type Connection struct {
 	BaseURL  string    `yaml:"base_url,omitempty"`
 	APIKey   SecretRef `yaml:"api_key,omitempty"`
 	AuthFile SecretRef `yaml:"auth_file,omitempty"`
-}
-
-// DisplayName returns the connection's human label, falling back to its ID.
-func (c Connection) DisplayName(id string) string {
-	if s := strings.TrimSpace(c.Name); s != "" {
-		return s
-	}
-	return id
 }
 
 // ModelBinding pairs a named Connection ID with a provider-native model ID.
@@ -113,8 +105,8 @@ type ResolvedModel struct {
 }
 
 // DefaultConfig returns a minimal, safe v2 configuration template. Sandbox
-// is left unset so EffectiveSandboxMode applies the per-run default:
-// required for unattended runs, preferred for interactive ones.
+// is left unset so interactive runs default to preferred. Unattended runs
+// always require confinement.
 func DefaultConfig() *Config {
 	return &Config{
 		Version:  SchemaVersion,
@@ -164,6 +156,17 @@ func LoadFromDir(dir string) (*Config, error) {
 	return DecodeStrict(data, path)
 }
 
+// ErrNoConfig is returned when the config directory or file is missing.
+var ErrNoConfig error = missingConfigError{}
+
+type missingConfigError struct{}
+
+func (missingConfigError) Error() string {
+	return "No configuration found. Run cvkeharness config init, then set a connection and a primary model."
+}
+
+func (missingConfigError) Unwrap() error { return fs.ErrNotExist }
+
 // openConfigDir opens dir after the ancestor walk, without judging dir's own
 // mode (Load requires 0700, and the save path tightens it).
 func openConfigDir(dir string) (*trustedDir, error) {
@@ -173,7 +176,7 @@ func openConfigDir(dir string) (*trustedDir, error) {
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil, fmt.Errorf("config directory %s does not exist; run \"cvkeharness config init\": %w", dir, err)
+		return nil, ErrNoConfig
 	case errors.Is(err, safefs.ErrSymlink):
 		return nil, fmt.Errorf("config directory %s must be a real directory, not a symlink; replace it with a real directory owned by you (mode 0700): %w", dir, err)
 	default:
@@ -189,7 +192,7 @@ func openConfigFile(td *trustedDir) (*safefs.File, fs.FileInfo, error) {
 	if err != nil {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return nil, nil, fmt.Errorf("config file %s not found; run \"cvkeharness config init\"", path)
+			return nil, nil, ErrNoConfig
 		case errors.Is(err, safefs.ErrSymlink):
 			return nil, nil, fmt.Errorf("config file %s must be a regular file, not a symlink; replace it with a real file owned by you (mode 0600)", path)
 		default:
@@ -491,15 +494,48 @@ func (c *Config) EffectiveSecurity() (securitypolicy.EffectivePolicy, error) {
 	return securitypolicy.Resolve(c.Security)
 }
 
-// EffectiveSandboxMode returns the active Tier A sandbox mode. When sandbox is
-// unset in config.yaml, unattended (daemon/scheduled) runs default to
-// SandboxRequired and interactive runs default to SandboxPreferred (plan 2.2).
-func (c *Config) EffectiveSandboxMode(unattended bool) SandboxMode {
-	if c != nil && c.Sandbox != "" {
-		return c.Sandbox
+// CheckReady validates the model bindings and credentials needed to start an
+// agent. It checks secret references without resolving them.
+func (c *Config) CheckReady() error {
+	if c == nil {
+		return errors.New("configuration is required")
 	}
+	if err := c.checkReadyBinding("models.primary", c.Models.Primary); err != nil {
+		return err
+	}
+	if !c.Models.Fast.IsZero() {
+		return c.checkReadyBinding("models.fast", c.Models.Fast)
+	}
+	return nil
+}
+
+func (c *Config) checkReadyBinding(field string, binding ModelBinding) error {
+	loc := c.errorLoc()
+	if err := c.validateModelBinding(loc, field, binding, true); err != nil {
+		return err
+	}
+	conn := c.Connections[binding.Connection]
+	prefix := fmt.Sprintf("%s: connections.%s", loc, binding.Connection)
+	if conn.Provider == "codex" {
+		return fmt.Errorf("%s.provider: codex is not supported in v2", prefix)
+	}
+	if err := validateConnection(loc, binding.Connection, conn); err != nil {
+		return err
+	}
+	if conn.APIKey.IsZero() {
+		return fmt.Errorf("%s.api_key: set a secret_ref for this connection", prefix)
+	}
+	return nil
+}
+
+// EffectiveSandboxMode returns the active Tier A sandbox mode. Unattended
+// runs always require confinement. Interactive runs default to preferred.
+func (c *Config) EffectiveSandboxMode(unattended bool) SandboxMode {
 	if unattended {
 		return SandboxRequired
+	}
+	if c != nil && c.Sandbox != "" {
+		return c.Sandbox
 	}
 	return SandboxPreferred
 }
@@ -675,14 +711,14 @@ func (c *Config) errorLoc() string {
 func (c *Config) validateModelBinding(loc, field string, b ModelBinding, required bool) error {
 	if b.IsZero() {
 		if required {
-			return fmt.Errorf("%s: %s: primary model binding is required (set connection and model)", loc, field)
+			return fmt.Errorf("%s: set %s.connection and %s.model, then rerun cvkeharness doctor", loc, field, field)
 		}
 		return nil
 	}
-	if b.Connection == "" {
+	if strings.TrimSpace(b.Connection) == "" {
 		return fmt.Errorf("%s: %s.connection: must name a connection defined under connections:", loc, field)
 	}
-	if b.Model == "" {
+	if strings.TrimSpace(b.Model) == "" {
 		return fmt.Errorf("%s: %s.model: must specify a provider-native model ID", loc, field)
 	}
 	if _, ok := c.Connections[b.Connection]; !ok {
@@ -693,7 +729,7 @@ func (c *Config) validateModelBinding(loc, field string, b ModelBinding, require
 
 func supportedProvider(kind string) bool {
 	switch kind {
-	case "openrouter", "openai", "codex", "lmstudio":
+	case "openrouter", "openai", "codex", "lmstudio", "anthropic":
 		return true
 	default:
 		return false
@@ -703,7 +739,7 @@ func supportedProvider(kind string) bool {
 func validateConnection(loc, id string, conn Connection) error {
 	prefix := fmt.Sprintf("%s: connections.%s", loc, id)
 	if !supportedProvider(conn.Provider) {
-		return fmt.Errorf("%s.provider: unsupported provider %q (supported: openrouter, openai, codex, lmstudio)", prefix, conn.Provider)
+		return fmt.Errorf("%s.provider: unsupported provider %q (supported: openrouter, openai, codex, lmstudio, anthropic)", prefix, conn.Provider)
 	}
 	if conn.BaseURL != "" {
 		u, err := url.Parse(conn.BaseURL)

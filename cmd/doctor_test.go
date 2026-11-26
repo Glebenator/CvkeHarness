@@ -36,7 +36,7 @@ func writeDoctorFixtureConfig(t *testing.T, cfgDir, yamlBody string, dirPerm, fi
 }
 
 func TestDoctorGoldenAllOK(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	writeDoctorFixtureConfig(t, cfgDir, `version: 2
 connections:
@@ -115,7 +115,7 @@ sandbox: preferred
 		"",
 		"Sandbox",
 		"  [OK]   Mechanism                       seatbelt (darwin 25.5.0) — Tier A confinement active",
-		"  [OK]   Sandbox mode                    interactive: preferred (config), unattended: preferred (config)",
+		"  [OK]   Sandbox mode                    interactive: preferred (config), unattended: required (always)",
 		"  [OK]   Privileges & sockets            not root, not in docker group, no reachable container sockets",
 		"  [OK]   Tier A caveat                   ps, top and lsof cannot run in Tier A (setuid binaries and other processes' task information are blocked); run them as approved Tier B commands",
 		"  [OK]   Container TCP API               nothing listening on localhost ports 2375 or 2376",
@@ -191,7 +191,7 @@ func TestDoctorGoldenSeveralProblems(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix chmod 0755/0644 permission checks apply on Unix hosts")
 	}
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	writeDoctorFixtureConfig(t, cfgDir, `version: 2
 connections:
@@ -209,7 +209,7 @@ security:
 sandbox: required
 env_passthrough:
   - HTTPS_PROXY
-`, 0o755, 0o600)
+`, 0o700, 0o600)
 
 	// Bad mode on authority.key (0644 instead of 0600).
 	if err := os.WriteFile(filepath.Join(cfgDir, "authority.key"), []byte("keydata"), 0o644); err != nil {
@@ -217,8 +217,10 @@ env_passthrough:
 	}
 
 	resolver := config.NewResolver()
-	t.Setenv("OPENROUTER_API_KEY", "")
-	os.Unsetenv("OPENROUTER_API_KEY")
+	t.Setenv("MISSING_OPENAI_KEY", "")
+	if err := os.Unsetenv("MISSING_OPENAI_KEY"); err != nil {
+		t.Fatal(err)
+	}
 
 	report := RunDoctor(context.Background(), DoctorOptions{
 		ConfigDir: cfgDir,
@@ -266,19 +268,17 @@ env_passthrough:
 		"Note: doctor runs configured exec:// and keychain:// helpers to verify them (--no-resolve skips this)",
 		"",
 		"Sandbox",
-		"  [FAIL] Mechanism                   landlock unavailable (kernel does not support Landlock) — commands will run UNCONFINED",
-		"                                     Next: Enable kernel Landlock (ABI v1+) or set sandbox: preferred in config.yaml for interactive use.",
-		"  [FAIL] Sandbox mode                interactive: required (config), unattended: required (config) — Tier A commands will be refused while sandbox is unavailable",
-		"                                     Next: Enable the platform sandbox or set sandbox: preferred in config.yaml for interactive runs.",
+		"  [FAIL] Mechanism                   The read sandbox is unavailable. In required mode, commands that need it are blocked. In preferred mode, each one asks for approval before running unconfined. Unattended runs always require the sandbox.",
+		"                                     Next: Enable kernel Landlock (ABI v1+).",
+		"  [OK]   Sandbox mode                interactive: required (config), unattended: required (always)",
 		"  [WARN] Privileges & sockets        docker group ⇒ Tier A socket unconfined; reachable sockets: /var/run/docker.sock",
-		"                                     Next: Run CvkeHarness as an unprivileged user outside the docker group, and use typed container tools for Docker access.",
+		"                                     Next: Run CvkeHarness as an unprivileged user outside the docker group.",
 		"  [OK]   no_new_privs caveat         Tier A sets PR_SET_NO_NEW_PRIVS; setuid helpers (such as ping) are unavailable in confined reads",
 		"  [WARN] Container TCP API           something is listening on 127.0.0.1:2375 (container-engine API port); any command the agent runs can reach it",
 		"                                     Next: Turn off the engine's TCP listener and use its Unix socket, or require TLS client certificates on 2376.",
 		"",
 		"Configuration & State",
-		"  [FAIL] Config directory            config directory ~/.cvkeharness has permissions 0755, expected 0700",
-		"                                     Next: chmod 700 ~/.cvkeharness",
+		"  [OK]   Config directory            ~/.cvkeharness (owner-only 0700)",
 		"  [OK]   Config file                 ~/.cvkeharness/config.yaml (owner-only 0600, schema v2)",
 		"  [WARN] Env passthrough             PASSTHROUGH_WARNING",
 		"                                     Next: Remove HTTPS_PROXY from env_passthrough unless Tier B commands need it.",
@@ -296,7 +296,7 @@ env_passthrough:
 		"  [FAIL] Core binaries               missing core binaries: grep (found: sh=/usr/bin/sh, cat=/usr/bin/cat, ls=/usr/bin/ls, find=/usr/bin/find, git=/usr/bin/git)",
 		"                                     Next: Install grep into a trusted PATH directory (/usr/bin:/bin).",
 		"",
-		"Summary: 3 ok, 3 warnings, 6 problems",
+		"Summary: 5 ok, 3 warnings, 4 problems",
 		"",
 	}, "\n")
 	passWarn := (&config.Config{EnvPassthrough: []string{"HTTPS_PROXY"}}).EnvPassthroughWarnings()
@@ -317,8 +317,8 @@ env_passthrough:
 	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
 		t.Fatalf("json.Unmarshal: %v", err)
 	}
-	if decoded.Summary != (DoctorSummary{OK: 3, Warnings: 3, Problems: 6}) {
-		t.Fatalf("JSON summary = %+v, want 3/3/6", decoded.Summary)
+	if decoded.Summary != (DoctorSummary{OK: 5, Warnings: 3, Problems: 4}) {
+		t.Fatalf("JSON summary = %+v, want 5/3/4", decoded.Summary)
 	}
 	for _, c := range decoded.Checks {
 		if c.Status != DoctorOK && c.NextStep == "" {
@@ -328,7 +328,7 @@ env_passthrough:
 }
 
 func TestDoctorSanitizesANSIAndBidiInDynamicStrings(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	report := RunDoctor(context.Background(), DoctorOptions{
 		ConfigDir: cfgDir,
@@ -477,7 +477,7 @@ func assertShortLines(t *testing.T, text string) {
 }
 
 func TestDoctorMissingConfigIsOneWarning(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	report := RunDoctor(context.Background(), doctorTestOptions(home, cfgDir))
 	text := FormatDoctorText(report, false)
@@ -486,7 +486,7 @@ func TestDoctorMissingConfigIsOneWarning(t *testing.T) {
 		t.Fatalf("missing config: want exactly 1 warning, got %+v\n%s", report.Summary, text)
 	}
 	c := findDoctorCheck(t, report, "config.file")
-	if c.Name != "Config" || c.Status != DoctorWarning || c.Message != "~/.cvkeharness/config.yaml not found" || c.NextStep != "cvkeharness config init" {
+	if c.Name != "Config" || c.Status != DoctorWarning || c.Message != "No configuration found. Run cvkeharness config init, then set a connection and a primary model." {
 		t.Fatalf("config check = %+v", c)
 	}
 	for _, id := range []string{"policy.effective", "secrets.refs"} {
@@ -508,7 +508,7 @@ func TestDoctorMissingConfigShowsBadDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix directory modes")
 	}
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	if err := os.Mkdir(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -520,8 +520,8 @@ func TestDoctorMissingConfigShowsBadDirectory(t *testing.T) {
 	if c := findDoctorCheck(t, report, "config.dir"); c.Status != DoctorProblem || c.NextStep != "chmod 700 ~/.cvkeharness" {
 		t.Fatalf("config.dir = %+v", c)
 	}
-	if c := findDoctorCheck(t, report, "config.file"); c.Status != DoctorWarning {
-		t.Fatalf("config.file = %+v", c)
+	if c := findDoctorCheck(t, report, "policy.effective"); c.Message != "skipped (config not loaded)" {
+		t.Fatalf("policy.effective = %+v", c)
 	}
 }
 
@@ -550,7 +550,7 @@ favorite_models:
 `
 
 func TestDoctorV1ConfigIsOneShortLine(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	writeDoctorFixtureConfig(t, cfgDir, doctorV1Config, 0o700, 0o600)
 	report := RunDoctor(context.Background(), doctorTestOptions(home, cfgDir))
@@ -561,9 +561,10 @@ func TestDoctorV1ConfigIsOneShortLine(t *testing.T) {
 		ID:       "config.file",
 		Name:     "Config file",
 		Status:   DoctorProblem,
-		Message:  "~/.cvkeharness/config.yaml is not a valid v2 config (15 unknown fields, e.g. api_keys, max_tokens, routing_mode)",
-		NextStep: "v2 does not read v1 configuration: move this file aside, then run cvkeharness config init",
+		Message:  `~/.cvkeharness/config.yaml: 15 unknown top-level fields ("api_keys", "max_tokens", "routing_mode"). CvkeHarness v2 does not read v1 configuration; move this file aside and create a v2 config`,
+		NextStep: "Review ~/.cvkeharness/config.yaml, then rerun cvkeharness doctor.",
 	}
+	c.Message, c.NextStep = filepath.ToSlash(c.Message), filepath.ToSlash(c.NextStep)
 	if c != want {
 		t.Fatalf("config.file =\n%+v\nwant\n%+v", c, want)
 	}
@@ -585,7 +586,7 @@ func TestDoctorV1ConfigIsOneShortLine(t *testing.T) {
 }
 
 func TestDoctorInvalidV2ConfigUsesConfigError(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	const body = `version: 2
 colour: blue
@@ -601,22 +602,21 @@ models:
 `
 	writeDoctorFixtureConfig(t, cfgDir, body, 0o700, 0o600)
 	c := findDoctorCheck(t, RunDoctor(context.Background(), doctorTestOptions(home, cfgDir)), "config.file")
-	if c.Message != "~/.cvkeharness/config.yaml is not a valid v2 config (1 unknown field: colour)" ||
-		c.NextStep != "Fix ~/.cvkeharness/config.yaml, then re-run cvkeharness doctor." {
+	if filepath.ToSlash(c.Message) != `~/.cvkeharness/config.yaml: 1 unknown top-level field ("colour")` ||
+		filepath.ToSlash(c.NextStep) != "Review ~/.cvkeharness/config.yaml, then rerun cvkeharness doctor." {
 		t.Fatalf("config.file = %+v", c)
 	}
 
 	// An old schema version is a v1 file too.
 	writeDoctorFixtureConfig(t, cfgDir, strings.Replace(body, "version: 2\ncolour: blue\n", "version: 1\n", 1), 0o700, 0o600)
 	c = findDoctorCheck(t, RunDoctor(context.Background(), doctorTestOptions(home, cfgDir)), "config.file")
-	if !strings.HasPrefix(c.Message, "~/.cvkeharness/config.yaml is not a valid v2 config (version: unsupported config schema version 1") ||
-		!strings.HasPrefix(c.NextStep, "v2 does not read v1 configuration") {
+	if !strings.Contains(c.Message, "version: unsupported config schema version 1") {
 		t.Fatalf("config.file = %+v", c)
 	}
 }
 
 func TestDoctorConfigErrorLinesStayShort(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	var b strings.Builder
 	b.WriteString("version: 2\n")
@@ -626,7 +626,7 @@ func TestDoctorConfigErrorLinesStayShort(t *testing.T) {
 	writeDoctorFixtureConfig(t, cfgDir, b.String(), 0o700, 0o600)
 	report := RunDoctor(context.Background(), doctorTestOptions(home, cfgDir))
 	assertShortLines(t, FormatDoctorText(report, false))
-	if c := findDoctorCheck(t, report, "config.file"); !strings.Contains(c.Message, "200 unknown fields, e.g. ") {
+	if c := findDoctorCheck(t, report, "config.file"); !strings.Contains(c.Message, "200 unknown top-level fields") {
 		t.Fatalf("config.file = %+v", c)
 	}
 
@@ -637,7 +637,7 @@ func TestDoctorConfigErrorLinesStayShort(t *testing.T) {
 }
 
 func TestDoctorShowsEnvPassthroughWarnings(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	writeDoctorFixtureConfig(t, cfgDir, `version: 2
 connections:
@@ -747,7 +747,7 @@ func TestDoctorSurfacesDarwinSandboxWarnings(t *testing.T) {
 			t.Fatalf("macOS runner warnings changed; update doctorDarwinWarnings:\n%q", real.Warnings)
 		}
 	}
-	home := t.TempDir()
+	home := privateTempBase(t)
 	opts := doctorTestOptions(home, filepath.Join(home, config.DirName))
 	opts.SandboxStatus = func() sandbox.Status {
 		return sandbox.Status{Available: true, Mechanism: "seatbelt", Version: "darwin 25.5.0", Warnings: doctorDarwinWarnings}
@@ -760,7 +760,7 @@ func TestDoctorSurfacesDarwinSandboxWarnings(t *testing.T) {
 			shown = append(shown, c)
 		}
 	}
-	if len(shown) != 2 || shown[0].Message != doctorDarwinWarnings[0] || shown[1].Message != doctorDarwinWarnings[2] {
+	if len(shown) != 2 || shown[0].Message != "Confined programs can read command lines from other processes running as you. Keep secrets out of command-line arguments." || shown[0].Detail != doctorDarwinWarnings[0] || shown[1].Message != doctorDarwinWarnings[2] {
 		t.Fatalf("sandbox warnings = %+v", shown)
 	}
 	for _, c := range shown {
@@ -797,7 +797,7 @@ func TestProbeLocalTCP(t *testing.T) {
 }
 
 func TestDoctorContainerTCPProbesBothPorts(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempBase(t)
 	opts := doctorTestOptions(home, filepath.Join(home, config.DirName))
 	var probed []string
 	opts.TCPProbe = func(addr string) bool {
@@ -814,7 +814,7 @@ func TestDoctorContainerTCPProbesBothPorts(t *testing.T) {
 }
 
 func TestDoctorHasNoDeprecationCheck(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempBase(t)
 	cfgDir := filepath.Join(home, config.DirName)
 	writeDoctorFixtureConfig(t, cfgDir, `version: 2
 connections:
@@ -853,5 +853,59 @@ func TestTildePath(t *testing.T) {
 	}
 	if got := tildePath(string(filepath.Separator), "/etc/x"); got != "/etc/x" {
 		t.Errorf("root home rewrote %q", got)
+	}
+}
+
+func TestDoctorRejectsIncompleteSetup(t *testing.T) {
+	t.Cleanup(func() {
+		if doctor, _, err := rootCmd.Find([]string{"doctor"}); err == nil {
+			_ = doctor.Flags().Set("no-resolve", "false")
+		}
+	})
+	_, cfgDir := setupCmdHome(t)
+	if _, err := config.Init(); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runRootCmd(t, "doctor", "--no-resolve")
+	if code != 1 || !strings.Contains(out, "[FAIL] Setup incomplete") ||
+		!strings.Contains(out, "set models.primary.connection and models.primary.model, then rerun cvkeharness doctor") {
+		t.Fatalf("starter config returned %d\n%s\n%s", code, out, errOut)
+	}
+	writeDoctorFixtureConfig(t, cfgDir, `version: 2
+connections:
+  main:
+    provider: codex
+models:
+  primary:
+    connection: main
+    model: fixture
+`, 0o700, 0o600)
+	code, out, errOut = runRootCmd(t, "doctor", "--no-resolve")
+	if code != 1 || !strings.Contains(out, "connections.main.provider: codex is not supported in v2") {
+		t.Fatalf("codex config returned %d\n%s\n%s", code, out, errOut)
+	}
+}
+
+func TestDoctorWindowsReportsProfileACL(t *testing.T) {
+	home := privateTempBase(t)
+	opts := doctorTestOptions(home, filepath.Join(home, config.DirName))
+	opts.OS = "windows"
+	report := RunDoctor(context.Background(), opts)
+	got := findDoctorCheck(t, report, "config.privacy")
+	if got.Status != DoctorWarning || !strings.Contains(got.Message, "profile ACL") || !strings.Contains(got.Message, "file://") {
+		t.Fatalf("config.privacy = %+v", got)
+	}
+}
+
+// CI uses the live status probe so a test runner cannot pass by skipping all
+// sandbox tests when its expected confinement mechanism is missing.
+func TestRequiredPlatformSandbox(t *testing.T) {
+	if os.Getenv("CVKE_REQUIRE_SANDBOX") != "1" {
+		return
+	}
+	want := map[string]string{"linux": "landlock", "darwin": "seatbelt"}[runtime.GOOS]
+	st := sandbox.Default().Status()
+	if want == "" || !st.Available || st.Mechanism != want {
+		t.Fatalf("sandbox required on %s: expected %q, got %+v", runtime.GOOS, want, st)
 	}
 }

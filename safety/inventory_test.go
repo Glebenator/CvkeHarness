@@ -7,60 +7,39 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebenator/cvkeharness/authority"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// No authority operation is needed to inspect a shell tool's effects.
-type unusedAuthority struct{ authority.Authority }
-
-func TestInventoryRegistry(t *testing.T) {
-	reg := tools.NewRegistry()
-	home, work := t.TempDir(), t.TempDir()
-	read := tools.ReadConfig{Home: home, WorkDir: work, GOOS: "linux"}
-	register := func(tool tools.Tool, err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := reg.Register(tool); err != nil {
-			t.Fatal(err)
-		}
-	}
-	register(tools.NewFileRead(read))
-	register(tools.NewFileSearch(read))
-	register(tools.NewLogInspect(read))
-	register(tools.NewServiceInspect(read))
-	policy, err := sp.Resolve(sp.DefaultSelection())
+func TestDefaultInventory(t *testing.T) {
+	runs, err := DefaultInventory(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	register(tools.NewShellTool(tools.ShellConfig{
-		Policy: policy, Home: home, WorkDir: work,
-		Authority: unusedAuthority{}, Principal: "fixture",
-	}))
-	web, err := tools.NewWebTools(tools.WebConfig{APIKey: "fixture"})
-	if err != nil {
-		t.Fatal(err)
+	if len(runs) != 2 || runs[0].TavilyEnabled || !runs[1].TavilyEnabled {
+		t.Fatalf("inventory runs = %+v", runs)
 	}
-	for _, tool := range web {
-		register(tool, nil)
-	}
-
-	report := InventoryRegistry(reg)
-	for _, failure := range report.Failures {
-		t.Error(failure)
-	}
-	var names []string
-	for _, entry := range report.Tools {
-		names = append(names, entry.Name)
-		if len(entry.Settings) == 0 {
-			t.Errorf("%s: no inventoried effects", entry.Name)
+	for _, run := range runs {
+		for _, failure := range run.Failures {
+			t.Error(failure)
+		}
+		for _, tool := range run.Tools {
+			if len(tool.Settings) == 0 && tool.Refusal == "" {
+				t.Errorf("%s has neither inventoried effects nor an explicit refusal", tool.Name)
+			}
 		}
 	}
-	if !slices.Equal(names, reg.Names()) {
-		t.Fatalf("inventory names %v differ from registry names %v", names, reg.Names())
+	want := []string{"web_fetch", "web_search"}
+	for _, tool := range runs[0].Tools {
+		want = append(want, tool.Name)
+	}
+	slices.Sort(want)
+	var withTavily []string
+	for _, tool := range runs[1].Tools {
+		withTavily = append(withTavily, tool.Name)
+	}
+	if !slices.Equal(withTavily, want) {
+		t.Errorf("inventory tools with Tavily = %v, want %v", withTavily, want)
 	}
 }
 
@@ -94,5 +73,11 @@ func TestInventoryReportsContractFailures(t *testing.T) {
 		if !slices.ContainsFunc(report.Failures, func(f string) bool { return strings.Contains(f, want) }) {
 			t.Errorf("missing %q in %v", want, report.Failures)
 		}
+	}
+}
+
+func TestEmptyRegistryFailsInventory(t *testing.T) {
+	if InventoryRegistry(tools.NewRegistry()).Passed() {
+		t.Fatal("inventory passed an empty registry")
 	}
 }
