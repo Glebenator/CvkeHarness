@@ -12,16 +12,15 @@ import (
 // (internal/shell/taint.go) and that all read paths agree on one file.
 func TestTaintRuleIsConsistent(t *testing.T) {
 	for path, want := range map[string]string{
-		"/var/log/nginx/error.log":       "log",
-		"/var/log/syslog":                "log",
-		"/srv/app/worker.log":            "log",
-		"/srv/app/worker.log.3":          "log",
-		"/tmp/upload.txt":                "temp",
-		"/var/tmp/x":                     "temp",
-		"/dev/shm/x":                     "temp",
-		filepath.Join(os.TempDir(), "x"): "temp",
-		"/etc/nginx/nginx.conf":          "",
-		"/srv/app/config.yaml":           "",
+		"/var/log/nginx/error.log": "log",
+		"/var/log/syslog":          "log",
+		"/srv/app/worker.log":      "log",
+		"/srv/app/worker.log.3":    "log",
+		"/tmp/upload.txt":          "temp",
+		"/var/tmp/x":               "temp",
+		"/dev/shm/x":               "temp",
+		"/etc/nginx/nginx.conf":    "",
+		"/srv/app/config.yaml":     "",
 	} {
 		if got := TaintForPath(path); got != want {
 			t.Errorf("TaintForPath(%q) = %q, want %q", path, got, want)

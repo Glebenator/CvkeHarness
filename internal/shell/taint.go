@@ -3,6 +3,7 @@ package shell
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
@@ -22,9 +23,12 @@ import (
 //	  /private/var/log, /Library/Logs, the
 //	  configured log_inspect root)
 //	a file named *.log or *.log.* anywhere          yes       log
-//	a file under a shared temp location (/tmp,      yes       temp
-//	  /var/tmp, /dev/shm, the OS temp dir, and
-//	  their /private aliases on macOS)
+//	a path in /tmp, /var/tmp, /dev/shm or their      yes       temp
+//	  /private aliases, in a world-writable or
+//	  sticky directory, or in a group-writable
+//	  OS temp directory
+//	a path in a private per-user temp directory   no        (unless another
+//	                                                          row applies)
 //	remote output (ssh)                            yes       ssh
 //	a shell command that was not direct-exec        yes       approved
 //	  (an approved Tier B command: its reads are
@@ -49,13 +53,19 @@ const (
 // logRoots and tempRoots are the fixed rows of the taint rule.
 var (
 	logRoots  = []string{"/var/log", "/private/var/log", "/Library/Logs"}
-	tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp"}
+	tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp", "/private/dev/shm"}
 )
 
 // PathTaint applies the taint rule to one resolved (symlink-free) path and
 // returns its kind (TaintLog, TaintTemp) or "" for an ordinary file.
 // extraLogDirs are further log directories (log_inspect's configured root).
 func PathTaint(real string, extraLogDirs ...string) string {
+	return pathTaint(real, make(map[string]bool), extraLogDirs...)
+}
+
+// pathTaint shares a directory cache across operands of one result. A new
+// result checks current permissions again, including chmods or replacements.
+func pathTaint(real string, sharedDirs map[string]bool, extraLogDirs ...string) string {
 	if real == "" || !filepath.IsAbs(real) {
 		return ""
 	}
@@ -69,19 +79,47 @@ func PathTaint(real string, extraLogDirs ...string) string {
 	if strings.HasSuffix(base, ".log") || strings.Contains(base, ".log.") {
 		return TaintLog
 	}
-	temps := tempRoots
-	if dir := os.TempDir(); filepath.IsAbs(dir) {
-		temps = append(append([]string(nil), tempRoots...), filepath.Clean(dir))
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			temps = append(temps, real)
-		}
-	}
-	for _, root := range temps {
+	for _, root := range tempRoots {
 		if keyUnder(clean, root) {
 			return TaintTemp
 		}
 	}
+	// Windows file mode bits do not describe ACLs.
+	if runtime.GOOS != "windows" && sharedDirectoryTree(clean, sharedDirs) {
+		return TaintTemp
+	}
 	return ""
+}
+
+func sharedDirectoryTree(path string, cache map[string]bool) bool {
+	if shared, ok := cache[path]; ok {
+		return shared
+	}
+	info, err := os.Stat(path)
+	shared := err == nil && info.IsDir() && sharedDirectory(path, info)
+	if parent := filepath.Dir(path); !shared && parent != path {
+		shared = sharedDirectoryTree(parent, cache)
+	}
+	cache[path] = shared
+	return shared
+}
+
+func sharedDirectory(path string, info os.FileInfo) bool {
+	mode := info.Mode()
+	if mode&(os.ModeSticky|0o002) != 0 {
+		return true
+	}
+	if ownedByCurrentUser(info) && mode.Perm()&0o022 == 0 {
+		return false
+	}
+	if mode.Perm()&0o020 == 0 {
+		return false
+	}
+	temp := os.TempDir()
+	if real, err := filepath.EvalSymlinks(temp); err == nil {
+		temp = real
+	}
+	return pathKey(path) == pathKey(temp)
 }
 
 // outputTaint is the taint label of this execution's output (see the taint

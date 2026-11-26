@@ -319,10 +319,10 @@ func TestOutputMaskCapAndTaint(t *testing.T) {
 	secrets.RegisterLiteral(key)
 	limit := e.Policy.Int(sp.SettingMaxOutputBytes)
 	file := key + "\n" + strings.Repeat("a", limit) + "\n"
-	if err := os.WriteFile(filepath.Join(e.Options.Dir, "log"), []byte(file), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.Options.Dir, "fixture.log"), []byte(file), 0600); err != nil {
 		t.Fatal(err)
 	}
-	x, err := e.Preflight("cat log")
+	x, err := e.Preflight("cat fixture.log")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +404,6 @@ func TestOutputTaintRule(t *testing.T) {
 		{"ls " + home, false},
 		{"cat /var/log/system.log", true},
 		{"ls /tmp", true},
-		{"ls " + os.TempDir(), true},
 	} {
 		x, err := e.Preflight(tc.command)
 		if err != nil {
@@ -422,25 +421,72 @@ func TestOutputTaintRule(t *testing.T) {
 
 func TestPathTaintTable(t *testing.T) {
 	for path, want := range map[string]string{
-		"/var/log/syslog":                TaintLog,
-		"/private/var/log/system.log":    TaintLog,
-		"/Library/Logs/x":                TaintLog,
-		"/srv/app/current.log":           TaintLog,
-		"/srv/app/current.log.1":         TaintLog,
-		"/srv/app/current.log.gz":        TaintLog,
-		"/opt/logs/x":                    TaintLog, // extra log dir below
-		"/tmp/upload":                    TaintTemp,
-		"/var/tmp/x":                     TaintTemp,
-		"/dev/shm/x":                     TaintTemp,
-		"/private/tmp/x":                 TaintTemp,
-		filepath.Join(os.TempDir(), "x"): TaintTemp,
-		"/etc/hosts":                     "",
-		"/srv/app/config.yaml":           "",
-		"/srv/app/catalog":               "",
-		"relative.log":                   "",
+		"/var/log/syslog":             TaintLog,
+		"/private/var/log/system.log": TaintLog,
+		"/Library/Logs/x":             TaintLog,
+		"/srv/app/current.log":        TaintLog,
+		"/srv/app/current.log.1":      TaintLog,
+		"/srv/app/current.log.gz":     TaintLog,
+		"/opt/logs/x":                 TaintLog, // extra log dir below
+		"/tmp/upload":                 TaintTemp,
+		"/var/tmp/x":                  TaintTemp,
+		"/dev/shm/x":                  TaintTemp,
+		"/private/tmp/x":              TaintTemp,
+		"/etc/hosts":                  "",
+		"/srv/app/config.yaml":        "",
+		"/srv/app/catalog":            "",
+		"relative.log":                "",
 	} {
 		if got := PathTaint(path, "/opt/logs"); got != want {
 			t.Errorf("PathTaint(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestPathTaintChecksTempDirectoryPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix directory permission bits")
+	}
+	dir, err := os.MkdirTemp(".", ".taint-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", root)
+	if got := PathTaint(filepath.Join(root, "note.txt")); got != "" {
+		t.Errorf("private per-user temp directory taints: %q", got)
+	}
+	if err := os.Chmod(root, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if got := PathTaint(filepath.Join(root, "note.txt")); got != TaintTemp {
+		t.Errorf("group-writable OS temp directory taint = %q, want %q", got, TaintTemp)
+	}
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", filepath.Join(root, "unused"))
+	for name, mode := range map[string]os.FileMode{
+		"public": 0o777,
+		"sticky": 0o755 | os.ModeSticky,
+	} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if got := PathTaint(filepath.Join(dir, "nested", "note.txt")); got != TaintTemp {
+			t.Errorf("%s directory taint = %q, want %q", name, got, TaintTemp)
 		}
 	}
 }
