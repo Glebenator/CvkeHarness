@@ -199,3 +199,12 @@ func TestFormatCardShowsEachPathOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatCardListsTargetsOfAMultiTargetTier1Action(t *testing.T) {
+	req := sampleTier1Request()
+	req.Card.Changes = append(req.Card.Changes, Change{Kind: ChangeService, Subject: "php-fpm.service", Action: "restart"})
+	out := FormatCard(req, FormatOptions{Now: fixedNow, Width: 100})
+	if !strings.Contains(out, "Targets:       nginx.service, php-fpm.service") || strings.Contains(out, "(re-type)") {
+		t.Errorf("multi-target Tier 1 card:\n%s", out)
+	}
+}

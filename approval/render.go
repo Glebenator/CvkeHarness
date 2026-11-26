@@ -69,7 +69,11 @@ func FormatCard(req Request, opts FormatOptions) string {
 		if reasons := tier2Reasons(req.Card); len(reasons) > 0 {
 			writeKV(w, style, "Why Tier 2:", style.redBold(strings.Join(reasons, ", ")))
 		}
-		if targets := formatTargets(req.Card); targets != "" {
+	}
+	// Every Tier 2 card, and any card whose action touches more than one
+	// target, lists them all up front, highest risk first.
+	if tier == Tier2 || len(Targets(req.Card)) > 1 {
+		if targets := formatTargets(req.Card, tier == Tier2); targets != "" {
 			writeKV(w, style, "Targets:", targets)
 		}
 	}
@@ -205,12 +209,15 @@ const maxListedTargets = 8
 
 // formatTargets lists every distinct target the action mutates or
 // contacts, highest risk first, marking the one the operator re-types.
-func formatTargets(card EffectCard) string {
+func formatTargets(card EffectCard, retype bool) string {
 	targets := Targets(card)
 	if len(targets) == 0 {
 		return ""
 	}
-	salient := SalientTarget(card)
+	salient := ""
+	if retype {
+		salient = SalientTarget(card)
+	}
 	parts := make([]string, 0, min(len(targets), maxListedTargets)+1)
 	for i, t := range targets {
 		if i == maxListedTargets {
