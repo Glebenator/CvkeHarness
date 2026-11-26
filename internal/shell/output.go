@@ -62,6 +62,9 @@ func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Out
 	if omitted := outOmitted + errOmitted; omitted > 0 {
 		notes = append(notes, fmt.Sprintf("[output truncated: %d bytes omitted (stdout %d, stderr %d)]", omitted, outOmitted, errOmitted))
 	}
+	if x.ordinaryExit(exit) && !r.TimedOut && !r.Canceled {
+		notes = append(notes, "[grep exit status 1: no lines matched; this is an answer, not an error]")
+	}
 	switch {
 	case r.TimedOut:
 		notes = append(notes, fmt.Sprintf("[timed out after %s; every stage was killed]", timeout))

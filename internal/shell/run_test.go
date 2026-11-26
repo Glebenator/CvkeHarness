@@ -332,3 +332,55 @@ func TestOutputMaskCapAndTaint(t *testing.T) {
 		t.Fatalf("output metadata incomplete: truncated=%v bytes=%d taint=%q err=%v", out.Truncated, len(out.Text), out.Taint, err)
 	}
 }
+
+func TestRequireApprovalForcesAnApproval(t *testing.T) {
+	e, _ := executionEngine(t, "printf")
+	x, err := e.Preflight(`printf ok`)
+	if err != nil || x.NeedsApproval() {
+		t.Fatalf("preflight: %+v %v", x.Assessment(), err)
+	}
+	x.RequireApproval()
+	if !x.NeedsApproval() {
+		t.Fatal("RequireApproval did not require an approval")
+	}
+	if _, err := x.Run(t.Context(), nil); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("forced execution ran without an approval: %v", err)
+	}
+	if _, err := x.Run(t.Context(), approveOnce([32]byte{1})); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("forced execution ran on a mismatched approval: %v", err)
+	}
+	if out, err := x.Run(t.Context(), approveOnce(x.Digest())); err != nil || !strings.HasSuffix(out.Text, "ok") {
+		t.Fatalf("forced execution with its approval: %+v %v", out, err)
+	}
+}
+
+func TestRunReportsFailedExecutions(t *testing.T) {
+	e, _ := executionEngine(t, "sleep")
+	s := sp.DefaultSelection()
+	if err := s.SetOverride(sp.SettingTimeoutSeconds, "1"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := sp.Resolve(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Policy = p
+	x, err := e.Preflight(`sleep 5`)
+	if err != nil || !x.NeedsApproval() {
+		t.Fatalf("preflight: %+v %v", x.Assessment(), err)
+	}
+	out, err := x.Run(t.Context(), approveOnce(x.Digest()))
+	if !errors.Is(err, context.DeadlineExceeded) || !out.Failed || !strings.HasPrefix(out.FailDetail, "timed out") {
+		t.Fatalf("timeout: %+v %v", out, err)
+	}
+	x, err = e.Preflight(`sleep 5`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	out, err = x.Run(ctx, func(context.Context, [32]byte) (bool, error) { return true, nil })
+	if err == nil || !out.Failed {
+		t.Fatalf("canceled: %+v %v", out, err)
+	}
+}

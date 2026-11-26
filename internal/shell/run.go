@@ -69,6 +69,9 @@ type Execution struct {
 	interpreter string
 	digest      [32]byte
 	ran         atomic.Bool
+	// forced is set by RequireApproval: Run then consumes an approval even
+	// for an execution that would not need one.
+	forced atomic.Bool
 }
 
 func (x *Execution) Assessment() Assessment {
@@ -99,8 +102,14 @@ func (x *Execution) Interpreter() string { return x.interpreter }
 // only a confined execution the policy allows outright runs without one.
 // Caller-supplied target and taint can raise the broker's floor further.
 func (x *Execution) NeedsApproval() bool {
-	return !x.Confined() || x.assessment.Decision != sp.DecisionAllow
+	return x.forced.Load() || !x.Confined() || x.assessment.Decision != sp.DecisionAllow
 }
+
+// RequireApproval makes Run consume an approval bound to Digest even when
+// the execution would run without one (the caller's own decision was ask,
+// for example after a taint lock escalated an allow). It only ever makes
+// Run stricter; there is no way to undo it.
+func (x *Execution) RequireApproval() { x.forced.Store(true) }
 
 func cloneStages(stages []Stage) []Stage {
 	out := make([]Stage, len(stages))
@@ -291,6 +300,13 @@ type Output struct {
 	// StageExitCodes has every stage's, in order.
 	ExitCode       int
 	StageExitCodes []int
+	// Failed reports that the command ran but did not succeed: the last
+	// stage exited non-zero, it timed out or was canceled, or it could not
+	// be started. A non-zero status that is an ordinary answer (grep
+	// exiting 1 for "no lines matched" on the direct route) is not a
+	// failure; the output says so instead. FailDetail is a short reason.
+	Failed     bool
+	FailDetail string
 }
 
 // Run executes a preflighted description at most once. An execution that
@@ -398,26 +414,43 @@ func (x *Execution) Run(ctx context.Context, approve Approver) (Output, error) {
 		StdoutCap: limit + captureMargin, StderrCap: limit + captureMargin,
 	}, cmds...)
 	if err != nil {
-		return Output{}, fmt.Errorf("shell start: %s", secrets.Mask(err.Error()))
+		return Output{Failed: true, FailDetail: "could not start"}, fmt.Errorf("shell start: %s", secrets.Mask(err.Error()))
 	}
 	out := x.output(r, limit, timeout)
+	fail := func(detail string, err error) (Output, error) {
+		out.Failed, out.FailDetail = true, detail
+		return out, err
+	}
 	for _, stage := range r.Stages {
 		if errors.Is(stage.Err, proc.ErrSudoPassword) {
-			return out, proc.ErrSudoPassword
+			return fail("sudo needs a password", proc.ErrSudoPassword)
 		}
 	}
 	switch {
 	case r.TimedOut:
-		return out, fmt.Errorf("shell command timed out after %s: %w", timeout, context.DeadlineExceeded)
+		return fail("timed out after "+timeout.String(), fmt.Errorf("shell command timed out after %s: %w", timeout, context.DeadlineExceeded))
 	case r.Canceled:
-		return out, context.Cause(ctx)
+		return fail("canceled", context.Cause(ctx))
 	}
 	for _, stage := range r.Stages {
 		// Post-exit cleanup problems and a descendant holding the output
 		// open are annotated in the output; the invocation completed.
 		if stage.Err != nil && !errors.Is(stage.Err, exec.ErrWaitDelay) {
-			return out, fmt.Errorf("shell process: %s", secrets.Mask(stage.Err.Error()))
+			return fail("process error", fmt.Errorf("shell process: %s", secrets.Mask(stage.Err.Error())))
 		}
 	}
+	if out.ExitCode != 0 && !x.ordinaryExit(out.ExitCode) {
+		out.Failed, out.FailDetail = true, fmt.Sprintf("exit status %d", out.ExitCode)
+	}
 	return out, nil
+}
+
+// ordinaryExit reports a non-zero last-stage status that answers the
+// question rather than signalling a failure: grep (direct route) exits 1
+// when no line matched.
+func (x *Execution) ordinaryExit(code int) bool {
+	if x.mode != confined && x.mode != unconfined || len(x.stages) == 0 {
+		return false
+	}
+	return code == 1 && filepath.Base(x.stages[len(x.stages)-1].Argv[0]) == "grep"
 }

@@ -32,6 +32,9 @@ const ShellActionKind = "shell"
 // ShellConfig comes from the agent's resolved policy and operator settings.
 // In particular, use Config.EffectiveSandboxMode for the invocation's context.
 type ShellConfig struct {
+	// Policy is ignored: the tool reads Authority.Policy() at every
+	// Preflight, Effects, Review and Run, so decisions, limits and the
+	// protect_* settings follow a reload. Kept until callers drop it.
 	Policy        sp.EffectivePolicy
 	Mode          config.SandboxMode
 	Sandbox       sandbox.Runner
@@ -58,8 +61,12 @@ type ShellConfig struct {
 //     wrapping ErrNotApprovable (a *RefusalError) is a final refusal:
 //     report it to the model and never show an approval card. Any other
 //     error is an argument error, reported the same way.
-//  2. If ShellReview.NeedsApproval is false, call Run(ctx, args): it is a
-//     confined read the policy allows outright (Card.Tier is Tier 0).
+//  2. If ShellReview.NeedsApproval is false and the caller's own decision
+//     is allow, call Run(ctx, args): it is a confined read the policy
+//     allows outright (Card.Tier is Tier 0). When the caller's decision is
+//     ask anyway (a taint lock escalated it), approve and mint as in steps
+//     3-4 and call Run(WithGrantRequired(ctx), args): Run then consumes a
+//     grant for its fresh scope whatever its own preflight says.
 //  3. Otherwise show ShellReview.Card with GrantDigest set to
 //     Authority.ScopeDigest(ctx, ShellReview.Scope) and ask the broker. The
 //     card's Tier is at least Tier 1 whenever approval is needed.
@@ -77,6 +84,10 @@ type ShellConfig struct {
 //
 // Nothing the model controls can supply or alter an approval: Run accepts
 // only a grant the Authority minted for the scope it derives itself.
+//
+// The effective policy is read from Authority.Policy() at every step, so a
+// reload changes decisions, limits and path protections immediately (and,
+// through the digest, invalidates grants minted under the old policy).
 type ShellTool struct {
 	engine    shell.Engine
 	authority authority.Authority
@@ -125,7 +136,7 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 	return &ShellTool{
 		engine: shell.Engine{
 			Options: shell.Options{Dir: cfg.WorkDir, Home: cfg.Home, Protected: set},
-			Policy:  cfg.Policy, Sandbox: cfg.Sandbox, AllowUnconfined: cfg.Mode == config.SandboxPreferred,
+			Sandbox: cfg.Sandbox, AllowUnconfined: cfg.Mode == config.SandboxPreferred,
 			ReadRoots: slices.Clone(cfg.ReadRoots), Env: cfg.Env,
 		},
 		authority: cfg.Authority,
@@ -134,6 +145,34 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 }
 
 func (*ShellTool) Name() string { return ShellActionKind }
+
+type grantRequiredKey struct{}
+
+// WithGrantRequired marks ctx so that ShellTool.Run consumes an Authority
+// grant for the scope of its fresh preflight even when that preflight says
+// no approval is needed. The agent loop sets it whenever its final decision
+// for the call was ask. The marker can only make Run stricter: without it
+// Run still consumes a grant whenever its own preflight needs approval.
+//
+// The typed read tools (log_inspect, service_inspect) also read it: a
+// diagnostic command that would run unconfined runs only when the call was
+// approved (see ReadConfig.Mode).
+func WithGrantRequired(ctx context.Context) context.Context {
+	return context.WithValue(ctx, grantRequiredKey{}, true)
+}
+
+// grantRequired reports whether ctx carries WithGrantRequired.
+func grantRequired(ctx context.Context) bool {
+	v, _ := ctx.Value(grantRequiredKey{}).(bool)
+	return v
+}
+
+// preflight runs the engine under the Authority's current policy.
+func (t *ShellTool) preflight(command string) (*shell.Execution, error) {
+	engine := t.engine
+	engine.Policy = t.authority.Policy()
+	return engine.Preflight(command)
+}
 
 func (*ShellTool) Description() string {
 	return "Run a shell command under the operator's policy. Simple read-only commands and pipelines can run directly. Other commands may require human approval."
@@ -182,8 +221,9 @@ type ShellReview struct {
 	ExecutionDigest [32]byte
 	NeedsApproval   bool
 	// Scope is the Authority grant scope an approval must be minted for.
-	// It is meaningful only when NeedsApproval is set and Preflight
-	// returned no error.
+	// It is meaningful whenever Preflight returned no error: an approval is
+	// needed when NeedsApproval is set, or when the caller marks Run with
+	// WithGrantRequired.
 	Scope authority.GrantScope
 	// Interpreter is the shell that interprets the approved bytes, or ""
 	// when the command is executed directly (no shell) or through sudo.
@@ -197,7 +237,7 @@ func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
 	if err != nil {
 		return ShellReview{}, err
 	}
-	x, err := t.engine.Preflight(command)
+	x, err := t.preflight(command)
 	a := x.Assessment()
 	review := ShellReview{
 		Assessment: a, ExecutionDigest: x.Digest(), NeedsApproval: x.NeedsApproval(),
@@ -398,9 +438,10 @@ func changeFromEffect(effect sp.Effect) (approval.ChangeKind, string) {
 	}
 }
 
-// Run executes args. An execution that needs approval runs only after it
-// consumes, exactly once, the Authority grant for the scope rebuilt from a
-// fresh preflight of args (see ShellTool). A refusal is a *RefusalError; a
+// Run executes args. An execution that needs approval (or any execution,
+// under WithGrantRequired) runs only after it consumes, exactly once, the
+// Authority grant for the scope rebuilt from a fresh preflight of args
+// (see ShellTool). A refusal is a *RefusalError; a
 // missing, mismatched or spent grant is shell.ErrApprovalRequired; a sudo
 // that wanted a password is proc.ErrSudoPassword.
 func (t *ShellTool) Run(ctx context.Context, args json.RawMessage) (Result, error) {
@@ -408,13 +449,16 @@ func (t *ShellTool) Run(ctx context.Context, args json.RawMessage) (Result, erro
 	if err != nil {
 		return Result{}, err
 	}
-	x, err := t.engine.Preflight(command)
+	x, err := t.preflight(command)
 	if err != nil {
 		return Result{}, refusal(err)
+	}
+	if grantRequired(ctx) {
+		x.RequireApproval()
 	}
 	host := x.Assessment().Host
 	out, err := x.Run(ctx, func(ctx context.Context, digest [32]byte) (bool, error) {
 		return t.authority.ConsumeGrant(ctx, t.scope(args, host, digest))
 	})
-	return Result{Output: out.Text, Truncated: out.Truncated, Taint: out.Taint}, err
+	return Result{Output: out.Text, Truncated: out.Truncated, Taint: out.Taint, Failed: out.Failed, FailDetail: out.FailDetail}, err
 }

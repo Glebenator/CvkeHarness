@@ -209,7 +209,7 @@ func TestShellToolGrantBoundToCwdAndPolicy(t *testing.T) {
 		t.Fatalf("grant used from another cwd: %v", err)
 	}
 	cfg = f.cfg
-	cfg.Policy = shellPolicy(t, map[string]string{sp.SettingTimeoutSeconds: "7"})
+	cfg.Authority = &swappableAuthority{Authority: f.auth, policy: shellPolicy(t, map[string]string{sp.SettingTimeoutSeconds: "7"})}
 	stricter, err := NewShellTool(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -509,6 +509,148 @@ func TestShellToolOperationSubjects(t *testing.T) {
 		if len(card.Changes) == 0 || card.Changes[0].Subject != tc.subject || card.SalientTarget != tc.salient ||
 			card.Tier != approval.Tier2 || approval.SalientTarget(card) != tc.salient {
 			t.Errorf("%q: %+v", tc.command, card)
+		}
+	}
+}
+
+// swappableAuthority serves a replaceable policy snapshot on top of a real
+// Authority, standing in for a configuration reload.
+type swappableAuthority struct {
+	authority.Authority
+	mu     sync.Mutex
+	policy sp.EffectivePolicy
+}
+
+func (s *swappableAuthority) Policy() sp.EffectivePolicy {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.policy
+}
+
+func (s *swappableAuthority) set(p sp.EffectivePolicy) {
+	s.mu.Lock()
+	s.policy = p
+	s.mu.Unlock()
+}
+
+func TestShellToolGrantRequiredMarker(t *testing.T) {
+	requireSystem(t, "cat")
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(f.dir, name), []byte(name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("a", filepath.Join(f.dir, "f")); err != nil {
+		t.Fatal(err)
+	}
+	args := json.RawMessage(`{"command":"cat f"}`)
+	review, err := f.tool.Preflight(args)
+	if err != nil || review.NeedsApproval {
+		t.Fatalf("confined read should not need approval on its own: %+v %v", review, err)
+	}
+	marked := WithGrantRequired(t.Context())
+	if _, err := f.tool.Run(marked, args); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("marked run without a grant: %v", err)
+	}
+	// The unmarked context still runs the allowed confined read.
+	if out, err := f.tool.Run(t.Context(), args); err != nil || !strings.HasSuffix(out.Output, "a\n") {
+		t.Fatalf("unmarked read: %+v %v", out, err)
+	}
+	if _, err := f.auth.MintGrant(t.Context(), review.Scope, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.tool.Run(marked, args); err != nil || !strings.HasSuffix(out.Output, "a\n") {
+		t.Fatalf("marked run with a grant: %+v %v", out, err)
+	}
+	if _, err := f.tool.Run(marked, args); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("grant was not consumed: %v", err)
+	}
+	// A target swapped between review and run is refused.
+	review, err = f.tool.Preflight(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.auth.MintGrant(t.Context(), review.Scope, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.dir, "f")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("b", filepath.Join(f.dir, "f")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.tool.Run(marked, args); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("swapped target ran on the reviewed grant: %v", err)
+	}
+}
+
+func TestShellToolFollowsPolicyReload(t *testing.T) {
+	requireSystem(t, "printf", "cat")
+	p := shellPolicy(t, nil)
+	dir := t.TempDir()
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	auth := &swappableAuthority{Authority: testAuthority(t, p), policy: p}
+	tool, err := NewShellTool(ShellConfig{
+		Policy: p, Mode: config.SandboxRequired, Sandbox: shellTestRunner{true}, Home: dir, WorkDir: dir,
+		Authority: auth, Principal: "operator",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := json.RawMessage(`{"command":"printf ready"}`)
+	if review, err := tool.Preflight(read); err != nil || review.NeedsApproval {
+		t.Fatalf("read before reload: %+v %v", review, err)
+	}
+	// Reads now ask: decisions follow the reload.
+	auth.set(shellPolicy(t, map[string]string{sp.SettingReadCommands: "ask"}))
+	if review, err := tool.Preflight(read); err != nil || !review.NeedsApproval {
+		t.Fatalf("read after reload to ask: %+v %v", review, err)
+	}
+	if _, err := tool.Run(t.Context(), read); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Fatalf("read ran under the stale allow: %v", err)
+	}
+	// Reads are denied: the refusal follows the reload too.
+	auth.set(shellPolicy(t, map[string]string{sp.SettingReadCommands: "deny"}))
+	if _, err := tool.Run(t.Context(), read); !errors.Is(err, ErrNotApprovable) {
+		t.Fatalf("read ran under a stale policy: %v", err)
+	}
+	// Limits follow the reload: a smaller command limit refuses.
+	auth.set(shellPolicy(t, map[string]string{sp.SettingMaxCommandBytes: "256"}))
+	long, _ := json.Marshal(map[string]string{"command": "printf " + strings.Repeat("x", 300)})
+	if _, err := tool.Preflight(long); !errors.Is(err, ErrNotApprovable) {
+		t.Fatalf("command limit did not follow the reload: %v", err)
+	}
+}
+
+func TestShellToolResultFailed(t *testing.T) {
+	requireSystem(t, "cat", "grep", "printf")
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	if err := os.WriteFile(filepath.Join(f.dir, "f"), []byte("alpha\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command string
+		failed  bool
+		note    string
+	}{
+		{"cat f", false, ""},
+		{"cat missing", true, ""},
+		{"grep beta f", false, "no lines matched"},
+		{"grep alpha missing", true, ""}, // grep exits 2 on an error
+		{"printf x | grep beta", false, "no lines matched"},
+		{"grep beta f | cat", false, ""}, // the last stage decides
+	} {
+		args, _ := json.Marshal(map[string]string{"command": tc.command})
+		res, err := f.tool.Run(t.Context(), args)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.command, err)
+		}
+		if res.Failed != tc.failed || (res.Failed && !strings.HasPrefix(res.FailDetail, "exit status ")) ||
+			!strings.Contains(res.Output, tc.note) {
+			t.Errorf("%q: failed=%v detail=%q output=%q", tc.command, res.Failed, res.FailDetail, res.Output)
 		}
 	}
 }
