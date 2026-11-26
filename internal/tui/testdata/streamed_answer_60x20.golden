@@ -1,0 +1,20 @@
+[web-01 · STAGING] [reasonable]
+[SBX: SEATBELT] [TAINT: CLEAN]
+[1 Chat] · 2 Approvals · 3 Jobs · 4 Config     claude-sonnet
+ You
+   Why is nginx using so much disk?
+
+ Assistant
+   The access log under /var/log/nginx/access.log has grown
+   to 4.2 GiB.
+   Logrotate did not run because the daily timer is
+   inactive.
+
+ ! Context trimmed: 1 older message dropped.
+
+
+┌──────────────────────────────────────────────────────────┐
+│› Ask something… (Enter to send, Ctrl+J for newline)      │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+Enter send · Ctrl+J newline          tokens 1.2k in / 86 out

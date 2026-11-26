@@ -61,7 +61,13 @@ type ChatView struct {
 // NewChatView constructs a ChatView bound to theme.
 func NewChatView(theme Theme) *ChatView {
 	ta := textarea.New()
-	ta.Prompt, ta.ShowLineNumbers, ta.CharLimit = "› ", false, 0
+	ta.ShowLineNumbers, ta.CharLimit = false, 0
+	ta.SetPromptFunc(2, func(lineIdx int) string {
+		if lineIdx == 0 {
+			return "› "
+		}
+		return "  "
+	})
 	ta.Placeholder = "Ask something… (Enter to send, Ctrl+J for newline)"
 	ta.SetHeight(2)
 	base := theme.Renderer.NewStyle()
@@ -283,7 +289,7 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 			c.scrollBy(1)
 		case "g", "home":
 			c.ensureLines()
-			c.scrollOffset, c.follow = 0, c.maxOffset() == 0
+			c.scrollOffset, c.follow = 0, false
 		case "G":
 			c.jumpToBottom()
 		case "[", "]":

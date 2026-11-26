@@ -391,21 +391,44 @@ func (s *Shell) renderFooter(width int) string {
 	} else if v := s.views[s.activeView]; v != nil {
 		hints = v.Hints()
 	}
-	parts := make([]string, len(hints))
-	for i, h := range hints {
-		parts[i] = s.theme.Accent.Render(h.Key) + " " + s.theme.Muted.Render(h.Label)
+	usageStr := formatUsage(s.chat.Usage())
+	right, rightW := "", 0
+	if usageStr != "" {
+		right = s.theme.Muted.Render(usageStr)
+		rightW = ansi.StringWidth(right)
 	}
-	left := strings.Join(parts, s.theme.Subtle.Render(" · "))
-	if u := formatUsage(s.chat.Usage()); u != "" {
-		right := s.theme.Muted.Render(u)
-		if gap := width - ansi.StringWidth(left) - ansi.StringWidth(right); gap >= 2 {
-			return clampFrame(left+strings.Repeat(" ", gap)+right, width)
-		}
-		if maxLeft := width - ansi.StringWidth(right) - 2; maxLeft >= 12 {
-			return clampFrame(ansi.Truncate(left, maxLeft, "…")+"  "+right, width)
-		}
+	budget := width
+	if rightW > 0 && rightW+2 < width {
+		budget = width - rightW - 2
 	}
-	return clampFrame(left, width)
+	sep := s.theme.Subtle.Render(" · ")
+	sepW := ansi.StringWidth(sep)
+	var left strings.Builder
+	leftW := 0
+	for _, h := range hints {
+		item := s.theme.Accent.Render(h.Key) + " " + s.theme.Muted.Render(h.Label)
+		iw := ansi.StringWidth(item)
+		addW := iw
+		if leftW > 0 {
+			addW += sepW
+		}
+		if leftW+addW > budget {
+			if leftW == 0 {
+				left.WriteString(ansi.Truncate(item, budget, "…"))
+				leftW = ansi.StringWidth(left.String())
+			}
+			break
+		}
+		if leftW > 0 {
+			left.WriteString(sep)
+		}
+		left.WriteString(item)
+		leftW += addW
+	}
+	if rightW > 0 && leftW+2+rightW <= width {
+		return clampFrame(left.String()+strings.Repeat(" ", width-leftW-rightW)+right, width)
+	}
+	return clampFrame(left.String(), width)
 }
 
 func formatUsage(u provider.Usage) string {

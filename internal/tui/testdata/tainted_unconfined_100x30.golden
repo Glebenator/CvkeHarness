@@ -1,0 +1,30 @@
+[prod-db-01 · PROD] [SANDBOX: UNCONFINED] [TAINT: TAINTED (2) · web_fetch…] [PROFILE: extra_strict]
+[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                                     gpt-5
+ ! Sandbox unavailable (UNCONFINED): Landlock unavailable; reads require approval
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│› Ask something… (Enter to send, Ctrl+J for newline)                                              │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+Enter send · Ctrl+J newline · PgUp/Dn scroll · Ctrl+P/N tools · Ctrl+E expand · ? help

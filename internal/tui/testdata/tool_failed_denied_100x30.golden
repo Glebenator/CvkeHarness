@@ -1,0 +1,30 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
+ You
+   Inspect service and clean root
+
+ ▸ [+] → shell: systemctl status nginx (confined) · ✗ exit status 1 · 3 lines
+   [+] → shell: rm -rf /etc/nginx (UNCONFINED) · ✗ denied by policy: filesystem.delete denied by e…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│› Ask something… (Enter to send, Ctrl+J for newline)                                              │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+Enter send · Ctrl+J newline · PgUp/Dn scroll · Ctrl+P/N tools · Ctrl+E expand · ? help

@@ -1,0 +1,30 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
+ You
+   Check files in /etc/nginx
+
+ ▸ [-] → shell: ls -la /etc/nginx (confined) · ✓ 42 lines (truncated) [untrusted: log_inspect:/var…
+     Summary: ls -la /etc/nginx
+     Confinement: confined
+     Decision: allow
+     Outcome: ok
+     Output: 1842 bytes, 42 lines (truncated)
+     Taint: untrusted: log_inspect:/var/log/nginx/error.log
+
+
+
+
+
+
+
+
+
+
+
+
+
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│› Ask something… (Enter to send, Ctrl+J for newline)                                              │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+Enter send · Ctrl+J newline · PgUp/Dn scroll · Ctrl+P/N tools · Ctrl+E expand · ? help

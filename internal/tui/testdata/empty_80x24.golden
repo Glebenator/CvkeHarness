@@ -1,0 +1,24 @@
+[localhost · unverified] [SBX: SEATBELT] [TAINT: CLEAN] [reasonable]
+[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                         claude-sonnet
+
+ Type a request and press Enter. Reads run immediately in the sandbox; anything
+ that changes the system asks you first.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+┌──────────────────────────────────────────────────────────────────────────────┐
+│› Ask something… (Enter to send, Ctrl+J for newline)                          │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+Enter send · Ctrl+J newline · PgUp/Dn scroll · Ctrl+P/N tools · Ctrl+E expand
