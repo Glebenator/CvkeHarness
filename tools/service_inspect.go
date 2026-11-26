@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -28,6 +29,12 @@ type serviceInspectArgs struct {
 }
 
 type serviceInspectTool struct{ env *readEnv }
+
+var (
+	_ Prechecker = (*serviceInspectTool)(nil)
+	_ Reviewer   = (*serviceInspectTool)(nil)
+	_ Reviewer   = (*logInspectTool)(nil)
+)
 
 // NewServiceInspect returns the service_inspect tool: read-only service
 // status through fixed-argv systemctl (Linux) or launchctl (macOS). It
@@ -106,7 +113,50 @@ func (t *serviceInspectTool) Effects(raw json.RawMessage) ([]securitypolicy.Effe
 	if target == "" {
 		target = "services"
 	}
-	return []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands, Detail: "inspect service (" + a.Action + ")", Target: target}}, nil
+	effects := []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands, Detail: "inspect service (" + a.Action + ")", Target: target}}
+	if argv := t.argv(a); argv != nil {
+		return t.env.diagEffects(t.Name(), argv[0], effects)
+	}
+	return effects, nil
+}
+
+// Precheck refuses a call whose command cannot run confined while the
+// sandbox mode is required, before any approval is sought (see
+// Prechecker).
+func (t *serviceInspectTool) Precheck(raw json.RawMessage) error {
+	if err := t.env.ready(); err != nil {
+		return err
+	}
+	a, err := t.parse(raw)
+	if err != nil {
+		return err
+	}
+	if argv := t.argv(a); argv != nil {
+		_, err := t.env.route(t.Name(), argv[0])
+		return err
+	}
+	return nil
+}
+
+// Review previews the exact fixed argv as a confined or UNCONFINED
+// read-only diagnostic.
+func (t *serviceInspectTool) Review(_ context.Context, raw json.RawMessage) (approval.EffectCard, error) {
+	if err := t.Precheck(raw); err != nil {
+		return approval.EffectCard{}, err
+	}
+	a, _ := t.parse(raw)
+	effects, err := t.Effects(raw)
+	if err != nil {
+		return approval.EffectCard{}, err
+	}
+	argv := t.argv(a)
+	if argv == nil {
+		card := approval.EffectCard{Action: t.Name(), Summary: "Unsupported on this OS; nothing runs", Effects: effects,
+			Reversibility: approval.Reversible, Target: approval.Target{Host: "localhost"}}
+		card.Tier = approval.MinimumTier(card)
+		return card, nil
+	}
+	return t.env.diagCard(t.Name(), argv[0], argv, effects), nil
 }
 
 // argv builds the fixed command line for the configured OS.
@@ -169,7 +219,7 @@ func (t *serviceInspectTool) run(ctx context.Context, raw json.RawMessage) (Resu
 			return Result{}, fmt.Errorf("service_inspect: %w", err)
 		}
 	}
-	d, err := t.env.runDiagnostic(ctx, extraEnv, argv...)
+	d, err := t.env.runDiagnostic(ctx, t.Name(), extraEnv, argv...)
 	if err != nil {
 		return Result{}, fmt.Errorf("service_inspect: %w", err)
 	}
@@ -182,7 +232,15 @@ func (t *serviceInspectTool) run(ctx context.Context, raw json.RawMessage) (Resu
 	// is-active exits non-zero for inactive units; that is an answer, not a
 	// failure, so the status is reported alongside the output.
 	body += d.statusLine(argv[0])
-	res := finish("$ "+strings.Join(argv, " ")+"\n", body, d.truncated, false, t.env.outputBytes)
+	if d.exitCode != 0 && d.status == "" {
+		body += "\n[a non-zero status here is an answer (for example an inactive or unknown unit), not a tool failure]"
+	}
+	body += d.confinementNote()
+	header := "$ " + strings.Join(argv, " ") + "\n"
+	if !d.confined {
+		header = "UNCONFINED\n" + header
+	}
+	res := d.mark(finish(header, body, d.truncated, false, t.env.outputBytes))
 	if t.env.goos == "linux" && a.Action == "status" {
 		// systemctl status embeds recent journal lines.
 		res.Taint = "service_inspect:status:" + a.Unit

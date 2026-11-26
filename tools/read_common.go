@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/safefs"
@@ -60,13 +62,29 @@ type ReadConfig struct {
 	// GOOS selects the service and journal backends. Default runtime.GOOS;
 	// tests override it to exercise both backends on one host.
 	GOOS string
-	// Sandbox is the Tier A confinement seam for diagnostic commands.
-	// SEAM(S1-13): the agent loop sets it to sandbox.Default() once Tier A
-	// enforcement is wired; every journalctl/systemctl/launchctl launch then
-	// goes through Runner.Prepare with sandbox.TierA, and an unavailable
-	// sandbox fails the call closed. Nil runs the fixed, allowlisted argv
-	// with proc's group-kill and Tier A environment hygiene only.
+	// Sandbox is the Tier A runner for the diagnostic commands (journalctl,
+	// systemctl, launchctl). Nil means confinement is unavailable.
 	Sandbox sandbox.Runner
+	// Mode is the effective sandbox mode (Config.EffectiveSandboxMode).
+	// It decides what a diagnostic command does when it cannot run
+	// confined, the way the shell tool does for its reads:
+	//
+	//   - confinement available: the command runs under Tier A
+	//     (Runner.Prepare, sandbox.TierA, Spec.Local for commands that need
+	//     no socket) with no approval of its own;
+	//   - unavailable, Mode required (or unset): the call is refused with a
+	//     *RefusalError from Precheck, Effects and Run, never a card;
+	//   - unavailable, Mode preferred: Effects adds a commands.unknown
+	//     effect ("Tier A is unavailable and unconfined execution requires
+	//     approval", the shell's wording), Review returns an UNCONFINED
+	//     card, and Run launches the command only for an approved call (a
+	//     context marked WithGrantRequired); the result says UNCONFINED.
+	//
+	// launchctl cannot run under macOS Seatbelt (launchd refuses a
+	// sandboxed client: "Operation not permitted"), so on macOS a
+	// service_inspect command always takes the unavailable path. In-process
+	// reads (file_read, file_search, log files) are not affected.
+	Mode config.SandboxMode
 }
 
 // readEnv is a ReadConfig with defaults applied.
@@ -78,11 +96,16 @@ type readEnv struct {
 	trustedPath                 []string
 	timeout                     time.Duration
 	sandbox                     sandbox.Runner
+	mode                        config.SandboxMode
+	// defaultPath is set when trustedPath is the built-in system list:
+	// binaries found there must then be system-owned (proc.Resolve).
+	defaultPath bool
 }
 
 func newReadEnv(cfg ReadConfig) (*readEnv, error) {
 	e := &readEnv{home: cfg.Home, workDir: cfg.WorkDir, logDir: cfg.LogDir, goos: cfg.GOOS,
-		outputBytes: cfg.OutputBytes, trustedPath: cfg.TrustedPath, timeout: cfg.CommandTimeout, sandbox: cfg.Sandbox}
+		outputBytes: cfg.OutputBytes, trustedPath: cfg.TrustedPath, timeout: cfg.CommandTimeout, sandbox: cfg.Sandbox,
+		mode: cfg.Mode}
 	if e.home == "" {
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {
@@ -129,6 +152,7 @@ func newReadEnv(cfg ReadConfig) (*readEnv, error) {
 	}
 	if len(e.trustedPath) == 0 {
 		e.trustedPath = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+		e.defaultPath = true
 	}
 	if e.timeout <= 0 {
 		e.timeout = 10 * time.Second
@@ -184,18 +208,22 @@ func (e *RefusalError) Unwrap() []error {
 // Prechecker is an optional interface for tools that can refuse a call
 // outright, from its arguments alone, before authorization.
 //
-// Contract for the agent loop (S1-13): after Effects and before consulting
-// approval.Broker, call Precheck when the tool implements it. An error
+// Contract for the agent loop (S1-13): call Precheck when the tool
+// implements it, before Effects and before consulting approval.Broker (the
+// dispatcher calls it first; Precheck must be safe to call before, after
+// or without Effects and must not change any state). An error
 // wrapping ErrNotApprovable is a final refusal: return it to the model as
 // the tool result and never show an approval card for it (approving would
 // only lead to Run refusing the same call). Any other error is an argument
 // error and is reported the same way. Effects still declares
 // data.credential_access for such calls so the decision is audited.
 //
-// file_read, file_search, log_inspect and shell implement it; for the read
-// tools the refusal is the lexical one (the path as given). safefs still enforces the deny list on
-// the resolved path, the opened handle's path and the file identity at run
-// time.
+// file_read, file_search, log_inspect, service_inspect and shell implement
+// it; for the file reads the refusal is the lexical one (the path as
+// given), and for the diagnostic commands it is also the required-mode
+// refusal when Tier A is unavailable. safefs still enforces the deny list
+// on the resolved path, the opened handle's path and the file identity at
+// run time.
 type Prechecker interface {
 	Precheck(args json.RawMessage) error
 }
@@ -589,19 +617,91 @@ func withheldNote(n int) string {
 	return fmt.Sprintf("[%d leading line(s) withheld: they may continue a secret that begins before this window]", n)
 }
 
-// trustedBinary resolves name in the fixed trusted PATH only.
+// trustedBinary resolves name in the fixed trusted PATH only, with
+// proc.Resolve (the shell's resolver): the result is the symlink-free real
+// path that is executed. With the built-in system path the binary must also
+// be system-owned; an operator-configured TrustedPath is trusted as given.
 func (e *readEnv) trustedBinary(name string) (string, error) {
 	for _, dir := range e.trustedPath {
 		if !filepath.IsAbs(dir) {
 			continue
 		}
-		candidate := filepath.Join(dir, name)
-		info, err := os.Stat(candidate)
-		if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
-			return candidate, nil
+		r, err := proc.Resolve(filepath.Join(dir, name))
+		if err != nil {
+			continue
 		}
+		if e.defaultPath && !r.SystemOwned {
+			return "", fmt.Errorf("%s in %s is not system-owned", name, dir)
+		}
+		return r.RealPath, nil
 	}
 	return "", fmt.Errorf("%s not found in trusted path %s", name, strings.Join(e.trustedPath, string(os.PathListSeparator)))
+}
+
+// unconfinedDetail is the shell's wording for the effect and reason that
+// make an unconfined read need approval.
+const unconfinedDetail = "Tier A is unavailable and unconfined execution requires approval"
+
+// diagRoute is how one diagnostic command runs.
+type diagRoute struct {
+	confined bool
+	// local sets sandbox.Spec.Local (no sockets) for a confined command.
+	local bool
+}
+
+// route decides how the diagnostic command name runs (see ReadConfig.Mode):
+// confined when Tier A is available and the command can run under it,
+// unconfined (with approval) in preferred mode, otherwise a refusal.
+// journalctl reads journal files and needs no socket (Spec.Local);
+// systemctl must reach the systemd manager over its Unix socket, so it is
+// confined without Local; launchctl cannot run under Seatbelt at all.
+func (e *readEnv) route(tool, name string) (diagRoute, error) {
+	canConfine := !(name == "launchctl" && e.goos == "darwin")
+	if canConfine && e.sandbox != nil && e.sandbox.Status().Available {
+		return diagRoute{confined: true, local: name == "journalctl"}, nil
+	}
+	if e.mode == config.SandboxPreferred {
+		return diagRoute{}, nil
+	}
+	reason := "Tier A confinement is unavailable"
+	if !canConfine {
+		reason = name + " cannot run under the macOS sandbox"
+	}
+	return diagRoute{}, &RefusalError{Tool: tool, Reason: reason + " and the sandbox mode is required, so " + name + " is not run",
+		Cause: sandbox.ErrUnavailable}
+}
+
+// diagEffects adds the unconfined-execution effect to a diagnostic's read
+// effect when it would run unconfined, or returns the required-mode
+// refusal.
+func (e *readEnv) diagEffects(tool, name string, effects []securitypolicy.Effect) ([]securitypolicy.Effect, error) {
+	r, err := e.route(tool, name)
+	if err != nil {
+		return nil, err
+	}
+	if !r.confined {
+		effects = append(effects, securitypolicy.Effect{Setting: securitypolicy.SettingUnknownCommands, Detail: unconfinedDetail, Target: name})
+	}
+	return effects, nil
+}
+
+// diagCard is the Review card of a diagnostic command: a confined read, or
+// an UNCONFINED one that needs approval.
+func (e *readEnv) diagCard(tool, name string, argv []string, effects []securitypolicy.Effect) approval.EffectCard {
+	r, _ := e.route(tool, name)
+	card := approval.EffectCard{
+		Action: tool, Command: secrets.Mask(strings.Join(argv, " ")), Effects: effects,
+		Reversibility: approval.Reversible, Target: approval.Target{Host: "localhost"}, Confined: r.confined,
+		Summary: "Confined read-only diagnostic (" + name + ")",
+	}
+	if !r.confined {
+		card.Summary = "UNCONFINED read-only diagnostic (" + name + "): " + unconfinedDetail
+	}
+	card.Tier = approval.MinimumTier(card)
+	if !r.confined && card.Tier < approval.Tier1 {
+		card.Tier = approval.Tier1
+	}
+	return card
 }
 
 // diagnostic is the output of one read-only diagnostic command.
@@ -612,6 +712,25 @@ type diagnostic struct {
 	// status is "" for a normal exit, else why the command did not finish:
 	// a timeout or a cancellation (its process group was killed).
 	status string
+	// confined reports that the command ran under Tier A.
+	confined bool
+}
+
+// confinementNote is the result text's statement of how the command ran.
+func (d diagnostic) confinementNote() string {
+	if d.confined {
+		return "\n[ran confined (Tier A)]"
+	}
+	return "\n[ran UNCONFINED: " + unconfinedDetail + "; the operator approved it]"
+}
+
+// mark sets Failed on a diagnostic result whose command could not finish
+// (timed out or canceled). A non-zero exit is an answer, not a failure.
+func (d diagnostic) mark(res Result) Result {
+	if d.status != "" {
+		res.Failed, res.FailDetail = true, d.status
+	}
+	return res
 }
 
 // statusLine describes how a diagnostic command ended, so the model can
@@ -651,7 +770,14 @@ func setEnv(vars []string, key, value string) []string {
 // launcher, its own session, whole-group kill on timeout or cancel, capped
 // capture) with no stdin and proc's Tier A environment (no passthrough,
 // private TMPDIR, daemon selectors removed) plus diagEnvFixed and extraEnv.
-func (e *readEnv) runDiagnostic(ctx context.Context, extraEnv []string, argv ...string) (diagnostic, error) {
+func (e *readEnv) runDiagnostic(ctx context.Context, tool string, extraEnv []string, argv ...string) (diagnostic, error) {
+	route, err := e.route(tool, argv[0])
+	if err != nil {
+		return diagnostic{}, err
+	}
+	if !route.confined && !grantRequired(ctx) {
+		return diagnostic{}, fmt.Errorf("%s not run: %s, and this call was not approved (the policy allowed it without asking); use the shell tool or ask the operator to approve", argv[0], unconfinedDetail)
+	}
 	bin, err := e.trustedBinary(argv[0])
 	if err != nil {
 		return diagnostic{}, err
@@ -669,7 +795,7 @@ func (e *readEnv) runDiagnostic(ctx context.Context, extraEnv []string, argv ...
 		k, v, _ := strings.Cut(kv, "=")
 		vars = setEnv(vars, k, v)
 	}
-	cmd, cleanup, err := e.diagCommand(ctx, bin, argv[1:], vars)
+	cmd, cleanup, err := e.diagCommand(ctx, route, bin, argv[1:], vars)
 	if err != nil {
 		return diagnostic{}, err
 	}
@@ -681,7 +807,7 @@ func (e *readEnv) runDiagnostic(ctx context.Context, extraEnv []string, argv ...
 	if err != nil {
 		return diagnostic{}, fmt.Errorf("run %s: %w", argv[0], err)
 	}
-	d := diagnostic{out: string(res.Stdout), truncated: res.StdoutTruncated, exitCode: res.ExitCode()}
+	d := diagnostic{out: string(res.Stdout), truncated: res.StdoutTruncated, exitCode: res.ExitCode(), confined: route.confined}
 	if d.truncated {
 		// The cap cut a line; masking cannot judge a partial record.
 		if i := strings.LastIndexByte(d.out, '\n'); i >= 0 {
@@ -705,14 +831,11 @@ func (e *readEnv) runDiagnostic(ctx context.Context, extraEnv []string, argv ...
 	return d, nil
 }
 
-// diagCommand builds the unstarted command for one diagnostic.
-//
-// SEAM(S1-13): this is the only place Tier A confinement attaches. With
-// ReadConfig.Sandbox set, the command comes from Runner.Prepare (TierA, the
-// sanitized env, cwd /); an unavailable sandbox is an error, never a silent
-// unconfined run.
-func (e *readEnv) diagCommand(ctx context.Context, bin string, args, env []string) (*exec.Cmd, func(), error) {
-	if e.sandbox == nil {
+// diagCommand builds the unstarted command for one diagnostic: through
+// Runner.Prepare (Tier A, the sanitized env, cwd /) when route is
+// confined, otherwise a plain command for an approved unconfined run.
+func (e *readEnv) diagCommand(ctx context.Context, route diagRoute, bin string, args, env []string) (*exec.Cmd, func(), error) {
+	if !route.confined {
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Env = env
 		cmd.Dir = string(filepath.Separator)
@@ -720,11 +843,19 @@ func (e *readEnv) diagCommand(ctx context.Context, bin string, args, env []strin
 	}
 	p, err := e.sandbox.Prepare(ctx, sandbox.Spec{
 		Tier: sandbox.TierA, Argv: append([]string{bin}, args...), Dir: string(filepath.Separator), Env: env,
+		Local: route.local,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("tier A sandbox for %s: %w", filepath.Base(bin), err)
 	}
-	return p.Cmd, p.Cleanup, nil
+	if p == nil || p.Cmd == nil {
+		return nil, nil, fmt.Errorf("tier A sandbox for %s returned no command", filepath.Base(bin))
+	}
+	cleanup := p.Cleanup
+	if cleanup == nil {
+		cleanup = func() {}
+	}
+	return p.Cmd, cleanup, nil
 }
 
 // userRuntimeRoot is where systemd keeps per-user runtime directories.
