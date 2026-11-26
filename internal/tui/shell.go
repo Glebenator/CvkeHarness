@@ -13,6 +13,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/provider"
 )
 
@@ -33,6 +34,8 @@ type Options struct {
 	InputGuard      time.Duration
 	FormatError     func(error) string
 	OnTurnEnd       func() []string
+	NewOnboarding   func(Theme) *OnboardingView
+	OnConfigReady   func(*config.Config) (TurnRunner, StatusInfo, []string, error)
 }
 
 // Shell is the top-level Bubble Tea model hosting the persistent status bar,
@@ -51,6 +54,7 @@ type Shell struct {
 	viewOrder           []ViewID
 	activeView          ViewID
 	chat                *ChatView
+	onboardingReturn    ViewID
 	modals              []Modal
 	width, height       int
 	running, cancelling bool
@@ -190,10 +194,72 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.PopModal()
 		return s, nil
 	case SwitchViewMsg:
-		if _, ok := s.views[m.ID]; ok {
-			s.activeView = m.ID
+		return s, s.switchView(m.ID)
+	case OpenOnboardingMsg:
+		var ov *OnboardingView
+		if s.opts.NewOnboarding != nil {
+			ov = s.opts.NewOnboarding(s.theme)
+		} else {
+			ov = NewOnboardingView(OnboardingOptions{Theme: s.theme, Context: s.opts.TurnContext, Now: s.nowFn})
 		}
-		return s, nil
+		s.onboardingReturn = s.activeView
+		s.views[ViewChat] = ov
+		return s, s.switchView(ViewChat)
+	case OnboardingCompletedMsg:
+		s.views[ViewChat] = s.chat
+		s.onboardingReturn = ""
+		if m.BackupPath != "" {
+			s.chat.AppendNotice("Backed up previous config to " + SafeLine(m.BackupPath))
+		}
+		if s.opts.OnConfigReady != nil && m.Config != nil {
+			if runner, st, notices, err := s.opts.OnConfigReady(m.Config); err != nil {
+				s.chat.AppendError(err.Error())
+			} else {
+				s.opts.Runner, s.status = runner, st
+				for _, n := range notices {
+					s.chat.AppendNotice(n)
+				}
+			}
+		} else if m.Config != nil {
+			if pol, err := m.Config.EffectiveSecurity(); err == nil {
+				s.status.Profile = pol.Profile
+			}
+			if !m.Config.Models.Primary.IsZero() {
+				s.status.Model = m.Config.Models.Primary.Model
+			}
+		}
+		var cmds []tea.Cmd
+		if cmd := s.switchView(ViewChat); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		if cv, ok := s.views[ViewConfig].(*ConfigView); ok {
+			cmds = append(cmds, cv.RefreshCmd(true))
+		}
+		return s, tea.Batch(cmds...)
+	case OnboardingCancelledMsg:
+		s.views[ViewChat] = s.chat
+		dest := s.onboardingReturn
+		s.onboardingReturn = ""
+		if dest == "" || dest == ViewChat {
+			s.chat.AppendNotice("Setup cancelled — press 4 for Config or run `cvkeharness config init`.")
+			dest = ViewChat
+		}
+		return s, s.switchView(dest)
+	case ConfigReloadedMsg:
+		if m.Policy.Profile != "" {
+			s.status.Profile = m.Policy.Profile
+		}
+		var cmds []tea.Cmd
+		for _, id := range s.viewOrder {
+			if v := s.views[id]; v != nil {
+				nv, cmd := v.Update(m)
+				s.SetView(nv)
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+			}
+		}
+		return s, tea.Batch(cmds...)
 	case ApprovalRequestMsg:
 		s.chat.MarkApprovalWaiting(m.Pending.Request)
 		tickCmd := s.openApprovalModal(m.Pending, m.Seq)
@@ -276,22 +342,19 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		for i, id := range s.viewOrder {
 			if id == s.activeView {
-				s.activeView = s.viewOrder[(i+d+len(s.viewOrder))%len(s.viewOrder)]
-				break
+				return true, s.switchView(s.viewOrder[(i+d+len(s.viewOrder))%len(s.viewOrder)])
 			}
 		}
 		return true, nil
 	case "alt+1", "alt+2", "alt+3", "alt+4":
-		s.activeView = s.viewOrder[int(ks[len(ks)-1]-'1')]
-		return true, nil
+		return true, s.switchView(s.viewOrder[int(ks[len(ks)-1]-'1')])
 	}
 	if captures {
 		return false, nil
 	}
 	switch ks {
 	case "1", "2", "3", "4":
-		s.activeView = s.viewOrder[int(ks[0]-'1')]
-		return true, nil
+		return true, s.switchView(s.viewOrder[int(ks[0]-'1')])
 	case "?":
 		s.PushModal(NewHelpModal(s.theme))
 		return true, nil
@@ -345,6 +408,17 @@ func (s *Shell) waitBrokerCmd() tea.Cmd {
 	return s.broker.WaitCmd()
 }
 
+func (s *Shell) switchView(id ViewID) tea.Cmd {
+	v, ok := s.views[id]
+	if !ok || v == nil {
+		return nil
+	}
+	s.activeView = id
+	nv, cmd := v.Update(ViewFocusedMsg{ID: id})
+	s.SetView(nv)
+	return cmd
+}
+
 func (s *Shell) openApprovalModal(pending PendingApproval, seq uint64) tea.Cmd {
 	for _, existing := range s.modals {
 		if am, ok := existing.(*ApprovalModal); ok {
@@ -353,14 +427,18 @@ func (s *Shell) openApprovalModal(pending PendingApproval, seq uint64) tea.Cmd {
 			}
 		}
 	}
-	modal := NewApprovalModal(pending, seq, s.theme, s.nowFn, s.inputGuard, func(dec approval.Decision, err error) {
-		if pending.Resolve != nil {
+	modal := newApprovalModalCmd(pending, seq, s.theme, s.nowFn, s.inputGuard, func(dec approval.Decision, err error) tea.Cmd {
+		var cmd tea.Cmd
+		if pending.ResolveCmd != nil {
+			cmd = pending.ResolveCmd(dec, err)
+		} else if pending.Resolve != nil {
 			pending.Resolve(dec, err)
 		}
 		s.chat.MarkApprovalOutcome(pending.ID, pending.Request.Card.Action, approvalOutcomeText(dec, err))
 		if errors.Is(err, approval.ErrOperatorCancelled) && pending.Source == "session" && s.running {
 			s.cancelTurn()
 		}
+		return cmd
 	})
 	s.PushModal(modal)
 	return modal.Init()

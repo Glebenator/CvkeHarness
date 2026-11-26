@@ -2,18 +2,25 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/tui"
+	"github.com/glebenator/cvkeharness/recovery"
+	"github.com/glebenator/cvkeharness/scheduler"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+	"github.com/glebenator/cvkeharness/state"
 )
 
 type tuiOptions struct {
@@ -66,32 +73,206 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		ctx = context.Background()
 	}
 
+	plain := tui.PlainEnvironment()
+	theme := tui.NewTheme(plain, nil)
 	bridge := tui.NewEventBridge(0, 0)
 	broker := tui.NewBroker()
-	sess, status, err := openTUISession(ctx, o, bridge, broker)
-	if err != nil {
-		return err
+
+	var (
+		mu      sync.Mutex
+		sess    *session
+		jobsDB  *state.Store
+		sched   *scheduler.Store
+		recEng  *recovery.Engine
+		recConf bool
+		recNote string
+		status  tui.StatusInfo
+		notices []string
+		onboard bool
+	)
+	defer func() {
+		mu.Lock()
+		s, db := sess, jobsDB
+		mu.Unlock()
+		if s != nil {
+			s.close()
+		}
+		if db != nil {
+			_ = db.Close()
+		}
+	}()
+
+	cfg, cfgErr := config.Load()
+	if cfgErr != nil || cfg.CheckReady() != nil {
+		onboard = true
+		status = tui.StatusInfo{
+			Target:  approval.Target{Host: sessionHost},
+			Sandbox: newSandboxRunner().Status(),
+			Profile: sp.ProfileReasonable,
+		}
+	} else {
+		var err error
+		sess, status, err = openTUISessionForConfig(ctx, cfg, o, bridge, broker)
+		if err != nil {
+			return err
+		}
+		notices = sess.notices
 	}
-	defer sess.close()
+
+	// Open scheduler and optional recovery backend for Jobs & Config views.
+	if sess != nil && sess.store != nil {
+		sched, _ = scheduler.New(ctx, sess.store, nil)
+		recEng, recConf, recNote = openTUIRecovery(ctx, cfg, sess.store, sess.policy.Hash)
+	} else if dir, err := config.Dir(); err == nil {
+		dbPath := filepath.Join(dir, "state.db")
+		if _, statErr := os.Stat(dbPath); statErr == nil {
+			if db, err := state.Open(dbPath); err == nil {
+				jobsDB = db
+				sched, _ = scheduler.New(ctx, db, nil)
+			}
+		}
+	}
+
+	loadAuth := func(cctx context.Context) (authority.Authority, sp.EffectivePolicy, error) {
+		mu.Lock()
+		var db *state.Store
+		if sess != nil {
+			db = sess.store
+		}
+		if db == nil {
+			db = jobsDB
+		}
+		mu.Unlock()
+		if db == nil {
+			return nil, sp.EffectivePolicy{}, fmt.Errorf("state store unavailable")
+		}
+		loaded, err := config.Load()
+		if err != nil {
+			return nil, sp.EffectivePolicy{}, err
+		}
+		pol, err := loaded.EffectiveSecurity()
+		if err != nil {
+			return nil, sp.EffectivePolicy{}, err
+		}
+		auth, err := authority.New(cctx, db, authority.Options{Policy: pol})
+		return auth, pol, err
+	}
+
+	var backend tui.JobsBackend
+	if sched != nil || recEng != nil {
+		var db *state.Store
+		if sess != nil {
+			db = sess.store
+		} else {
+			db = jobsDB
+		}
+		backend = tui.NewStoreJobsBackend(db, sched, recEng, recConf, recNote, loadAuth)
+	}
+	jobsView := tui.NewJobsView(tui.JobsOptions{
+		Backend: backend, Theme: theme, Context: ctx, Target: status.Target,
+	})
+	cfgView := tui.NewConfigView(tui.ConfigOptions{
+		Theme: theme, Context: ctx,
+		PinnedJobsCount: func(cctx context.Context, oldHash string) int {
+			if sched == nil || oldHash == "" {
+				return 0
+			}
+			jobs, err := sched.List(cctx)
+			if err != nil {
+				return 0
+			}
+			n := 0
+			for _, j := range jobs {
+				if j.PinnedPolicyHash != nil && *j.PinnedPolicyHash == oldHash {
+					n++
+				}
+			}
+			return n
+		},
+	})
+	newOnboard := func(th tui.Theme) *tui.OnboardingView {
+		return tui.NewOnboardingView(tui.OnboardingOptions{
+			Theme: th, Context: ctx,
+			SandboxStatus: func() sandbox.Status { return newSandboxRunner().Status() },
+		})
+	}
+
+	views := map[tui.ViewID]tui.View{
+		tui.ViewJobs:   jobsView,
+		tui.ViewConfig: cfgView,
+	}
+	if onboard {
+		views[tui.ViewChat] = newOnboard(theme)
+	}
+
+	var runner tui.TurnRunner
+	if sess != nil {
+		runner = sess.agent
+	}
 
 	shell := tui.New(tui.Options{
-		Runner: sess.agent, Events: bridge, Broker: broker, Status: status, InitialNotices: sess.notices,
-		Plain: tui.PlainEnvironment(), TurnContext: ctx,
-		FormatError: func(err error) string { return turnError(err, o.maxSteps).Error() },
-		OnTurnEnd:   sess.collectAuditFailures,
+		Runner:          runner,
+		Events:          bridge,
+		Broker:          broker,
+		ApprovalSources: []tui.ApprovalSource{jobsView},
+		Status:          status,
+		InitialNotices:  notices,
+		Views:           views,
+		Theme:           &theme,
+		Plain:           plain,
+		TurnContext:     ctx,
+		FormatError:     func(err error) string { return turnError(err, o.maxSteps).Error() },
+		OnTurnEnd: func() []string {
+			mu.Lock()
+			s := sess
+			mu.Unlock()
+			if s == nil {
+				return nil
+			}
+			return s.collectAuditFailures()
+		},
+		NewOnboarding: newOnboard,
+		OnConfigReady: func(newCfg *config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
+			nextSess, nextStatus, err := openTUISessionForConfig(ctx, newCfg, o, bridge, broker)
+			if err != nil {
+				return nil, status, nil, err
+			}
+			mu.Lock()
+			old := sess
+			sess = nextSess
+			if nextSess.store != nil {
+				if nextSched, serr := scheduler.New(ctx, nextSess.store, nil); serr == nil {
+					sched = nextSched
+					recEng, recConf, recNote = openTUIRecovery(ctx, newCfg, nextSess.store, nextSess.policy.Hash)
+					jobsView.SetBackend(tui.NewStoreJobsBackend(nextSess.store, sched, recEng, recConf, recNote, loadAuth), nextStatus.Target)
+				}
+			}
+			mu.Unlock()
+			if old != nil {
+				old.close()
+			}
+			return nextSess.agent, nextStatus, nextSess.notices, nil
+		},
 	})
 	defer shell.Close()
 	return runTUIProgram(shell, in, out)
 }
 
-func openTUISession(ctx context.Context, o tuiOptions, obs agent.Observer, broker approval.Broker) (*session, tui.StatusInfo, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		if errors.Is(err, config.ErrNoConfig) {
-			return nil, tui.StatusInfo{}, fmt.Errorf("No configuration found yet.\nCreate one with \"cvkeharness config init\", add a connection and models.primary, then check it with \"cvkeharness doctor\".\n(Interactive onboarding in the TUI arrives in a later build.)")
-		}
-		return nil, tui.StatusInfo{}, fmt.Errorf("%w\nCheck your configuration with \"cvkeharness doctor\"", err)
+func openTUIRecovery(ctx context.Context, cfg *config.Config, db *state.Store, policyHash string) (*recovery.Engine, bool, string) {
+	if cfg == nil || cfg.Recovery == nil {
+		return nil, false, ""
 	}
+	if !recovery.Supported() {
+		return nil, true, "Recovery is unavailable on this platform."
+	}
+	eng, err := recovery.New(ctx, db, cfg.Recovery.Options(policyHash))
+	if err != nil {
+		return nil, true, "Recovery unavailable: " + err.Error()
+	}
+	return eng, true, ""
+}
+
+func openTUISessionForConfig(ctx context.Context, cfg *config.Config, o tuiOptions, obs agent.Observer, broker approval.Broker) (*session, tui.StatusInfo, error) {
 	s, err := openAgentSession(ctx, cfg, sessionOptions{
 		workDir: o.workDir, promptDump: o.promptDump, maxSteps: o.maxSteps,
 		observer: obs, broker: broker,

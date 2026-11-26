@@ -3,6 +3,7 @@ package cmd
 import (
 	"io"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -21,18 +22,38 @@ func TestTUIRefusesNonTerminal(t *testing.T) {
 	}
 }
 
-func TestTUINoConfigFriendlyMessage(t *testing.T) {
-	setupCmdHome(t)
+func TestTUINoConfigStartsOnboarding(t *testing.T) {
+	_, cfgDir := setupCmdHome(t)
+	t.Setenv("NO_COLOR", "1")
 	prevTTY := tuiIsTerminal
+	prevRun := runTUIProgram
 	tuiIsTerminal = func(any) bool { return true }
-	t.Cleanup(func() { tuiIsTerminal = prevTTY })
+	var capturedFrame string
+	runTUIProgram = func(m tea.Model, _ io.Reader, _ io.Writer) error {
+		shell, ok := m.(*tui.Shell)
+		if !ok {
+			t.Fatalf("model type = %T, want *tui.Shell", m)
+		}
+		shell.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		capturedFrame = shell.View()
+		return nil
+	}
+	t.Cleanup(func() {
+		tuiIsTerminal = prevTTY
+		runTUIProgram = prevRun
+	})
 
 	code, _, stderr := runWithStdin(t, "", "tui")
-	if code == 0 {
-		t.Fatal("expected non-zero exit when config is missing")
+	if code != 0 {
+		t.Fatalf("tui without config exited %d, stderr: %s", code, stderr)
 	}
-	if !strings.Contains(stderr, "cvkeharness config init") {
-		t.Fatalf("expected friendly message pointing at cvkeharness config init; got:\n%s", stderr)
+	for _, want := range []string{"Setup · Step 1 of 5", "Choose your model provider"} {
+		if !strings.Contains(capturedFrame, want) {
+			t.Fatalf("expected onboarding frame containing %q:\n%s", want, capturedFrame)
+		}
+	}
+	if _, err := os.Stat(cfgDir); !os.IsNotExist(err) {
+		t.Fatalf("onboarding wrote to %s before confirmation (stat err = %v)", cfgDir, err)
 	}
 }
 
