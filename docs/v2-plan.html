@@ -683,8 +683,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S1-09" data-status="in-progress" data-note="wave 3">
-        <input type="checkbox" aria-label="S1-09" />
+      <li class="task" id="S1-09" data-status="done" data-note="Sol · two reviews (Opus: execution, Gemini 4 Carbon: classifier; 4 critical), fixed by Opus + Sol · deviations from plan 2.1/2.2: ssh reads and unconfined reads prompt at Tier 1; rg not auto-allowed">
+        <input type="checkbox" checked aria-label="S1-09" />
         <div>
           <div class="task-head"><span class="task-id">S1-09</span><span class="task-title">Build <code>mvdan.cc/sh/v3/syntax</code> AST classifier &amp; Direct-Exec runner</span></div>
           <div class="task-desc">Implement Direct-Exec AST subset (<code>exec.CommandContext</code> + <code>os.Pipe</code>, zero <code>sh -c</code> for auto-allows), Go-side glob/<code>~</code> expansion with <code>./</code> prefixing for <code>-</code> matches, post-expansion policy check, trusted-PATH lookup, strict per-command flag allowlists (excluding <code>ps e</code>/<code>-E</code> on macOS), hermetic git read overrides, single-command <code>ssh</code> rule, and protected dotfiles/state paths.</div>
