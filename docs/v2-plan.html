@@ -763,8 +763,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S2-02" data-status="in-progress" data-note="wave 6">
-        <input type="checkbox" aria-label="S2-02" />
+      <li class="task" id="S2-02" data-status="done" data-note="Opus 5.5 · Docker NGINX e2e (14 subtests incl. production reverse proxy reload + two rollback paths) passes · review pending with the Slice 2 review">
+        <input type="checkbox" checked aria-label="S2-02" />
         <div>
           <div class="task-head"><span class="task-id">S2-02</span><span class="task-title">Patch v1 <code>recovery/</code> bugs &amp; widen NGINX grammar</span></div>
           <div class="task-desc">Add <code>/etc/sudoers.d</code> protection (<code>recovery/engine.go:195</code>); unlink orphan <code>.pending</code> files on recheck failure (<code>recovery/engine.go:676-684</code>); widen <code>nginx_config.go</code> grammar for production directives (<code>proxy_pass</code>, <code>upstream</code>, <code>ssl_*</code>, <code>access_log</code> on, <code>server_name</code>, non-loopback <code>listen</code>) while preserving fingerprinted <code>nginx -t</code> + health rollback.</div>
