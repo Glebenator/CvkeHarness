@@ -50,20 +50,20 @@ func (a *Agent) dispatch(ctx context.Context, call provider.ToolCall) string {
 	ev := &ToolEvent{CallID: oneLine(call.ID, 128), Name: oneLine(call.Name, 64)}
 	tool, ok := a.opts.Registry.Get(call.Name)
 	if !ok {
-		a.emit(Event{Kind: EventToolStarted, Tool: ev})
+		a.emitTool(EventToolStarted, ev)
 		a.audit(ctx, authority.AuditToolDenied, call.Name, "", "refused", "unknown tool")
 		return a.finish(ev, ToolError, fmt.Sprintf("unknown tool %q; available tools: %s", ev.Name, strings.Join(a.opts.Registry.Names(), ", ")))
 	}
 	args, err := normalizeArgs(call.Arguments)
 	if err != nil {
-		a.emit(Event{Kind: EventToolStarted, Tool: ev})
+		a.emitTool(EventToolStarted, ev)
 		return a.finish(ev, ToolError, "invalid arguments: "+err.Error())
 	}
 	ev.Summary = summarize(args)
 	if sh, ok := tool.(shellContract); ok {
 		return a.dispatchShell(ctx, call.ID, tool, sh, args, ev)
 	}
-	a.emit(Event{Kind: EventToolStarted, Tool: ev})
+	a.emitTool(EventToolStarted, ev)
 
 	if pc, ok := tool.(tools.Prechecker); ok {
 		if err := pc.Precheck(args); err != nil {
@@ -123,7 +123,7 @@ func (a *Agent) dispatchShell(ctx context.Context, callID string, tool tools.Too
 			ev.Confinement = "unconfined"
 		}
 		if attempt == 0 {
-			a.emit(Event{Kind: EventToolStarted, Tool: ev})
+			a.emitTool(EventToolStarted, ev)
 		}
 		if err != nil {
 			return a.refuse(ctx, ev, err)
@@ -156,6 +156,12 @@ func (a *Agent) dispatchShell(ctx context.Context, callID string, tool tools.Too
 		}
 		return a.finishRun(ctx, ev, tool.Name(), res, err)
 	}
+}
+
+// emitTool sends a copy of ev, so observers may keep it.
+func (a *Agent) emitTool(kind EventKind, ev *ToolEvent) {
+	c := *ev
+	a.emit(Event{Kind: kind, Tool: &c})
 }
 
 // execute is the single call site of Tool.Run.
@@ -320,7 +326,7 @@ func (a *Agent) audit(ctx context.Context, kind, action, target, decision, reaso
 // and returns the model-facing message.
 func (a *Agent) finish(ev *ToolEvent, status ToolStatus, detail string) string {
 	ev.Status, ev.Detail = status, oneLine(detail, 300)
-	a.emit(Event{Kind: EventToolFinished, Tool: ev})
+	a.emitTool(EventToolFinished, ev)
 	detail = clip(secrets.Mask(detail), maxDetailToModel)
 	var body string
 	switch status {
@@ -365,7 +371,7 @@ func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res t
 		out += "error: " + clip(secrets.Mask(err.Error()), maxDetailToModel)
 	}
 	ev.Status = status
-	a.emit(Event{Kind: EventToolFinished, Tool: ev})
+	a.emitTool(EventToolFinished, ev)
 	return wrapResult(name, status, res.Taint, ev.Truncated, out)
 }
 
