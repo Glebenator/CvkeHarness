@@ -62,7 +62,7 @@ func startupPath(name string) bool {
 	return false
 }
 
-// criticalMutation reports a write or delete target that is a critical or
+// CriticalMutation reports a write or delete target that is a critical or
 // system path: the root, $HOME itself, any glob, or a path under the OS
 // roots (/etc, /usr, /bin, /sbin, /lib*, /boot, /var, /run, /proc, /sys,
 // /root, macOS /System, /Library, /Applications, /Volumes) or the
@@ -73,7 +73,7 @@ func startupPath(name string) bool {
 // ./ path for the Tier 2 re-type rule. Startup files and VCS internals are
 // protected separately (startupPath). Callers apply it to the lexical path
 // and, through checkPaths, to the resolved real path.
-func criticalMutation(name, home string) bool {
+func CriticalMutation(name, home string) bool {
 	s := pathKey(name)
 	if s == "/" || (home != "" && s == pathKey(home)) || strings.ContainsAny(s, "*?[{}") {
 		return true
@@ -91,7 +91,7 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	target := cleanTarget(a.opts.Dir, shown(value), remote)
 	a.add(setting, detail, target)
 	a.inspectPath(value, remote)
-	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) && criticalMutation(target, a.opts.Home) {
+	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) && CriticalMutation(target, a.opts.Home) {
 		a.unknown("mutation targets a critical or unstable path")
 	}
 }

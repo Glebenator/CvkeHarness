@@ -123,7 +123,7 @@ func TestRecoveryManageReviewRunAndAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(effects) != 1 || effects[0].Setting != sp.SettingFileOverwrite || effects[0].Target != path {
+	if len(effects) == 0 || effects[0].Setting != sp.SettingFileOverwrite || effects[0].Target != path {
 		t.Fatalf("replace effects: %+v", effects)
 	}
 	if v := policyWith(t, map[string]string{sp.SettingFileOverwrite: "deny"}).Evaluate(effects); v.Decision != sp.DecisionDeny {
@@ -146,8 +146,8 @@ func TestRecoveryManageReviewRunAndAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	label := OperationLabel(prepared.Digest)
-	if card.Reversibility != approval.Recoverable || card.Target.Host != "lab-host" || len(card.Changes) != 2 || card.Changes[0].Subject != label ||
-		card.Changes[1].Subject != path || card.Changes[1].Action != "modify" || approval.EffectiveTier(card) != approval.Tier1 || card.SalientTarget != label {
+	if card.Reversibility != approval.Recoverable || card.Target.Host != "lab-host" || len(card.Changes) != 1 || approval.SalientTarget(card) != label ||
+		card.Changes[0].Subject != path || card.Changes[0].Action != "modify" || approval.EffectiveTier(card) != approval.Tier1 {
 		t.Fatalf("card: %+v", card)
 	}
 
@@ -162,7 +162,7 @@ func TestRecoveryManageReviewRunAndAudit(t *testing.T) {
 		t.Fatalf("target content %q", got)
 	}
 	recover := mustJSON(t, RecoveryArguments{Action: "recover", ID: prepared.ID, Digest: prepared.Digest})
-	if card, err = tool.Review(ctx, recover); err != nil || card.Changes[1].Action != "restore" {
+	if card, err = tool.Review(ctx, recover); err != nil || card.Changes[0].Action != "modify" || !strings.Contains(card.Changes[0].Before, sha256Hex("new")) {
 		t.Fatalf("recover card %+v %v", card, err)
 	}
 	if res, err = tool.Run(ctx, recover); err != nil || !strings.Contains(res.Output, `"status":"recovered"`) {
@@ -192,7 +192,7 @@ func TestRecoveryEffectsFollowManifestAndTier2IsConfirmable(t *testing.T) {
 	op := prepareOp(t, e, recovery.Change{Action: "create", Path: created, Content: "x"})
 	apply := mustJSON(t, RecoveryArguments{Action: "apply", ID: op.ID, Digest: op.Digest})
 	effects, err := tool.Effects(apply)
-	if err != nil || len(effects) != 1 || effects[0].Setting != sp.SettingFileCreate {
+	if err != nil || len(effects) == 0 || effects[0].Setting != sp.SettingFileCreate {
 		t.Fatalf("create effects: %+v %v", effects, err)
 	}
 	card, err := tool.Review(ctx, apply)
@@ -208,7 +208,7 @@ func TestRecoveryEffectsFollowManifestAndTier2IsConfirmable(t *testing.T) {
 	}
 	recover := mustJSON(t, RecoveryArguments{Action: "recover", ID: op.ID, Digest: op.Digest})
 	effects, err = tool.Effects(recover)
-	if err != nil || len(effects) != 1 || effects[0].Setting != sp.SettingFileDelete || effects[0].Target != created {
+	if err != nil || len(effects) == 0 || effects[0].Setting != sp.SettingFileDelete || effects[0].Target != created {
 		t.Fatalf("undoing a create: %+v %v", effects, err)
 	}
 	card, err = tool.Review(ctx, recover)

@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"encoding/hex"
 	"slices"
 	"strings"
 
@@ -93,7 +94,8 @@ var reservedConfirmations = map[string]bool{
 // Tier 2 action, or "" when no acceptable string exists. An empty return
 // means the request cannot be approved from an interactive prompt at all.
 //
-// The re-type rule: the operator re-types the highest-risk target the
+// Verified recovery operations use their digest-bound label. Otherwise the
+// operator re-types the highest-risk target the
 // action mutates or contacts, so a decoy ("rm ./scratch /srv/prod/db",
 // "echo ok > ./note && curl ... attacker.example") cannot be confirmed by
 // naming its mildest part. Targets are every Change subject and the target
@@ -116,6 +118,9 @@ var reservedConfirmations = map[string]bool{
 //   - secret masking leaves it unchanged (it contains no secret);
 //   - it is not a reserved shortcut token (a, y, yes, n, no, approve, ...).
 func SalientTarget(card EffectCard) string {
+	if label := card.Operation.label(); label != "" {
+		return label
+	}
 	targets := rankedTargets(card)
 	if len(targets) > 0 {
 		top := targets[0].rank
@@ -136,9 +141,12 @@ func SalientTarget(card EffectCard) string {
 // lists them and the prompt counts the ones not re-typed.
 func Targets(card EffectCard) []string {
 	ranked := rankedTargets(card)
-	out := make([]string, len(ranked))
-	for i, t := range ranked {
-		out[i] = t.name
+	out := make([]string, 0, len(ranked)+1)
+	if label := card.Operation.label(); label != "" {
+		out = append(out, label)
+	}
+	for _, t := range ranked {
+		out = append(out, t.name)
 	}
 	return out
 }
@@ -439,4 +447,39 @@ func isVerifiedReadOnly(card EffectCard) bool {
 		}
 	}
 	return true
+}
+
+// OperationBinding describes a single reviewed recovery operation or fleet
+// batch. Only trusted manifest readers may attach it to a card.
+type OperationBinding struct {
+	Digest string `json:"digest"`
+	Batch  bool   `json:"batch,omitempty"`
+}
+
+func (b *OperationBinding) label() string {
+	if b == nil || len(b.Digest) != 64 || strings.ToLower(b.Digest) != b.Digest {
+		return ""
+	}
+	if _, err := hex.DecodeString(b.Digest); err != nil {
+		return ""
+	}
+	prefix := "op-"
+	if b.Batch {
+		prefix = "batch-"
+	}
+	label := prefix + b.Digest[:8]
+	if !acceptableSalient(label) {
+		return ""
+	}
+	return label
+}
+
+func operationPathCount(card EffectCard) int {
+	paths := make(map[string]struct{})
+	for _, change := range card.Changes {
+		if change.Kind == ChangeFile {
+			paths[change.Subject] = struct{}{}
+		}
+	}
+	return len(paths)
 }

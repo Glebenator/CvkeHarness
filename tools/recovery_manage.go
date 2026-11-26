@@ -14,6 +14,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/shell"
 	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
@@ -30,7 +31,8 @@ const (
 type RecoverySession struct {
 	// Host is the session's host label. It is shown as the target host on
 	// every recovery card.
-	Host string
+	Host          string
+	Home, WorkDir string
 	// Local reports that the session's active target is this machine, the
 	// one the recovery engine runs on. When false (a remote or ambiguous
 	// target), recovery_manage refuses every mutating action in Precheck:
@@ -272,10 +274,12 @@ func effect(setting, detail string) sp.Effect { return sp.Effect{Setting: settin
 // depend on a journaled manifest.
 func recoveryArgumentEffects(action string) []sp.Effect {
 	switch action {
-	case "list", "services", "snapshot_targets", "ssh_services", "inspect", "reconcile":
+	case "list", "services", "snapshot_targets", "ssh_services", "inspect":
 		return []sp.Effect{effect(sp.SettingReadCommands, "recovery journal inspection/reconciliation")}
 	case "prepare", "snapshot_prepare", "snapshot_restore_prepare":
-		return []sp.Effect{effect(sp.SettingFileCreate, "bounded private recovery backup and candidate preparation")}
+		return []sp.Effect{effect(sp.SettingReadCommands, "preview target changes and store plan and backups privately")}
+	case "reconcile":
+		return []sp.Effect{effect(sp.SettingFileOverwrite, "update the private recovery journal and clean up interrupted preparations")}
 	}
 	return nil
 }
@@ -311,6 +315,30 @@ func fileEffect(en recovery.Entry, restore bool) sp.Effect {
 // adapter's service, network or native snapshot effects. The operator CLI
 // evaluates the same effects.
 func RecoveryOperationEffects(action string, op recovery.Operation) []sp.Effect {
+	return recoveryOperationEffects(action, op, RecoverySession{})
+}
+
+func recoveryOperationEffects(action string, op recovery.Operation, session RecoverySession) []sp.Effect {
+	out := manifestEffects(action, op)
+	seen := make(map[string]bool)
+	for _, e := range out {
+		switch e.Setting {
+		case sp.SettingFileCreate, sp.SettingFileOverwrite, sp.SettingFileDelete:
+		default:
+			continue
+		}
+		if e.Target == "" || seen[e.Target] {
+			continue
+		}
+		seen[e.Target] = true
+		if shell.CriticalMutation(e.Target, session.Home) || (session.WorkDir != "" && !pathWithin(e.Target, session.WorkDir)) {
+			out = append(out, sp.Effect{Setting: sp.SettingUnknownCommands, Target: e.Target, Detail: "mutation targets a critical path or a path outside the working directory"})
+		}
+	}
+	return out
+}
+
+func manifestEffects(action string, op recovery.Operation) []sp.Effect {
 	restore := strings.HasPrefix(action, "recover")
 	var out []sp.Effect
 	if s := op.Plan.Snapshot; s != nil {
@@ -323,8 +351,10 @@ func RecoveryOperationEffects(action string, op recovery.Operation) []sp.Effect 
 			{Setting: sp.SettingFileDelete, Detail: "current tree displaced into the retained private recovery store", Target: s.Config.Path},
 		}
 	}
-	for _, en := range op.Plan.Entries {
-		out = append(out, fileEffect(en, restore))
+	if action != "confirm_ssh" {
+		for _, en := range op.Plan.Entries {
+			out = append(out, fileEffect(en, restore))
+		}
 	}
 	switch {
 	case op.Plan.Service != nil:
@@ -406,7 +436,7 @@ func (t *RecoveryManageTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
 	if err != nil {
 		return nil, err
 	}
-	return RecoveryOperationEffects(a.Action, op), nil
+	return recoveryOperationEffects(a.Action, op, t.cfg.Session), nil
 }
 
 // Review builds the approval card. For actions on an existing operation it
@@ -423,7 +453,7 @@ func (t *RecoveryManageTool) Review(ctx context.Context, raw json.RawMessage) (a
 	if err := t.Precheck(raw); err != nil {
 		return approval.EffectCard{}, err
 	}
-	card := approval.EffectCard{Action: RecoveryManageName, Reversibility: approval.Recoverable, Tier: approval.Tier1}
+	card := approval.EffectCard{Action: RecoveryManageName, Reversibility: approval.Recoverable, Effects: recoveryArgumentEffects(a.Action)}
 	switch {
 	case a.Action == "prepare":
 		card.Summary = fmt.Sprintf("prepare a recovery plan for %d file change(s); backups and candidates are written to the private recovery store only", len(a.Changes))
@@ -433,11 +463,16 @@ func (t *RecoveryManageTool) Review(ctx context.Context, raw json.RawMessage) (a
 		if a.SSHService != "" {
 			card.Summary += "; managed SSH " + a.SSHService
 		}
+		card.DryRun = true
 		for _, ch := range a.Changes {
-			card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeFile, Subject: ch.Path, Action: "plan " + ch.Action, After: fmt.Sprintf("%d bytes", len(ch.Content))})
+			card.Changes = append(card.Changes, recoveryCandidate("", ch))
 		}
 	case !recoveryMutation(a.Action):
 		card.Summary = "recovery " + a.Action
+		if a.Action == "snapshot_prepare" || a.Action == "snapshot_restore_prepare" {
+			card.DryRun = true
+			card.Summary += "; record plan in the private recovery store"
+		}
 		if consumesOperation(a.Action) {
 			op, err := t.operation(ctx, a)
 			if err != nil {
@@ -451,8 +486,10 @@ func (t *RecoveryManageTool) Review(ctx context.Context, raw json.RawMessage) (a
 			return approval.EffectCard{}, err
 		}
 		card = RecoveryCard(a.Action, op)
+		card.Effects = recoveryOperationEffects(a.Action, op, t.cfg.Session)
 	}
 	card.Target.Host = t.cfg.Session.Host
+	card.Tier = approval.MinimumTier(card)
 	return card, nil
 }
 
@@ -500,37 +537,93 @@ func RecoveryCard(action string, op recovery.Operation) approval.EffectCard {
 	restore := strings.HasPrefix(action, "recover")
 	label := OperationLabel(op.Digest)
 	card.Summary = fmt.Sprintf("%s operation %s (%s): %d file(s)", action, label, op.Status, len(op.Plan.Entries))
-	card.SalientTarget = label
-	card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeOther, Subject: label, Action: action,
-		After: fmt.Sprintf("operation %s, digest %s; affects the %d path(s) listed below", op.ID, op.Digest, len(op.Plan.Entries))})
-	for _, en := range op.Plan.Entries {
-		ch := approval.Change{Kind: approval.ChangeFile, Subject: en.Path, Action: map[string]string{"replace": "modify", "create": "create", "delete": "delete"}[en.Action], Before: fingerprintLine(en.Before), After: fingerprintLine(en.After)}
-		if restore {
-			ch.Action, ch.Before, ch.After = "restore", ch.After, ch.Before
+	card.Operation = &approval.OperationBinding{Digest: op.Digest}
+	card.Command = action + " " + op.ID + " " + op.Digest
+	card.Undo = "Use recovery with this operation ID and digest to restore the captured state."
+	if restore {
+		card.Undo = "Restores the captured state. To reapply changes, prepare a fresh operation."
+	}
+	if action == "confirm_ssh" {
+		card.Summary = "Commit the armed SSH change " + label + " and disarm its automatic rollback"
+		card.Undo = "Run recover_ssh with this operation ID and digest."
+	} else {
+		for _, en := range op.Plan.Entries {
+			card.Changes = append(card.Changes, recoveryFileChange("", en, restore))
 		}
-		card.Changes = append(card.Changes, ch)
 	}
 	if s := op.Plan.Service; s != nil {
 		card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeService, Subject: "nginx:" + s.Config.Name, Action: "reload",
 			After: fmt.Sprintf("validate, SIGHUP master %d, health %s status %d; one bounded rollback on failure", s.Master.PID, s.Config.HealthURL, s.Config.HealthStatus)})
 	}
 	if s := op.Plan.Snapshot; s != nil {
-		card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeFile, Subject: s.Config.Path, Action: "btrfs " + s.Action,
-			Before: fmt.Sprintf("%d entries / %d bytes", s.Before.Entries, s.Before.LogicalBytes), After: fmt.Sprintf("%d entries / %d bytes; displaced tree retained in %s", s.Desired.Entries, s.Desired.LogicalBytes, s.Config.Store)})
+		ch := approval.Change{Kind: approval.ChangeFile, Subject: s.Config.Path, Action: "btrfs " + s.Action,
+			Before: fmt.Sprintf("%d entries / %d bytes", s.Before.Entries, s.Before.LogicalBytes),
+			After:  fmt.Sprintf("%d entries / %d bytes; displaced tree retained in %s", s.Desired.Entries, s.Desired.LogicalBytes, s.Config.Store)}
+		if s.Action == "checkpoint" {
+			ch.Subject, ch.Before = s.Config.Store, "no checkpoint for this operation"
+			ch.After = "read-only checkpoint of " + s.Config.Path
+			card.Undo = "Remove the read-only checkpoint through operator-managed Btrfs maintenance."
+		} else {
+			card.Undo = "Prepare and authorize a separate restore from the displaced subvolume."
+		}
+		if action == "recover_snapshot" {
+			card.Summary = "Resume and verify the interrupted Btrfs " + s.Action + " " + label
+		}
+		card.Changes = append(card.Changes, ch)
 	}
-	if s := op.Plan.SSH; s != nil {
-		card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeService, Subject: "sshd:" + s.Config.Name, Action: "port change",
-			Before: fmt.Sprintf("port %d", s.OldPort), After: fmt.Sprintf("port %d; target-local rollback unless a new connection confirms within %ds", s.NewPort, s.Config.ConfirmationSeconds)})
+	if s := op.Plan.SSH; s != nil && action == "confirm_ssh" {
+		card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeService, Subject: "sshd:" + s.Config.Name, Action: "commit", Before: "armed", After: fmt.Sprintf("committed on port %d", s.NewPort)})
+	} else if s != nil {
+		change := approval.Change{Kind: approval.ChangeService, Subject: "sshd:" + s.Config.Name, Action: "port change", Before: fmt.Sprintf("port %d", s.OldPort), After: fmt.Sprintf("port %d; target-local rollback unless a new connection confirms within %ds", s.NewPort, s.Config.ConfirmationSeconds)}
+		if restore {
+			change.Before, change.After = fmt.Sprintf("port %d", s.NewPort), fmt.Sprintf("port %d", s.OldPort)
+		}
+		card.Changes = append(card.Changes, change)
 	}
 	card.Effects = RecoveryOperationEffects(action, op)
+	card.Tier = approval.MinimumTier(card)
 	return card
+}
+
+func recoveryFileChange(host string, entry recovery.Entry, restore bool) approval.Change {
+	before, after := entry.Before, entry.After
+	if restore {
+		before, after = after, before
+	}
+	action := "modify"
+	switch {
+	case !before.Exists:
+		action = "create"
+	case !after.Exists:
+		action = "delete"
+	}
+	return approval.Change{Kind: approval.ChangeFile, Subject: host + entry.Path, Action: action, Before: fingerprintLine(before), After: fingerprintLine(after)}
+}
+
+func recoveryCandidate(host string, ch recovery.Change) approval.Change {
+	before, after := "captured at preparation", "absent"
+	if ch.ExpectedSHA256 != "" {
+		before = "expected sha256:" + ch.ExpectedSHA256
+	}
+	if ch.Action != "delete" {
+		after = fmt.Sprintf("%d bytes sha256:%s", len(ch.Content), sha256Hex(ch.Content))
+	}
+	if ch.Action == "create" {
+		before = "absent"
+		mode := ch.Mode
+		if mode == 0 {
+			mode = 0o600
+		}
+		after += fmt.Sprintf(" mode %04o", mode)
+	}
+	return approval.Change{Kind: approval.ChangeFile, Subject: host + ch.Path, Action: "plan " + ch.Action, Before: before, After: after}
 }
 
 func fingerprintLine(f recovery.Fingerprint) string {
 	if !f.Exists {
 		return "absent"
 	}
-	return fmt.Sprintf("%d bytes sha256:%s mode %04o", f.Bytes, short(f.SHA256), f.Mode)
+	return fmt.Sprintf("%d bytes sha256:%s mode %04o", f.Bytes, f.SHA256, f.Mode)
 }
 
 func short(s string) string { return prefix(s, 12) }

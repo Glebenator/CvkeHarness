@@ -54,7 +54,11 @@ func FormatCard(req Request, opts FormatOptions) string {
 	} else {
 		rule := strings.Repeat("-", ruleLen)
 		w.line("", "", style.dim(rule))
-		w.line("", "  ", style.cyanBold("APPROVAL REQUIRED  [Tier 1 · Single-use]"))
+		if tier == Tier0 {
+			w.line("", "  ", style.cyanBold("READ-ONLY PREVIEW  [Tier 0]"))
+		} else {
+			w.line("", "  ", style.cyanBold("APPROVAL REQUIRED  [Tier 1 · Single-use]"))
+		}
 		w.line("", "", style.dim(rule))
 	}
 
@@ -64,6 +68,9 @@ func FormatCard(req Request, opts FormatOptions) string {
 
 	writeKV(w, style, "Target:", formatTarget(req.Card.Target, style))
 	writeKV(w, style, "Reversibility:", formatReversibility(req.Card.Reversibility, style))
+	if undo := displayLine(req.Card.Undo); undo != "" {
+		writeKV(w, style, "Undo:", undo)
+	}
 
 	if tier == Tier2 {
 		if reasons := tier2Reasons(req.Card); len(reasons) > 0 {
@@ -82,6 +89,9 @@ func FormatCard(req Request, opts FormatOptions) string {
 		writeKV(w, style, "Action:", actionLine)
 	}
 
+	if digest := displayLine(req.Card.PlanDigest); digest != "" {
+		writeKV(w, style, "Plan SHA-256:", digest)
+	}
 	if reason := displayLine(req.Reason); reason != "" {
 		writeKV(w, style, "Reason:", reason)
 	}
@@ -120,7 +130,11 @@ func FormatCard(req Request, opts FormatOptions) string {
 	}
 
 	w.blank()
-	writeKV(w, style, "Scope:", formatScope(req, opts.Now))
+	if tier == Tier0 {
+		writeKV(w, style, "Scope:", "No approval required.")
+	} else {
+		writeKV(w, style, "Scope:", formatScope(req, opts.Now))
+	}
 	if digest := strings.TrimSpace(req.GrantDigest); digest != "" {
 		writeKV(w, style, "Binds action:", formatDigest(digest))
 	}
@@ -226,7 +240,11 @@ func formatTargets(card EffectCard, retype bool) string {
 		}
 		shown := displayLine(t)
 		if t == salient {
-			shown += " (re-type)"
+			if t == card.Operation.label() {
+				shown += fmt.Sprintf(" (re-type to approve this operation and %d paths)", operationPathCount(card))
+			} else {
+				shown += " (re-type)"
+			}
 		}
 		parts = append(parts, shown)
 	}

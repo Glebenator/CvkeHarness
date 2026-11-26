@@ -47,6 +47,12 @@
 // If no such name exists the request cannot be approved interactively;
 // the tool or action name is never used as a fallback.
 //
+// For a verified digest-bound operation, re-type the digest-derived label
+// (op- or batch- plus eight hex digits). The executor checks the full digest
+// and all affected paths stay visible and count toward the tier. Only typed
+// recovery manifest readers attach this evidence. Generic argument previews
+// and shell analysis cannot supply it.
+//
 // Ownership: S1-07 implements the CLI Broker and the broker-side tier floor
 // (plan 2.7 rules); S3-08 the TUI Broker; S3-01/S3-04 the headless queue;
 // S2-09 the per-tool Reviewer cards.

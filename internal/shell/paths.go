@@ -99,7 +99,7 @@ func (x *Execution) checkPaths() []string {
 			}
 			x.resolved[secrets.Mask(lexical)] = secrets.Mask(real)
 		}
-		if protectCritical && criticalMutation(real, opts.Home) && !criticalMutation(lexical, opts.Home) &&
+		if protectCritical && CriticalMutation(real, opts.Home) && !CriticalMutation(lexical, opts.Home) &&
 			slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
 				return e.Target == secrets.Mask(lexical) && filesystemChange(e.Setting)
 			}) {

@@ -177,7 +177,7 @@ func (b *CLIBroker) Decide(ctx context.Context, req Request) (Decision, error) {
 				others++
 			}
 		}
-		approved, err = b.promptTier2(ctx, style, target, others)
+		approved, err = b.promptTier2(ctx, style, target, others, req.Card)
 	}
 	if err != nil {
 		if errors.Is(err, ErrOperatorCancelled) {
@@ -262,11 +262,13 @@ func (b *CLIBroker) promptTier1(ctx context.Context, style cardStyler) (bool, er
 	return line == "a", nil
 }
 
-func (b *CLIBroker) promptTier2(ctx context.Context, style cardStyler, target string, others int) (bool, error) {
+func (b *CLIBroker) promptTier2(ctx context.Context, style cardStyler, target string, others int, card EffectCard) (bool, error) {
 	w := newCardWriter(b.outputWidth())
 	w.line("", "  ", style.redBold("Type this name exactly and press Enter to approve once (anything else rejects):"))
 	w.line("    ", "    ", style.bold(target))
 	switch {
+	case target == card.Operation.label():
+		w.line("", "  ", style.redBold(fmt.Sprintf("Approving allows this operation and %d paths listed above.", operationPathCount(card))))
 	case others == 1:
 		w.line("", "  ", style.redBold("Approving also allows the 1 other target listed under Targets above."))
 	case others > 1:

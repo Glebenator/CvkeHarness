@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
@@ -179,7 +180,7 @@ func TestFleetCardStatesRolloutGate(t *testing.T) {
 	}
 	b.Digest = strings.Repeat("d", 64)
 	card := FleetCard("apply", b)
-	if !strings.Contains(card.Summary, "apply to 3 host(s) serially; 60 s soak and health check between hosts (nginx.service active); halts on first failure") || card.SalientTarget != "batch-dddddddd" {
+	if !strings.Contains(card.Summary, "apply to 3 host(s) serially; 60 s soak and health check between hosts (nginx.service active); halts on first failure") || approval.SalientTarget(card) != "batch-dddddddd" {
 		t.Fatalf("card %q", card.Summary)
 	}
 	if card = FleetCard("recover", b); !strings.Contains(card.Summary, "reverse order") {

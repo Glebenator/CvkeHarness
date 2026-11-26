@@ -187,7 +187,7 @@ func preparedFrom(t *testing.T, out dispatchOutcome) (id, digest string) {
 // the refusal of every mutation while the session targets another host.
 func TestRecoveryManageDispatcherJourney(t *testing.T) {
 	f := newDispatchFixture(t)
-	tool := f.tools(t, RecoverySession{Host: "lab-host", Local: true})
+	tool := f.tools(t, RecoverySession{Host: "lab-host", Local: true, WorkDir: filepath.Dir(f.root) + "/elsewhere"})
 	broker := &scriptedBroker{t: t}
 	conf := filepath.Join(f.root, "app.conf")
 	if err := os.WriteFile(conf, []byte("old"), 0o600); err != nil {
@@ -195,13 +195,13 @@ func TestRecoveryManageDispatcherJourney(t *testing.T) {
 	}
 
 	// prepare -> approved apply.
-	broker.outcomes = []approval.Outcome{approval.Approved, approval.Approved}
+	broker.outcomes = []approval.Outcome{approval.Approved}
 	id, digest := preparedFrom(t, dispatchRecovery(t, f.auth, broker, tool, mustJSON(t, RecoveryArguments{Action: "prepare", Changes: []recovery.Change{{Action: "replace", Path: conf, Content: "new"}}})))
 	out := dispatchRecovery(t, f.auth, broker, tool, mustJSON(t, RecoveryArguments{Action: "apply", ID: id, Digest: digest}))
 	if out.status != "ok" || out.err != nil || out.result.Failed || !strings.Contains(out.result.Output, `"status":"committed"`) {
 		t.Fatalf("approved apply: %+v", out)
 	}
-	if out.card.Target.Host != "lab-host" || out.card.Changes[0].Subject != OperationLabel(digest) {
+	if out.card.Target.Host != "lab-host" || approval.SalientTarget(out.card) != OperationLabel(digest) {
 		t.Fatalf("apply card: %+v", out.card)
 	}
 	if got, _ := os.ReadFile(conf); string(got) != "new" {
@@ -213,7 +213,7 @@ func TestRecoveryManageDispatcherJourney(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(created), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	broker.outcomes = []approval.Outcome{approval.Approved, approval.Rejected}
+	broker.outcomes = []approval.Outcome{approval.Rejected}
 	createID, createDigest := preparedFrom(t, dispatchRecovery(t, f.auth, broker, tool, mustJSON(t, RecoveryArguments{Action: "prepare", Changes: []recovery.Change{{Action: "create", Path: created, Content: "x"}}})))
 	applyCreate := mustJSON(t, RecoveryArguments{Action: "apply", ID: createID, Digest: createDigest})
 	if out = dispatchRecovery(t, f.auth, broker, tool, applyCreate); out.status != "rejected" {

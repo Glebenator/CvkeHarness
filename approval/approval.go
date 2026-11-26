@@ -127,6 +127,7 @@ type EffectCard struct {
 	Taint         []TaintSource           `json:"taint,omitempty"`
 	Changes       []Change                `json:"changes,omitempty"`
 	Effects       []securitypolicy.Effect `json:"effects,omitempty"`
+	Undo          string                  `json:"undo,omitempty"`
 	Reversibility Reversibility           `json:"reversibility"`
 	// Tier is the tier proposed by the card's producer; the broker applies
 	// the plan 2.7 floor and may only raise it.
@@ -136,6 +137,10 @@ type EffectCard struct {
 	// derives the re-type target itself with SalientTarget(card), the
 	// highest-risk target of the action, and the hint never changes it.
 	SalientTarget string `json:"salient_target,omitempty"`
+	// Operation binds confirmation to a verified recovery manifest.
+	Operation *OperationBinding `json:"operation,omitempty"`
+	// PlanDigest binds a typed execution plan to the grant.
+	PlanDigest string `json:"plan_digest,omitempty"`
 	// Confined is true only when the caller has verified that the action
 	// actually runs under Tier A OS confinement (Landlock/Seatbelt sandbox),
 	// never because a tool or the model claims so. It is one of the two

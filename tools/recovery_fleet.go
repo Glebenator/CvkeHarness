@@ -216,6 +216,9 @@ func (t *RecoveryFleetTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
 			return nil, err
 		}
 		hosts = batchHosts(b)
+		if a.Action == "recover" {
+			hosts = fleetRestoreHosts(b)
+		}
 	}
 	return recoveryFleetEffects(kind, hosts), nil
 }
@@ -255,7 +258,8 @@ func (t *RecoveryFleetTool) Review(ctx context.Context, raw json.RawMessage) (ap
 			card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeRemote, Subject: a.Host, Action: a.diagnostic().Verb, After: "read-only: " + strings.TrimPrefix(a.diagnostic().String(), recovery.FleetProtocol+" "+a.diagnostic().Verb+" ")})
 		}
 		card.Target.Host = t.cfg.Session.Host
-		return card, nil
+		card.Effects, err = t.Effects(raw)
+		return card, err
 	}
 	b, err := t.batch(ctx, a)
 	if err != nil {
@@ -280,11 +284,7 @@ func FleetPrepareCard(reqs []recovery.FleetPrepareRequest) approval.EffectCard {
 			card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeService, Subject: r.Host + ":nginx:" + r.Service, Action: "plan reload"})
 		}
 		for _, ch := range r.Changes {
-			after := "absent"
-			if ch.Action != "delete" {
-				after = fmt.Sprintf("%d bytes sha256:%s", len(ch.Content), short(sha256Hex(ch.Content)))
-			}
-			card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeFile, Subject: r.Host + ":" + ch.Path, Action: "plan " + ch.Action, After: after})
+			card.Changes = append(card.Changes, recoveryCandidate(r.Host+":", ch))
 		}
 	}
 	return card
@@ -298,23 +298,41 @@ func sha256Hex(s string) string { h := sha256.Sum256([]byte(s)); return hex.Enco
 func FleetCard(action string, b recovery.FleetBatch) approval.EffectCard {
 	label := BatchLabel(b.Digest)
 	card := approval.EffectCard{
-		Action: RecoveryFleetName, Reversibility: approval.Recoverable, Tier: approval.Tier1, SalientTarget: label,
+		Action: RecoveryFleetName, Reversibility: approval.Recoverable, Operation: &approval.OperationBinding{Digest: b.Digest, Batch: true},
 		Summary: fmt.Sprintf("%s batch %s (%s): %d host(s), %d file(s), %d bytes, %d service(s); %s; at most %d repair attempts per target",
 			action, label, b.Status, b.Plan.Impact.Hosts, b.Plan.Impact.Files, b.Plan.Impact.Bytes, b.Plan.Impact.Services, fleetOrder(action, b), b.Plan.Limits.MaxRepairAttempts),
 	}
-	card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeOther, Subject: label, Action: action,
-		After: fmt.Sprintf("batch %s, digest %s; affects the hosts and paths listed below", b.ID, b.Digest)})
-	for i, en := range b.Plan.Entries {
+	card.Command = action + " " + b.ID + " " + b.Digest
+	card.Undo = "Use fleet recover with this batch ID and digest to restore dispatched hosts."
+	restore := action == "recover"
+	if restore {
+		card.Undo = "Restores captured states. To roll out again, prepare a fresh batch."
+	}
+	hosts := batchHosts(b)
+	if restore {
+		hosts = fleetRestoreHosts(b)
+	}
+	for pos := range b.Plan.Entries {
+		i := pos
+		if restore {
+			i = len(b.Plan.Entries) - 1 - pos
+			if !b.Outcomes[i].Dispatched {
+				continue
+			}
+		}
+		en := b.Plan.Entries[i]
 		host := en.Host.Config
 		card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeRemote, Subject: host.Name, Action: action,
 			Before: b.Outcomes[i].State, After: fmt.Sprintf("%s:%d executor %s operation %s", host.Address, host.Port, short(en.Operation.Target), OperationLabel(en.Operation.Digest))})
 		for _, file := range en.Operation.Plan.Entries {
-			card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeFile, Subject: host.Name + ":" + file.Path, Action: file.Action, Before: fingerprintLine(file.Before), After: fingerprintLine(file.After)})
+			card.Changes = append(card.Changes, recoveryFileChange(host.Name+":", file, restore))
 		}
 		if s := en.Operation.Plan.Service; s != nil {
 			card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeService, Subject: host.Name + ":nginx:" + s.Config.Name, Action: "reload", After: "target-local validation, health check and bounded rollback"})
 		}
 	}
+	card.Effects = recoveryFleetEffects(action, hosts)
+	card.Tier = approval.MinimumTier(card)
 	return card
 }
 
@@ -343,6 +361,16 @@ func fleetTaint(hosts []string) string {
 	}
 	sort.Strings(names)
 	return RecoveryFleetName + ":" + strings.Join(names, ",")
+}
+
+func fleetRestoreHosts(b recovery.FleetBatch) []string {
+	var hosts []string
+	for i := len(b.Plan.Entries) - 1; i >= 0; i-- {
+		if b.Outcomes[i].Dispatched {
+			hosts = append(hosts, b.Plan.Entries[i].Host.Config.Name)
+		}
+	}
+	return hosts
 }
 
 func batchHosts(b recovery.FleetBatch) []string {
