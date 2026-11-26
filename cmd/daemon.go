@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -44,12 +45,19 @@ func runDaemon(c *cobra.Command, _ []string) error {
 		return err
 	}
 	defer db.Close()
-	runner, err := newDaemonRunner(db, store, dir)
+	errOut := c.ErrOrStderr()
+	var output sync.Mutex
+	report := func(msg string) {
+		output.Lock()
+		defer output.Unlock()
+		fmt.Fprintln(errOut, "Scheduler:", safeLine(msg))
+	}
+	runner, err := newDaemonRunner(db, store, dir, report)
 	if err != nil {
 		return err
 	}
 	err = store.Serve(ctx, runner, scheduler.WorkerOptions{Slots: slots, OnError: func(err error) {
-		fmt.Fprintln(c.ErrOrStderr(), "Scheduler:", safeLine(err.Error()))
+		report(err.Error())
 	}})
 	if errors.Is(err, context.Canceled) {
 		return nil

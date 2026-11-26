@@ -82,7 +82,8 @@ func TestTUISessionWiringAndRender(t *testing.T) {
 		"[SANDBOX: TESTBOX]",
 		"[TAINT: CLEAN]",
 		"[PROFILE: reasonable]",
-		"Type a request and press Enter.",
+		"operational memory is disabled.",
+		"Enter to send, Ctrl+J for newline",
 	} {
 		if !strings.Contains(capturedFrame, want) {
 			t.Errorf("initial TUI frame missing %q:\n%s", want, capturedFrame)

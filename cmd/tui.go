@@ -5,22 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
-	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
-	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/tui"
-	sp "github.com/glebenator/cvkeharness/securitypolicy"
-	"github.com/glebenator/cvkeharness/state"
-	"github.com/glebenator/cvkeharness/tools"
 )
 
 type tuiOptions struct {
@@ -91,46 +84,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	return runTUIProgram(shell, in, out)
 }
 
-type tuiSession struct {
-	agent     *agent.Agent
-	store     *state.Store
-	auth      authority.Authority
-	notices   []string
-	auditLost uint64
-}
-
-func (s *tuiSession) close() {
-	if s.agent != nil {
-		_ = s.agent.Close()
-	}
-	if s.store != nil {
-		_ = s.store.Close()
-	}
-}
-
-func (s *tuiSession) collectAuditFailures() []string {
-	rep, ok := s.auth.(authority.AuditFailureReporter)
-	if !ok {
-		return nil
-	}
-	count, last := rep.AuditFailures()
-	if count <= s.auditLost {
-		return nil
-	}
-	msg := fmt.Sprintf("%d audit events could not be recorded", count-s.auditLost)
-	if last != nil {
-		msg += ": " + last.Error()
-	}
-	s.auditLost = count
-	return []string{msg + "; run \"cvkeharness doctor\""}
-}
-
-// TODO(coordinator): openTUISession duplicates session assembly from cmd/run.go's
-// openSession because openSession hardcodes approval.NewCLIBroker and does not
-// expose sandbox.Status, policy, or model ID. After merge, extract a shared
-// openAgentSession helper in cmd/run.go that accepts an approval.Broker and
-// returns the resolved session metadata.
-func openTUISession(ctx context.Context, o tuiOptions, obs agent.Observer, broker approval.Broker) (_ *tuiSession, _ tui.StatusInfo, err error) {
+func openTUISession(ctx context.Context, o tuiOptions, obs agent.Observer, broker approval.Broker) (*session, tui.StatusInfo, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		if errors.Is(err, config.ErrNoConfig) {
@@ -138,64 +92,19 @@ func openTUISession(ctx context.Context, o tuiOptions, obs agent.Observer, broke
 		}
 		return nil, tui.StatusInfo{}, fmt.Errorf("%w\nCheck your configuration with \"cvkeharness doctor\"", err)
 	}
-	policy, err := cfg.EffectiveSecurity()
-	if err != nil {
-		return nil, tui.StatusInfo{}, fmt.Errorf("security policy: %w; fix the security: section of config.yaml", err)
-	}
-	if err := cfg.CheckReady(); err != nil {
-		return nil, tui.StatusInfo{}, fmt.Errorf("%w; fix connections: or models: in config.yaml and check it with \"cvkeharness doctor\"", err)
-	}
-	dir, err := config.Dir()
-	if err != nil {
-		return nil, tui.StatusInfo{}, err
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, tui.StatusInfo{}, fmt.Errorf("home directory: %w", err)
-	}
-	set := protected.New(home)
-	workDir, err := resolveWorkDir(o.workDir, set)
-	if err != nil {
-		return nil, tui.StatusInfo{}, err
-	}
-
-	s := &tuiSession{}
-	defer func() {
-		if err != nil {
-			s.close()
-		}
-	}()
-	if s.store, err = state.Open(filepath.Join(dir, "state.db")); err != nil {
-		return nil, tui.StatusInfo{}, fmt.Errorf("open state: %w; run \"cvkeharness doctor\"", err)
-	}
-	if s.auth, err = authority.New(ctx, s.store, authority.Options{Policy: policy, ResolveSecret: cfg.SecretResolver().ResolveSecret}); err != nil {
-		return nil, tui.StatusInfo{}, fmt.Errorf("authority: %w; run \"cvkeharness doctor\"", err)
-	}
-	bindings, err := cfg.BuildProviderBindings(ctx, providerFactory(s.auth))
-	if err != nil {
-		return nil, tui.StatusInfo{}, fmt.Errorf("%w; fix connections: or models: in config.yaml", err)
-	}
-	runner := newSandboxRunner()
-	reg, err := newRegistry(ctx, tools.DefaultsConfig{Config: cfg, Authority: s.auth, Sandbox: runner, Home: home, WorkDir: workDir, Host: sessionHost})
-	if err != nil {
-		return nil, tui.StatusInfo{}, err
-	}
-	for _, w := range cfg.EnvPassthroughWarnings() {
-		s.notices = append(s.notices, "env_passthrough: "+w)
-	}
-	s.agent, err = agent.New(agent.Options{
-		Model: bindings.Primary, Advisor: bindings.Fast, Registry: reg, Authority: s.auth, Broker: broker,
-		Observer: obs, Host: sessionHost, WorkDir: workDir, MaxSteps: o.maxSteps,
-		MaxOutputBytes: policy.Int(sp.SettingMaxOutputBytes), PromptDumpPath: o.promptDump, Protected: &set,
+	s, err := openAgentSession(ctx, cfg, sessionOptions{
+		workDir: o.workDir, promptDump: o.promptDump, maxSteps: o.maxSteps,
+		observer: obs, broker: broker,
 	})
 	if err != nil {
 		return nil, tui.StatusInfo{}, err
 	}
-	sbx := runner.Status()
-	mode := cfg.EffectiveSandboxMode(false)
-	status := tui.StatusInfo{Target: approval.Target{Host: sessionHost}, Sandbox: sbx, SandboxMode: mode, Taint: s.agent.Taint(), Profile: policy.Profile, Model: bindings.Primary.ID}
-	if !sbx.Available {
-		s.notices = append(s.notices, sandboxUnavailableNotice(sbx, mode))
+	status := tui.StatusInfo{
+		Target: s.target, Sandbox: s.sandbox, SandboxMode: s.mode,
+		Taint: s.agent.Taint(), Profile: s.policy.Profile, Model: s.model,
+	}
+	if !s.sandbox.Available {
+		s.notices = append(s.notices, sandboxUnavailableNotice(s.sandbox, s.mode))
 	}
 	return s, status, nil
 }

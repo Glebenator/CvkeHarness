@@ -3,8 +3,6 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,9 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -24,17 +20,11 @@ import (
 
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
-	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/httputil"
-	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
-	"github.com/glebenator/cvkeharness/memory"
 	"github.com/glebenator/cvkeharness/provider"
-	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
-	"github.com/glebenator/cvkeharness/state"
-	"github.com/glebenator/cvkeharness/tools"
 )
 
 // Exit codes of cvkeharness run.
@@ -50,16 +40,6 @@ const (
 
 const maxPromptBytes = 1 << 20
 
-// sessionHost is the one label this session uses for the machine it acts
-// on: the status header, the agent's cards and grants, the typed tools'
-// cards and the shell's assessment all say it.
-const sessionHost = "localhost"
-
-// closeWait bounds how long closing a session waits for a cancelled turn
-// to unwind before it leaves the state store to process exit (a variable
-// for tests).
-var closeWait = 5 * time.Second
-
 // exitError carries a process exit code through cobra.
 type exitError struct {
 	code int
@@ -73,12 +53,6 @@ func (e *exitError) ExitCode() int { return e.code }
 func usageError(format string, args ...any) error {
 	return &exitError{code: ExitUsage, err: fmt.Errorf(format, args...)}
 }
-
-// newSandboxRunner is the Tier A runner (a test seam).
-var newSandboxRunner = sandbox.Default
-
-// newRegistry builds the tool registry (a test seam).
-var newRegistry = tools.NewDefaultRegistry
 
 type runOptions struct {
 	file       string
@@ -195,7 +169,7 @@ func runAgent(c *cobra.Command, args []string, o runOptions) error {
 		return err
 	}
 	defer sess.close()
-	r.status("%s", sess.header)
+	r.status("%s", statusHeader(sess.sandbox, sess.mode, sess.policy, sess.model, sess.target.Host))
 	for _, n := range sess.notices {
 		r.notice(n)
 	}
@@ -377,201 +351,40 @@ func runREPL(ctx context.Context, s *session, in io.Reader, out io.Writer, sig <
 
 // session is everything one run needs, opened in order and closed in
 // reverse.
-type session struct {
-	agent   *agent.Agent
-	store   *state.Store
-	auth    authority.Authority
-	header  string
-	notices []string
-	// turns tracks running turn goroutines; close waits for them.
-	turns sync.WaitGroup
-	// auditLost is the automatic audit failure count already reported.
-	auditLost uint64
-}
-
-// close releases the session. A turn abandoned by a second Ctrl-C may
-// still be unwinding; the agent and the state store are closed only once
-// it has returned, and otherwise left to process exit.
-func (s *session) close() {
-	finished := make(chan struct{})
-	go func() {
-		s.turns.Wait()
-		close(finished)
-	}()
-	select {
-	case <-finished:
-	case <-time.After(closeWait):
-		return
-	}
-	if s.agent != nil {
-		_ = s.agent.Close()
-	}
-	if s.store != nil {
-		_ = s.store.Close()
-	}
-}
-
-// reportAuditFailures prints a notice when automatic audit events (grant
-// minted, consumed, revoked, tamper) were lost since the last check.
 func (s *session) reportAuditFailures(r *renderer) {
-	rep, ok := s.auth.(authority.AuditFailureReporter)
-	if !ok {
-		return
+	for _, msg := range s.collectAuditFailures() {
+		r.notice(msg)
 	}
-	count, last := rep.AuditFailures()
-	if count <= s.auditLost {
-		return
-	}
-	msg := fmt.Sprintf("%d audit events could not be recorded", count-s.auditLost)
-	if last != nil {
-		msg += ": " + last.Error()
-	}
-	s.auditLost = count
-	r.notice(msg + "; run \"cvkeharness doctor\"")
 }
 
-func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writer, interactiveIn bool, obs agent.Observer) (_ *session, err error) {
+func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writer, interactiveIn bool, obs agent.Observer) (*session, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, fmt.Errorf("%w\nCreate one with \"cvkeharness config init\", add a connection and models.primary, then check it with \"cvkeharness doctor\"", err)
 	}
-	policy, err := cfg.EffectiveSecurity()
-	if err != nil {
-		return nil, fmt.Errorf("security policy: %w; fix the security: section of config.yaml", err)
-	}
-	// Refuse an unusable configuration before creating any state or the
-	// grant key.
-	if err := cfg.CheckReady(); err != nil {
-		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml and check it with \"cvkeharness doctor\"", err)
-	}
-	dir, err := config.Dir()
-	if err != nil {
-		return nil, err
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("home directory: %w", err)
-	}
-	set := protected.New(home)
-	workDir, err := resolveWorkDir(o.workDir, set)
-	if err != nil {
-		return nil, err
-	}
-	s := &session{}
-	defer func() {
-		if err != nil {
-			s.close()
-		}
-	}()
-	s.store, err = state.Open(filepath.Join(dir, "state.db"))
-	if err != nil {
-		return nil, fmt.Errorf("open state: %w; run \"cvkeharness doctor\"", err)
-	}
-	auth, err := authority.New(ctx, s.store, authority.Options{Policy: policy, ResolveSecret: cfg.SecretResolver().ResolveSecret})
-	if err != nil {
-		return nil, fmt.Errorf("authority: %w; run \"cvkeharness doctor\"", err)
-	}
-	s.auth = auth
-	bindings, err := cfg.BuildProviderBindings(ctx, providerFactory(auth))
-	if err != nil {
-		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml", err)
-	}
-	runner := newSandboxRunner()
 	host, _ := os.Hostname()
-	if strings.TrimSpace(host) == "" {
-		host = sessionHost
-	}
-	defaults := tools.DefaultsConfig{
-		Config: cfg, Authority: auth, Sandbox: runner, Unattended: o.unattended,
-		Home: home, WorkDir: workDir, Host: host,
-	}
-	if cfg.Recovery != nil && !recovery.Supported() {
-		s.notices = append(s.notices, "recovery is unavailable on this platform")
-	} else if cfg.Recovery != nil {
-		engine, recoveryErr := recovery.New(ctx, s.store, cfg.Recovery.Options(policy.Hash))
-		if recoveryErr != nil {
-			s.notices = append(s.notices, "recovery unavailable: "+recoveryErr.Error())
-		} else {
-			defaults.Recovery = engine
-		}
-	}
-	var env string
-	var reference func(context.Context) (string, error)
-	if cfg.Target == nil {
-		s.notices = append(s.notices, "operational memory is disabled. Enroll a target with cvkeharness memory targets add and set target.id and target.environment in config.yaml")
-	} else {
-		env = cfg.Target.Environment
-		target := memory.TargetRef{ID: cfg.Target.ID, Environment: env}
-		mem, err := memory.New(ctx, s.store, auth, memory.Options{})
-		if err != nil {
-			return nil, fmt.Errorf("operational memory: %w", err)
-		}
-		id := make([]byte, 16)
-		if _, err := rand.Read(id); err != nil {
-			return nil, fmt.Errorf("generate memory session ID: %w", err)
-		}
-		output := policy.Int(sp.SettingMaxOutputBytes)
-		defaults.Memory = tools.MemoryToolsConfig{
-			Store: mem, Target: target, SessionID: hex.EncodeToString(id), OutputBytes: output,
-			Taint: func() []approval.TaintSource { return s.agent.Taint() },
-		}
-		reference = func(ctx context.Context) (string, error) {
-			recall, err := mem.Retrieve(ctx, target, memory.RetrieveOptions{MaxBytes: min(output, memory.DefaultRecallBytes)})
-			return recall.Prompt, err
-		}
-	}
-	reg, err := newRegistry(ctx, defaults)
-	if err != nil {
-		return nil, err
-	}
 	var broker approval.Broker
-	switch {
-	case o.unattended:
+	var notice string
+	if o.unattended {
 		broker = approval.NewDeferredBroker()
-		s.notices = append(s.notices, "unattended: actions that need approval are skipped, not queued; nothing is approved automatically")
-	default:
+		notice = "unattended: actions that need approval are skipped, not queued; nothing is approved automatically"
+	} else {
 		broker = approval.NewCLIBroker(in, errOut)
 		if !interactiveIn {
-			s.notices = append(s.notices, "stdin is not a terminal: actions that need approval are skipped, never approved automatically")
+			notice = "stdin is not a terminal: actions that need approval are skipped, never approved automatically"
 		}
 	}
-	for _, w := range cfg.EnvPassthroughWarnings() {
-		s.notices = append(s.notices, "env_passthrough: "+w)
-	}
-	s.agent, err = agent.New(agent.Options{
-		Model: bindings.Primary, Advisor: bindings.Fast, Registry: reg, Authority: auth, Broker: broker,
-		Observer: obs, Host: host, Environment: env, Reference: reference, WorkDir: workDir, Unattended: o.unattended, MaxSteps: o.maxSteps,
-		MaxOutputBytes: policy.Int(sp.SettingMaxOutputBytes), PromptDumpPath: o.promptDump, Protected: &set,
+	s, err := openAgentSession(ctx, cfg, sessionOptions{
+		workDir: o.workDir, host: host, promptDump: o.promptDump, maxSteps: o.maxSteps,
+		unattended: o.unattended, observer: obs, broker: broker,
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.header = statusHeader(runner.Status(), cfg.EffectiveSandboxMode(o.unattended), policy, bindings.Primary.ID, host)
+	if notice != "" {
+		s.notices = append(s.notices, notice)
+	}
 	return s, nil
-}
-
-func resolveWorkDir(dir string, set protected.Set) (string, error) {
-	if dir == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", fmt.Errorf("working directory: %w; pass --workdir", err)
-		}
-		dir = wd
-	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", usageError("--workdir: %v", err)
-	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = real
-	}
-	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
-		return "", usageError("--workdir %s is not a directory", abs)
-	}
-	if reason, denied := set.Denied(abs); denied {
-		return "", usageError("--workdir %s is a protected location (%s); choose a directory the tools may read", abs, reason)
-	}
-	return abs, nil
 }
 
 func statusHeader(st sandbox.Status, mode config.SandboxMode, policy sp.EffectivePolicy, model, host string) string {
@@ -588,40 +401,4 @@ func statusHeader(st sandbox.Status, mode config.SandboxMode, policy sp.Effectiv
 		}
 	}
 	return safeLine(fmt.Sprintf("cvkeharness run · host %s (this machine) · %s · profile %s · model %s", host, box, policy.Profile, model))
-}
-
-// providerFactory builds providers for config connections, resolving API
-// keys through the Authority (which registers them for masking).
-func providerFactory(auth authority.Authority) func(context.Context, string, config.Connection) (provider.Provider, error) {
-	return func(ctx context.Context, id string, conn config.Connection) (provider.Provider, error) {
-		var key string
-		if !conn.APIKey.IsZero() {
-			var err error
-			key, err = auth.ResolveSecret(ctx, string(conn.APIKey))
-			if err != nil {
-				return nil, fmt.Errorf("connection %q api_key (%s): %w", id, conn.APIKey.SafeDisplay(), err)
-			}
-		}
-		base := conn.BaseURL
-		switch conn.Provider {
-		case "openai":
-			return provider.NewOpenAI(provider.OpenAIConfig{Name: "openai", BaseURL: base, APIKey: key}), nil
-		case "openrouter":
-			if base == "" {
-				base = "https://openrouter.ai/api/v1"
-			}
-			return provider.NewOpenAI(provider.OpenAIConfig{Name: "openrouter", BaseURL: base, APIKey: key}), nil
-		case "lmstudio":
-			if base == "" {
-				base = "http://localhost:1234/v1"
-			}
-			return provider.NewOpenAI(provider.OpenAIConfig{Name: "lmstudio", BaseURL: base, APIKey: key, AllowMissingDone: true}), nil
-		case "anthropic":
-			return provider.NewAnthropic(provider.AnthropicConfig{BaseURL: base, APIKey: key}), nil
-		case "codex":
-			return nil, fmt.Errorf("connection %q: the codex provider is not supported in v2; use an anthropic, openai, openrouter or lmstudio connection", id)
-		default:
-			return nil, fmt.Errorf("connection %q: provider %q is not supported by \"cvkeharness run\"; use an anthropic, openai, openrouter or lmstudio connection", id, conn.Provider)
-		}
-	}
 }
