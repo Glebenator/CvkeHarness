@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/termui"
@@ -48,7 +49,7 @@ type packageManageTool struct {
 	btrfsRoot   func() bool
 
 	mu      sync.Mutex
-	reviews map[packageReviewKey]packageReview
+	reviews map[[sha256.Size]byte]packageReview
 	apply   chan struct{}
 }
 
@@ -56,7 +57,7 @@ const (
 	packageMaxArgs   = 32
 	packageMaxName   = 128
 	packagePlanCap   = 1 << 20
-	packageReviewTTL = 15 * time.Minute
+	packageReviewTTL = authority.MaxGrantTTL + time.Minute
 )
 
 var (
@@ -131,7 +132,7 @@ func NewPackageManage(cfg PackageManageConfig) Tool {
 	cfg.OutputBytes = min(max(512, cfg.OutputBytes), 1<<20)
 	cfg.TrustedPath = slices.Clone(cfg.TrustedPath)
 	return &packageManageTool{cfg: cfg, resolveSudo: proc.SudoArgv, euid: os.Geteuid,
-		btrfsRoot: packageBtrfsRoot, reviews: make(map[packageReviewKey]packageReview), apply: make(chan struct{}, 1)}
+		btrfsRoot: packageBtrfsRoot, reviews: make(map[[sha256.Size]byte]packageReview), apply: make(chan struct{}, 1)}
 }
 
 var (
@@ -588,22 +589,30 @@ func (t *packageManageTool) applyArgv(a packageOperation) ([]string, error) {
 	return argv, nil
 }
 
-// The dispatcher passes the same RawMessage to Review and Run. In addition
-// to the exact bytes hash, use the backing array identity so independently
-// decoded, byte-identical calls cannot replace or consume each other's
-// review. Entries are bounded, process-local, expire, and are consumed on
-// the first Run attempt. Authority still owns the separate execution grant.
-type packageReviewKey struct {
-	args [sha256.Size]byte
-	call *byte
-}
-
+// Review records the plan the operator was shown; Run applies only that
+// plan. The record is keyed by the SHA-256 of the exact argument bytes and
+// nothing else: the dispatcher calls Review and then Run with the same
+// json.RawMessage for every call (allow or ask) and handles one call at a
+// time. A record is single-use (Run consumes it before it does anything
+// else), expires after packageReviewTTL (the approval window plus a short
+// margin) and the table is bounded (the oldest record is evicted). A newer
+// Review of the same bytes replaces the older record, so the plan applied
+// is always the one the most recent card showed; Run still re-derives the
+// plan and refuses with errPackageDrift if it changed since that review.
+// Authority still owns the separate execution grant.
 type packageReview struct {
 	digest  [sha256.Size]byte
 	expires time.Time
 }
 
-func (t *packageManageTool) recordReview(raw json.RawMessage, digest [sha256.Size]byte) error {
+// packageMaxReviews bounds the pending review table.
+const packageMaxReviews = 64
+
+// errPackageUnreviewed is Run's refusal when no current review of these
+// exact argument bytes exists.
+var errPackageUnreviewed = errors.New("package_manage refused: no current review of these exact arguments (Review must run first, and each review allows one Run); nothing was changed")
+
+func (t *packageManageTool) recordReview(raw json.RawMessage, digest [sha256.Size]byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
@@ -612,21 +621,24 @@ func (t *packageManageTool) recordReview(raw json.RawMessage, digest [sha256.Siz
 			delete(t.reviews, key)
 		}
 	}
-	key := packageReviewKey{sha256.Sum256(raw), &raw[0]}
-	if _, exists := t.reviews[key]; exists {
-		return errors.New("a package review is already pending for this call")
-	}
-	if len(t.reviews) >= 256 {
-		return errors.New("too many pending package reviews")
+	key := sha256.Sum256(raw)
+	if _, exists := t.reviews[key]; !exists && len(t.reviews) >= packageMaxReviews {
+		var oldest [sha256.Size]byte
+		first := true
+		for k, r := range t.reviews {
+			if first || r.expires.Before(t.reviews[oldest].expires) {
+				oldest, first = k, false
+			}
+		}
+		delete(t.reviews, oldest)
 	}
 	t.reviews[key] = packageReview{digest, now.Add(packageReviewTTL)}
-	return nil
 }
 
 func (t *packageManageTool) takeReview(raw json.RawMessage) (packageReview, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	key := packageReviewKey{sha256.Sum256(raw), &raw[0]}
+	key := sha256.Sum256(raw)
 	review, ok := t.reviews[key]
 	delete(t.reviews, key)
 	return review, ok && time.Now().Before(review.expires)
@@ -667,9 +679,7 @@ func (t *packageManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	}
 	digest := packageDigest(m, argv)
 	if !dry {
-		if err := t.recordReview(raw, digest); err != nil {
-			return approval.EffectCard{}, err
-		}
+		t.recordReview(raw, digest)
 	}
 
 	verb := map[string]string{"plan": "Preview", "upgrade": "Upgrade", "install": "Install", "remove": "Remove"}[a.Action]
@@ -781,7 +791,7 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 
 	review, ok := t.takeReview(raw)
 	if !ok {
-		return Result{}, errors.New("no current package review for this call; review it again")
+		return Result{}, errPackageUnreviewed
 	}
 	select {
 	case t.apply <- struct{}{}:
@@ -839,16 +849,24 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 	}
 	r, err := t.command(ctx, argv, 20*time.Minute, t.cfg.OutputBytes+maskSlack)
 	if r == nil {
-		return t.result(a.Manager, header, "", false), err
+		res := t.result(a.Manager, header, "", false)
+		res.Failed, res.FailDetail = true, "could not start the package transaction"
+		return res, err
 	}
-	if err == nil && r.ExitCode() != 0 {
+	detail := ""
+	switch {
+	case err != nil:
+		detail = clipHead(secrets.Mask(termui.SanitizeLine(err.Error())), 120)
+	case r.ExitCode() != 0:
+		detail = fmt.Sprintf("exit status %d", r.ExitCode())
 		err = fmt.Errorf("%s exited with status %d; package state may have changed", a.Manager, r.ExitCode())
-	}
-	if err == nil {
+	default:
 		header += t.restartReport(ctx, a) + "\n\n"
 	}
 	body := string(r.Stdout) + string(r.Stderr)
-	return t.result(a.Manager, header, body, r.StdoutTruncated || r.StderrTruncated), err
+	res := t.result(a.Manager, header, body, r.StdoutTruncated || r.StderrTruncated)
+	res.Failed, res.FailDetail = detail != "", detail
+	return res, err
 }
 
 func packageOutput(r *proc.Result) (string, bool) {

@@ -3,9 +3,11 @@ package tools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -300,6 +302,29 @@ func TestPackagePlanRunsReadOnly(t *testing.T) {
 	}
 }
 
+func TestPackagePlanListingRemovalsIsTier0(t *testing.T) {
+	f := packageFakes(t, "linux")
+	f.apt(t, "apt-upgrade.txt")
+	raw := json.RawMessage(`{"action":"plan","all":true}`)
+	card := packageReviewFor(t, f.tool, raw)
+	removes := slices.ContainsFunc(card.Changes, func(c approval.Change) bool { return c.Action == "remove" })
+	if !removes || !card.DryRun || approval.MinimumTier(card) != approval.Tier0 || card.Tier != approval.Tier0 {
+		t.Fatalf("plan listing removals: removes=%v card=%+v", removes, card)
+	}
+	for _, e := range card.Effects {
+		if e.Setting != securitypolicy.SettingReadCommands {
+			t.Fatalf("plan effect %+v is not read-class", e)
+		}
+	}
+	// A plan needs no recorded review and leaves none behind.
+	if len(f.tool.reviews) != 0 {
+		t.Fatalf("plan recorded a review")
+	}
+	if _, err := f.tool.Run(context.Background(), raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPackageDnfCheckUpdateExit100(t *testing.T) {
 	f := packageFakes(t, "linux")
 	f.binary(t, "dnf", fakePackageOutput(packageFixture(t, "dnf-check-update.txt"))+"exit 100")
@@ -360,23 +385,52 @@ func TestPackageReviewBinding(t *testing.T) {
 	ctx := context.Background()
 	old := json.RawMessage(`{"action":"upgrade","packages":["nginx"]}`)
 	other := bytes.Clone(old)
-	packageReviewFor(t, f.tool, old)
 
-	// A separately dispatched call with the same JSON cannot borrow a review.
-	if _, err := f.tool.Run(ctx, other); err == nil || !strings.Contains(err.Error(), "no current package review") {
+	// Run without a prior review of these exact bytes is refused.
+	if _, err := f.tool.Run(ctx, old); !errors.Is(err, errPackageUnreviewed) {
 		t.Fatalf("unreviewed call = %v", err)
 	}
+	packageReviewFor(t, f.tool, old)
+	if _, err := f.tool.Run(ctx, json.RawMessage(`{"action":"upgrade","packages":["nginx"] }`)); !errors.Is(err, errPackageUnreviewed) {
+		t.Fatalf("different argument bytes borrowed a review: %v", err)
+	}
+	// The key is the bytes, not the buffer: an identical copy matches, and
+	// a newer review of the same bytes replaces the older one.
 	f.apt(t, "apt-upgrade.txt")
 	packageReviewFor(t, f.tool, other)
+	f.apt(t, "apt-single.txt")
 	if _, err := f.tool.Run(ctx, old); !errors.Is(err, errPackageDrift) {
 		t.Fatalf("changed plan = %v", err)
 	}
-	if _, err := f.tool.Run(ctx, old); err == nil || !strings.Contains(err.Error(), "no current package review") {
-		t.Fatalf("review consumed on refusal = %v", err)
+	if _, err := f.tool.Run(ctx, old); !errors.Is(err, errPackageUnreviewed) {
+		t.Fatalf("review not consumed on refusal = %v", err)
 	}
 	if log := f.calls(t); strings.Contains(log, "\t-y\t") {
 		t.Fatalf("drift applied: %s", log)
 	}
+
+	// The table is bounded: the oldest pending review is evicted.
+	first := json.RawMessage(`{"action":"upgrade","packages":["nginx"],"manager":"apt"}`)
+	packageReviewFor(t, f.tool, first)
+	for i := range packageMaxReviews {
+		f.tool.recordReview(json.RawMessage(fmt.Sprintf(`{"n":%d}`, i)), [32]byte{})
+	}
+	if _, err := f.tool.Run(ctx, first); !errors.Is(err, errPackageUnreviewed) {
+		t.Fatalf("evicted review still applies: %v", err)
+	}
+	if n := len(f.tool.reviews); n > packageMaxReviews {
+		t.Fatalf("%d pending reviews", n)
+	}
+	f.tool.reviews = map[[32]byte]packageReview{}
+
+	// An expired review is refused.
+	packageReviewFor(t, f.tool, old)
+	key := sha256.Sum256(old)
+	f.tool.reviews[key] = packageReview{f.tool.reviews[key].digest, time.Now().Add(-time.Second)}
+	if _, err := f.tool.Run(ctx, old); !errors.Is(err, errPackageUnreviewed) {
+		t.Fatalf("expired review = %v", err)
+	}
+	packageReviewFor(t, f.tool, other)
 
 	// Concurrent consumers of one review can apply at most once.
 	var wg sync.WaitGroup
@@ -628,4 +682,17 @@ func TestPackageDebianContainer(t *testing.T) {
 		}
 		t.Log(res.Output)
 	})
+}
+
+func TestPackageApplyFailureIsFailed(t *testing.T) {
+	f := packageFakes(t, "linux")
+	f.binary(t, "apt-get", "if [ \"$1\" = -s ]; then\n"+fakePackageOutput(packageFixture(t, "apt-single.txt"))+
+		"else\n echo 'dpkg: error processing package nginx' >&2; exit 100\nfi")
+	f.binary(t, "dpkg-query", "printf 'bash\\tyes\\nnginx\\t\\n'")
+	raw := json.RawMessage(`{"action":"upgrade","packages":["nginx"]}`)
+	packageReviewFor(t, f.tool, raw)
+	res, err := f.tool.Run(context.Background(), raw)
+	if err == nil || !res.Failed || res.FailDetail != "exit status 100" || !strings.Contains(res.Output, "dpkg: error") {
+		t.Fatalf("failed apply: %+v %v", res, err)
+	}
 }
