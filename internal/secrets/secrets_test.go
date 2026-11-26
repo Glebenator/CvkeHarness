@@ -138,6 +138,16 @@ func TestIsCredentialTarget(t *testing.T) {
 		{".git-credentials", true}, {".vault-token", true}, {"~/.config/gcloud/credentials.db", true},
 		{"key.p12", true}, {"key.pfx", true}, {".bash_history", true}, {".zsh_history", true},
 		{"", false}, {"key.backup", false},
+		// Names that open the same file on a case-insensitive APFS or NTFS
+		// volume after Unicode case folding (review C2).
+		{"./id_r\u017fa", true}, {"./id_ecd\u017fa", true}, {"./.git-credential\u017f", true},
+		{"./.pgpa\u017fs", true}, {"~/.ba\u017fh_history", true}, {"~/.cvkeharne\u017fs/db", true},
+		{"~/.\u017f\u017fh/config", true}, {"~/.\uff53\uff53\uff48/config", true}, {"SERVER.\u212aEY", true},
+		{"./.git-credential\ufb06", false}, // folds to .git-credentialst, a different name
+		// macOS firmlink and /private spellings of system credential files (review I1).
+		{"/private/etc/shadow", true}, {"/System/Volumes/Data/private/etc/shadow", true},
+		{"/private/etc/gshadow", true}, {"/System/Volumes/Data/Users/a/.ssh/id_rsa", true},
+		{"/private/tmp/etc/shadow", false},
 	}
 	for _, test := range tests {
 		t.Run(test.path, func(t *testing.T) {

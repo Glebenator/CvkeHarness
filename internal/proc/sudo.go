@@ -18,19 +18,24 @@ var ErrSudoPassword = errors.New("sudo needs a password, but commands run non-in
 
 // ErrPrivilegeDenied is returned when a stage would run a privilege
 // launcher that proc never starts itself: any launcher outside Tier B, and
-// doas, su, pkexec, run0, sudoedit and runas always (callers escalate those
-// to the operator as a typed decision instead).
+// every launcher other than sudo always (callers escalate those to the
+// operator as a typed decision instead).
 var ErrPrivilegeDenied = errors.New("proc: privilege launcher refused")
 
 // ErrSudoDenied is returned for a sudo invocation outside the accepted
 // grammar (see SudoArgv). It wraps ErrPrivilegeDenied.
 var ErrSudoDenied = fmt.Errorf("%w: sudo invocation denied", ErrPrivilegeDenied)
 
-// privilegeLaunchers are matched against launcherName of the base name.
-var privilegeLaunchers = []string{"sudo", "sudoedit", "doas", "su", "pkexec", "run0", "runas"}
+// privilegeLaunchers are matched against launcherName of the base name:
+// programs that run a command or shell as another user or group. runuser
+// (util-linux su for root), sg and newgrp (setgid group switch), ksu
+// (Kerberos su) and pfexec (Solaris/illumos profiles) were missing in the
+// S1-09 review.
+var privilegeLaunchers = []string{"sudo", "sudoedit", "doas", "su", "runuser", "pkexec", "run0", "runas",
+	"sg", "newgrp", "ksu", "pfexec"}
 
 // IsPrivilegeLauncher reports whether path names a privilege launcher
-// (sudo, sudoedit, doas, su, pkexec, run0, runas): by base name, ignoring
+// (see privilegeLaunchers): by base name, ignoring
 // case and a Windows .exe/.com suffix, by the base name of its symlink
 // target, and, for a setuid file under another name, by identity with a
 // launcher in TrustedPath (a hard link). It is the check the shell

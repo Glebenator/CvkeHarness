@@ -97,11 +97,14 @@ func redactCapture(s string, pattern *regexp.Regexp) string {
 	return out.finish(s)
 }
 
-// IsCredentialTarget reports whether a normalized path names a credential
-// store. It accepts local or remote path syntax and does no filesystem IO.
-// Callers should also check the symlink-resolved path when available.
+// IsCredentialTarget reports whether a path names a credential store. It
+// accepts local or remote path syntax and does no filesystem IO. Names are
+// compared in their FoldName form and absolute paths with PathKey's macOS
+// aliases removed, so a spelling a case-insensitive volume opens as the same
+// file matches too. Callers should also check the symlink-resolved path when
+// available.
 func IsCredentialTarget(target string) bool {
-	normalized := strings.ToLower(strings.ReplaceAll(target, `\`, "/"))
+	normalized := FoldName(strings.ReplaceAll(target, `\`, "/"))
 	drive := len(normalized) >= 2 && normalized[0] >= 'a' && normalized[0] <= 'z' && normalized[1] == ':'
 	if drive {
 		normalized = normalized[2:]
@@ -128,7 +131,7 @@ func IsCredentialTarget(target string) bool {
 		}
 		normalized = strings.Join(parts, "/")
 	}
-	normalized = path.Clean(normalized)
+	normalized = macAliases(path.Clean(normalized))
 	parts := strings.Split(strings.TrimPrefix(normalized, "/"), "/")
 	for i, part := range parts {
 		if part == "gcloud" && i > 0 && parts[i-1] == ".config" {
