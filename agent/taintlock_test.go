@@ -23,7 +23,7 @@ func TestLockClassesCoverCatalogue(t *testing.T) {
 			t.Errorf("non-decision setting %s is classified", s.ID)
 		}
 	}
-	for _, id := range []string{"", "no.such.setting", sp.SettingRememberApprovals, sp.SettingMaxOutputBytes} {
+	for _, id := range []string{"", "no.such.setting", sp.SettingMaxOutputBytes} {
 		if !lockedCall([]sp.Effect{{Setting: id}}) {
 			t.Errorf("setting %q is not treated as mutating", id)
 		}
@@ -127,15 +127,11 @@ func TestTaintNoticeOnFirstSource(t *testing.T) {
 }
 
 // v2.0 has no "remember this approval": every ask prompts and every grant is
-// single-use, clean or tainted, even with approval.reuse_this_session set
-// (less_strict sets it). A future reuse feature must consult the TaintLock.
+// single-use in both clean and tainted sessions.
 func TestNoApprovalIsReusedAcrossCalls(t *testing.T) {
 	for _, tainted := range []bool{false, true} {
 		f := newFixture(t, fixtureConfig{profile: sp.ProfileLessStrict},
 			callTool("c0", "logs", `{}`), callTool("c1", "restart_demo", `{}`), callTool("c2", "restart_demo", `{}`), say("ok"))
-		if f.auth.Policy().Value(sp.SettingRememberApprovals) != "true" {
-			t.Fatal("less_strict no longer sets approval.reuse_this_session; pick a profile that does")
-		}
 		logs := &fakeTool{name: "logs", effects: []sp.Effect{{Setting: sp.SettingReadCommands}}, result: tools.Result{Output: "x"}}
 		if tainted {
 			logs.result.Taint = "log_inspect:journal"

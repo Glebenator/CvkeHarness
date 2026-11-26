@@ -16,9 +16,9 @@ var bundleRevision = map[Profile]int{
 }
 
 type limits struct {
-	remember, protectCritical, protectCredentials bool
-	commandBytes, segments, timeoutSeconds        int
-	outputBytes                                   int
+	protectCritical, protectCredentials    bool
+	commandBytes, segments, timeoutSeconds int
+	outputBytes                            int
 }
 
 const (
@@ -56,7 +56,7 @@ func bundleValues() map[Profile]map[string]string {
 		SettingDatabaseDestructive: ask,
 		SettingScheduledChanges:    ask,
 		SettingCredentialAccess:    deny,
-	}, limits{false, true, true, 8192, 16, 30, 8192})
+	}, limits{true, true, 8192, 16, 30, 8192})
 
 	return map[Profile]map[string]string{
 		ProfileExtraStrict: bundle(map[string]Decision{
@@ -79,7 +79,7 @@ func bundleValues() map[Profile]map[string]string {
 			SettingDatabaseDestructive: deny,
 			SettingScheduledChanges:    deny,
 			SettingCredentialAccess:    deny,
-		}, limits{false, true, true, 4096, 4, 15, 4096}),
+		}, limits{true, true, 4096, 4, 15, 4096}),
 		ProfileReasonable: reasonable,
 		// The advisor changes how a human reviews an ask, never the policy:
 		// its values are exactly reasonable's.
@@ -104,7 +104,7 @@ func bundleValues() map[Profile]map[string]string {
 			SettingDatabaseDestructive: ask,
 			SettingScheduledChanges:    allow,
 			SettingCredentialAccess:    ask,
-		}, limits{true, true, true, 16384, 24, 60, 16384}),
+		}, limits{true, true, 16384, 24, 60, 16384}),
 		ProfileMinimal: bundle(map[string]Decision{
 			SettingReadCommands:        allow,
 			SettingUnknownCommands:     allow,
@@ -125,7 +125,7 @@ func bundleValues() map[Profile]map[string]string {
 			SettingDatabaseDestructive: allow,
 			SettingScheduledChanges:    allow,
 			SettingCredentialAccess:    ask,
-		}, limits{true, true, true, 32768, 32, 120, 32768}),
+		}, limits{true, true, 32768, 32, 120, 32768}),
 	}
 }
 
@@ -135,7 +135,6 @@ func bundle(decisions map[string]Decision, l limits) map[string]string {
 		out[id] = string(decision)
 	}
 	out[SettingMemoryWrite] = out[SettingFileOverwrite]
-	out[SettingRememberApprovals] = strconv.FormatBool(l.remember)
 	out[SettingProtectCritical] = strconv.FormatBool(l.protectCritical)
 	out[SettingProtectCredentials] = strconv.FormatBool(l.protectCredentials)
 	out[SettingMaxCommandBytes] = strconv.Itoa(l.commandBytes)

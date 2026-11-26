@@ -51,10 +51,8 @@
 // declassify operation in v2.0. Text the model derives from tainted
 // content (a summary, a file it wrote and read back, the output of a clean
 // tool) does not make the session clean; only a new session starts clean.
-// The first tainted result emits one notice saying so. v2.0 has no
-// session-wide reuse of approvals (approval.reuse_this_session is not
-// implemented: every ask prompts and every grant is single-use); a future
-// reuse feature must consult the lock and stay off in a tainted session.
+// The first tainted result emits one notice saying so. Every ask prompts
+// and every grant is single-use.
 //
 // What the lock does not defend against: a model fooled into a harmful
 // sequence of read-class calls (reading a credential-free file and quoting

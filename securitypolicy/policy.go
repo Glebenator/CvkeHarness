@@ -78,7 +78,6 @@ const (
 	SettingScheduledChanges    = "autonomy.scheduled_changes"
 	SettingCredentialAccess    = "data.credential_access"
 	SettingMemoryWrite         = "memory.write"
-	SettingRememberApprovals   = "approval.reuse_this_session"
 	SettingProtectCritical     = "filesystem.protect_critical_paths"
 	SettingProtectCredentials  = "filesystem.protect_credential_paths"
 	SettingMaxCommandBytes     = "limits.command_bytes"
@@ -130,7 +129,6 @@ var settings = []Setting{
 	{SettingScheduledChanges, "Autonomy", "Scheduled changes", "Cron, at, timers, and durable background-job mutations", KindDecision, 0, 0},
 	{SettingCredentialAccess, "Data", "Credential access", "Read or expose secret-bearing files, environment, or process data", KindDecision, 0, 0},
 	{SettingMemoryWrite, "Data", "Record operational memory", "Write target-scoped reference data", KindDecision, 0, 0},
-	{SettingRememberApprovals, "Approvals", "Reuse approvals", "Reuse an exact human-approved action during this process only", KindBool, 0, 0},
 	{SettingMaxCommandBytes, "Limits", "Command bytes", "Maximum UTF-8 command size before execution", KindInt, 256, 65536},
 	{SettingMaxSegments, "Limits", "Command segments", "Maximum commands in one chained shell action", KindInt, 1, 64},
 	{SettingTimeoutSeconds, "Limits", "Command timeout", "Maximum wall-clock seconds for one shell action", KindInt, 1, 3600},
@@ -211,8 +209,8 @@ var profileLabels = map[Profile][2]string{
 	ProfileExtraStrict: {"Extra strict", "Known local reads run; opaque and destructive actions are denied"},
 	ProfileReasonable:  {"Reasonable", "Reads run; mutations ask; credentials and raw devices stay blocked"},
 	ProfileLLMAdvisor:  {"LLM advisor", "Reasonable policy plus plain-language advice on each approval; you decide"},
-	ProfileLessStrict:  {"Less strict", "Routine recoverable changes run; destructive and remote changes still ask"},
-	ProfileMinimal:     {"Minimal", "Most actions run; raw devices and credentials still interrupt"},
+	ProfileLessStrict:  {"Less strict", "Routine recoverable changes run; destructive and remote changes require single-use approval"},
+	ProfileMinimal:     {"Minimal", "Most actions run; raw devices and credentials require single-use approval"},
 }
 
 // Profiles returns every selectable profile, strictest first.
@@ -312,7 +310,7 @@ func (s *Selection) Validate() error {
 	for id, value := range s.Overrides {
 		setting, ok := SettingByID(id)
 		if !ok {
-			return fmt.Errorf("unknown security setting %q", id)
+			return unknownSetting(id)
 		}
 		if err := validateValue(setting, value); err != nil {
 			return fmt.Errorf("security setting %s: %w", id, err)
@@ -334,11 +332,18 @@ func (s *Selection) Validate() error {
 	return nil
 }
 
+func unknownSetting(id string) error {
+	if id == "approval.reuse_this_session" {
+		return fmt.Errorf("unknown security setting %q (removed because every approval is single-use)", id)
+	}
+	return fmt.Errorf("unknown security setting %q", id)
+}
+
 // SetOverride validates and records one override.
 func (s *Selection) SetOverride(id, value string) error {
 	setting, ok := SettingByID(id)
 	if !ok {
-		return fmt.Errorf("unknown security setting %q", id)
+		return unknownSetting(id)
 	}
 	value = strings.ToLower(strings.TrimSpace(value))
 	if err := validateValue(setting, value); err != nil {

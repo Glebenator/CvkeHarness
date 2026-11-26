@@ -211,3 +211,27 @@ func TestMalformedListsAreRejectedNotDropped(t *testing.T) {
 		t.Errorf("known empty list rejected: %v", err)
 	}
 }
+
+func TestRemovedApprovalReuseSetting(t *testing.T) {
+	const id = "approval.reuse_this_session"
+	if _, ok := SettingByID(id); ok {
+		t.Error("approval reuse is still in the setting catalogue")
+	}
+	for _, bundle := range Profiles() {
+		if _, ok := bundle.Values[id]; ok {
+			t.Errorf("%s still supplies an approval reuse value", bundle.ID)
+		}
+	}
+	checkError := func(err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "unknown security setting") ||
+			!strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "removed because every approval is single-use") {
+			t.Errorf("removed setting error = %v", err)
+		}
+	}
+	s := DefaultSelection()
+	checkError(s.SetOverride(id, "true"))
+	s.Overrides = map[string]string{id: "false"}
+	_, err := Resolve(s)
+	checkError(err)
+}
