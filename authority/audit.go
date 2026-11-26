@@ -25,6 +25,13 @@ const (
 	AuditApprovalDecided = "approval.decided"
 	AuditPolicyLoaded    = "policy.loaded"
 	AuditToolDenied      = "tool.denied"
+	// AuditRecoveryOutcome records the journaled status a recovery
+	// mutation (apply, recover, confirm, fleet dispatch) ended in, from the
+	// agent tool or the operator CLI. Target carries the operation or batch
+	// id and Decision the status (committed, recovered, outcome_unknown,
+	// recovery_failed, ...), so the audit trail does not depend on the
+	// recovery journal in the same database it describes.
+	AuditRecoveryOutcome = "recovery.outcome"
 )
 
 const (
@@ -80,7 +87,7 @@ func (a *localAuthority) auditAutomatic(ctx context.Context, events ...AuditEven
 
 func (a *localAuthority) Audit(ctx context.Context, event AuditEvent) error {
 	switch event.Kind {
-	case AuditGrantMinted, AuditGrantConsumed, AuditGrantTamper, AuditApprovalDecided, AuditPolicyLoaded, AuditToolDenied:
+	case AuditGrantMinted, AuditGrantConsumed, AuditGrantTamper, AuditApprovalDecided, AuditPolicyLoaded, AuditToolDenied, AuditRecoveryOutcome:
 	default:
 		return errors.New("authority: unknown audit event kind")
 	}

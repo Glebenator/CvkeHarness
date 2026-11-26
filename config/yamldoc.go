@@ -103,7 +103,7 @@ func checkTopLevelFields(doc *yaml.Node, sourcePath string) error {
 			return fmt.Errorf("%s: line %d: expected a top-level field name", sourcePath, key.Line)
 		}
 		switch key.Value {
-		case "version", "connections", "models", "security", "sandbox", "env_passthrough", "tools":
+		case "version", "connections", "models", "security", "sandbox", "env_passthrough", "tools", "recovery":
 			continue
 		case "api_keys", "safety_mode", "safety_model", "max_tokens", "routing_mode",
 			"routing_enabled", "provider", "default_model", "planning_model", "execution_model",

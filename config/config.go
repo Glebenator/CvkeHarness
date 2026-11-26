@@ -18,6 +18,7 @@ import (
 	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/provider"
+	"github.com/glebenator/cvkeharness/recovery"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 	"gopkg.in/yaml.v3"
 )
@@ -93,6 +94,10 @@ type Config struct {
 	Sandbox        SandboxMode               `yaml:"sandbox,omitempty"`
 	EnvPassthrough []string                  `yaml:"env_passthrough,omitempty"`
 	Tools          ToolsConfig               `yaml:"tools,omitempty"`
+	// Recovery is the operator-authored recovery engine section (roots,
+	// budgets, NGINX/SSH/snapshot adapters, fleet hosts). It is validated
+	// when the recovery engine opens, so a mistake there never blocks run.
+	Recovery *recovery.Config `yaml:"recovery,omitempty"`
 
 	sourcePath string
 }
@@ -616,6 +621,7 @@ func (c *Config) Clone() *Config {
 	}
 	out.Security = c.Security.Clone()
 	out.EnvPassthrough = slices.Clone(c.EnvPassthrough)
+	out.Recovery = c.Recovery.Clone()
 	return &out
 }
 

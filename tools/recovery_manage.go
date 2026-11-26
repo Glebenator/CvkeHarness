@@ -4,38 +4,70 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/recovery"
-	"github.com/glebenator/cvkeharness/state"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-type executionTargetKey struct{}
-type ExecutionTarget struct {
-	RuntimeID, TargetID, Kind string
-	Ambiguous                 bool
+// Recovery tool names.
+const (
+	RecoveryManageName = "recovery_manage"
+	RecoveryFleetName  = "recovery_fleet"
+)
+
+// RecoveryToolsConfig configures recovery_manage and recovery_fleet.
+type RecoveryToolsConfig struct {
+	// Engine is the local executor/controller. Required.
+	Engine *recovery.Engine
+	// Authority, when set, receives a recovery.outcome audit event for
+	// every mutation the tools run (the agent loop already audits the
+	// approval itself).
+	Authority authority.Authority
+	// OutputBytes caps the model-facing output; 0 means 256 KiB.
+	OutputBytes int
 }
 
-// WithExecutionTarget carries trusted runtime resolution, never model arguments.
-func WithExecutionTarget(ctx context.Context, target ExecutionTarget) context.Context {
-	return context.WithValue(ctx, executionTargetKey{}, target)
+// NewRecoveryTools returns recovery_manage and recovery_fleet. Both are
+// ordinary tools: the agent loop's dispatcher evaluates their Effects under
+// the effective policy, asks the approval broker (with the Review card) and
+// mints/consumes a grant before Run. Inside, the engine's own
+// prepare -> apply -> verify -> recover rules still bind every mutation to
+// an exact reviewed digest.
+func NewRecoveryTools(cfg RecoveryToolsConfig) ([]Tool, error) {
+	if cfg.Engine == nil {
+		return nil, errors.New("recovery tools: engine is required")
+	}
+	if cfg.OutputBytes <= 0 {
+		cfg.OutputBytes = 256 << 10
+	}
+	return []Tool{&RecoveryManageTool{cfg: cfg}, &RecoveryFleetTool{cfg: cfg}}, nil
 }
 
-type RecoveryManageTool struct{ engine *recovery.Engine }
+// RecoveryManageTool exposes the local recovery executor to the model.
+type RecoveryManageTool struct{ cfg RecoveryToolsConfig }
 
-func NewRecoveryManageTool(engine *recovery.Engine) *RecoveryManageTool {
-	return &RecoveryManageTool{engine}
-}
-func (t *RecoveryManageTool) Name() string { return "recovery_manage" }
+var (
+	_ Tool     = (*RecoveryManageTool)(nil)
+	_ Reviewer = (*RecoveryManageTool)(nil)
+)
+
+func (t *RecoveryManageTool) Name() string { return RecoveryManageName }
 func (t *RecoveryManageTool) Description() string {
-	return "Prepare, inspect, apply or recover exact bounded file changes on the active local runtime target. Prefer this tool over shell writes when supported. prepare saves private backups and an immutable plan/digest. services lists operator-defined NGINX instances; prepare with service selects one and requires a supported standalone config replacement. Service plans MUST use apply_service/recover_service, which validate, reload and verify health; failure triggers one bounded rollback. snapshot_targets lists native Btrfs targets. snapshot_prepare plans a checkpoint; apply_snapshot creates it. snapshot_restore_prepare plans whole-tree restoration from a checkpoint ID/digest; review that new plan before apply_snapshot. recover_snapshot resumes an interrupted native operation. Native snapshots retain displaced trees, exclude nested mounts/subvolumes and do not recover service state. ssh_services lists dedicated managed SSH instances; prepare with ssh_service selects the fixed port-change workflow. Use apply_ssh to arm target-local timed rollback, confirm_ssh only through a newly authenticated connection, or recover_ssh to restore. Awaiting confirmation is not committed. All mutations need scoped approval. Roots, budgets and service health criteria are operator-configured. Remote targets require a target-side executor; arbitrary shell actions have no recovery coverage. Never claim recovery until status is recovered."
+	return "Prepare, inspect, apply or recover exact bounded file changes on this host. Prefer this tool over shell writes when supported. prepare saves private backups and an immutable plan/digest. services lists operator-defined NGINX instances; prepare with service selects one and requires a supported standalone config replacement. Service plans MUST use apply_service/recover_service, which validate, reload and verify health; failure triggers one bounded rollback. snapshot_targets lists native Btrfs targets. snapshot_prepare plans a checkpoint; apply_snapshot creates it. snapshot_restore_prepare plans whole-tree restoration from a checkpoint ID/digest; review that new plan before apply_snapshot. recover_snapshot resumes an interrupted native operation. Native snapshots retain displaced trees, exclude nested mounts/subvolumes and do not recover service state. ssh_services lists dedicated managed SSH instances; prepare with ssh_service selects the fixed port-change workflow. Use apply_ssh to arm target-local timed rollback, confirm_ssh only through a newly authenticated connection, or recover_ssh to restore. Awaiting confirmation is not committed. All mutations need scoped approval. Roots, budgets and service health criteria are operator-configured. Remote hosts are reached only through recovery_fleet and their own executor; arbitrary shell actions have no recovery coverage. Never claim recovery until status is recovered."
 }
-func (t *RecoveryManageTool) Parameters() json.RawMessage {
+func (t *RecoveryManageTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["prepare","list","services","inspect","apply","recover","apply_service","recover_service","reconcile","snapshot_targets","snapshot_prepare","snapshot_restore_prepare","apply_snapshot","recover_snapshot","ssh_services","apply_ssh","recover_ssh","confirm_ssh"]},"id":{"type":"string"},"digest":{"type":"string"},"service":{"type":"string"},"ssh_service":{"type":"string"},"snapshot":{"type":"string"},"changes":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string","enum":["replace","create","delete"]},"path":{"type":"string"},"content":{"type":"string"},"expected_sha256":{"type":"string"},"mode":{"type":"integer"}},"required":["action","path"],"additionalProperties":false}}},"required":["action"],"additionalProperties":false}`)
 }
 
+// RecoveryArguments are recovery_manage's arguments. The operator CLI builds
+// the same value to evaluate the same effects.
 type RecoveryArguments struct {
 	Action     string            `json:"action"`
 	ID         string            `json:"id,omitempty"`
@@ -85,117 +117,198 @@ func decodeRecovery(raw json.RawMessage) (RecoveryArguments, error) {
 	return a, nil
 }
 
-func (t *RecoveryManageTool) validateTarget(ctx context.Context) error {
-	target, ok := ctx.Value(executionTargetKey{}).(ExecutionTarget)
-	if !ok {
-		return fmt.Errorf("recovery tool requires trusted execution target context")
+// recoveryMutation reports actions that change a target (and therefore are
+// audited and reviewed against the journal).
+func recoveryMutation(action string) bool {
+	switch action {
+	case "apply", "recover", "apply_service", "recover_service", "apply_snapshot", "recover_snapshot", "apply_ssh", "recover_ssh", "confirm_ssh":
+		return true
 	}
-	if target.Ambiguous || target.Kind != "runtime" || target.TargetID == "" || target.TargetID != target.RuntimeID {
-		return fmt.Errorf("recovery tool cannot mutate the runtime host while a remote or ambiguous target is active; use a target-side executor")
+	return false
+}
+
+func effect(setting, detail string) sp.Effect { return sp.Effect{Setting: setting, Detail: detail} }
+
+// recoveryManageEffects is the v1 mapping of each action to policy settings.
+func recoveryManageEffects(action string) []sp.Effect {
+	switch action {
+	case "list", "services", "snapshot_targets", "ssh_services", "inspect", "reconcile":
+		return []sp.Effect{effect(sp.SettingReadCommands, "recovery journal inspection/reconciliation")}
+	case "prepare", "snapshot_prepare", "snapshot_restore_prepare":
+		return []sp.Effect{effect(sp.SettingFileCreate, "bounded private recovery backup and candidate preparation")}
+	case "apply_service", "recover_service":
+		return []sp.Effect{effect(sp.SettingFileCreate, "service configuration staging"), effect(sp.SettingFileOverwrite, "service configuration replacement or restoration"), effect(sp.SettingServiceChanges, "prepared service validation, reload and bounded rollback"), effect(sp.SettingNetworkAccess, "operator-defined loopback health verification")}
+	case "apply_ssh", "recover_ssh", "confirm_ssh":
+		return []sp.Effect{effect(sp.SettingFileCreate, "SSH configuration and durable watchdog staging"), effect(sp.SettingFileOverwrite, "SSH configuration application or restoration"), effect(sp.SettingServiceChanges, "SSH reload, revert-unless-confirmed deadline or explicit commit"), effect(sp.SettingNetworkAccess, "fixed SSH listener and new authenticated connection verification")}
+	case "apply_snapshot", "recover_snapshot":
+		return []sp.Effect{effect(sp.SettingFileCreate, "native subvolume checkpoint/restore clone"), effect(sp.SettingFileOverwrite, "whole reviewed subvolume namespace replacement"), effect(sp.SettingFileDelete, "current tree displaced into retained private recovery store")}
+	default: // apply, recover
+		return []sp.Effect{effect(sp.SettingFileCreate, "prepared recovery file creation"), effect(sp.SettingFileOverwrite, "prepared recovery file replacement"), effect(sp.SettingFileDelete, "prepared recovery file quarantine/removal")}
+	}
+}
+
+// Effects classifies the call; invalid arguments fail closed.
+func (t *RecoveryManageTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
+	a, err := decodeRecovery(raw)
+	if err != nil {
+		return nil, err
+	}
+	return recoveryManageEffects(a.Action), nil
+}
+
+// Review builds the approval card. For actions on an existing operation it
+// re-reads the journaled manifest and refuses a digest or kind mismatch, so
+// the card shows exactly what the engine will execute.
+func (t *RecoveryManageTool) Review(ctx context.Context, raw json.RawMessage) (approval.EffectCard, error) {
+	a, err := decodeRecovery(raw)
+	if err != nil {
+		return approval.EffectCard{}, err
+	}
+	card := approval.EffectCard{Action: RecoveryManageName, Reversibility: approval.Recoverable, Tier: approval.Tier1}
+	switch {
+	case a.Action == "prepare":
+		card.Summary = fmt.Sprintf("prepare a recovery plan for %d file change(s); backups and candidates are written to the private recovery store only", len(a.Changes))
+		if a.Service != "" {
+			card.Summary += "; NGINX service " + a.Service
+		}
+		if a.SSHService != "" {
+			card.Summary += "; managed SSH " + a.SSHService
+		}
+		for _, ch := range a.Changes {
+			card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeFile, Subject: ch.Path, Action: "plan " + ch.Action, After: fmt.Sprintf("%d bytes", len(ch.Content))})
+		}
+		return card, nil
+	case !recoveryMutation(a.Action):
+		card.Summary = "recovery " + a.Action
+		return card, nil
+	}
+	op, err := t.cfg.Engine.Inspect(ctx, a.ID)
+	if err != nil {
+		return approval.EffectCard{}, err
+	}
+	if err := checkRecoveryKind(a, op); err != nil {
+		return approval.EffectCard{}, err
+	}
+	return RecoveryCard(a.Action, op), nil
+}
+
+func checkRecoveryKind(a RecoveryArguments, op recovery.Operation) error {
+	if a.Digest != op.Digest {
+		return fmt.Errorf("reviewed operation digest does not match")
+	}
+	if (op.Plan.Service != nil) != strings.HasSuffix(a.Action, "_service") {
+		return fmt.Errorf("operation kind mismatch; service plans require apply_service/recover_service")
+	}
+	if (op.Plan.Snapshot != nil) != strings.HasSuffix(a.Action, "_snapshot") {
+		return fmt.Errorf("snapshot plans require apply_snapshot/recover_snapshot authorization")
+	}
+	if (op.Plan.SSH != nil) != strings.HasSuffix(a.Action, "_ssh") {
+		return fmt.Errorf("SSH plans require explicit guarded SSH action authorization")
 	}
 	return nil
 }
 
-// Review validates immutable action binding before authorization and supplies
-// exact path/impact context to the same approval UI used for shell operations.
-func (t *RecoveryManageTool) Review(ctx context.Context, raw json.RawMessage) (string, error) {
-	a, err := decodeRecovery(raw)
-	if err != nil {
-		return "", err
-	}
-	if err = t.validateTarget(ctx); err != nil {
-		return "", err
-	}
-	if a.Action != "apply" && a.Action != "recover" && a.Action != "apply_service" && a.Action != "recover_service" && a.Action != "apply_snapshot" && a.Action != "recover_snapshot" && !strings.HasSuffix(a.Action, "_ssh") {
-		return "", nil
-	}
-	op, err := t.engine.Inspect(ctx, a.ID)
-	if err != nil {
-		return "", err
-	}
-	if a.Digest != op.Digest {
-		return "", fmt.Errorf("reviewed operation digest does not match")
-	}
-	if (op.Plan.Service != nil) != strings.HasSuffix(a.Action, "_service") {
-		return "", fmt.Errorf("operation kind mismatch; service plans require apply_service/recover_service")
-	}
-	if (op.Plan.Snapshot != nil) != strings.HasSuffix(a.Action, "_snapshot") {
-		return "", fmt.Errorf("snapshot plans require apply_snapshot/recover_snapshot authorization")
-	}
-	if (op.Plan.SSH != nil) != strings.HasSuffix(a.Action, "_ssh") {
-		return "", fmt.Errorf("SSH plans require explicit guarded SSH action authorization")
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s operation %s on executor %s (%s)\n", a.Action, op.ID, op.Target, op.Status)
+// RecoveryCard is the minimal honest Effect Card for an action on a
+// journaled operation: every file entry with its before/after digests and
+// sizes, plus the service, snapshot or SSH adapter it drives. The agent loop
+// and the operator CLI show the same card. (S2-09 refines these cards.)
+func RecoveryCard(action string, op recovery.Operation) approval.EffectCard {
+	card := approval.EffectCard{Action: RecoveryManageName, Reversibility: approval.Recoverable, Tier: approval.Tier1}
+	restore := strings.HasPrefix(action, "recover")
+	card.Summary = fmt.Sprintf("%s operation %s (%s): %d file(s)", action, short(op.ID), op.Status, len(op.Plan.Entries))
 	for _, en := range op.Plan.Entries {
-		fmt.Fprintf(&b, "%s %s: %d -> %d bytes\n", en.Action, en.Path, en.Before.Bytes, en.After.Bytes)
+		ch := approval.Change{Kind: approval.ChangeFile, Subject: en.Path, Action: map[string]string{"replace": "modify", "create": "create", "delete": "delete"}[en.Action], Before: fingerprintLine(en.Before), After: fingerprintLine(en.After)}
+		if restore {
+			ch.Action, ch.Before, ch.After = "restore", ch.After, ch.Before
+		}
+		card.Changes = append(card.Changes, ch)
 	}
-	if service := op.Plan.Service; service != nil {
-		fmt.Fprintf(&b, "NGINX %s: validate and reload master PID %d; health %s status %d SHA256 %s; one rollback on failure\n", service.Config.Name, service.Master.PID, service.Config.HealthURL, service.Config.HealthStatus, service.Config.HealthSHA256)
+	if s := op.Plan.Service; s != nil {
+		card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeService, Subject: "nginx:" + s.Config.Name, Action: "reload",
+			After: fmt.Sprintf("validate, SIGHUP master %d, health %s status %d; one bounded rollback on failure", s.Master.PID, s.Config.HealthURL, s.Config.HealthStatus)})
 	}
-	if snapshot := op.Plan.Snapshot; snapshot != nil {
-		fmt.Fprintf(&b, "Native Btrfs %s: %s; %d entries / %d logical bytes; desired %d entries / %d bytes. Entire directory namespace is affected. Old tree is retained in %s; open file handles and service health are outside coverage.\n", snapshot.Action, snapshot.Config.Path, snapshot.Before.Entries, snapshot.Before.LogicalBytes, snapshot.Desired.Entries, snapshot.Desired.LogicalBytes, snapshot.Config.Store)
+	if s := op.Plan.Snapshot; s != nil {
+		card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeFile, Subject: s.Config.Path, Action: "btrfs " + s.Action,
+			Before: fmt.Sprintf("%d entries / %d bytes", s.Before.Entries, s.Before.LogicalBytes), After: fmt.Sprintf("%d entries / %d bytes; displaced tree retained in %s", s.Desired.Entries, s.Desired.LogicalBytes, s.Config.Store)})
 	}
-	if ssh := op.Plan.SSH; ssh != nil {
-		fmt.Fprintf(&b, "Managed SSH %s: port %d -> %d; root-owned supervisor PID %d; target-local rollback unless a new authenticated transport confirms within %d seconds. Authentication and identity files remain fixed.\n", ssh.Config.Name, ssh.OldPort, ssh.NewPort, ssh.Guard.Process.PID, ssh.Config.ConfirmationSeconds)
+	if s := op.Plan.SSH; s != nil {
+		card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeService, Subject: "sshd:" + s.Config.Name, Action: "port change",
+			Before: fmt.Sprintf("port %d", s.OldPort), After: fmt.Sprintf("port %d; target-local rollback unless a new connection confirms within %ds", s.NewPort, s.Config.ConfirmationSeconds)})
 	}
-	return b.String(), nil
+	return card
 }
 
-func (t *RecoveryManageTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {
+func fingerprintLine(f recovery.Fingerprint) string {
+	if !f.Exists {
+		return "absent"
+	}
+	return fmt.Sprintf("%d bytes sha256:%s mode %04o", f.Bytes, short(f.SHA256), f.Mode)
+}
+
+func short(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}
+
+// Run executes an authorized call. The persisted status is returned even
+// when execution failed: an error is never proof that nothing changed.
+func (t *RecoveryManageTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
 	a, err := decodeRecovery(raw)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
-	if err = t.validateTarget(ctx); err != nil {
-		return "", err
-	}
-	if a.Action == "recover" || a.Action == "recover_service" || a.Action == "recover_snapshot" || a.Action == "recover_ssh" {
-		if err = t.engine.ReserveModelRepair(ctx, a.ID, a.Digest); err != nil {
-			return "", err
+	e := t.cfg.Engine
+	if strings.HasPrefix(a.Action, "recover") {
+		if err = e.ReserveModelRepair(ctx, a.ID, a.Digest); err != nil {
+			return Result{}, err
 		}
 	}
 	var result any
 	switch a.Action {
 	case "ssh_services":
-		result = t.engine.SSHServices()
+		result = e.SSHServices()
 	case "apply_ssh":
-		result, err = t.engine.ApplySSH(ctx, a.ID, a.Digest)
+		result, err = e.ApplySSH(ctx, a.ID, a.Digest)
 	case "recover_ssh":
-		result, err = t.engine.RecoverSSH(ctx, a.ID, a.Digest)
+		result, err = e.RecoverSSH(ctx, a.ID, a.Digest)
 	case "confirm_ssh":
-		result, err = t.engine.ConfirmSSH(ctx, a.ID, a.Digest)
+		result, err = e.ConfirmSSH(ctx, a.ID, a.Digest)
 	case "snapshot_targets":
-		result = t.engine.SnapshotTargets()
+		result = e.SnapshotTargets()
 	case "snapshot_prepare":
-		result, err = t.engine.PrepareSnapshot(ctx, a.Snapshot)
+		result, err = e.PrepareSnapshot(ctx, a.Snapshot)
 	case "snapshot_restore_prepare":
-		result, err = t.engine.PrepareSnapshotRestore(ctx, a.ID, a.Digest)
+		result, err = e.PrepareSnapshotRestore(ctx, a.ID, a.Digest)
 	case "apply_snapshot":
-		result, err = t.engine.ApplySnapshot(ctx, a.ID, a.Digest)
+		result, err = e.ApplySnapshot(ctx, a.ID, a.Digest)
 	case "recover_snapshot":
-		result, err = t.engine.RecoverSnapshot(ctx, a.ID, a.Digest)
+		result, err = e.RecoverSnapshot(ctx, a.ID, a.Digest)
 	case "prepare":
-		result, err = t.engine.Prepare(ctx, recovery.Request{Changes: a.Changes, Service: a.Service, SSHService: a.SSHService})
+		result, err = e.Prepare(ctx, recovery.Request{Changes: a.Changes, Service: a.Service, SSHService: a.SSHService})
 	case "services":
-		result = t.engine.Services()
+		result = e.Services()
 	case "list":
-		result, err = t.engine.List(ctx)
+		result, err = e.List(ctx)
 	case "inspect":
-		result, err = t.engine.Inspect(ctx, a.ID)
+		result, err = e.Inspect(ctx, a.ID)
 	case "apply":
-		result, err = t.engine.Apply(ctx, a.ID, a.Digest)
+		result, err = e.Apply(ctx, a.ID, a.Digest)
 	case "recover":
-		result, err = t.engine.Recover(ctx, a.ID, a.Digest)
+		result, err = e.Recover(ctx, a.ID, a.Digest)
 	case "apply_service":
-		result, err = t.engine.ApplyService(ctx, a.ID, a.Digest)
+		result, err = e.ApplyService(ctx, a.ID, a.Digest)
 	case "recover_service":
-		result, err = t.engine.RecoverService(ctx, a.ID, a.Digest)
+		result, err = e.RecoverService(ctx, a.ID, a.Digest)
 	case "reconcile":
-		result, err = t.engine.Reconcile(ctx, a.ID)
+		result, err = e.Reconcile(ctx, a.ID)
 	}
 	if op, ok := result.(recovery.Operation); ok {
-		if a.Action == "apply" || a.Action == "recover" || a.Action == "reconcile" || strings.HasSuffix(a.Action, "_service") || strings.HasSuffix(a.Action, "_snapshot") || strings.HasSuffix(a.Action, "_ssh") {
+		if recoveryMutation(a.Action) {
+			auditRecovery(ctx, t.cfg.Authority, RecoveryManageName, a.Action, op.ID, op.Status, err)
+		}
+		if recoveryMutation(a.Action) || a.Action == "reconcile" {
 			result = struct {
 				ID      string `json:"id"`
 				Status  string `json:"status"`
@@ -206,20 +319,39 @@ func (t *RecoveryManageTool) Execute(ctx context.Context, raw json.RawMessage) (
 			}{op.ID, op.Status, op.Digest, op.Target, len(op.Plan.Entries), op.Problem}
 		} else {
 			result = struct {
-				ID     string                `json:"id"`
-				Status string                `json:"status"`
-				Digest string                `json:"digest"`
-				Target string                `json:"target"`
-				Plan   recovery.Manifest     `json:"plan"`
-				Checks []state.RecoveryCheck `json:"checks,omitempty"`
+				ID     string            `json:"id"`
+				Status string            `json:"status"`
+				Digest string            `json:"digest"`
+				Target string            `json:"target"`
+				Plan   recovery.Manifest `json:"plan"`
+				Checks []recovery.Check  `json:"checks,omitempty"`
 			}{op.ID, op.Status, op.Digest, op.Target, op.Plan, op.Checks}
 		}
 	}
-	b, marshalErr := json.Marshal(result)
-	if marshalErr != nil {
-		return "", marshalErr
+	return recoveryResult(result, t.cfg.OutputBytes, err)
+}
+
+func recoveryResult(result any, limit int, runErr error) (Result, error) {
+	b, err := json.Marshal(result)
+	if err != nil {
+		return Result{}, errors.Join(runErr, err)
 	}
-	// Return the persisted status even when execution failed. Callers must not
-	// equate an error with proof that no changes occurred.
-	return string(b), err
+	out := Result{Output: string(b)}
+	if len(out.Output) > limit {
+		out.Output, out.Truncated = out.Output[:limit], true
+	}
+	return out, runErr
+}
+
+// auditRecovery records the journaled outcome of a mutation. A missing
+// Authority (tests, or a caller that audits elsewhere) records nothing.
+func auditRecovery(ctx context.Context, auth authority.Authority, tool, action, id, status string, runErr error) {
+	if auth == nil {
+		return
+	}
+	reason := action
+	if runErr != nil {
+		reason += ": " + runErr.Error()
+	}
+	_ = auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Time: time.Now(), Kind: authority.AuditRecoveryOutcome, ActionKind: tool, Target: id, Decision: status, Reason: reason})
 }

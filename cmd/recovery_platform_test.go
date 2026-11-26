@@ -6,10 +6,26 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/recovery"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
+
+func runRecovery(t *testing.T, stdin string, args ...string) (string, string, error) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	command := newRecoveryCommand()
+	command.SetIn(strings.NewReader(stdin))
+	command.SetOut(&out)
+	command.SetErr(&errOut)
+	command.SetArgs(args)
+	err := command.Execute()
+	return out.String(), errOut.String(), err
+}
 
 func TestRecoveryPlatformCalculator(t *testing.T) {
 	base := t.TempDir()
@@ -18,13 +34,9 @@ func TestRecoveryPlatformCalculator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var output bytes.Buffer
-	command := newRecoveryCommand()
-	command.SetOut(&output)
-	command.SetErr(&output)
 	stateDir := filepath.Join(base, "unused-state")
-	command.SetArgs([]string{"--state", filepath.Join(stateDir, "state.db"), "calculate", "--request", request})
-	if err = command.Execute(); err != nil {
+	out, _, err := runRecovery(t, "", "--state", filepath.Join(stateDir, "state.db"), "calculate", "--request", request)
+	if err != nil {
 		t.Fatalf("calculator must not initialize a recovery executor: %v", err)
 	}
 	var result struct {
@@ -32,7 +44,7 @@ func TestRecoveryPlatformCalculator(t *testing.T) {
 		Unit            string `json:"unit"`
 		ExpectedMatches bool   `json:"expected_matches"`
 	}
-	if err = json.Unmarshal(output.Bytes(), &result); err != nil {
+	if err = json.Unmarshal([]byte(out), &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.Value != "6144" || result.Unit != "MiB" || !result.ExpectedMatches {
@@ -48,15 +60,158 @@ func TestRecoveryPlatformCLIRefusal(t *testing.T) {
 		t.Skip("unsupported-platform CLI contract")
 	}
 	stateDir := filepath.Join(t.TempDir(), "must-not-be-created")
-	var output bytes.Buffer
-	command := newRecoveryCommand()
-	command.SetOut(&output)
-	command.SetErr(&output)
-	command.SetArgs([]string{"--state", filepath.Join(stateDir, "state.db"), "identity"})
-	if err := command.Execute(); !errors.Is(err, recovery.ErrUnsupportedPlatform) {
+	_, _, err := runRecovery(t, "", "--state", filepath.Join(stateDir, "state.db"), "identity")
+	if !errors.Is(err, recovery.ErrUnsupportedPlatform) {
 		t.Fatalf("expected actionable unsupported-platform error, got %v", err)
 	}
 	if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
 		t.Fatalf("unsupported executor touched state: %v", err)
+	}
+}
+
+// recoveryHome writes a temporary ~/.cvkeharness/config.yaml with one
+// recovery root and the given policy overrides; no model is configured.
+func recoveryHome(t *testing.T, overrides map[string]string) (home, root string) {
+	t.Helper()
+	if !recovery.Supported() {
+		t.Skip("recovery executor is unsupported on this platform")
+	}
+	home, cfgDir := setupCmdHome(t)
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = filepath.Join(home, "srv")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	for id, v := range overrides {
+		if err := cfg.Security.SetOverride(id, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.Recovery = &recovery.Config{Roots: []string{root}}
+	if err := cfg.SaveToDir(cfgDir); err != nil {
+		t.Fatal(err)
+	}
+	return home, root
+}
+
+func prepareViaCLI(t *testing.T, home, path, content string) recovery.Operation {
+	t.Helper()
+	request := filepath.Join(home, "request.json")
+	b, _ := json.Marshal(recovery.Request{Changes: []recovery.Change{{Action: "replace", Path: path, Content: content}}})
+	if err := os.WriteFile(request, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runRecovery(t, "", "prepare", "--request", request)
+	if err != nil {
+		t.Fatalf("prepare: %v\n%s", err, out)
+	}
+	var op recovery.Operation
+	if err := json.Unmarshal([]byte(out), &op); err != nil || op.Status != recovery.Ready {
+		t.Fatalf("prepare output %s: %v", out, err)
+	}
+	return op
+}
+
+func TestRecoveryCLIConfirmationAndOfflineRestore(t *testing.T) {
+	home, root := recoveryHome(t, nil)
+	path := filepath.Join(root, "app.conf")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	op := prepareViaCLI(t, home, path, "new")
+
+	// Without --confirm the CLI asks through the approval broker, which
+	// never approves when stdin is not a terminal.
+	if _, _, err := runRecovery(t, "a\n", "apply", op.ID); err == nil || !strings.Contains(err.Error(), "not approved") {
+		t.Fatalf("non-terminal approval: %v", err)
+	}
+	if _, _, err := runRecovery(t, "", "apply", op.ID, "--confirm", strings.Repeat("0", 64)); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("wrong digest accepted: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "old" {
+		t.Fatalf("refused apply changed the target: %q", got)
+	}
+	out, _, err := runRecovery(t, "", "apply", op.ID, "--confirm", op.Digest)
+	if err != nil || !strings.Contains(out, `"status": "committed"`) {
+		t.Fatalf("apply: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "new" {
+		t.Fatalf("applied content %q", got)
+	}
+	out, _, err = runRecovery(t, "", "inspect", op.ID)
+	if err != nil || !strings.Contains(out, op.Digest) {
+		t.Fatalf("inspect: %v\n%s", err, out)
+	}
+	out, _, err = runRecovery(t, "", "recover", op.ID, "--confirm", op.Digest)
+	if err != nil || !strings.Contains(out, `"status": "recovered"`) {
+		t.Fatalf("recover: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "old" {
+		t.Fatalf("restored content %q", got)
+	}
+	if out, _, err = runRecovery(t, "", "list"); err != nil || !strings.Contains(out, op.ID) {
+		t.Fatalf("list: %v\n%s", err, out)
+	}
+	// On macOS (and Linux without journald) audit events land in the JSONL
+	// fallback beside the state database.
+	b, err := os.ReadFile(filepath.Join(home, config.DirName, "audit.jsonl"))
+	if err != nil && runtime.GOOS == "darwin" {
+		t.Fatalf("audit fallback missing: %v", err)
+	}
+	if err == nil {
+		for _, want := range []string{`"kind":"approval.decided"`, `"kind":"recovery.outcome"`, `"decision":"committed"`, `"decision":"recovered"`} {
+			if !bytes.Contains(b, []byte(want)) {
+				t.Fatalf("audit log lacks %s:\n%s", want, b)
+			}
+		}
+	}
+}
+
+func TestRecoveryCLIPolicyDenyBlocksApplyNotRecover(t *testing.T) {
+	home, root := recoveryHome(t, map[string]string{sp.SettingFileOverwrite: "deny"})
+	path := filepath.Join(root, "app.conf")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	op := prepareViaCLI(t, home, path, "new")
+	if _, _, err := runRecovery(t, "", "apply", op.ID, "--confirm", op.Digest); err == nil || !strings.Contains(err.Error(), "policy denies") {
+		t.Fatalf("--confirm bypassed a policy deny: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "old" {
+		t.Fatalf("denied apply changed the target: %q", got)
+	}
+	// A ready plan that never ran can still be cancelled by recovery.
+	out, _, err := runRecovery(t, "", "recover", op.ID, "--confirm", op.Digest)
+	if err != nil || !strings.Contains(out, `"status": "recovered"`) {
+		t.Fatalf("operator recovery blocked by policy: %v\n%s", err, out)
+	}
+}
+
+func TestRecoveryCLIExpectTargetAndPrintableOutput(t *testing.T) {
+	home, root := recoveryHome(t, nil)
+	if _, _, err := runRecovery(t, "", "--expect-target", strings.Repeat("a", 64), "identity"); err == nil {
+		t.Fatal("foreign executor identity accepted")
+	}
+	path := filepath.Join(root, "caf\u00e9\u202e.conf")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	op := prepareViaCLI(t, home, path, "new")
+	out, _, err := runRecovery(t, "", "inspect", op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range out {
+		if r > 0x7e || (r < 0x20 && r != '\n') {
+			t.Fatalf("non-printable output rune %U in %q", r, out)
+		}
+	}
+	var again recovery.Operation
+	if err := json.Unmarshal([]byte(out), &again); err != nil || again.Plan.Entries[0].Path != path {
+		t.Fatalf("escaped output did not round-trip: %v %+v", err, again.Plan.Entries)
 	}
 }
