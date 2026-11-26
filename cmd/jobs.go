@@ -27,9 +27,12 @@ func init() {
 	add.Flags().String("name", "", "job name")
 	add.Flags().String("schedule", "", "every <duration> or at <RFC3339 time>")
 	add.Flags().String("prompt", "", "prompt for each run")
-	jobs.AddCommand(add,
+	addToolFlags(add)
+	repin := &cobra.Command{Use: "repin <id>", Short: "Review and replace a job's pins", Args: cobra.ExactArgs(1), RunE: repinJob}
+	addToolFlags(repin)
+	jobs.AddCommand(add, repin,
 		readJobsCommand("list", "List jobs with their next run and latest outcome", cobra.NoArgs, listJobs),
-		readJobsCommand("show <id>", "Show a job's schedule, prompt and most recent run", cobra.ExactArgs(1), showJob),
+		readJobsCommand("show <id>", "Show a job's schedule, pins and most recent run", cobra.ExactArgs(1), showJob),
 		readJobsCommand("runs [job-id]", "List up to 50 recent runs", cobra.MaximumNArgs(1), listJobRuns),
 		readJobsCommand("approvals", "List pending operator approvals", cobra.NoArgs, listJobApprovals),
 		jobAction("pause", "Pause future claims", func(c *cobra.Command, s *scheduler.Store, id string) error {
@@ -84,12 +87,24 @@ func addJob(c *cobra.Command, _ []string) error {
 	def.Schedule, _ = c.Flags().GetString("schedule")
 	def.Prompt, _ = c.Flags().GetString("prompt")
 	defer resetFlags(c.Flags())
+	cfg, err := loadJobConfig()
+	if err != nil {
+		return err
+	}
 	db, s, err := openJobs(c.Context())
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	job, err := s.Create(c.Context(), def)
+	auth, err := jobAuthority(c.Context(), db, cfg)
+	if err != nil {
+		return err
+	}
+	names, err := jobToolPins(c, db, cfg, auth, nil)
+	if err != nil {
+		return err
+	}
+	job, err := s.CreatePinned(c.Context(), def, names, auth)
 	if err == nil {
 		fmt.Fprintf(c.OutOrStdout(), "Added %s (%s). Next run %s.\n", safeLine(job.Name), safeLine(job.ID), jobTime(job.NextRunAt))
 	}
@@ -108,7 +123,7 @@ func jobAction(name, help string, run func(*cobra.Command, *scheduler.Store, str
 		}}
 }
 
-func readJobsCommand(use, help string, args cobra.PositionalArgs, read func(*cobra.Command, *scheduler.Store, []string, bool) error) *cobra.Command {
+func readJobsCommand(use, help string, args cobra.PositionalArgs, read func(*cobra.Command, *state.Store, *scheduler.Store, []string, bool) error) *cobra.Command {
 	c := &cobra.Command{Use: use, Short: help, Args: args, RunE: func(c *cobra.Command, args []string) error {
 		asJSON, _ := c.Flags().GetBool("json")
 		defer resetFlags(c.Flags())
@@ -117,7 +132,7 @@ func readJobsCommand(use, help string, args cobra.PositionalArgs, read func(*cob
 			return err
 		}
 		defer db.Close()
-		return read(c, s, args, asJSON)
+		return read(c, db, s, args, asJSON)
 	}}
 	c.Flags().Bool("json", false, "output JSON")
 	return c
@@ -180,7 +195,7 @@ func jobTime(t *time.Time) string {
 	return safeLine(t.UTC().Format(time.RFC3339))
 }
 
-func listJobs(c *cobra.Command, s *scheduler.Store, _ []string, asJSON bool) error {
+func listJobs(c *cobra.Command, _ *state.Store, s *scheduler.Store, _ []string, asJSON bool) error {
 	jobs, err := s.List(c.Context())
 	if err != nil {
 		return err
@@ -213,8 +228,16 @@ func printJobs(out io.Writer, jobs []scheduler.Job) error {
 	return t.Flush()
 }
 
-func showJob(c *cobra.Command, s *scheduler.Store, args []string, asJSON bool) error {
+func showJob(c *cobra.Command, db *state.Store, s *scheduler.Store, args []string, asJSON bool) error {
 	j, err := s.Get(c.Context(), args[0])
+	if err != nil {
+		return err
+	}
+	cfg, err := loadJobConfig()
+	if err != nil {
+		return err
+	}
+	j.PinStatus, err = currentPinStatus(c.Context(), cfg, j, db)
 	if err != nil {
 		return err
 	}
@@ -227,13 +250,17 @@ func showJob(c *cobra.Command, s *scheduler.Store, args []string, asJSON bool) e
 	}
 	fmt.Fprintln(out, "Schedule:", safeLine(j.Schedule))
 	fmt.Fprintln(out, "Prompt:", safeLine(j.Prompt))
+	fmt.Fprintln(out, "Pins:", j.PinStatus)
+	fmt.Fprintln(out, "Prompt digest:", pinValue(j.PromptDigest))
+	fmt.Fprintln(out, "Policy hash:", pinValue(j.PinnedPolicyHash))
+	fmt.Fprintln(out, "Tool allowlist:", pinValue(j.ToolAllowlist))
 	if j.LastRun != nil {
 		fmt.Fprintln(out, "Last run summary:", safeLine(j.LastRun.Summary))
 	}
 	return nil
 }
 
-func listJobRuns(c *cobra.Command, s *scheduler.Store, args []string, asJSON bool) error {
+func listJobRuns(c *cobra.Command, _ *state.Store, s *scheduler.Store, args []string, asJSON bool) error {
 	var id string
 	if len(args) > 0 {
 		id = args[0]
@@ -260,7 +287,7 @@ func listJobRuns(c *cobra.Command, s *scheduler.Store, args []string, asJSON boo
 	return t.Flush()
 }
 
-func listJobApprovals(c *cobra.Command, s *scheduler.Store, _ []string, asJSON bool) error {
+func listJobApprovals(c *cobra.Command, _ *state.Store, s *scheduler.Store, _ []string, asJSON bool) error {
 	pending, err := s.Pending(c.Context())
 	if err != nil {
 		return err

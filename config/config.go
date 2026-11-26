@@ -113,6 +113,7 @@ type Config struct {
 	Security       *securitypolicy.Selection `yaml:"security,omitempty"`
 	Sandbox        SandboxMode               `yaml:"sandbox,omitempty"`
 	EnvPassthrough []string                  `yaml:"env_passthrough,omitempty"`
+	Notifications  NotificationsConfig       `yaml:"notifications,omitempty"`
 	Tools          ToolsConfig               `yaml:"tools,omitempty"`
 	// Recovery is the operator-authored recovery engine section (roots,
 	// budgets, NGINX/SSH/snapshot adapters, fleet hosts). It is validated
@@ -465,6 +466,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if w := c.Notifications.Webhook; w != nil {
+		if err := w.validate(); err != nil {
+			return fmt.Errorf("%s: notifications.webhook: %w", loc, err)
+		}
+	}
+
 	// Validate tool secret_ref fields.
 	if err := c.Tools.TavilyAPIKey.Validate(); err != nil {
 		return fmt.Errorf("%s: tools.tavily_api_key: %w", loc, err)
@@ -736,6 +743,9 @@ func (c *Config) allSecretRefs() []SecretRef {
 		if !conn.AuthFile.IsZero() {
 			refs = append(refs, conn.AuthFile)
 		}
+	}
+	if w := c.Notifications.Webhook; w != nil && !w.SecretRef.IsZero() {
+		refs = append(refs, w.SecretRef)
 	}
 	if !c.Tools.TavilyAPIKey.IsZero() {
 		refs = append(refs, c.Tools.TavilyAPIKey)

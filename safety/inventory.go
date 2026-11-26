@@ -113,10 +113,7 @@ func inspectTool(tool tools.Tool) (ToolInventory, []string) {
 	if len(schema.Required) != 0 {
 		badCalls = append(badCalls, invalidCall{"missing required fields", `{}`})
 	}
-	valid := inventoryCalls[entry.Name]
-	if valid == nil && len(schema.Examples) != 0 {
-		valid = schema.Examples[0]
-	}
+	valid := minimalCall(tool.Name(), schema)
 	var fields map[string]json.RawMessage
 	if valid == nil {
 		failures = append(failures, "missing minimal valid call fixture")
@@ -205,4 +202,42 @@ func readToolSchema(raw json.RawMessage) (toolSchema, error) {
 		}
 	}
 	return schema, nil
+}
+
+func minimalCall(name string, schema toolSchema) json.RawMessage {
+	if valid := inventoryCalls[name]; valid != nil {
+		return valid
+	}
+	if len(schema.Examples) != 0 {
+		return schema.Examples[0]
+	}
+	return nil
+}
+
+// ReadOnlyTools selects tools whose inventory call declares only read effects.
+// Actual calls still go through policy evaluation for their own effects.
+func ReadOnlyTools(reg *tools.Registry) []string {
+	names := []string{}
+	for _, t := range reg.Tools() {
+		schema, err := readToolSchema(t.Schema())
+		if err != nil {
+			continue
+		}
+		call := minimalCall(t.Name(), schema)
+		if call == nil {
+			continue
+		}
+		effects, err := t.Effects(slices.Clone(call))
+		if err != nil || len(effects) == 0 {
+			continue
+		}
+		read := true
+		for _, effect := range effects {
+			read = read && (effect.Setting == sp.SettingReadCommands || effect.Setting == sp.SettingRemoteRead)
+		}
+		if read {
+			names = append(names, t.Name())
+		}
+	}
+	return names
 }

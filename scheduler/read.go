@@ -8,10 +8,10 @@ import (
 )
 
 const jobColumns = `id,name,schedule,prompt,enabled,next_run_at,created_at,updated_at,
-	prompt_digest,pinned_policy_hash,tool_allowlist,probe_spec`
+	prompt_digest,pinned_policy_hash,tool_allowlist,probe_spec,pin_mac`
 
 const runColumns = `id,job_id,status,queued_at,started_at,ended_at,summary,
-	input_tokens,output_tokens,cached_input_tokens,steps,tool_calls,error_code`
+	input_tokens,output_tokens,cached_input_tokens,steps,tool_calls,coalesce(refusal_code,error_code)`
 
 type scanner interface{ Scan(...any) error }
 
@@ -20,7 +20,7 @@ func scanJob(row scanner) (Job, error) {
 	var next sql.NullInt64
 	var created, updated int64
 	err := row.Scan(&j.ID, &j.Name, &j.Schedule, &j.Prompt, &j.Enabled, &next, &created, &updated,
-		&j.PromptDigest, &j.PinnedPolicyHash, &j.ToolAllowlist, &j.ProbeSpec)
+		&j.PromptDigest, &j.PinnedPolicyHash, &j.ToolAllowlist, &j.ProbeSpec, &j.pinMAC)
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, ErrNotFound
 	}
@@ -120,10 +120,11 @@ type Owner struct {
 }
 
 type Snapshot struct {
-	Owners           []Owner `json:"owners"`
-	QueueDepth       int     `json:"queue_depth"`
-	PendingApprovals int     `json:"pending_approvals"`
-	Jobs             []Job   `json:"jobs"`
+	Owners           []Owner         `json:"owners"`
+	QueueDepth       int             `json:"queue_depth"`
+	PendingApprovals int             `json:"pending_approvals"`
+	Jobs             []Job           `json:"jobs"`
+	WebhookFailure   *WebhookFailure `json:"webhook_failure,omitempty"`
 }
 
 func (s *Store) Status(ctx context.Context) (Snapshot, error) {
@@ -152,5 +153,29 @@ func (s *Store) Status(ctx context.Context) (Snapshot, error) {
 		return status, err
 	}
 	status.Jobs, err = s.List(ctx)
+	if err != nil {
+		return status, err
+	}
+	var failure WebhookFailure
+	var last int64
+	err = s.db.QueryRow(ctx, `SELECT failed_at,count FROM scheduler_webhook_failure WHERE id=1`).Scan(&last, &failure.Count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return status, nil
+	}
+	if err == nil {
+		failure.LastAt = time.Unix(0, last).UTC()
+		status.WebhookFailure = &failure
+	}
 	return status, err
+}
+
+type WebhookFailure struct {
+	Count  int       `json:"count"`
+	LastAt time.Time `json:"last_at"`
+}
+
+func (s *Store) RecordWebhookFailure(ctx context.Context) error {
+	_, err := s.db.Exec(ctx, `INSERT INTO scheduler_webhook_failure(id,failed_at,count) VALUES(1,?,1)
+		ON CONFLICT(id) DO UPDATE SET failed_at=max(failed_at,excluded.failed_at),count=count+1`, s.now().UnixNano())
+	return err
 }

@@ -28,8 +28,32 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 		if err != nil {
 			return scheduler.Result{}, err
 		}
+		auth, err := jobAuthority(ctx, db, cfg)
+		if err != nil {
+			return scheduler.Result{}, err
+		}
+		// Recheck the policy against the same config snapshot used to build
+		// the session. The config can change after the pre-claim check.
+		ack, err := store.PolicyAck(ctx, auth)
+		if errors.Is(err, scheduler.ErrPolicyAckIntegrity) || (err == nil && ack.Hash != "" && ack.Hash != auth.Policy().Hash) {
+			return scheduler.Result{}, scheduler.PinsPolicyChanged.Refusal()
+		}
+		if err != nil {
+			return scheduler.Result{}, err
+		}
+		status, err := claim.Job.CheckPins(ctx, auth)
+		if err != nil {
+			return scheduler.Result{}, err
+		}
+		if err := status.Refusal(); err != nil {
+			return scheduler.Result{}, err
+		}
+		names, err := claim.Job.PinnedTools()
+		if err != nil {
+			return scheduler.Result{}, err
+		}
 		s, err := openAgentSession(ctx, cfg, sessionOptions{
-			store: db, workDir: workDir, unattended: true,
+			store: db, workDir: workDir, unattended: true, pinnedTools: names,
 			bindQueue: func(auth authority.Authority) (*scheduler.QueueBroker, authority.Authority) {
 				return store.NewBroker(claim, auth)
 			},

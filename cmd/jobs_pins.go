@@ -1,0 +1,164 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/protected"
+	"github.com/glebenator/cvkeharness/safety"
+	"github.com/glebenator/cvkeharness/scheduler"
+	"github.com/glebenator/cvkeharness/state"
+	"github.com/glebenator/cvkeharness/tools"
+	"github.com/spf13/cobra"
+)
+
+func addToolFlags(c *cobra.Command) {
+	c.Flags().String("tools", "", "comma-separated tool allowlist (empty to disable tools)")
+	c.Flags().Bool("allow-mutations", false, "pin all registered tools, including mutating tools")
+}
+
+func selectRegistry(reg *tools.Registry, names []string) (*tools.Registry, error) {
+	selected := tools.NewRegistry()
+	for _, name := range names {
+		t, ok := reg.Get(name)
+		if !ok {
+			return nil, fmt.Errorf("tool %q is unavailable in the registry", safeLine(name))
+		}
+		if err := selected.Register(t); err != nil {
+			return nil, err
+		}
+	}
+	return selected, nil
+}
+
+func jobToolPins(c *cobra.Command, db *state.Store, cfg *config.Config, auth authority.Authority, previous []string) ([]string, error) {
+	all, _ := c.Flags().GetBool("allow-mutations")
+	explicit := c.Flags().Changed("tools")
+	if all && explicit {
+		return nil, usageError("use --tools or --allow-mutations")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	workDir, err := resolveWorkDir("", protected.New(home))
+	if err != nil {
+		return nil, err
+	}
+	sess := &session{}
+	reg, _, _, err := sess.buildRegistry(c.Context(), db, cfg, auth, newSandboxRunner(), home, workDir, sessionHost, true)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case all:
+		return reg.Names(), nil
+	case explicit:
+		raw, _ := c.Flags().GetString("tools")
+		previous = []string{}
+		if raw != "" {
+			for _, name := range strings.Split(raw, ",") {
+				previous = append(previous, strings.TrimSpace(name))
+			}
+			slices.Sort(previous)
+			previous = slices.Compact(previous)
+		}
+	case previous == nil:
+		return safety.ReadOnlyTools(reg), nil
+	}
+	_, err = selectRegistry(reg, previous)
+	return previous, err
+}
+
+func repinJob(c *cobra.Command, args []string) error {
+	defer resetFlags(c.Flags())
+	if !isTerminal(c.InOrStdin()) {
+		return usageError("open a terminal to review and repin the job")
+	}
+	ctx := c.Context()
+	cfg, err := loadJobConfig()
+	if err != nil {
+		return err
+	}
+	db, store, err := openJobs(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	auth, err := jobAuthority(ctx, db, cfg)
+	if err != nil {
+		return err
+	}
+	job, err := store.Get(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	status, err := job.CheckPins(ctx, auth)
+	if err != nil {
+		return err
+	}
+	oldNames, _ := job.PinnedTools()
+	previous := oldNames
+	if status == scheduler.PinsIntegrityFailed {
+		previous = nil
+	}
+	names, err := jobToolPins(c, db, cfg, auth, previous)
+	if err != nil {
+		return err
+	}
+	out := c.OutOrStdout()
+	fmt.Fprintf(out, "Job %s (%s)\nSchedule: %s\nPrompt: %q\n", safeLine(job.ID), status, safeLine(job.Schedule), safeText(job.Prompt))
+	fmt.Fprintf(out, "Prompt digest: %s -> %s\n", pinValue(job.PromptDigest), job.CurrentPromptDigest())
+	fmt.Fprintf(out, "Policy hash: %s -> %s\n", pinValue(job.PinnedPolicyHash), auth.Policy().Hash)
+	fmt.Fprintf(out, "Tools: %s -> %s\n", pinValue(job.ToolAllowlist), strings.Join(names, ", "))
+	for _, n := range oldNames {
+		if !slices.Contains(names, n) {
+			fmt.Fprintln(out, "  -", safeLine(n))
+		}
+	}
+	for _, n := range names {
+		if !slices.Contains(oldNames, n) {
+			fmt.Fprintln(out, "  +", n)
+		}
+	}
+	ok, err := confirmSchedulerChange(c, "job_repin", "Repin the displayed job definition")
+	if err != nil || !ok {
+		return err
+	}
+	latest, err := loadJobConfig()
+	if err != nil {
+		return err
+	}
+	policy, err := latest.EffectiveSecurity()
+	if err != nil {
+		return err
+	}
+	if policy.Hash != auth.Policy().Hash {
+		return fmt.Errorf("effective policy changed during review; run jobs repin again")
+	}
+	if err := store.Repin(ctx, job, names, auth); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "Repinned job", safeLine(job.ID))
+	return nil
+}
+
+func pinValue(v *string) string {
+	if v == nil {
+		return "(none)"
+	}
+	return safeLine(*v)
+}
+
+func currentPinStatus(ctx context.Context, cfg *config.Config, j scheduler.Job, db *state.Store) (scheduler.PinStatus, error) {
+	auth, err := jobAuthority(ctx, db, cfg)
+	if err != nil {
+		return "", err
+	}
+	return j.CheckPins(ctx, auth)
+}

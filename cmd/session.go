@@ -103,8 +103,9 @@ type sessionOptions struct {
 	observer                  agent.Observer
 	broker                    approval.Broker
 	// Scheduled sessions borrow the daemon store and bind approvals to the claim.
-	store     *state.Store
-	bindQueue func(authority.Authority) (*scheduler.QueueBroker, authority.Authority)
+	store       *state.Store
+	pinnedTools []string
+	bindQueue   func(authority.Authority) (*scheduler.QueueBroker, authority.Authority)
 }
 
 func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions) (_ *session, err error) {
@@ -155,57 +156,27 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 		queue, bound := o.bindQueue(auth)
 		broker, auth, resume = queue, bound, queue.Resume
 	}
-	bindings, err := cfg.BuildProviderBindings(ctx, providerFactory(auth))
-	if err != nil {
-		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml", err)
+	if o.bindQueue == nil {
+		appendPolicyNotice(ctx, s, db, auth)
 	}
 	runner := newSandboxRunner()
 	host := o.host
 	if strings.TrimSpace(host) == "" {
 		host = sessionHost
 	}
-	defaults := tools.DefaultsConfig{
-		Config: cfg, Authority: auth, Sandbox: runner, Unattended: o.unattended,
-		Home: home, WorkDir: workDir, Host: host,
-	}
-	if cfg.Recovery != nil && !recovery.Supported() {
-		s.notices = append(s.notices, "recovery is unavailable on this platform")
-	} else if cfg.Recovery != nil {
-		engine, recoveryErr := recovery.New(ctx, db, cfg.Recovery.Options(policy.Hash))
-		if recoveryErr != nil {
-			s.notices = append(s.notices, "recovery unavailable: "+recoveryErr.Error())
-		} else {
-			defaults.Recovery = engine
-		}
-	}
-	var env string
-	var reference func(context.Context) (string, error)
-	if cfg.Target == nil {
-		s.notices = append(s.notices, "operational memory is disabled. Enroll a target with cvkeharness memory targets add and set target.id and target.environment in config.yaml")
-	} else {
-		env = cfg.Target.Environment
-		target := memory.TargetRef{ID: cfg.Target.ID, Environment: env}
-		mem, err := memory.New(ctx, db, auth, memory.Options{})
-		if err != nil {
-			return nil, fmt.Errorf("operational memory: %w", err)
-		}
-		id := make([]byte, 16)
-		if _, err := rand.Read(id); err != nil {
-			return nil, fmt.Errorf("generate memory session ID: %w", err)
-		}
-		output := policy.Int(sp.SettingMaxOutputBytes)
-		defaults.Memory = tools.MemoryToolsConfig{
-			Store: mem, Target: target, SessionID: hex.EncodeToString(id), OutputBytes: output,
-			Taint: func() []approval.TaintSource { return s.agent.Taint() },
-		}
-		reference = func(ctx context.Context) (string, error) {
-			recall, err := mem.Retrieve(ctx, target, memory.RetrieveOptions{MaxBytes: min(output, memory.DefaultRecallBytes)})
-			return recall.Prompt, err
-		}
-	}
-	reg, err := newRegistry(ctx, defaults)
+	reg, env, reference, err := s.buildRegistry(ctx, db, cfg, auth, runner, home, workDir, host, o.unattended)
 	if err != nil {
 		return nil, err
+	}
+	if o.pinnedTools != nil {
+		reg, err = selectRegistry(reg, o.pinnedTools)
+		if err != nil {
+			return nil, err
+		}
+	}
+	bindings, err := cfg.BuildProviderBindings(ctx, providerFactory(auth))
+	if err != nil {
+		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml", err)
 	}
 	for _, w := range cfg.EnvPassthroughWarnings() {
 		s.notices = append(s.notices, "env_passthrough: "+w)
@@ -222,6 +193,52 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	s.sandbox, s.mode = runner.Status(), cfg.EffectiveSandboxMode(o.unattended)
 	s.policy, s.model = policy, bindings.Primary.ID
 	return s, nil
+}
+
+func (s *session) buildRegistry(ctx context.Context, db *state.Store, cfg *config.Config,
+	auth authority.Authority, runner sandbox.Runner, home, workDir, host string, unattended bool,
+) (*tools.Registry, string, func(context.Context) (string, error), error) {
+	defaults := tools.DefaultsConfig{
+		Config: cfg, Authority: auth, Sandbox: runner, Unattended: unattended,
+		Home: home, WorkDir: workDir, Host: host,
+	}
+	if cfg.Recovery != nil && !recovery.Supported() {
+		s.notices = append(s.notices, "recovery is unavailable on this platform")
+	} else if cfg.Recovery != nil {
+		engine, recoveryErr := recovery.New(ctx, db, cfg.Recovery.Options(auth.Policy().Hash))
+		if recoveryErr != nil {
+			s.notices = append(s.notices, "recovery unavailable: "+recoveryErr.Error())
+		} else {
+			defaults.Recovery = engine
+		}
+	}
+	var env string
+	var reference func(context.Context) (string, error)
+	if cfg.Target == nil {
+		s.notices = append(s.notices, "operational memory is disabled. Enroll a target with cvkeharness memory targets add and set target.id and target.environment in config.yaml")
+	} else {
+		env = cfg.Target.Environment
+		target := memory.TargetRef{ID: cfg.Target.ID, Environment: env}
+		mem, err := memory.New(ctx, db, auth, memory.Options{})
+		if err != nil {
+			return nil, "", nil, fmt.Errorf("operational memory: %w", err)
+		}
+		id := make([]byte, 16)
+		if _, err := rand.Read(id); err != nil {
+			return nil, "", nil, fmt.Errorf("generate memory session ID: %w", err)
+		}
+		output := auth.Policy().Int(sp.SettingMaxOutputBytes)
+		defaults.Memory = tools.MemoryToolsConfig{
+			Store: mem, Target: target, SessionID: hex.EncodeToString(id), OutputBytes: output,
+			Taint: func() []approval.TaintSource { return s.agent.Taint() },
+		}
+		reference = func(ctx context.Context) (string, error) {
+			recall, err := mem.Retrieve(ctx, target, memory.RetrieveOptions{MaxBytes: min(output, memory.DefaultRecallBytes)})
+			return recall.Prompt, err
+		}
+	}
+	reg, err := newRegistry(ctx, defaults)
+	return reg, env, reference, err
 }
 
 func resolveWorkDir(dir string, set protected.Set) (string, error) {

@@ -8,10 +8,14 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/scheduler"
+	"github.com/glebenator/cvkeharness/state"
 )
 
 func init() {
@@ -37,9 +41,6 @@ func runDaemon(c *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if err := cfg.CheckReady(); err != nil {
-		return fmt.Errorf("%w; check models and connections with cvkeharness doctor", err)
-	}
 	db, store, err := openJobs(ctx)
 	if err != nil {
 		return err
@@ -52,20 +53,72 @@ func runDaemon(c *cobra.Command, _ []string) error {
 		defer output.Unlock()
 		fmt.Fprintln(errOut, "Scheduler:", safeLine(msg))
 	}
+	auth, err := jobAuthority(ctx, db, cfg)
+	if err != nil {
+		return err
+	}
+	ack, err := store.InitializePolicy(ctx, auth)
+	if errors.Is(err, scheduler.ErrPolicyAckIntegrity) || (err == nil && ack.Hash != auth.Policy().Hash) {
+		return firePolicyTripwire(ctx, cfg, auth, store, report)
+	}
+	if err != nil {
+		return err
+	}
+	if err := cfg.CheckReady(); err != nil {
+		return fmt.Errorf("%w; check models and connections with cvkeharness doctor", err)
+	}
 	runner, err := newDaemonRunner(db, store, dir, report)
 	if err != nil {
 		return err
 	}
-	err = store.Serve(ctx, runner, scheduler.WorkerOptions{Slots: slots, OnError: func(err error) {
-		report(err.Error())
-	}})
+	var tripped *config.Config
+	beforeClaim := func(ctx context.Context) error {
+		latest, err := loadJobConfig()
+		if err != nil {
+			return err
+		}
+		current, err := latest.EffectiveSecurity()
+		if err != nil {
+			return err
+		}
+		ack, err := store.PolicyAck(ctx, auth)
+		if errors.Is(err, scheduler.ErrPolicyAckIntegrity) || (err == nil && ack.Hash != current.Hash) {
+			tripped = latest
+			return errTripwire
+		}
+		return err
+	}
+	notify, stopWebhook := newDaemonWebhook(cfg.Notifications.Webhook, auth, store, report).start(ctx)
+	err = store.Serve(ctx, runner, scheduler.WorkerOptions{
+		Slots: slots, OnError: func(err error) { report(err.Error()) },
+		BeforeClaim: beforeClaim, Notify: notify,
+	})
+	stopWebhook()
+	if tripped != nil {
+		if latestAuth, err := jobAuthority(context.WithoutCancel(ctx), db, tripped); err == nil {
+			auth = latestAuth
+		}
+		return firePolicyTripwire(ctx, tripped, auth, store, report)
+	}
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
 }
 
-func daemonStatus(c *cobra.Command, s *scheduler.Store, _ []string, asJSON bool) error {
+var errTripwire = errors.New("scheduler policy is unacknowledged or invalid; run cvkeharness policy ack on a terminal")
+
+func firePolicyTripwire(ctx context.Context, cfg *config.Config, auth authority.Authority, store *scheduler.Store, report func(string)) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := auth.Audit(ctx, authority.AuditEvent{Kind: authority.AuditPolicyTripwire, Reason: "policy acknowledgment mismatch"}); err != nil {
+		report("could not audit policy tripwire")
+	}
+	newDaemonWebhook(cfg.Notifications.Webhook, auth, store, report).deliver(ctx, scheduler.TripwireNotification(time.Now()))
+	return &exitError{code: ExitPolicyTripwire, err: errTripwire}
+}
+
+func daemonStatus(c *cobra.Command, _ *state.Store, s *scheduler.Store, _ []string, asJSON bool) error {
 	status, err := s.Status(c.Context())
 	if err != nil {
 		return err
@@ -76,6 +129,9 @@ func daemonStatus(c *cobra.Command, s *scheduler.Store, _ []string, asJSON bool)
 	out := c.OutOrStdout()
 	fmt.Fprintf(out, "Active leases: %d   Ready to run: %d   Pending approval: %d\n",
 		len(status.Owners), status.QueueDepth, status.PendingApprovals)
+	if failure := status.WebhookFailure; failure != nil {
+		fmt.Fprintf(out, "Webhook delivery failures: %d   Last failure: %s\n", failure.Count, jobTime(&failure.LastAt))
+	}
 	if len(status.Owners) > 0 {
 		t := jobTable(out, "OWNER", "JOB", "LAST HEARTBEAT", "LEASE EXPIRES")
 		for _, o := range status.Owners {

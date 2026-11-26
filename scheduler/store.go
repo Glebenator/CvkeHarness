@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/termui"
 	"github.com/glebenator/cvkeharness/state"
@@ -41,7 +42,9 @@ type Job struct {
 	PinnedPolicyHash *string    `json:"pinned_policy_hash,omitempty"`
 	ToolAllowlist    *string    `json:"tool_allowlist,omitempty"`
 	ProbeSpec        *string    `json:"probe_spec,omitempty"`
-	LastRun          *Run       `json:"last_run,omitempty"`
+	PinStatus        PinStatus  `json:"pin_status,omitempty"`
+	pinMAC           []byte
+	LastRun          *Run `json:"last_run,omitempty"`
 }
 
 type RunStatus string
@@ -59,16 +62,19 @@ const (
 type ErrorCode string
 
 const (
-	CodeNone      ErrorCode = ""
-	CodeExecution ErrorCode = "execution"
-	CodePanic     ErrorCode = "panic"
-	CodeTimeout   ErrorCode = "timeout"
-	CodeCancelled ErrorCode = "cancelled"
-	CodeLeaseLost ErrorCode = "lease_lost"
-	CodeRejected  ErrorCode = "approval_rejected"
-	CodeExpired   ErrorCode = "approval_expired"
-	CodePolicy    ErrorCode = "policy_changed"
-	CodeApproval  ErrorCode = "approval_queue"
+	CodeNone           ErrorCode = ""
+	CodeExecution      ErrorCode = "execution"
+	CodePanic          ErrorCode = "panic"
+	CodeTimeout        ErrorCode = "timeout"
+	CodeCancelled      ErrorCode = "cancelled"
+	CodeLeaseLost      ErrorCode = "lease_lost"
+	CodeRejected       ErrorCode = "approval_rejected"
+	CodeExpired        ErrorCode = "approval_expired"
+	CodePolicy         ErrorCode = "policy_changed"
+	CodeApproval       ErrorCode = "approval_queue"
+	CodePinIntegrity   ErrorCode = "pin_integrity"
+	CodePromptMismatch ErrorCode = "prompt_mismatch"
+	CodePinPolicy      ErrorCode = "pin_policy_mismatch"
 )
 
 type Usage struct {
@@ -134,6 +140,18 @@ var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.S
 		grant_id TEXT, grant_until INTEGER, grant_mac TEXT
 	) STRICT`,
 	`CREATE UNIQUE INDEX scheduler_pending_approval ON scheduler_approvals(run_id) WHERE state='pending'`,
+), state.SQL(
+	`ALTER TABLE scheduler_jobs ADD COLUMN pin_mac BLOB`,
+	`ALTER TABLE scheduler_runs ADD COLUMN refusal_code TEXT CHECK(refusal_code IN ('pin_integrity','prompt_mismatch','pin_policy_mismatch'))`,
+	`CREATE TABLE scheduler_policy_ack (
+		id INTEGER PRIMARY KEY CHECK(id=1), hash TEXT NOT NULL, mac BLOB NOT NULL
+	) STRICT`,
+	`CREATE TABLE scheduler_policy_bootstrap (
+		id INTEGER PRIMARY KEY CHECK(id=1)
+	) STRICT`,
+	`CREATE TABLE scheduler_webhook_failure (
+		id INTEGER PRIMARY KEY CHECK(id=1), failed_at INTEGER NOT NULL, count INTEGER NOT NULL
+	) STRICT`,
 )}}
 
 func nextRun(schedule string, now time.Time) (time.Time, error) {
@@ -183,6 +201,33 @@ func (s *Store) Create(ctx context.Context, def Definitions) (Job, error) {
 	id := rand.Text()
 	_, err = s.db.Exec(ctx, `INSERT INTO scheduler_jobs(id,name,schedule,prompt,created_at,updated_at,next_run_at)
 		VALUES(?,?,?,?,?,?,?)`, id, def.Name, def.Schedule, def.Prompt, now.UnixNano(), now.UnixNano(), next.UnixNano())
+	if err != nil {
+		return Job{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+// CreatePinned creates the definition and authenticated pins atomically.
+func (s *Store) CreatePinned(ctx context.Context, def Definitions, names []string, auth authority.Authority) (Job, error) {
+	if err := validatePinnedText(def.Prompt); err != nil {
+		return Job{}, err
+	}
+	now := s.now()
+	prompt := def.Prompt
+	def, next, err := normalize(def, now)
+	if err != nil {
+		return Job{}, err
+	}
+	def.Prompt = prompt
+	id := rand.Text()
+	err = s.db.InTx(ctx, func(tx *state.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO scheduler_jobs(id,name,schedule,prompt,created_at,updated_at,next_run_at)
+			VALUES(?,?,?,?,?,?,?)`, id, def.Name, def.Schedule, def.Prompt, now.UnixNano(), now.UnixNano(), next.UnixNano())
+		if err != nil {
+			return err
+		}
+		return s.writePins(ctx, tx, Job{ID: id, Definitions: def}, names, auth)
+	})
 	if err != nil {
 		return Job{}, err
 	}

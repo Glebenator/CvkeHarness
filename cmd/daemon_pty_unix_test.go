@@ -65,7 +65,16 @@ func TestDaemonApprovalThroughCLIOnPTY(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	j, err := s.Create(ctx, scheduler.Definitions{Name: "Fixture", Schedule: "at 2000-01-01T00:00:00Z", Prompt: "Change fixture.txt"})
+	cfg, err := loadJobConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := jobAuthority(ctx, db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.CreatePinned(ctx, scheduler.Definitions{Name: "Fixture", Schedule: "at 2000-01-01T00:00:00Z", Prompt: "Change fixture.txt"},
+		[]string{"queued_fixture"}, auth)
 	if err != nil {
 		t.Fatal(err)
 	}

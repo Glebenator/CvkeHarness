@@ -13,6 +13,9 @@ import (
 
 func TestJobsCLIAndDaemonStatus(t *testing.T) {
 	setupCmdHome(t)
+	if code, _, errOut := runRootCmd(t, "config", "init"); code != 0 {
+		t.Fatal(errOut)
+	}
 	commands := [][]string{
 		{"jobs", "add", "--name", "Check disk", "--schedule", "every 5m", "--prompt", "Report disk use."},
 		{"jobs", "list"},
@@ -38,6 +41,13 @@ func TestJobsCLIAndDaemonStatus(t *testing.T) {
 		t.Fatalf("jobs = %+v", jobs)
 	}
 	id := jobs[0].ID
+	for _, args := range [][]string{{"jobs", "show", id}, {"policy", "show"}} {
+		if code, out, errOut := runRootCmd(t, args...); code != 0 {
+			t.Fatal(errOut)
+		} else {
+			t.Logf("$ cvkeharness %s\n%s", strings.Join(args, " "), strings.TrimSuffix(out, "\n"))
+		}
+	}
 	for _, command := range []string{"pause", "resume", "run-now"} {
 		if code, _, errOut := runRootCmd(t, "jobs", command, id); code != 0 {
 			t.Fatal(errOut)
@@ -65,7 +75,20 @@ func TestScheduledSessionOffersConfiguredMemoryTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claim := scheduler.Claim{RunID: "fixture", Job: scheduler.Job{Definitions: scheduler.Definitions{Prompt: "Check the available tools."}}}
+	cfg, err := loadJobConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := jobAuthority(ctx, db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := store.CreatePinned(ctx, scheduler.Definitions{Name: "Memory", Schedule: "every 1h", Prompt: "Check the available tools."},
+		[]string{tools.MemoryRecallName}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := scheduler.Claim{RunID: "fixture", Job: job}
 	result, err := run(ctx, claim)
 	if err != nil || result.Summary != "Finished." {
 		t.Fatalf("scheduled result = %+v, %v", result, err)
@@ -76,8 +99,8 @@ func TestScheduledSessionOffersConfiguredMemoryTools(t *testing.T) {
 		t.Fatalf("model requests = %d, want 1", len(chat.bodies))
 	}
 	specs, ok := chat.bodies[0]["tools"].([]any)
-	if !ok {
-		t.Fatal("scheduled model request did not include tool specs")
+	if !ok || len(specs) != 1 {
+		t.Fatal("scheduled model request did not include exactly one pinned tool")
 	}
 	for _, spec := range specs {
 		entry, _ := spec.(map[string]any)

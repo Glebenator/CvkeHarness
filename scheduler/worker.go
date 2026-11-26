@@ -24,7 +24,12 @@ type Claim struct {
 }
 
 func (s *Store) claim(ctx context.Context, owner string, lease time.Duration) (*Claim, error) {
+	return s.claimWithEvents(ctx, owner, lease, nil)
+}
+
+func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Duration, notify func(Notification)) (*Claim, error) {
 	var claim *Claim
+	var event Notification
 	err := s.db.InTx(ctx, func(tx *state.Tx) error {
 		now := s.now()
 		if err := expireApprovals(ctx, tx, now.UnixNano()); err != nil {
@@ -66,8 +71,19 @@ func (s *Store) claim(ctx context.Context, owner string, lease time.Duration) (*
 			if _, err := tx.Exec(ctx, `UPDATE scheduler_jobs SET enabled=0 WHERE id=?`, id); err != nil {
 				return err
 			}
-			return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='failed',ended_at=?,
-				error_code='execution',summary='Invalid schedule. Update the job before resuming it.' WHERE id=?`, now.UnixNano(), runID))
+			summary := "Invalid schedule. Update the job before resuming it."
+			code := CodeExecution
+			var refusal any
+			if job.PromptDigest != nil || len(job.pinMAC) != 0 {
+				summary, code, refusal = string(PinsIntegrityFailed), CodeNone, CodePinIntegrity
+			}
+			reason := code
+			if refusal != nil {
+				reason = CodePinIntegrity
+			}
+			event = Notification{jobID: id, status: Failed, reason: reason, at: now}
+			return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='failed',ended_at=?,error_code=?,refusal_code=?,summary=?
+				WHERE id=?`, now.UnixNano(), code, refusal, summary, runID))
 		}
 		if !job.Enabled {
 			return nil
@@ -82,12 +98,15 @@ func (s *Store) claim(ctx context.Context, owner string, lease time.Duration) (*
 			return err
 		}
 		if err := one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='running',started_at=?,
-			ended_at=NULL,summary='',error_code='' WHERE id=? AND status='queued'`, now.UnixNano(), runID)); err != nil {
+			ended_at=NULL,summary='',error_code='',refusal_code=NULL WHERE id=? AND status='queued'`, now.UnixNano(), runID)); err != nil {
 			return err
 		}
 		claim = &Claim{Job: job, RunID: runID, owner: owner, approvalID: approvalID}
 		return nil
 	})
+	if err == nil && notify != nil && event.status != "" {
+		notify(event)
+	}
 	return claim, err
 }
 
@@ -131,17 +150,21 @@ type Runner func(ctx context.Context, claim Claim) (Result, error)
 type WorkerOptions struct {
 	Slots                                             int
 	Lease, Heartbeat, Poll, RunTimeout, ShutdownGrace time.Duration
-	OnError                                           func(error) // Called concurrently by slots, if configured.
+	OnError                                           func(error)                 // Called concurrently by slots, if configured.
+	BeforeClaim                                       func(context.Context) error // Serialized with claims. An error stops all slots.
+	Notify                                            func(Notification)          // Called after commit; may be called concurrently by slots.
 }
 
 type execution struct {
 	Result
 	status RunStatus
 	code   ErrorCode
+	notify func(Notification)
 }
 
 func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
-	return s.db.InTx(ctx, func(tx *state.Tx) error {
+	var event Notification
+	err := s.db.InTx(ctx, func(tx *state.Tx) error {
 		now := s.now().UnixNano()
 		if err := leaseResult(tx.Exec(ctx, `UPDATE scheduler_jobs SET claimed_by=NULL,lease_until=NULL,heartbeat_at=NULL
 			WHERE id=? AND claimed_by=? AND lease_until>?`, c.Job.ID, c.owner, now)); err != nil {
@@ -154,7 +177,8 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if pending.Valid && r.status != Cancelled && r.code != CodePanic && r.code != CodeTimeout {
+		if pending.Valid && r.status != Cancelled && r.code != CodePanic && r.code != CodeTimeout &&
+			r.code != CodePinIntegrity && r.code != CodePromptMismatch && r.code != CodePinPolicy {
 			r.status, r.code, r.Summary = WaitingApproval, CodeNone, "Operator approval required. See jobs approvals."
 		} else if pending.Valid {
 			if _, err := tx.Exec(ctx, `UPDATE scheduler_approvals SET state='invalid' WHERE id=?`, pending.String); err != nil {
@@ -162,12 +186,29 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 			}
 		}
 		u := r.Usage
-		return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status=?,ended_at=?,summary=?,error_code=?,
+		code := r.code
+		var refusal any
+		switch code {
+		case CodePinIntegrity, CodePromptMismatch, CodePinPolicy:
+			refusal, code = code, CodeNone
+		}
+		if r.status == Failed || r.status == WaitingApproval {
+			reason := r.code
+			if r.status == WaitingApproval {
+				reason = codeApprovalRequired
+			}
+			event = Notification{jobID: c.Job.ID, status: r.status, reason: reason, at: time.Unix(0, now)}
+		}
+		return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status=?,ended_at=?,summary=?,error_code=?,refusal_code=?,
 			input_tokens=input_tokens+?,output_tokens=output_tokens+?,cached_input_tokens=cached_input_tokens+?,
 			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id)
-			WHERE id=? AND status='running'`, string(r.status), now, boundSummary(r.Summary), string(r.code),
+			WHERE id=? AND status='running'`, string(r.status), now, boundSummary(r.Summary), string(code), refusal,
 			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, c.RunID))
 	})
+	if err == nil && r.notify != nil && event.status != "" {
+		r.notify(event)
+	}
+	return err
 }
 
 func boundSummary(value string) string {
@@ -193,7 +234,10 @@ func execute(ctx context.Context, runner Runner, c Claim) (r execution) {
 		r.status, r.code, r.Summary = Cancelled, CodeCancelled, "Run cancelled."
 	case err != nil:
 		r.status, r.code, r.Summary = Failed, CodeExecution, err.Error()
-		if errors.Is(err, ErrApprovalQueue) {
+		var refusal runRefusal
+		if errors.As(err, &refusal) {
+			r.code = refusal.code
+		} else if errors.Is(err, ErrApprovalQueue) {
 			r.code = CodeApproval
 		}
 	}
@@ -229,8 +273,26 @@ func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) er
 		opts.Poll < 0 || opts.RunTimeout < 0 || opts.ShutdownGrace < 0 {
 		return errors.New("scheduler: configure positive worker slots, durations and a heartbeat shorter than the lease")
 	}
+	claimCtx, stopClaims := context.WithCancelCause(ctx)
+	defer stopClaims(nil)
 	active, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
+	var guard sync.Mutex
+	claimNext := func(owner string) (*Claim, error) {
+		if opts.BeforeClaim != nil {
+			guard.Lock()
+			defer guard.Unlock()
+			if claimCtx.Err() != nil {
+				return nil, claimCtx.Err()
+			}
+			if err := opts.BeforeClaim(claimCtx); err != nil {
+				stopClaims(err)
+				cancel()
+				return nil, err
+			}
+		}
+		return s.claimWithEvents(claimCtx, owner, opts.Lease, opts.Notify)
+	}
 	var workers sync.WaitGroup
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -241,12 +303,12 @@ func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) er
 		owner := host + ":" + strconv.Itoa(os.Getpid()) + ":" + rand.Text()
 		go func() {
 			defer workers.Done()
-			s.work(ctx, active, runner, owner, opts)
+			s.work(claimCtx, active, runner, owner, opts, claimNext)
 		}()
 	}
 	done := make(chan struct{})
 	go func() { workers.Wait(); close(done) }()
-	<-ctx.Done()
+	<-claimCtx.Done()
 	timer := time.NewTimer(opts.ShutdownGrace)
 	defer timer.Stop()
 	select {
@@ -255,13 +317,16 @@ func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) er
 		cancel()
 		<-done
 	}
+	if ctx.Err() == nil {
+		return context.Cause(claimCtx)
+	}
 	return nil
 }
 
-func (s *Store) work(claimCtx, active context.Context, runner Runner, owner string, opts WorkerOptions) {
+func (s *Store) work(claimCtx, active context.Context, runner Runner, owner string, opts WorkerOptions, claimNext func(string) (*Claim, error)) {
 	for claimCtx.Err() == nil {
 		// A fresh token per claim also fences a previous attempt by this slot.
-		c, err := s.claim(claimCtx, owner+rand.Text(), opts.Lease)
+		c, err := claimNext(owner + rand.Text())
 		delay := opts.Poll
 		if err == nil && c != nil {
 			var failed bool
@@ -311,6 +376,7 @@ func (s *Store) run(active context.Context, runner Runner, c Claim, opts WorkerO
 		}
 	}()
 	r := execute(ctx, runner, c)
+	r.notify = opts.Notify
 	stop()
 	if err := <-done; err != nil {
 		return true, err

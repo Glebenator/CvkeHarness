@@ -27,6 +27,8 @@ const (
 	AuditGrantRevoked    = "grant.revoked"
 	AuditApprovalDecided = "approval.decided"
 	AuditPolicyLoaded    = "policy.loaded"
+	AuditPolicyTripwire  = "policy.tripwire"
+	AuditWebhookFailed   = "notification.webhook_failed"
 	AuditToolDenied      = "tool.denied"
 	// AuditRecoveryOutcome records the journaled status a recovery
 	// mutation (apply, recover, confirm, fleet dispatch) ended in, from the
@@ -96,7 +98,8 @@ func (a *localAuthority) auditAutomatic(ctx context.Context, events ...AuditEven
 func (a *localAuthority) Audit(ctx context.Context, event AuditEvent) error {
 	switch event.Kind {
 	case AuditGrantMinted, AuditGrantConsumed, AuditGrantTamper, AuditGrantRevoked, AuditApprovalDecided,
-		AuditPolicyLoaded, AuditToolDenied, AuditToolCrashed, AuditRecoveryOutcome, AuditSystemCronOutcome:
+		AuditPolicyLoaded, AuditToolDenied, AuditToolCrashed, AuditRecoveryOutcome, AuditSystemCronOutcome,
+		AuditPolicyTripwire, AuditWebhookFailed:
 	default:
 		return errors.New("authority: unknown audit event kind")
 	}
