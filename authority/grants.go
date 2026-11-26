@@ -149,6 +149,10 @@ func (a *localAuthority) MintGrant(ctx context.Context, scope GrantScope, ttl ti
 }
 
 func (a *localAuthority) ConsumeGrant(ctx context.Context, scope GrantScope) (bool, error) {
+	return a.consumeGrant(ctx, scope, "")
+}
+
+func (a *localAuthority) consumeGrant(ctx context.Context, scope GrantScope, id string) (bool, error) {
 	// The policy loader runs before the write transaction. The policy hash
 	// is still compared inside it, through the scope digest lookup.
 	scopeDigest, err := a.currentScopeDigest(scope)
@@ -159,7 +163,7 @@ func (a *localAuthority) ConsumeGrant(ctx context.Context, scope GrantScope) (bo
 	var consumed grantRow
 	var suspects []suspectRow
 	err = a.store.InTx(ctx, func(tx *state.Tx) error {
-		row, bad, err := a.findGrant(ctx, tx, scopeDigest, now)
+		row, bad, err := a.findGrant(ctx, tx, scopeDigest, now, id)
 		suspects = bad
 		if err != nil || row.id == "" {
 			return err
@@ -277,11 +281,11 @@ func (a *localAuthority) RevokeGrant(ctx context.Context, grantID string) error 
 
 // findGrant returns the first authentic, unspent candidate and every
 // candidate it refused.
-func (a *localAuthority) findGrant(ctx context.Context, tx *state.Tx, scopeDigest string, now int64) (grantRow, []suspectRow, error) {
+func (a *localAuthority) findGrant(ctx context.Context, tx *state.Tx, scopeDigest string, now int64, id string) (grantRow, []suspectRow, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id, issued_at, expires_at, consumed, mac FROM authority_grants
 		WHERE scope_digest = ? AND consumed = 0 AND issued_at <= ? AND expires_at > ?
-		ORDER BY expires_at, id`, scopeDigest, now, now)
+		AND (? = '' OR id = ?) ORDER BY expires_at, id`, scopeDigest, now, now, id, id)
 	if err != nil {
 		return grantRow{}, nil, err
 	}

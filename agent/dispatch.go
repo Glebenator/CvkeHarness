@@ -133,9 +133,9 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	if card.PlanDigest != "" {
 		scope.EffectDigest = plannedEffectDigest(scope.EffectDigest, card.PlanDigest)
 	}
-	digest, status, detail := a.approve(ctx, ev, display, card, scope, reason)
+	digest, status, detail, resumed := a.approve(ctx, ev, display, card, scope, reason)
 	if status != ToolOK {
-		return a.finish(ev, status, detail), approvalStop(status)
+		return a.finish(ev, status, detail), a.stopForApproval(status)
 	}
 	// Derive the action again before anything is minted: if what the
 	// effects describe changed while the operator decided, the approval
@@ -151,13 +151,9 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(d), why)
 		return a.finish(ev, ToolDenied, why), nil
 	}
-	grant, err := a.opts.Authority.MintGrant(ctx, scope, a.opts.GrantTTL)
+	grant, err := a.approvedGrant(ctx, scope, digest, resumed)
 	if err != nil {
-		return a.finish(ev, ToolError, "could not record the approval grant: "+err.Error()), nil
-	}
-	if grant.Digest != digest {
-		a.revoke(ctx, grant.ID)
-		return a.finish(ev, ToolError, "not run: the policy changed after approval"), nil
+		return a.finish(ev, ToolError, err.Error()), nil
 	}
 	consumed, err := a.opts.Authority.ConsumeGrant(ctx, scope)
 	if err != nil || !consumed {
@@ -220,9 +216,9 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 			return a.finish(ev, ToolDenied, reason), nil
 		}
 		review.Card.Operation = nil
-		digest, status, detail := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason)
+		digest, status, detail, resumed := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason)
 		if status != ToolOK {
-			return a.finish(ev, status, detail), approvalStop(status)
+			return a.finish(ev, status, detail), a.stopForApproval(status)
 		}
 		fresh, err := sh.Preflight(args)
 		if err != nil {
@@ -234,13 +230,9 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 			}
 			return a.finish(ev, ToolError, "not run: the command's reviewed state changed again after it was approved; it needs a fresh approval"), nil
 		}
-		grant, err := a.opts.Authority.MintGrant(ctx, review.Scope, a.opts.GrantTTL)
+		grant, err := a.approvedGrant(ctx, review.Scope, digest, resumed)
 		if err != nil {
-			return a.finish(ev, ToolError, "could not record the approval grant: "+err.Error()), nil
-		}
-		if grant.Digest != digest {
-			a.revoke(ctx, grant.ID)
-			return a.finish(ev, ToolError, "not run: the policy changed after approval"), nil
+			return a.finish(ev, ToolError, err.Error()), nil
 		}
 		res, err := a.execute(tools.WithGrantRequired(ctx), tool, args)
 		// A no-op when Run consumed it; otherwise the grant must not
@@ -251,6 +243,33 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 		}
 		return a.finishRun(ctx, ev, tool.Name(), res, err)
 	}
+}
+
+// approvedGrant mints a live approval or checks that the scope still
+// matches the queued approval selected by ResumeApproval. For replay,
+// ConsumeGrant selects that receipt's grant and checks its scope again.
+func (a *Agent) approvedGrant(ctx context.Context, scope authority.GrantScope, digest string, resumed bool) (authority.Grant, error) {
+	var grant authority.Grant
+	var current string
+	if resumed {
+		var err error
+		current, err = a.opts.Authority.ScopeDigest(ctx, scope)
+		if err != nil {
+			return grant, fmt.Errorf("could not verify the queued approval grant: %w", err)
+		}
+	} else {
+		var err error
+		grant, err = a.opts.Authority.MintGrant(ctx, scope, a.opts.GrantTTL)
+		if err != nil {
+			return grant, fmt.Errorf("could not record the approval grant: %w", err)
+		}
+		current = grant.Digest
+	}
+	if current != digest {
+		a.revoke(ctx, grant.ID)
+		return authority.Grant{}, errors.New("not run: the policy changed after approval")
+	}
+	return grant, nil
 }
 
 func (a *Agent) revoke(ctx context.Context, grantID string) {
@@ -317,14 +336,26 @@ func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, e
 // approve asks the broker about card and audits the answer. It returns
 // ToolOK only for an approval given at (at least) the tier the card
 // requires.
-func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string) (string, ToolStatus, string) {
+func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string) (digest string, status ToolStatus, detail string, resumed bool) {
 	digest, err := a.opts.Authority.ScopeDigest(ctx, scope)
 	if err != nil {
-		return digest, ToolError, "could not bind the approval to this action: " + err.Error()
+		return digest, ToolError, "could not bind the approval to this action: " + err.Error(), false
 	}
 	req := approval.Request{
 		ID: newID(), Card: card, Reason: oneLine(reason, 1024), GrantDigest: digest,
 		ExpiresAt: a.opts.Now().Add(approvalWindow),
+	}
+	if a.opts.ResumeApproval != nil {
+		resumed, err := a.opts.ResumeApproval(ctx, req)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, approval.ErrOperatorCancelled) {
+				return digest, ToolCancelled, "the turn was cancelled while waiting for approval", false
+			}
+			return digest, ToolDeferred, "could not verify the queued approval", false
+		}
+		if resumed {
+			return digest, ToolOK, "", true
+		}
 	}
 	// The advisor sees a copy and only ever sets Advice.
 	req.Advice = a.advise(ctx, card, req.Reason)
@@ -352,9 +383,11 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	})
 	switch {
 	case ctx.Err() != nil || dec.Outcome == approval.Cancelled:
-		return digest, ToolCancelled, "the turn was cancelled while waiting for approval"
+		return digest, ToolCancelled, "the turn was cancelled while waiting for approval", false
+	case a.opts.ResumeApproval != nil && err != nil:
+		return digest, ToolDeferred, "could not queue the approval", false
 	case dec.Outcome == approval.Deferred:
-		return digest, ToolDeferred, "this action requires operator approval and no operator is present"
+		return digest, ToolDeferred, "this action requires operator approval and no operator is present", false
 	case dec.Outcome != approval.Approved:
 		detail := "rejected by the operator"
 		if dec.Note != "" {
@@ -363,18 +396,21 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 		if err != nil {
 			detail += ": " + err.Error()
 		}
-		return digest, ToolRejected, detail
+		return digest, ToolRejected, detail, false
 	case underTier:
-		return digest, ToolError, fmt.Sprintf("not run: the approval was given at Tier %d but this action requires Tier %d", dec.Tier, required)
+		return digest, ToolError, fmt.Sprintf("not run: the approval was given at Tier %d but this action requires Tier %d", dec.Tier, required), false
 	case auditErr != nil:
-		return digest, ToolError, "not run: the approval could not be recorded in the audit log"
+		return digest, ToolError, "not run: the approval could not be recorded in the audit log", false
 	}
-	return digest, ToolOK, ""
+	return digest, ToolOK, "", false
 }
 
-func approvalStop(status ToolStatus) error {
-	if status == ToolCancelled {
+func (a *Agent) stopForApproval(status ToolStatus) error {
+	switch {
+	case status == ToolCancelled:
 		return approval.ErrOperatorCancelled
+	case a.opts.ResumeApproval != nil && status == ToolDeferred:
+		return ErrApprovalDeferred
 	}
 	return nil
 }
@@ -498,6 +534,10 @@ func (a *Agent) finish(ev *ToolEvent, status ToolStatus, detail string) string {
 	case ToolRejected:
 		body = "not run: " + detail + "."
 	case ToolDeferred:
+		if a.opts.ResumeApproval != nil {
+			body = "not run: " + detail
+			break
+		}
 		body = "not run: this action requires operator approval and no operator is present. Nothing was queued. Tell the user the action was skipped and needs an attended run."
 	case ToolCancelled, ToolSkipped:
 		body = "not run: " + detail

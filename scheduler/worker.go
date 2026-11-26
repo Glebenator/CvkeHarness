@@ -1,0 +1,317 @@
+package scheduler
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/glebenator/cvkeharness/state"
+)
+
+type Claim struct {
+	Job        Job
+	RunID      string
+	owner      string
+	approvalID string
+}
+
+func (s *Store) claim(ctx context.Context, owner string, lease time.Duration) (*Claim, error) {
+	var claim *Claim
+	err := s.db.InTx(ctx, func(tx *state.Tx) error {
+		now := s.now()
+		if err := expireApprovals(ctx, tx, now.UnixNano()); err != nil {
+			return err
+		}
+		var id, runID, status, approvalID string
+		err := tx.QueryRow(ctx, `SELECT j.id,coalesce(r.id,''),coalesce(r.status,''),coalesce(r.approval_id,'')
+			FROM scheduler_jobs j LEFT JOIN scheduler_runs r ON r.job_id=j.id
+			AND r.status IN ('queued','running','waiting_approval')
+			WHERE (j.lease_until<=? AND r.status='running') OR (j.enabled=1 AND j.claimed_by IS NULL
+				AND (r.status='queued' OR (r.id IS NULL AND j.next_run_at<=?)))
+			ORDER BY CASE WHEN r.status IS NULL THEN j.next_run_at ELSE r.queued_at END,j.id LIMIT 1`,
+			now.UnixNano(), now.UnixNano()).Scan(&id, &runID, &status, &approvalID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		job, err := scanJob(tx.QueryRow(ctx, `SELECT `+jobColumns+` FROM scheduler_jobs WHERE id=?`, id))
+		if err != nil {
+			return err
+		}
+		if status == string(Running) {
+			if err := retireClaim(ctx, tx, id, runID, now); err != nil {
+				return err
+			}
+			runID, approvalID = "", ""
+		}
+		next, scheduleErr := nextRun(job.Schedule, now)
+		due := status == ""
+		if runID == "" {
+			runID = rand.Text()
+			if err := insertRun(ctx, tx, id, runID, now); err != nil {
+				return err
+			}
+		}
+		if scheduleErr != nil {
+			if _, err := tx.Exec(ctx, `UPDATE scheduler_jobs SET enabled=0 WHERE id=?`, id); err != nil {
+				return err
+			}
+			return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='failed',ended_at=?,
+				error_code='execution',summary='Invalid schedule. Update the job before resuming it.' WHERE id=?`, now.UnixNano(), runID))
+		}
+		if !job.Enabled {
+			return nil
+		}
+		var nextAt any
+		if strings.HasPrefix(job.Schedule, "every ") {
+			nextAt = next.UnixNano()
+		}
+		if err := one(tx.Exec(ctx, `UPDATE scheduler_jobs SET claimed_by=?,lease_until=?,heartbeat_at=?,
+			next_run_at=CASE WHEN ? THEN ? ELSE next_run_at END WHERE id=? AND claimed_by IS NULL`,
+			owner, now.Add(lease).UnixNano(), now.UnixNano(), due, nextAt, id)); err != nil {
+			return err
+		}
+		if err := one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='running',started_at=?,
+			ended_at=NULL,summary='',error_code='' WHERE id=? AND status='queued'`, now.UnixNano(), runID)); err != nil {
+			return err
+		}
+		claim = &Claim{Job: job, RunID: runID, owner: owner, approvalID: approvalID}
+		return nil
+	})
+	return claim, err
+}
+
+func retireClaim(ctx context.Context, tx *state.Tx, id, runID string, now time.Time) error {
+	if err := one(tx.Exec(ctx, `UPDATE scheduler_jobs SET claimed_by=NULL,lease_until=NULL,heartbeat_at=NULL
+		WHERE id=? AND lease_until<=?`, id, now.UnixNano())); err != nil {
+		return err
+	}
+	return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='lost',error_code='lease_lost',ended_at=?,
+		summary='Worker lease expired. The previous attempt may have performed actions.' WHERE id=? AND status='running'`, now.UnixNano(), runID))
+}
+
+func leaseResult(result sql.Result, err error) error {
+	err = one(result, err)
+	if errors.Is(err, ErrNotFound) {
+		return ErrLeaseLost
+	}
+	return err
+}
+
+func (s *Store) renew(ctx context.Context, c Claim, lease time.Duration) error {
+	now := s.now()
+	return leaseResult(s.db.Exec(ctx, `UPDATE scheduler_jobs SET lease_until=?,heartbeat_at=?
+		WHERE id=? AND claimed_by=? AND lease_until>?`, now.Add(lease).UnixNano(), now.UnixNano(),
+		c.Job.ID, c.owner, now.UnixNano()))
+}
+
+// Result contains bounded-history inputs from a runner.
+type Result struct {
+	Summary string
+	Usage   Usage
+}
+
+// Runner executes one prompt and must stop when ctx is cancelled.
+type Runner func(ctx context.Context, claim Claim) (Result, error)
+
+type WorkerOptions struct {
+	Slots                                             int
+	Lease, Heartbeat, Poll, RunTimeout, ShutdownGrace time.Duration
+	OnError                                           func(error) // Called concurrently by slots, if configured.
+}
+
+type execution struct {
+	Result
+	status RunStatus
+	code   ErrorCode
+}
+
+func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
+	return s.db.InTx(ctx, func(tx *state.Tx) error {
+		now := s.now().UnixNano()
+		if err := leaseResult(tx.Exec(ctx, `UPDATE scheduler_jobs SET claimed_by=NULL,lease_until=NULL,heartbeat_at=NULL
+			WHERE id=? AND claimed_by=? AND lease_until>?`, c.Job.ID, c.owner, now)); err != nil {
+			return err
+		}
+		// The broker stages its request while the lease is live. Only a
+		// completed, waiting run exposes that request for operator review.
+		var pending sql.NullString
+		err := tx.QueryRow(ctx, `SELECT id FROM scheduler_approvals WHERE run_id=? AND state='pending'`, c.RunID).Scan(&pending)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if pending.Valid && r.status != Cancelled && r.code != CodePanic && r.code != CodeTimeout {
+			r.status, r.code, r.Summary = WaitingApproval, CodeNone, "Operator approval required. See jobs approvals."
+		} else if pending.Valid {
+			if _, err := tx.Exec(ctx, `UPDATE scheduler_approvals SET state='invalid' WHERE id=?`, pending.String); err != nil {
+				return err
+			}
+		}
+		u := r.Usage
+		return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status=?,ended_at=?,summary=?,error_code=?,
+			input_tokens=input_tokens+?,output_tokens=output_tokens+?,cached_input_tokens=cached_input_tokens+?,
+			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id)
+			WHERE id=? AND status='running'`, string(r.status), now, boundSummary(r.Summary), string(r.code),
+			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, c.RunID))
+	})
+}
+
+func boundSummary(value string) string {
+	value = safeLine(value)
+	if len(value) <= 2048 {
+		return value
+	}
+	return strings.ToValidUTF8(value[:2045], "") + "…"
+}
+
+func execute(ctx context.Context, runner Runner, c Claim) (r execution) {
+	defer func() {
+		if recover() != nil {
+			r = execution{status: Failed, code: CodePanic, Result: Result{Summary: "Worker panicked. Inspect the target before retrying."}}
+		}
+	}()
+	result, err := runner(ctx, c)
+	r = execution{Result: result, status: Succeeded}
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		r.status, r.code, r.Summary = Failed, CodeTimeout, "Run exceeded its time limit."
+	case ctx.Err() != nil:
+		r.status, r.code, r.Summary = Cancelled, CodeCancelled, "Run cancelled."
+	case err != nil:
+		r.status, r.code, r.Summary = Failed, CodeExecution, err.Error()
+		if errors.Is(err, ErrApprovalQueue) {
+			r.code = CodeApproval
+		}
+	}
+	if !utf8.ValidString(r.Summary) {
+		r.Summary = strings.ToValidUTF8(r.Summary, "�")
+	}
+	return r
+}
+
+// Serve runs one claim at a time per slot. It stops claiming immediately on
+// shutdown, lets active runs finish during the grace period and then cancels
+// them. Runner must honour cancellation before Serve can return.
+func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) error {
+	if opts.Slots == 0 {
+		opts.Slots = 1
+	}
+	if opts.Lease == 0 {
+		opts.Lease = 30 * time.Second
+	}
+	if opts.Heartbeat == 0 {
+		opts.Heartbeat = opts.Lease / 3
+	}
+	if opts.Poll == 0 {
+		opts.Poll = time.Second
+	}
+	if opts.RunTimeout == 0 {
+		opts.RunTimeout = 10 * time.Minute
+	}
+	if opts.ShutdownGrace == 0 {
+		opts.ShutdownGrace = 10 * time.Second
+	}
+	if runner == nil || opts.Slots < 1 || opts.Heartbeat <= 0 || opts.Lease <= opts.Heartbeat ||
+		opts.Poll < 0 || opts.RunTimeout < 0 || opts.ShutdownGrace < 0 {
+		return errors.New("scheduler: configure positive worker slots, durations and a heartbeat shorter than the lease")
+	}
+	active, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	var workers sync.WaitGroup
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "localhost"
+	}
+	workers.Add(opts.Slots)
+	for range opts.Slots {
+		owner := host + ":" + strconv.Itoa(os.Getpid()) + ":" + rand.Text()
+		go func() {
+			defer workers.Done()
+			s.work(ctx, active, runner, owner, opts)
+		}()
+	}
+	done := make(chan struct{})
+	go func() { workers.Wait(); close(done) }()
+	<-ctx.Done()
+	timer := time.NewTimer(opts.ShutdownGrace)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		cancel()
+		<-done
+	}
+	return nil
+}
+
+func (s *Store) work(claimCtx, active context.Context, runner Runner, owner string, opts WorkerOptions) {
+	for claimCtx.Err() == nil {
+		// A fresh token per claim also fences a previous attempt by this slot.
+		c, err := s.claim(claimCtx, owner+rand.Text(), opts.Lease)
+		delay := opts.Poll
+		if err == nil && c != nil {
+			var failed bool
+			failed, err = s.run(active, runner, *c, opts)
+			if !failed && err == nil {
+				continue
+			}
+		}
+		if err != nil && claimCtx.Err() == nil {
+			if opts.OnError != nil {
+				opts.OnError(err)
+			}
+			delay = max(delay, time.Second)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-claimCtx.Done():
+		}
+		timer.Stop()
+	}
+}
+
+func (s *Store) run(active context.Context, runner Runner, c Claim, opts WorkerOptions) (bool, error) {
+	ctx, cancel := context.WithTimeout(active, opts.RunTimeout)
+	defer cancel()
+	beat, stop := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(opts.Heartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-beat.Done():
+				done <- nil
+				return
+			case <-ticker.C:
+				renewCtx, end := context.WithTimeout(beat, opts.Heartbeat)
+				err := s.renew(renewCtx, c, opts.Lease)
+				end()
+				if err != nil && beat.Err() == nil {
+					cancel()
+					done <- fmt.Errorf("renew scheduler lease: %w", err)
+					return
+				}
+			}
+		}
+	}()
+	r := execute(ctx, runner, c)
+	stop()
+	if err := <-done; err != nil {
+		return true, err
+	}
+	cleanup, end := context.WithTimeout(context.WithoutCancel(active), 5*time.Second)
+	defer end()
+	return r.status == Failed, s.complete(cleanup, c, r)
+}

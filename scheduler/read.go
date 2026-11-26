@@ -1,0 +1,156 @@
+package scheduler
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+const jobColumns = `id,name,schedule,prompt,enabled,next_run_at,created_at,updated_at,
+	prompt_digest,pinned_policy_hash,tool_allowlist,probe_spec`
+
+const runColumns = `id,job_id,status,queued_at,started_at,ended_at,summary,
+	input_tokens,output_tokens,cached_input_tokens,steps,tool_calls,error_code`
+
+type scanner interface{ Scan(...any) error }
+
+func scanJob(row scanner) (Job, error) {
+	var j Job
+	var next sql.NullInt64
+	var created, updated int64
+	err := row.Scan(&j.ID, &j.Name, &j.Schedule, &j.Prompt, &j.Enabled, &next, &created, &updated,
+		&j.PromptDigest, &j.PinnedPolicyHash, &j.ToolAllowlist, &j.ProbeSpec)
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, ErrNotFound
+	}
+	j.NextRunAt, j.CreatedAt, j.UpdatedAt = asTime(next), time.Unix(0, created).UTC(), time.Unix(0, updated).UTC()
+	return j, err
+}
+
+func scanRun(row scanner) (Run, error) {
+	var r Run
+	var queued int64
+	var started, ended sql.NullInt64
+	err := row.Scan(&r.ID, &r.JobID, &r.Status, &queued, &started, &ended, &r.Summary,
+		&r.Usage.InputTokens, &r.Usage.OutputTokens, &r.Usage.CachedInputTokens, &r.Usage.Steps, &r.Usage.ToolCalls, &r.ErrorCode)
+	r.QueuedAt, r.StartedAt, r.EndedAt = time.Unix(0, queued).UTC(), asTime(started), asTime(ended)
+	return r, err
+}
+
+func collect[T any](rows *sql.Rows, err error, scan func(scanner) (T, error)) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	values := []T{}
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, item)
+	}
+	return values, rows.Err()
+}
+
+func (s *Store) Get(ctx context.Context, id string) (Job, error) {
+	j, err := scanJob(s.db.QueryRow(ctx, `SELECT `+jobColumns+` FROM scheduler_jobs WHERE id=?`, id))
+	if err != nil {
+		return j, err
+	}
+	err = s.decorate(ctx, &j)
+	return j, err
+}
+
+func (s *Store) List(ctx context.Context) ([]Job, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+jobColumns+` FROM scheduler_jobs ORDER BY name,id`)
+	jobs, err := collect(rows, err, scanJob)
+	if err != nil {
+		return nil, err
+	}
+	for i := range jobs {
+		if err := s.decorate(ctx, &jobs[i]); err != nil {
+			return nil, err
+		}
+	}
+	return jobs, nil
+}
+
+func (s *Store) decorate(ctx context.Context, j *Job) error {
+	r, err := scanRun(s.db.QueryRow(ctx, `SELECT `+runColumns+` FROM scheduler_runs WHERE job_id=?
+		ORDER BY (status IN ('queued','running','waiting_approval')) DESC,queued_at DESC,rowid DESC LIMIT 1`, j.ID))
+	if err == nil {
+		j.LastRun = &r
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	switch {
+	case r.Status == WaitingApproval:
+		j.State = string(WaitingApproval)
+	case !j.Enabled:
+		j.State = "paused"
+	case r.Status == Queued || r.Status == Running:
+		j.State = string(r.Status)
+	case r.Status == Failed || r.Status == Cancelled || r.Status == Lost:
+		j.State = string(r.Status)
+	case j.NextRunAt == nil:
+		j.State = "complete"
+	default:
+		j.State = "scheduled"
+	}
+	return nil
+}
+
+// Runs lists up to limit recent runs, for all jobs when jobID is empty.
+func (s *Store) Runs(ctx context.Context, jobID string, limit int) ([]Run, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(ctx, `SELECT `+runColumns+` FROM scheduler_runs WHERE (?='' OR job_id=?)
+		ORDER BY queued_at DESC,rowid DESC LIMIT ?`, jobID, jobID, limit)
+	return collect(rows, err, scanRun)
+}
+
+type Owner struct {
+	Token      string    `json:"token"`
+	JobID      string    `json:"job_id"`
+	Heartbeat  time.Time `json:"heartbeat"`
+	LeaseUntil time.Time `json:"lease_until"`
+}
+
+type Snapshot struct {
+	Owners           []Owner `json:"owners"`
+	QueueDepth       int     `json:"queue_depth"`
+	PendingApprovals int     `json:"pending_approvals"`
+	Jobs             []Job   `json:"jobs"`
+}
+
+func (s *Store) Status(ctx context.Context) (Snapshot, error) {
+	now := s.now().UnixNano()
+	rows, err := s.db.Query(ctx, `SELECT claimed_by,id,heartbeat_at,lease_until FROM scheduler_jobs
+		WHERE lease_until>? ORDER BY id`, now)
+	owners, err := collect(rows, err, func(row scanner) (Owner, error) {
+		var o Owner
+		var beat, lease int64
+		err := row.Scan(&o.Token, &o.JobID, &beat, &lease)
+		o.Heartbeat, o.LeaseUntil = time.Unix(0, beat).UTC(), time.Unix(0, lease).UTC()
+		return o, err
+	})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	status := Snapshot{Owners: owners}
+	err = s.db.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM scheduler_jobs j LEFT JOIN scheduler_runs r ON r.job_id=j.id
+			AND r.status IN ('queued','running','waiting_approval') WHERE j.enabled=1 AND
+			(r.status='queued' OR (r.id IS NULL AND j.next_run_at<=?) OR (r.status='running' AND j.lease_until<=?))),
+		(SELECT count(*) FROM scheduler_approvals a JOIN scheduler_runs r ON r.approval_id=a.id
+			WHERE r.status='waiting_approval' AND a.state='pending' AND a.expires_at>?)`, now, now, now).
+		Scan(&status.QueueDepth, &status.PendingApprovals)
+	if err != nil {
+		return status, err
+	}
+	status.Jobs, err = s.List(ctx)
+	return status, err
+}

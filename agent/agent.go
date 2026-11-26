@@ -54,6 +54,9 @@ var ErrContextBudget = errors.New("agent: conversation exceeds the context budge
 // partial text is in TurnResult.Text.
 var ErrIncompleteAnswer = errors.New("incomplete answer")
 
+// ErrApprovalDeferred ends a scheduled turn when its broker queued an action.
+var ErrApprovalDeferred = errors.New("scheduled action is waiting for approval")
+
 // Options configures an Agent. Registry, Authority, Broker and Model are
 // required.
 type Options struct {
@@ -67,6 +70,10 @@ type Options struct {
 	Registry  *tools.Registry
 	Authority authority.Authority
 	Broker    approval.Broker
+	// ResumeApproval opts into durable scheduled approvals. It may return
+	// true only for an authenticated, already-minted approval for req.
+	// A deferred decision then stops the turn at the blocked action.
+	ResumeApproval func(context.Context, approval.Request) (bool, error)
 	// Observer receives the event stream; nil discards it.
 	Observer Observer
 	// TaintLock is the S3-06 post-taint seam; nil means none.
@@ -351,7 +358,10 @@ func (a *Agent) Run(ctx context.Context, userText string) (TurnResult, error) {
 			a.answer(call, content)
 			if stop != nil {
 				status, detail := ToolSkipped, "an earlier tool in this turn crashed"
-				if errors.Is(stop, approval.ErrOperatorCancelled) {
+				switch {
+				case errors.Is(stop, ErrApprovalDeferred):
+					detail = "an earlier tool ended this turn"
+				case errors.Is(stop, approval.ErrOperatorCancelled):
 					status, detail = ToolCancelled, "the operator cancelled the turn"
 					if ctx.Err() != nil {
 						stop = ctx.Err()
