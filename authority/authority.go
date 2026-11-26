@@ -22,6 +22,13 @@ type Authority interface {
 	// MintGrant then returns for that scope.
 	ScopeDigest(ctx context.Context, scope GrantScope) (string, error)
 
+	// RecordMAC authenticates application records under a caller-owned,
+	// versioned domain distinct from all grant purposes.
+	RecordMAC(ctx context.Context, domain string, fields [][]byte) ([]byte, error)
+
+	// VerifyRecordMAC compares the record authenticator in constant time.
+	VerifyRecordMAC(ctx context.Context, domain string, fields [][]byte, mac []byte) (bool, error)
+
 	// MintGrant records a single-use grant for exactly scope after a human
 	// approval. TTL must be positive and no longer than MaxGrantTTL. The
 	// implementation binds the current policy hash itself.
