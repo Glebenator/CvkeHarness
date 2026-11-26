@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -107,5 +108,63 @@ func TestFleetToolReadsAndRefusesUnknownBatch(t *testing.T) {
 	}
 	if _, err := NewRecoveryTools(RecoveryToolsConfig{}); err == nil {
 		t.Fatal("tools built without an engine")
+	}
+}
+
+func TestFleetRemotePrepareAndDiagnosticArguments(t *testing.T) {
+	plan := `{"action":"prepare","requests":[{"host":"web1","changes":[{"action":"replace","path":"/srv/app.conf","content":"x"}]}]}`
+	for _, raw := range []string{
+		plan,
+		`{"action":"diag_service","host":"web1","unit":"nginx.service"}`,
+		`{"action":"diag_logs","host":"web1","unit":"nginx.service","lines":200}`,
+		`{"action":"diag_fingerprint","host":"web1","path":"/srv/app.conf"}`,
+	} {
+		if _, err := decodeFleet(json.RawMessage(raw)); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"action":"prepare","requests":[{"host":"web1","changes":[{"action":"replace","path":"/srv/app.conf"}]}],"operations":[{"host":"web1","id":"` + strings.Repeat("a", 32) + `","digest":"` + strings.Repeat("b", 64) + `"}]}`,
+		`{"action":"prepare","requests":[{"host":"web1","changes":[{"action":"replace","path":"/srv/app.conf"}],"ssh_service":"mgmt"}]}`,
+		`{"action":"prepare","requests":[{"host":"web1","changes":[{"action":"replace","path":"srv/app.conf"}]}]}`,
+		`{"action":"prepare","requests":[{"host":"web1","changes":[]}]}`,
+		`{"action":"prepare","requests":[{"host":"web1","changes":[{"action":"replace","path":"/a"}]}],"host":"web1"}`,
+		`{"action":"diag_service","host":"web1","unit":"-H"}`,
+		`{"action":"diag_service","host":"web1","unit":"nginx.service","path":"/x"}`,
+		`{"action":"diag_service","unit":"nginx.service"}`,
+		`{"action":"diag_logs","host":"web1","unit":"nginx.service","lines":201}`,
+		`{"action":"diag_logs","host":"web1","unit":"nginx.service"}`,
+		`{"action":"diag_fingerprint","host":"web1","path":"/srv/../etc/shadow"}`,
+		`{"action":"diag_fingerprint","host":"web1","path":"/srv/app.conf","id":"` + strings.Repeat("a", 32) + `"}`,
+		`{"action":"apply","id":"` + strings.Repeat("a", 32) + `","digest":"` + strings.Repeat("b", 64) + `","host":"web1"}`,
+	} {
+		if _, err := decodeFleet(json.RawMessage(raw)); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+	effects, err := (&RecoveryFleetTool{}).Effects(json.RawMessage(plan))
+	if err != nil || len(effects) != 2 || effects[0].Setting != sp.SettingRemoteMutation || effects[0].Target != "web1" {
+		t.Fatalf("remote prepare effects %+v %v", effects, err)
+	}
+	effects, err = (&RecoveryFleetTool{}).Effects(json.RawMessage(`{"action":"diag_logs","host":"web1","unit":"nginx.service","lines":5}`))
+	if err != nil || len(effects) != 1 || effects[0].Setting != sp.SettingRemoteRead || effects[0].Target != "web1" {
+		t.Fatalf("diagnostic effects %+v %v", effects, err)
+	}
+	if v := policyWith(t, nil).Evaluate(effects); v.Decision != sp.DecisionAllow {
+		t.Fatalf("reasonable profile asks for a typed remote read: %+v", v)
+	}
+	// An unenrolled host is a final refusal before any approval.
+	e, _ := recoveryFixture(t)
+	tools, err := NewRecoveryTools(RecoveryToolsConfig{Engine: e})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refusal *RefusalError
+	if err := tools[1].(Prechecker).Precheck(json.RawMessage(plan)); !errors.As(err, &refusal) || refusal.Target != "web1" {
+		t.Fatalf("unenrolled host not refused: %v", err)
+	}
+	res, err := tools[1].Run(context.Background(), json.RawMessage(`{"action":"diag_service","host":"web1","unit":"nginx.service"}`))
+	if !errors.As(err, &refusal) || res.Output != "" {
+		t.Fatalf("diagnostic ran on an unenrolled host: %+v %v", res, err)
 	}
 }

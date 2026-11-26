@@ -102,7 +102,7 @@ func (r *recoveryCLI) fleetDispatch(cmd *cobra.Command, d dispatchDeps) error {
 		return r.authorizeFleet(cmd, e, verb, op)
 	}
 	resp := server.ServeFleet(cmd.Context(), c, cmd.InOrStdin(), authorize)
-	if e != nil && (c.Verb == recovery.FleetApply || c.Verb == recovery.FleetRecover) && resp.Operation != nil {
+	if e != nil && (c.Verb == recovery.FleetPrepare || c.Verb == recovery.FleetApply || c.Verb == recovery.FleetRecover) && resp.Operation != nil {
 		var runErr error
 		if resp.Status != recovery.FleetOK {
 			runErr = fmt.Errorf("%s", resp.Code)

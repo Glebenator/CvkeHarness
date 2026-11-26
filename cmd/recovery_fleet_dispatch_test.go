@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -143,16 +145,17 @@ func TestFleetDispatchCommandAgainstExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := prepareViaCLI(t, home, path, "new")
-	run := func(original string) (recovery.FleetResponse, error) {
+	runIn := func(original, stdin string) (recovery.FleetResponse, error) {
 		t.Helper()
 		t.Setenv("SSH_ORIGINAL_COMMAND", original)
-		out, _, err := runRecovery(t, "", "fleet-dispatch")
+		out, _, err := runRecovery(t, stdin, "fleet-dispatch")
 		var resp recovery.FleetResponse
 		if dErr := json.Unmarshal([]byte(out), &resp); dErr != nil {
 			t.Fatalf("%q: %v %q", original, dErr, out)
 		}
 		return resp, err
 	}
+	run := func(original string) (recovery.FleetResponse, error) { t.Helper(); return runIn(original, "") }
 	resp, err := run("cvke-fleet/1 identity")
 	if err != nil || resp.Status != recovery.FleetOK || resp.Target != op.Target {
 		t.Fatalf("identity %+v %v", resp, err)
@@ -189,6 +192,23 @@ func TestFleetDispatchCommandAgainstExecutor(t *testing.T) {
 	if err != nil || resp.Operation == nil || resp.Operation.Status != recovery.Recovered {
 		t.Fatalf("recover %+v %v", resp, err)
 	}
+	// Remote prepare: the plan arrives on stdin and is validated by this
+	// executor's own rules.
+	plan, _ := json.Marshal(recovery.Request{Changes: []recovery.Change{{Action: "replace", Path: path, Content: "remote"}}})
+	resp, err = runIn("cvke-fleet/1 prepare "+op.Target, string(plan))
+	if err != nil || resp.Operation == nil || resp.Operation.Status != recovery.Ready || resp.Operation.Plan.Entries[0].Path != path {
+		t.Fatalf("remote prepare %+v %v", resp, err)
+	}
+	outside, _ := json.Marshal(recovery.Request{Changes: []recovery.Change{{Action: "replace", Path: filepath.Join(home, "outside"), Content: "x"}}})
+	for stdin, code := range map[string]string{string(outside): recovery.CodePrepareRefused, `{"changes":[],"extra":1}`: recovery.CodeBadPayload, string(plan) + string(plan): recovery.CodeBadPayload, `{"ssh_service":"mgmt","changes":[{"action":"replace","path":"/x"}]}`: recovery.CodeUnsupportedPlan} {
+		if resp, err = runIn("cvke-fleet/1 prepare "+op.Target, stdin); err == nil || resp.Code != code || resp.Status != recovery.FleetRefused {
+			t.Fatalf("prepare %.40q: %+v %v", stdin, resp, err)
+		}
+	}
+	resp, err = run("cvke-fleet/1 diag-fingerprint " + op.Target + " " + path)
+	if err != nil || resp.File == nil || resp.File.SHA256 != fileSHA(t, path) {
+		t.Fatalf("fingerprint %+v %v", resp, err)
+	}
 	if err = os.Unsetenv("SSH_ORIGINAL_COMMAND"); err != nil {
 		t.Fatal(err)
 	}
@@ -207,4 +227,14 @@ func TestFleetDispatchCommandAgainstExecutor(t *testing.T) {
 	if !bytes.Contains(audit, []byte(`fleet-dispatch refused (bad_command)`)) || !bytes.Contains(audit, []byte(`fleet-dispatch refused (no_command)`)) || bytes.Contains(audit, []byte("; id")) {
 		t.Fatalf("refusals not audited (or the hostile command was): %s", audit)
 	}
+}
+
+func fileSHA(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }

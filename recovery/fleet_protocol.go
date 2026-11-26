@@ -14,7 +14,11 @@ import (
 // one line of this closed grammar:
 //
 //	cvke-fleet/1 identity
+//	cvke-fleet/1 prepare <target>                       (plan JSON on stdin)
 //	cvke-fleet/1 inspect|apply|recover <target> <id> <digest>
+//	cvke-fleet/1 diag-service <target> <unit>
+//	cvke-fleet/1 diag-logs <target> <unit> <lines>
+//	cvke-fleet/1 diag-fingerprint <target> <path>
 //
 // Fields are separated by exactly one ASCII space. <target> is the 64-hex
 // executor identity the controller expects (the target refuses any other),
@@ -58,7 +62,8 @@ type FleetCommand struct {
 
 // fleetArity is the number of fields after the verb.
 var fleetArity = map[string]int{
-	FleetIdentity: 0, FleetInspect: 3, FleetApply: 3, FleetRecover: 3,
+	FleetIdentity: 0, FleetPrepare: 1, FleetInspect: 3, FleetApply: 3, FleetRecover: 3,
+	FleetDiagService: 2, FleetDiagLogs: 3, FleetDiagFingerprint: 2,
 }
 
 var errFleetCommand = fmt.Errorf("not a fleet protocol command")
@@ -202,9 +207,12 @@ type FleetResponse struct {
 	Code     string `json:"code,omitempty"`
 	// Detail is the target engine's own bounded, masked explanation of a
 	// refusal or failure. Display only: never persisted by a controller.
-	Detail    string     `json:"detail,omitempty"`
-	Target    string     `json:"target,omitempty"`
-	Operation *Operation `json:"operation,omitempty"`
+	Detail    string             `json:"detail,omitempty"`
+	Target    string             `json:"target,omitempty"`
+	Operation *Operation         `json:"operation,omitempty"`
+	Service   *ServiceDiagnostic `json:"service,omitempty"`
+	Logs      *LogDiagnostic     `json:"logs,omitempty"`
+	File      *FileDiagnostic    `json:"file,omitempty"`
 }
 
 // FleetRefusal is a response carrying only a fixed status and code.

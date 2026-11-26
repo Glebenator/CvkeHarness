@@ -1,0 +1,183 @@
+package recovery
+
+import (
+	"context"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// remotePlans writes an original file next to each target's fixture file
+// and returns plans replacing it.
+func remotePlans(t *testing.T, f *fleetFixture, name, content string) ([]FleetPrepareRequest, []string) {
+	t.Helper()
+	var reqs []FleetPrepareRequest
+	var paths []string
+	for i, p := range f.paths {
+		path := filepath.Join(filepath.Dir(p), name)
+		put(t, path, "original")
+		reqs = append(reqs, FleetPrepareRequest{Host: f.controller.fleet.Hosts[i].Name, Changes: []Change{{Action: "replace", Path: path, Content: content}}})
+		paths = append(paths, path)
+	}
+	return reqs, paths
+}
+
+func TestFleetRemotePrepareBindsTargetPreparedPlans(t *testing.T) {
+	f := makeFleet(t, 2)
+	ctx := context.Background()
+	reqs, paths := remotePlans(t, f, "remote.conf", "remote change")
+	b, err := f.controller.PrepareRemoteBatch(ctx, reqs)
+	if err != nil || b.Status != Ready || len(b.Plan.Entries) != 2 {
+		t.Fatalf("%+v %v", b, err)
+	}
+	for i, en := range b.Plan.Entries {
+		if en.Operation.Target != f.targets[i].target || en.Operation.Plan.Entries[0].Path != paths[i] || en.Operation.Plan.Entries[0].After.SHA256 != sum([]byte("remote change")) {
+			t.Fatalf("entry %d is not the reviewed plan: %+v", i, en.Operation.Plan.Entries)
+		}
+		if _, err := f.targets[i].Inspect(ctx, en.Operation.ID); err != nil {
+			t.Fatalf("target %d did not journal its own operation: %v", i, err)
+		}
+	}
+	if b, err = f.controller.ApplyBatch(ctx, b.ID, b.Digest); err != nil || b.Status != Committed {
+		t.Fatalf("apply %s %v", b.Status, err)
+	}
+	content(t, paths[0], "remote change")
+	content(t, paths[1], "remote change")
+}
+
+// The target, not the controller, decides what may be prepared, and its
+// refusal is a typed status; the explanation is only a display note.
+func TestFleetRemotePrepareTargetRulesAndRefusal(t *testing.T) {
+	f := makeFleet(t, 1)
+	ctx := context.Background()
+	outside := filepath.Join(t.TempDir(), "outside.conf")
+	put(t, outside, "original")
+	for _, path := range []string{outside, filepath.Join(filepath.Dir(f.paths[0]), ".ssh", "authorized_keys")} {
+		b, err := f.controller.PrepareRemoteBatch(ctx, []FleetPrepareRequest{{Host: "host0", Changes: []Change{{Action: "replace", Path: path, Content: "x"}}}})
+		if err == nil || !strings.Contains(err.Error(), CodePrepareRefused) || b.ID != "" {
+			t.Fatalf("%s: target refusal not typed: %v", path, err)
+		}
+		if len(b.Remote) != 1 || b.Remote[0].Problem == "" || strings.Contains(err.Error(), b.Remote[0].Problem) {
+			t.Fatalf("%s: refusal explanation must be a display note only: %v %+v", path, err, b.Remote)
+		}
+	}
+	if _, err := f.controller.PrepareRemoteBatch(ctx, []FleetPrepareRequest{{Host: "unknown", Changes: []Change{{Action: "replace", Path: f.paths[0], Content: "x"}}}}); err == nil {
+		t.Fatal("unenrolled host prepared")
+	}
+	for _, bad := range [][]FleetPrepareRequest{
+		nil,
+		{{Host: "host0"}},
+		{{Host: "host0", Changes: []Change{{Action: "chmod", Path: f.paths[0]}}}},
+		{{Host: "host0", Changes: []Change{{Action: "replace", Path: "relative"}}}},
+		{{Host: "host0", Changes: []Change{{Action: "replace", Path: f.paths[0]}, {Action: "delete", Path: f.paths[0]}}}},
+		{{Host: "host0", Changes: []Change{{Action: "replace", Path: f.paths[0], Content: strings.Repeat("x", FleetMaxPayload)}}}},
+		{{Host: "host0", Changes: []Change{{Action: "replace", Path: f.paths[0]}}}, {Host: "host0", Changes: []Change{{Action: "replace", Path: f.paths[0]}}}},
+	} {
+		if err := CheckFleetPrepare(bad); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+}
+
+// A target that answers with anything but exactly the reviewed plan (or a
+// digest that does not verify) is never recorded as prepared.
+func TestFleetRemotePrepareVerifiesReviewedPlan(t *testing.T) {
+	for name, tamper := range map[string]func(*Operation){
+		"content":  func(op *Operation) { op.Plan.Entries[0].After.SHA256 = sum([]byte("something else")) },
+		"path":     func(op *Operation) { op.Plan.Entries[0].Path += ".other" },
+		"digest":   func(op *Operation) { op.Digest = strings.Repeat("0", 64) },
+		"identity": func(op *Operation) { op.Target = strings.Repeat("1", 64) },
+		"status":   func(op *Operation) { op.Status = Committed },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := makeFleet(t, 1)
+			call := f.controller.fleetCall
+			f.controller.fleetCall = func(ctx context.Context, h FleetHostPlan, c FleetCommand, payload []byte) (FleetResponse, error) {
+				r, err := call(ctx, h, c, payload)
+				if c.Verb == FleetPrepare && r.Operation != nil {
+					tamper(r.Operation)
+					if name != "digest" && name != "status" {
+						r.Operation.Digest = planDigest(r.Operation.Target, r.Operation.Policy, r.Operation.Plan)
+					}
+				}
+				return r, err
+			}
+			reqs, _ := remotePlans(t, f, "tamper.conf", "reviewed")
+			if b, err := f.controller.PrepareRemoteBatch(context.Background(), reqs); err == nil || b.ID != "" {
+				t.Fatalf("tampered prepare recorded: %+v %v", b, err)
+			}
+			if list, _ := f.controller.ListBatches(context.Background()); len(list) != 0 {
+				t.Fatal("batch saved")
+			}
+		})
+	}
+}
+
+func TestFleetDiagnosticsAreTypedAndBounded(t *testing.T) {
+	f := makeFleet(t, 1)
+	ctx := context.Background()
+	d, err := f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagFingerprint, Path: f.paths[0]})
+	if err != nil || d.Status != FleetOK || d.File == nil || !d.File.Exists || d.File.SHA256 != sum([]byte("original")) || d.File.Bytes != 8 {
+		t.Fatalf("fingerprint %+v %v", d, err)
+	}
+	missing := filepath.Join(filepath.Dir(f.paths[0]), "missing")
+	if d, err = f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagFingerprint, Path: missing}); err != nil || d.File == nil || d.File.Exists {
+		t.Fatalf("missing file %+v %v", d, err)
+	}
+	for _, path := range []string{"/etc/hostname", filepath.Join(filepath.Dir(f.paths[0]), ".ssh", "id_ed25519")} {
+		if d, err = f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagFingerprint, Path: path}); err != nil || d.Status != FleetFailed || d.Code != CodeDiagFailed || d.File != nil {
+			t.Fatalf("%s outside the target's roots fingerprinted: %+v %v", path, d, err)
+		}
+	}
+	if runtime.GOOS != "linux" {
+		d, err = f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagService, Unit: "nginx.service"})
+		if err != nil || d.Status != FleetRefused || d.Code != CodeUnsupported {
+			t.Fatalf("service diagnostic on a non-systemd target %+v %v", d, err)
+		}
+	}
+	for _, bad := range []FleetCommand{{Verb: FleetDiagService, Unit: "-H"}, {Verb: FleetDiagLogs, Unit: "a", Lines: 201}, {Verb: FleetDiagLogs, Unit: "a"}, {Verb: FleetDiagFingerprint, Path: "../x"}, {Verb: FleetApply}, {Verb: FleetDiagService, Unit: "a", Target: f.targets[0].target}} {
+		if _, err = f.controller.FleetDiagnose(ctx, "host0", bad); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	if _, err = f.controller.FleetDiagnose(ctx, "unknown", FleetCommand{Verb: FleetDiagService, Unit: "a"}); err == nil {
+		t.Fatal("unenrolled host diagnosed")
+	}
+}
+
+// The controller re-validates every answer: out-of-protocol states are
+// refused and free-form text is masked, stripped and bounded again.
+func TestFleetDiagnosticsRevalidateRemoteAnswers(t *testing.T) {
+	f := makeFleet(t, 1)
+	var answer FleetResponse
+	f.controller.fleetCall = func(context.Context, FleetHostPlan, FleetCommand, []byte) (FleetResponse, error) {
+		return answer, nil
+	}
+	ctx := context.Background()
+	answer = FleetResponse{Protocol: FleetProtocol, Status: FleetOK, Service: &ServiceDiagnostic{Unit: "web.service", LoadState: "loaded", ActiveState: "totally-fine", SubState: "running"}}
+	if _, err := f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagService, Unit: "web.service"}); err == nil {
+		t.Fatal("out-of-protocol active state accepted")
+	}
+	answer.Service.ActiveState = "active"
+	if d, err := f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagService, Unit: "web.service"}); err != nil || d.Service.ActiveState != "active" {
+		t.Fatalf("%+v %v", d, err)
+	}
+	answer = FleetResponse{Protocol: FleetProtocol, Status: FleetOK, Logs: &LogDiagnostic{Unit: "web.service", Lines: []string{"\x1b[2Jpassword=hunter2 " + strings.Repeat("x", 4096)}}}
+	d, err := f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagLogs, Unit: "web.service", Lines: 1})
+	if err != nil || len(d.Logs.Lines) != 1 || len(d.Logs.Lines[0]) > fleetMaxLogLine || strings.ContainsAny(d.Logs.Lines[0], "\x1b") || strings.Contains(d.Logs.Lines[0], "hunter2") {
+		t.Fatalf("log line not sanitised: %+v %v", d, err)
+	}
+	answer.Logs.Lines = []string{"a", "b"}
+	if _, err = f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagLogs, Unit: "web.service", Lines: 1}); err == nil {
+		t.Fatal("more lines than requested accepted")
+	}
+	answer = FleetResponse{Protocol: FleetProtocol, Status: "ok-ish"}
+	if _, err = f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagService, Unit: "web.service"}); err == nil {
+		t.Fatal("status outside the protocol accepted")
+	}
+	answer = FleetResponse{Protocol: FleetProtocol, Status: FleetOK, File: &FileDiagnostic{Path: "/other", Exists: true, SHA256: strings.Repeat("a", 64)}}
+	if _, err = f.controller.FleetDiagnose(ctx, "host0", FleetCommand{Verb: FleetDiagFingerprint, Path: "/srv/x"}); err == nil {
+		t.Fatal("fingerprint of another path accepted")
+	}
+}

@@ -164,34 +164,41 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		}
 		return b, out, err
 	}
-	prepareRefs := func(testName string) []recovery.FleetReference {
-		refs := []recovery.FleetReference{}
+	// writePlans seeds /lab/<name> on every target (lab setup, not a
+	// recovery step) and writes the controller's reviewed host plans. No
+	// target is prepared out of band: each target's own executor prepares
+	// its plan when the controller sends it over the pinned transport.
+	writePlans := func(testName string) {
+		var plans []recovery.FleetPrepareRequest
 		for i, c := range containers[1:] {
 			path := "/lab/" + testName
 			write(c, path, []byte("original"))
-			request, _ := json.Marshal(recovery.Request{Changes: []recovery.Change{{Action: "replace", Path: path, Content: "changed"}}})
-			write(c, "/state/request.json", request)
-			out, err := cli(c, "", "prepare", "--request", "/state/request.json")
-			if err != nil {
-				t.Fatalf("target prepare %v %s", err, out)
-			}
-			var op recovery.Operation
-			if err = json.Unmarshal(out, &op); err != nil {
-				t.Fatal(err)
-			}
-			refs = append(refs, recovery.FleetReference{Host: fmt.Sprintf("host%d", i), ID: op.ID, Digest: op.Digest})
+			plans = append(plans, recovery.FleetPrepareRequest{Host: fmt.Sprintf("host%d", i), Changes: []recovery.Change{{Action: "replace", Path: path, Content: "changed"}}})
 		}
-		b, _ := json.Marshal(refs)
+		b, _ := json.Marshal(map[string]any{"requests": plans})
 		write(controller, "/state/batch.json", b)
-		return refs
 	}
 	prepareBatch := func(testName string) recovery.FleetBatch {
-		prepareRefs(testName)
+		writePlans(testName)
 		b, out, err := batchCLI("", "prepare", "--request", "/state/batch.json")
-		if err != nil {
-			t.Fatalf("batch prepare %v %s", err, out)
+		if err != nil || b.Status != recovery.Ready || len(b.Plan.Entries) != 2 {
+			t.Fatalf("remote batch prepare %v %s", err, out)
+		}
+		for i, en := range b.Plan.Entries {
+			if en.Operation.Target != cfg.Recovery.Fleet.Hosts[i].ExpectedTarget || en.Operation.Plan.Entries[0].Path != "/lab/"+testName {
+				t.Fatalf("entry %d is not the reviewed plan for its host", i)
+			}
 		}
 		return b
+	}
+	// diag runs a typed diagnostic through the controller CLI.
+	diag := func(args ...string) (recovery.FleetDiagnostic, []byte, error) {
+		out, err := exec.Command("docker", append([]string{"exec", controller, "/cvkeharness", "recovery", "--state", "/state/state.db", "fleet"}, args...)...).Output()
+		var d recovery.FleetDiagnostic
+		if dErr := json.Unmarshal(out, &d); dErr != nil {
+			t.Fatalf("diagnostic decode %v %s", dErr, out)
+		}
+		return d, out, err
 	}
 	assertFile := func(i int, path, want string) {
 		t.Helper()
@@ -321,8 +328,44 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		assertFile(0, "conflict", "external writer")
 		assertFile(1, "conflict", "original")
 	})
+	t.Run("target_refuses_plan_outside_its_rules", func(t *testing.T) {
+		writePlans("refused")
+		b, _ := json.Marshal(map[string]any{"requests": []recovery.FleetPrepareRequest{{Host: "host0", Changes: []recovery.Change{{Action: "replace", Path: "/etc/hostname", Content: "owned"}}}}})
+		write(controller, "/state/batch.json", b)
+		out, err := cli(controller, "", "fleet", "prepare", "--request", "/state/batch.json")
+		if err == nil || !bytes.Contains(out, []byte(recovery.CodePrepareRefused)) || !bytes.Contains(out, []byte("remote_diagnostics")) {
+			t.Fatalf("target-side refusal not typed: %v %s", err, out)
+		}
+		if got := strings.TrimSpace(string(must("exec", containers[1], "cat", "/etc/hostname"))); got == "owned" {
+			t.Fatal("refused plan changed the target")
+		}
+	})
+	t.Run("typed_diagnostics_on_live_target", func(t *testing.T) {
+		write(containers[1], "/lab/fingerprint", []byte("fingerprinted content"))
+		d, out, err := diag("diag-fingerprint", "host0", "/lab/fingerprint")
+		if err != nil || d.Status != recovery.FleetOK || d.File == nil || !d.File.Exists || d.File.Bytes != 21 || bytes.Contains(out, []byte("fingerprinted content")) {
+			t.Fatalf("fingerprint %v %s", err, out)
+		}
+		want := strings.Fields(string(must("exec", containers[1], "sha256sum", "/lab/fingerprint")))[0]
+		if d.File.SHA256 != want || d.File.Mode != 0o600 {
+			t.Fatalf("fingerprint %+v, want sha256 %s mode 0600", d.File, want)
+		}
+		if d, out, err = diag("diag-fingerprint", "host0", "/etc/shadow"); err == nil || d.Status != recovery.FleetFailed || d.Code != recovery.CodeDiagFailed || d.File != nil {
+			t.Fatalf("fingerprint outside the target's roots %v %s", err, out)
+		}
+		// The lab targets run no systemd: the live answer is the typed
+		// "unsupported" status, never a guess.
+		for _, args := range [][]string{{"diag-service", "host1", "sshd.service"}, {"diag-logs", "host1", "sshd.service", "--lines", "20"}} {
+			if d, out, err = diag(args...); err == nil || d.Status != recovery.FleetRefused || d.Code != recovery.CodeUnsupported || d.Host != "host1" {
+				t.Fatalf("%v on a non-systemd target: %v %s", args, err, out)
+			}
+		}
+		if _, out, err = diag("diag-service", "host1", "sshd.service;id"); err == nil {
+			t.Fatalf("hostile unit accepted: %s", out)
+		}
+	})
 	t.Run("aggregate_budget", func(t *testing.T) {
-		prepareRefs("budget")
+		writePlans("budget")
 		cfg.Recovery.Fleet.Limits.MaxBytes = 20
 		saveConfig()
 		if _, _, err := batchCLI("", "prepare", "--request", "/state/batch.json"); err == nil {
@@ -334,7 +377,7 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		saveConfig()
 	})
 	t.Run("wrong_host_key_and_executor_identity", func(t *testing.T) {
-		refs := prepareRefs("identity")
+		entry := prepareBatch("identity").Plan.Entries[0].Operation
 		saved := cfg.Recovery.Fleet.Hosts[0]
 		// Point host0 at host1 but retain host0's exact pinned identity/key.
 		cfg.Recovery.Fleet.Hosts[0].Address = cfg.Recovery.Fleet.Hosts[1].Address
@@ -344,9 +387,15 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		}
 		cfg.Recovery.Fleet.Hosts[0] = saved
 		saveConfig()
-		out, err := cli(containers[1], "", "--expect-target", cfg.Recovery.Fleet.Hosts[1].ExpectedTarget, "apply", refs[0].ID, "--confirm", refs[0].Digest)
+		out, err := cli(containers[1], "", "--expect-target", cfg.Recovery.Fleet.Hosts[1].ExpectedTarget, "apply", entry.ID, "--confirm", entry.Digest)
 		if err == nil || !bytes.Contains(out, []byte("executor identity")) {
 			t.Fatalf("target-side identity guard missing %v %s", err, out)
+		}
+		// The dispatcher's guard: a request naming another executor is
+		// refused before the engine acts.
+		out, err = docker(nil, "exec", "-e", "SSH_ORIGINAL_COMMAND=cvke-fleet/1 apply "+cfg.Recovery.Fleet.Hosts[1].ExpectedTarget+" "+entry.ID+" "+entry.Digest, containers[1], "/usr/local/bin/cvkeharness", "recovery", "fleet-dispatch")
+		if err == nil || !bytes.Contains(out, []byte(recovery.CodeTargetMismatch)) {
+			t.Fatalf("dispatcher identity guard missing %v %s", err, out)
 		}
 		assertFile(0, "identity", "original")
 		assertFile(1, "identity", "original")

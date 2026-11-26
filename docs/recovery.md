@@ -420,7 +420,7 @@ The controller connects to operator-enrolled literal IP addresses, where the
 enrolled key can only start the installed target-side CvkeHarness dispatcher
 (`cvkeharness recovery fleet-dispatch`). It never interprets a target
 path as a controller-host path. The first batch adapter supports one already-
-prepared regular-file or NGINX operation per distinct machine/principal. SSH
+regular-file or NGINX operation per distinct machine/principal. SSH
 listener changes and Btrfs operations retain their separate workflows.
 
 Enrollment is an operator task: install the executable (by default at
@@ -447,7 +447,8 @@ keys are refused. The dispatcher uses the account's default state database
 
 The dispatcher accepts `SSH_ORIGINAL_COMMAND` only when it is exactly one line
 of a fixed grammar (`cvke-fleet/1 <verb> <expected-target> [arguments]`; verbs
-`identity`, `inspect`, `apply`, `recover`), with single spaces and strict
+`identity`, `prepare`, `inspect`, `apply`, `recover`, `diag-service`,
+`diag-logs`, `diag-fingerprint`), with single spaces and strict
 character classes per field; it refuses an interactive session, anything else
 and any identity other than its own with a fixed error, a non-zero exit and an
 audit event, then calls its own engine in-process and writes one bounded JSON
@@ -496,13 +497,26 @@ restoration asks; extra_strict denies dispatch. Model calls still require the
 exact scoped approval. Non-root target accounts work only within their existing filesystem and
 service permissions; the controller never adds sudo or changes privileges.
 
-Prepare each operation with the target CLI, then create a controller request:
+Write the reviewed plan for each host (the same exact `changes` and optional
+`service` a local prepare takes) as a controller request:
 
 ```json
-[
-  {"host":"server-one","id":"TARGET_OPERATION_ID","digest":"TARGET_OPERATION_DIGEST"}
-]
+{"requests": [
+  {"host":"server-one","changes":[{"action":"replace","path":"/etc/app/app.conf","content":"..."}]}
+]}
 ```
+
+`fleet prepare` sends each host's plan (at most 8 MiB) to its dispatcher's
+`prepare` verb. The target validates it with its own engine rules (allowed
+roots, protected paths, budgets, service scope, NGINX grammar; the
+controller's opinion is not trusted), captures its backups and answers with the
+operation it journaled. The controller records the host as prepared only when
+that manifest's digest verifies and the manifest is exactly the reviewed plan
+(same paths, actions, candidate SHA-256 and sizes, modes, expected originals
+and service), then re-reads it by exact id and digest. A target's refusal is a
+typed status (`prepare_refused`); its bounded, masked explanation appears only
+as a display note. `{"operations":[{"host":..,"id":..,"digest":..}]}` still
+binds operations prepared on a target by other means.
 
 ```sh
 cvkeharness recovery fleet prepare --request batch.json
@@ -540,7 +554,23 @@ undispatched entry of a stopped batch. A new rollout requires new target plans
 and a new reviewed batch. These are per-operation/per-batch limits, not a
 systemwide rate limit or an OS boundary against arbitrary root commands.
 
-`recovery_fleet` exposes the same actions through agent approval/routing. Console
+Typed read-only diagnostics run on one enrolled host over the same transport:
+
+```sh
+cvkeharness recovery fleet diag-service server-one nginx.service     # active/sub state, result, since
+cvkeharness recovery fleet diag-logs server-one nginx.service --lines 50   # bounded journal tail (<= 200)
+cvkeharness recovery fleet diag-fingerprint server-one /etc/app/app.conf   # size, mode, mtime, SHA-256
+```
+
+The target runs fixed-argv `systemctl show`/`journalctl` (systemd hosts only;
+others answer the typed `unsupported` status) and fingerprints only regular
+files inside its own recovery roots and outside every protected path, never
+returning content. The controller validates states against closed sets and
+masks, strips and bounds log lines again; the output is untrusted remote text.
+
+`recovery_fleet` exposes the same actions through agent approval/routing
+(`diag_service`, `diag_logs`, `diag_fingerprint` declare `remote.read`; a
+remote prepare declares `remote.mutations`). Console
 Overview shows unfinished batch outcomes, dispatch flags and repair counts;
 opening it never acts. Saved transports keep inspection/restoration usable with
 `--state` when app/provider configuration is absent. Changed/lost keys or a

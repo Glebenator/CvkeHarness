@@ -18,6 +18,12 @@ func validFleetCommands() []string {
 		"cvke-fleet/1 inspect " + protoTarget + " " + protoID + " " + protoDigest,
 		"cvke-fleet/1 apply " + protoTarget + " " + protoID + " " + protoDigest,
 		"cvke-fleet/1 recover " + protoTarget + " " + protoID + " " + protoDigest,
+		"cvke-fleet/1 prepare " + protoTarget,
+		"cvke-fleet/1 diag-service " + protoTarget + " nginx.service",
+		"cvke-fleet/1 diag-service " + protoTarget + " getty@tty1.service",
+		"cvke-fleet/1 diag-logs " + protoTarget + " nginx.service 1",
+		"cvke-fleet/1 diag-logs " + protoTarget + " nginx.service 200",
+		"cvke-fleet/1 diag-fingerprint " + protoTarget + " /etc/nginx/nginx.conf",
 	}
 }
 
@@ -75,6 +81,29 @@ func hostileFleetCommands() []string {
 		"cvke-fleet/1 inspect " + protoTarget + " " + protoID + " " + protoDigest + "\x1b[2J",
 		"cvke-fleet/1 recover " + ref + " " + strings.Repeat("a", FleetMaxCommand),
 		strings.Repeat("cvke-fleet/1 identity ", 100),
+		"cvke-fleet/1 prepare",
+		"cvke-fleet/1 prepare " + protoTarget + " /tmp/plan.json",
+		"cvke-fleet/1 prepare " + protoTarget + " < /etc/shadow",
+		"cvke-fleet/1 diag-service " + protoTarget,
+		"cvke-fleet/1 diag-service " + protoTarget + " -H",
+		"cvke-fleet/1 diag-service " + protoTarget + " --host=evil",
+		"cvke-fleet/1 diag-service " + protoTarget + " nginx.service;id",
+		"cvke-fleet/1 diag-service " + protoTarget + " nginx.service nginx.service",
+		"cvke-fleet/1 diag-service " + protoTarget + " " + strings.Repeat("a", 256),
+		"cvke-fleet/1 diag-logs " + protoTarget + " nginx.service",
+		"cvke-fleet/1 diag-logs " + protoTarget + " nginx.service 0",
+		"cvke-fleet/1 diag-logs " + protoTarget + " nginx.service 201",
+		"cvke-fleet/1 diag-logs " + protoTarget + " nginx.service 050",
+		"cvke-fleet/1 diag-logs " + protoTarget + " nginx.service +5",
+		"cvke-fleet/1 diag-logs " + protoTarget + " nginx.service -1",
+		"cvke-fleet/1 diag-logs " + protoTarget + " nginx.service 1e2",
+		"cvke-fleet/1 diag-fingerprint " + protoTarget + " etc/passwd",
+		"cvke-fleet/1 diag-fingerprint " + protoTarget + " /etc/../etc/shadow",
+		"cvke-fleet/1 diag-fingerprint " + protoTarget + " /etc/nginx/",
+		"cvke-fleet/1 diag-fingerprint " + protoTarget + " /etc/nginx/*.conf",
+		"cvke-fleet/1 diag-fingerprint " + protoTarget + " ~/x",
+		"cvke-fleet/1 diag-fingerprint " + protoTarget + " /a b",
+		"cvke-fleet/1 diag-fingerprint " + protoTarget + " /a\\b",
 	}
 }
 

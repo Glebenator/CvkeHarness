@@ -365,15 +365,9 @@ func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference) (Fleet
 	b := FleetBatch{BatchRecord: BatchRecord{Target: e.target, Policy: e.policy}, Plan: FleetPlan{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.fleet.Limits}}
 	var claims []BatchClaim
 	for _, ref := range refs {
-		var host FleetHost
-		for _, h := range e.fleet.Hosts {
-			if h.Name == ref.Host {
-				host = h
-				break
-			}
-		}
-		if host.Name == "" || host.ExpectedTarget == e.target {
-			return b, fmt.Errorf("fleet host must be operator-configured and different from controller")
+		host, err := e.fleetHost(ref.Host)
+		if err != nil {
+			return b, err
 		}
 		h, err := captureFleetHost(host)
 		if err != nil {

@@ -23,19 +23,52 @@ func newRecoveryFleetCommand(r *recoveryCLI, run recoveryRunner) *cobra.Command 
 			return printRecovery(cmd, b, err)
 		})})
 	var path string
-	prepare := &cobra.Command{Use: "prepare", Short: "Bind exact already-prepared operations and total impact before rollout", Args: cobra.NoArgs,
+	prepare := &cobra.Command{Use: "prepare", Short: "Prepare reviewed host plans on their targets (or bind exact prepared operations) and total impact before rollout", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var refs []recovery.FleetReference
-			if err := decodeFile(path, 64<<10, &refs); err != nil {
+			var req fleetPrepareFile
+			if err := decodeFile(path, 12<<20, &req); err != nil {
 				return displayError(err)
 			}
+			if (len(req.Operations) == 0) == (len(req.Requests) == 0) {
+				return fmt.Errorf("--request needs either \"requests\" (host plans) or \"operations\" (exact references)")
+			}
 			return run(func(cmd *cobra.Command, _ []string, e *recovery.Engine) error {
-				b, err := e.PrepareBatch(cmd.Context(), refs)
+				var b recovery.FleetBatch
+				var err error
+				if len(req.Requests) > 0 {
+					b, err = e.PrepareRemoteBatch(cmd.Context(), req.Requests)
+				} else {
+					b, err = e.PrepareBatch(cmd.Context(), req.Operations)
+				}
 				return printRecovery(cmd, b, err)
 			})(cmd, args)
 		}}
-	prepare.Flags().StringVar(&path, "request", "", "JSON array of exact host/id/digest references")
+	prepare.Flags().StringVar(&path, "request", "", `JSON object: {"requests":[{"host":..,"changes":[..],"service":..}]} or {"operations":[{"host":..,"id":..,"digest":..}]}`)
 	root.AddCommand(prepare)
+	diagnose := func(use, short string, verb string, nargs int) *cobra.Command {
+		var lines int
+		c := &cobra.Command{Use: use, Short: short, Args: cobra.ExactArgs(nargs),
+			RunE: run(func(cmd *cobra.Command, args []string, e *recovery.Engine) error {
+				c := recovery.FleetCommand{Verb: verb, Lines: lines}
+				if verb == recovery.FleetDiagFingerprint {
+					c.Path = args[1]
+				} else {
+					c.Unit = args[1]
+				}
+				d, err := e.FleetDiagnose(cmd.Context(), args[0], c)
+				if err == nil && d.Status != recovery.FleetOK {
+					err = fmt.Errorf("%s on %s %s: %s", d.Verb, d.Host, d.Status, d.Code)
+				}
+				return printRecovery(cmd, d, err)
+			})}
+		if verb == recovery.FleetDiagLogs {
+			c.Flags().IntVar(&lines, "lines", 50, "Journal lines to read (1..200)")
+		}
+		return c
+	}
+	root.AddCommand(diagnose("diag-service <host> <unit>", "Show a unit's active/sub state, result and since on an enrolled host (read-only)", recovery.FleetDiagService, 2))
+	root.AddCommand(diagnose("diag-logs <host> <unit>", "Show a bounded system journal tail of a unit on an enrolled host (read-only, untrusted text)", recovery.FleetDiagLogs, 2))
+	root.AddCommand(diagnose("diag-fingerprint <host> <path>", "Show size, mode, mtime and SHA-256 of a file inside an enrolled host's recovery roots (never content)", recovery.FleetDiagFingerprint, 2))
 	root.AddCommand(&cobra.Command{Use: "inspect <batch-id>", Short: "Show a saved batch without contacting targets", Args: cobra.ExactArgs(1),
 		RunE: run(func(cmd *cobra.Command, args []string, e *recovery.Engine) error {
 			b, err := e.InspectBatch(cmd.Context(), args[0])
@@ -75,6 +108,12 @@ func newRecoveryFleetCommand(r *recoveryCLI, run recoveryRunner) *cobra.Command 
 	}
 	root.AddCommand(newFleetEnrollSnippetCommand())
 	return root
+}
+
+// fleetPrepareFile is the fleet prepare request file.
+type fleetPrepareFile struct {
+	Requests   []recovery.FleetPrepareRequest `json:"requests,omitempty"`
+	Operations []recovery.FleetReference      `json:"operations,omitempty"`
 }
 
 // newFleetEnrollSnippetCommand prints the authorized_keys line enrolling a

@@ -1,7 +1,9 @@
 package recovery
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"unicode/utf8"
 
@@ -32,10 +34,50 @@ func (e *Engine) ServeFleet(ctx context.Context, c FleetCommand, payload io.Read
 		return FleetRefusal(FleetRefused, CodeTargetMismatch)
 	}
 	switch c.Verb {
+	case FleetPrepare:
+		return e.servePrepare(ctx, payload)
 	case FleetInspect, FleetApply, FleetRecover:
 		return e.serveOperation(ctx, c, authorize)
+	case FleetDiagService, FleetDiagLogs, FleetDiagFingerprint:
+		return e.serveDiagnostic(ctx, c)
 	}
 	return FleetRefusal(FleetRefused, CodeBadCommand)
+}
+
+// servePrepare reads one plan (a Request without the SSH adapter) from
+// payload, at most FleetMaxPayload bytes, and prepares it under this
+// executor's own rules: roots, protected paths, budgets, service scopes
+// and the NGINX grammar are all checked here.
+func (e *Engine) servePrepare(ctx context.Context, payload io.Reader) FleetResponse {
+	if payload == nil {
+		return FleetRefusal(FleetRefused, CodeBadPayload)
+	}
+	b, err := io.ReadAll(io.LimitReader(payload, FleetMaxPayload+1))
+	if err != nil {
+		return FleetRefusal(FleetRefused, CodeBadPayload)
+	}
+	if len(b) > FleetMaxPayload {
+		return FleetRefusal(FleetRefused, CodePayloadTooLarge)
+	}
+	var req Request
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF {
+		return FleetRefusal(FleetRefused, CodeBadPayload)
+	}
+	if req.SSHService != "" {
+		return FleetRefusal(FleetRefused, CodeUnsupportedPlan)
+	}
+	op, err := e.Prepare(ctx, req)
+	if err != nil {
+		r := fleetFailure(FleetRefused, CodePrepareRefused, err)
+		if op.ID != "" {
+			op.Manifest = nil
+			r.Operation = &op
+		}
+		return r
+	}
+	return e.fleetOperation(op, nil)
 }
 
 func (e *Engine) serveOperation(ctx context.Context, c FleetCommand, authorize FleetAuthorizer) FleetResponse {
