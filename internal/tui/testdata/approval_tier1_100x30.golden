@@ -1,0 +1,30 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+   ┌────────────────────────────────────────────────────────────────────────────────────────────┐   
+   │ APPROVAL REQUIRED — Approve once (Tier 1)                                         15m left │   
+   │ Target: web-01 · staging (VERIFIED)                                                        │   
+   │ Reversibility: Reversible (can be undone directly)                                         │   
+   │ ────────────────────────────────────────────────────────────────────────────────────────── │   
+   │ Action: service_manage — Restart nginx service                                             │   
+   │ Reason: service.changes requires approval under reasonable profile                         │   
+   │ Command:                                                                                   │   
+   │   │ systemctl restart nginx                                                                │   
+   │ Changes:                                                                                   │   
+   │   1. [service] restart nginx.service                                                       │   
+   │      active (running, pid 1420) → active (restarted)                                       │   
+   │ ▸ Effects (1) — press Ctrl+E to expand                                                     │   
+   │ Advisor note (model advice — untrusted):                                                   │   
+   │   │ Restarting nginx reloads the updated TLS certificate with brief worker handoff.        │   
+   │ Single-use approval · Binds: a1b2c3d4e5f6...                                               │   
+   │ ────────────────────────────────────────────────────────────────────────────────────────── │   
+   │ Press [a] to approve once · any other key rejects · Esc/Ctrl+C cancels turn                │   
+   └────────────────────────────────────────────────────────────────────────────────────────────┘   
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+a approve once · r/n reject · ↑↓/PgUp/Dn scroll · Ctrl+E effects · Esc/Ctrl+C cancel turn

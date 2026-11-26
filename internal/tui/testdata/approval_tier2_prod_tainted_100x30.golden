@@ -1,0 +1,30 @@
+[prod-db-01 · PROD] [SANDBOX: SEATBELT] [TAINT: TAINTED (1) · web_fetch…] [PROFILE: reasonable]
+[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
+   ╔════════════════════════════════════════════════════════════════════════════════════════════╗   
+   ║ !! HIGH-RISK — Type the name to confirm (Tier 2) !!                               10m left ║   
+   ║ [TAINTED BY: web_fetch:release-notes.example.org]                                          ║   
+   ║ this session has read untrusted content; check the request carefully                       ║   
+   ║ Target: prod-db-01 · prod (VERIFIED) [PROD]                                                ║   
+   ║ Reversibility: Irreversible (cannot be undone)                                             ║   
+   ║ Why Tier 2: PROD target, tainted session, stateful change, irreversible action             ║   
+   ║ ────────────────────────────── lines 1-14/20 · ↑↓/PgUp/PgDn ────────────────────────────── ║   
+   ║ Action: compose_manage — Recreate postgres container with updated image                    ║   
+   ║ Reason: container.compose_manage touches stateful volume on PROD target                    ║   
+   ║ Targets: postgres-primary (re-type), /srv/db/compose.yml                                   ║   
+   ║ Command:                                                                                   ║   
+   ║   │ docker compose -f /srv/db/compose.yml up -d --force-recreate postgres                  ║   
+   ║ Changes:                                                                                   ║   
+   ║   1. [container] recreate postgres-primary (STATEFUL)                                      ║   
+   ║      postgres:16.2 (volume pgdata) → postgres:16.4 (volume pgdata)                         ║   
+   ║   2. [file] modify /srv/db/compose.yml                                                     ║   
+   ║      diff:                                                                                 ║   
+   ║      │ --- a/compose.yml                                                                   ║   
+   ║      │ +++ b/compose.yml                                                                   ║   
+   ║      │ @@ -2,3 +2,3 @@                                                                     ║   
+   ║      │  services:                                                                          ║   
+   ║ ────────────────────────────────────────────────────────────────────────────────────────── ║   
+   ║ Type to confirm: postgres-primary (+1 other target)                                        ║   
+   ║ > _  [does not match yet]                                                                  ║   
+   ║ Enter to confirm · Ctrl+R rejects action · Esc/Ctrl+C cancels turn                         ║   
+   ╚════════════════════════════════════════════════════════════════════════════════════════════╝   
+Enter confirm · Ctrl+R reject · ↑↓/PgUp/Dn scroll · Ctrl+E effects · Esc/Ctrl+C cancel turn

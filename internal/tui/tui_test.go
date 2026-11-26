@@ -38,12 +38,15 @@ func TestTabSwitchingAndInputCapture(t *testing.T) {
 	if s.ActiveView() != tui.ViewApprovals {
 		t.Fatalf("after '2': view = %s, want approvals", s.ActiveView())
 	}
-	if !strings.Contains(s.View(), "arrives in a later build") {
-		t.Fatalf("expected placeholder text on Approvals tab:\n%s", s.View())
+	if !strings.Contains(s.View(), "No approvals pending.") {
+		t.Fatalf("expected empty approvals text on Approvals tab:\n%s", s.View())
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyTab})
 	if s.ActiveView() != tui.ViewJobs {
 		t.Fatalf("after Tab: view = %s, want jobs", s.ActiveView())
+	}
+	if !strings.Contains(s.View(), "Jobs, Runs & Recovery") {
+		t.Fatalf("expected placeholder text on Jobs tab:\n%s", s.View())
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyTab})
 	if s.ActiveView() != tui.ViewConfig {
@@ -374,33 +377,38 @@ func TestEventBridgeFloodBoundAndCoalescing(t *testing.T) {
 	}
 }
 
-func TestPlaceholderBrokerNeverApproves(t *testing.T) {
-	var notices []string
-	b := tui.NewPlaceholderBroker(agent.ObserverFunc(func(e agent.Event) {
-		if e.Kind == agent.EventNotice {
-			notices = append(notices, e.Text)
-		}
-	}))
-	dec, err := b.Decide(context.Background(), approval.Request{
+func TestBrokerRejectsWhenNotRunningOrClosed(t *testing.T) {
+	req := approval.Request{
 		ID:   "req-1",
 		Card: approval.EffectCard{Action: "file_write", Reversibility: approval.Reversible, Tier: approval.Tier1},
-	})
+	}
+	// Not started -> rejects immediately, never approves.
+	b := tui.NewBroker()
+	dec, err := b.Decide(context.Background(), req)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if dec.Outcome != approval.Rejected {
-		t.Fatalf("Outcome = %q, want rejected", dec.Outcome)
-	}
-	if len(notices) != 1 || notices[0] != tui.PlaceholderApprovalNotice {
-		t.Fatalf("notices = %v, want [%q]", notices, tui.PlaceholderApprovalNotice)
+	if dec.Outcome != approval.Rejected || dec.Channel != "tui" || dec.Tier != approval.Tier1 {
+		t.Fatalf("not-running Decide = %+v, want Rejected tier1 tui", dec)
 	}
 
-	// Cancelled context returns Cancelled + ErrOperatorCancelled.
+	// Shutting down -> rejects immediately.
+	b.Start()
+	b.Close()
+	dec, err = b.Decide(context.Background(), req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Outcome != approval.Rejected || dec.Channel != "tui" {
+		t.Fatalf("closed Decide = %+v, want Rejected tui", dec)
+	}
+
+	// Cancelled context returns ctx.Err() + Rejected.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	dec, err = b.Decide(ctx, approval.Request{ID: "req-2"})
-	if !errors.Is(err, approval.ErrOperatorCancelled) || dec.Outcome != approval.Cancelled {
-		t.Fatalf("cancelled Decide = (%+v, %v), want Cancelled + ErrOperatorCancelled", dec, err)
+	if !errors.Is(err, context.Canceled) || dec.Outcome != approval.Rejected {
+		t.Fatalf("cancelled Decide = (%+v, %v), want Rejected + context.Canceled", dec, err)
 	}
 }
 
@@ -506,7 +514,7 @@ func TestEndToEndAgentTurnInShell(t *testing.T) {
 	}
 
 	bridge := tui.NewEventBridge(0, 0)
-	broker := tui.NewPlaceholderBroker(bridge)
+	broker := tui.NewBroker()
 	ag, err := agent.New(agent.Options{
 		Model:     provider.Model{Provider: fake, ID: "fake-primary"},
 		Registry:  reg,
@@ -521,6 +529,8 @@ func TestEndToEndAgentTurnInShell(t *testing.T) {
 	}
 	defer ag.Close()
 
+	// Broker is not attached to a running Shell here, so it safely rejects
+	// the mutating tool call while read_logs runs normally.
 	th := plainTheme()
 	s := tui.New(tui.Options{
 		Runner: ag,
@@ -555,7 +565,7 @@ func TestEndToEndAgentTurnInShell(t *testing.T) {
 		"[TAINT: TAINTED (1)",
 		"read_logs",
 		"restart_svc",
-		"approval needed",
+		"rejected",
 		"Logs showed 3 lines; restart was skipped pending approval.",
 		"tokens 300 in / 50 out",
 	} {
