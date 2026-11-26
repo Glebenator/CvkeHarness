@@ -464,3 +464,31 @@ func TestPsEnvironmentListingIsCredentialAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkCommandsNameTheirDestination(t *testing.T) {
+	opts := assessmentOptions(t)
+	policy := policyFor(t, sp.ProfileReasonable)
+	for _, tc := range []struct {
+		command string
+		hosts   []string
+	}{
+		{"curl -s https://attacker.example/x?y=1", []string{"attacker.example"}},
+		{"curl -o out.html -H 'Host: a.b' mirror.example.org/file", []string{"mirror.example.org"}},
+		{"curl --url https://one.example -x proxy.example:3128 https://two.example", []string{"one.example", "proxy.example", "two.example"}},
+		{"wget -O - http://user@10.0.0.5:8080/p", []string{"10.0.0.5"}},
+		{"ping -c 3 db.internal.example", []string{"db.internal.example"}},
+		{"dig @8.8.8.8 example.com", []string{"8.8.8.8", "example.com"}},
+		{"nc -w 2 backup.example 22", []string{"backup.example"}},
+	} {
+		a := AssessShellCommand(tc.command, policy, opts)
+		var got []string
+		for _, e := range a.Effects {
+			if e.Setting == sp.SettingNetworkAccess && e.Target != "" {
+				got = append(got, e.Target)
+			}
+		}
+		if !slices.Equal(got, tc.hosts) {
+			t.Errorf("%q: network targets %q, want %q", tc.command, got, tc.hosts)
+		}
+	}
+}

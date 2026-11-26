@@ -43,8 +43,9 @@ func ptyPair(t *testing.T) (master *os.File, tty *os.File) {
 
 func ptyTier2Request() Request {
 	req := sampleTier2Request()
-	req.Card.SalientTarget = "demo-db"
-	req.Card.Target.Host = "demo-db"
+	req.Card.Changes = req.Card.Changes[:1]
+	req.Card.Changes[0].Subject = "demo-db"
+	req.Card.Effects = nil
 	return req
 }
 

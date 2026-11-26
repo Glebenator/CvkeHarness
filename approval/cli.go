@@ -171,7 +171,13 @@ func (b *CLIBroker) Decide(ctx context.Context, req Request) (Decision, error) {
 			_, _ = io.WriteString(b.out, style.redBold("Approval disabled: no unambiguous host or resource name (3 or more visible ASCII characters) is available to re-type, so this request cannot be approved from this prompt.")+"\n")
 			return reject("no acceptable salient target"), nil
 		}
-		approved, err = b.promptTier2(ctx, style, target)
+		others := 0
+		for _, t := range Targets(req.Card) {
+			if t != target {
+				others++
+			}
+		}
+		approved, err = b.promptTier2(ctx, style, target, others)
 	}
 	if err != nil {
 		if errors.Is(err, ErrOperatorCancelled) {
@@ -256,10 +262,16 @@ func (b *CLIBroker) promptTier1(ctx context.Context, style cardStyler) (bool, er
 	return line == "a", nil
 }
 
-func (b *CLIBroker) promptTier2(ctx context.Context, style cardStyler, target string) (bool, error) {
+func (b *CLIBroker) promptTier2(ctx context.Context, style cardStyler, target string, others int) (bool, error) {
 	w := newCardWriter(b.outputWidth())
 	w.line("", "  ", style.redBold("Type this name exactly and press Enter to approve once (anything else rejects):"))
 	w.line("    ", "    ", style.bold(target))
+	switch {
+	case others == 1:
+		w.line("", "  ", style.redBold("Approving also allows the 1 other target listed under Targets above."))
+	case others > 1:
+		w.line("", "  ", style.redBold(fmt.Sprintf("Approving also allows the %d other targets listed under Targets above.", others)))
+	}
 	if _, err := io.WriteString(b.out, w.b.String()+"> "); err != nil {
 		return false, err
 	}

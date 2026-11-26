@@ -92,8 +92,14 @@ const (
 type Change struct {
 	Kind ChangeKind `json:"kind"`
 	// Subject is the object changed: a path, container/service name,
-	// package name, unit, cron line id, ...
+	// package name, unit, cron line id, ... For a path reached through a
+	// symlink it is the resolved path (what is really changed).
 	Subject string `json:"subject"`
+	// Via is the path as the action spells it when that differs from the
+	// resolved Subject (a symlink); the card shows "Via -> Subject". It is
+	// never set for a protected or credential target, whose resolved name
+	// is never shown.
+	Via string `json:"via,omitempty"`
 	// Action is the verb: create, modify, delete, restart, upgrade, ...
 	Action string `json:"action"`
 	// Before and After are short state summaries (versions, digests,
@@ -125,10 +131,10 @@ type EffectCard struct {
 	// Tier is the tier proposed by the card's producer; the broker applies
 	// the plan 2.7 floor and may only raise it.
 	Tier Tier `json:"tier"`
-	// SalientTarget is the text a Tier2 approval must be re-typed against
-	// (typically the host or the most destructive Subject). It is honoured
-	// only when it equals Target.Host, a Change.Subject or an Effect.Target;
-	// see SalientTarget for the full acceptance rule.
+	// SalientTarget is the producer's suggestion for the text a Tier 2
+	// approval is re-typed against. It is a hint only: the broker always
+	// derives the re-type target itself with SalientTarget(card), the
+	// highest-risk target of the action, and the hint never changes it.
 	SalientTarget string `json:"salient_target,omitempty"`
 	// Confined is true only when the caller has verified that the action
 	// actually runs under Tier A OS confinement (Landlock/Seatbelt sandbox),

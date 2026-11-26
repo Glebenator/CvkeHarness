@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -67,8 +68,12 @@ type Execution struct {
 	mode        executionMode
 	stages      []Stage
 	interpreter string
-	digest      [32]byte
-	ran         atomic.Bool
+	// resolved maps an operand's lexical path to the different real path
+	// it resolves to (through a symlink), masked; protected or refused
+	// targets are never recorded.
+	resolved map[string]string
+	digest   [32]byte
+	ran      atomic.Bool
 	// forced is set by RequireApproval: Run then consumes an approval even
 	// for an execution that would not need one.
 	forced atomic.Bool
@@ -85,6 +90,12 @@ func (x *Execution) Assessment() Assessment {
 	}
 	return a
 }
+
+// ResolvedPaths maps the lexical (cleaned, absolute, masked) spelling of
+// each operand that resolves elsewhere through a symlink to its real path.
+// Operands that resolve to a protected or credential path are never
+// included: their resolved name must not be shown.
+func (x *Execution) ResolvedPaths() map[string]string { return maps.Clone(x.resolved) }
 
 // Confined reports whether the command will run under Tier A confinement.
 func (x *Execution) Confined() bool { return x.mode == confined }

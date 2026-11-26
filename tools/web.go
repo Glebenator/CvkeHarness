@@ -30,6 +30,11 @@ const (
 	maxTavilyResponse     = 4 << 20
 	maxQueryChars         = 400
 	maxDomainFilters      = 20
+	// maxURLBytes bounds a fetched URL so the card (whose command field
+	// shows at most 4,000 runes) always shows all of it and the query.
+	maxURLBytes = 2048
+	// maxDomainFilterBytes bounds include_domains plus exclude_domains.
+	maxDomainFilterBytes = 1024
 )
 
 // WebConfig configures web_search and web_fetch.
@@ -186,9 +191,16 @@ func (t *WebSearch) parse(raw json.RawMessage) (webSearchArgs, error) {
 	if err := oneOf("time_range", &a.TimeRange, "", "", "day", "week", "month", "year"); err != nil {
 		return a, err
 	}
+	filterBytes := 0
 	for _, list := range []*[]string{&a.IncludeDomains, &a.ExcludeDomains} {
 		if len(*list) > maxDomainFilters {
 			return a, fmt.Errorf("at most %d domain filters", maxDomainFilters)
+		}
+		for _, d := range *list {
+			filterBytes += len(d)
+		}
+		if filterBytes > maxDomainFilterBytes {
+			return a, fmt.Errorf("domain filters exceed %d bytes in total", maxDomainFilterBytes)
 		}
 		for i, d := range *list {
 			d = strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), "*."), ".")
@@ -215,7 +227,8 @@ func (t *WebSearch) Review(_ context.Context, raw json.RawMessage) (approval.Eff
 	if err != nil {
 		return approval.EffectCard{}, err
 	}
-	return webCard(t.Name(), "Search the web via Tavily for "+strconv.Quote(effects[0].Target), raw, effects), nil
+	a, _ := t.parse(raw)
+	return webCard(t.Name(), "Search the web via Tavily for "+strconv.Quote(effects[0].Target), a, effects), nil
 }
 
 func (t *WebSearch) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
@@ -305,20 +318,41 @@ func (t *WebFetch) parse(raw json.RawMessage) (webFetchArgs, *url.URL, error) {
 	return a, u, nil
 }
 
+// Effects names the page's host as the target (the Tier 2 re-type target)
+// and everything sent upstream in the detail: the full URL and, when
+// given, the ranking query Tavily receives with it.
 func (t *WebFetch) Effects(raw json.RawMessage) ([]securitypolicy.Effect, error) {
-	_, u, err := t.parse(raw)
+	a, u, err := t.parse(raw)
 	if err != nil {
 		return nil, err
 	}
-	return []securitypolicy.Effect{{Setting: securitypolicy.SettingNetworkAccess, Detail: "fetch a public page through Tavily", Target: u.String()}}, nil
+	return []securitypolicy.Effect{{Setting: securitypolicy.SettingNetworkAccess, Detail: fetchDescription(a, u), Target: u.Hostname()}}, nil
+}
+
+// fetchDescription puts the short facts first (host, query) and the URL
+// last, so a display cap can only clip the URL, which the card's command
+// field shows in full.
+func fetchDescription(a webFetchArgs, u *url.URL) string {
+	d := "fetch a page from " + u.Host + " through Tavily"
+	if a.Query != "" {
+		d += " with the ranking query " + strconv.Quote(a.Query)
+	}
+	return d + ": " + u.String()
 }
 
 func (t *WebFetch) Review(_ context.Context, raw json.RawMessage) (approval.EffectCard, error) {
-	effects, err := t.Effects(raw)
+	a, u, err := t.parse(raw)
 	if err != nil {
 		return approval.EffectCard{}, err
 	}
-	return webCard(t.Name(), "Fetch "+effects[0].Target+" via Tavily", raw, effects), nil
+	effects, _ := t.Effects(raw)
+	summary := "Fetch a page from " + u.Host + " via Tavily"
+	if a.Query != "" {
+		summary += ", sending the ranking query " + strconv.Quote(a.Query)
+	}
+	summary += " (full URL under Command)"
+	a.URL = u.String()
+	return webCard(t.Name(), summary, a, effects), nil
 }
 
 func (t *WebFetch) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
@@ -352,15 +386,20 @@ func (t *WebFetch) Run(ctx context.Context, raw json.RawMessage) (Result, error)
 	return boundedResult(out, t.tv.limit, "web_fetch:"+u.Hostname()), nil
 }
 
-func webCard(action, summary string, raw json.RawMessage, effects []securitypolicy.Effect) approval.EffectCard {
-	var compact bytes.Buffer
-	if json.Compact(&compact, raw) != nil {
-		compact.Reset()
+// webCard shows the parsed, normalized arguments (the exact values sent)
+// re-encoded without escapes, so JSON escaping in the model's bytes cannot
+// push any field past the card's display cap.
+func webCard(action, summary string, args any, effects []securitypolicy.Effect) approval.EffectCard {
+	var command bytes.Buffer
+	enc := json.NewEncoder(&command)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(args) != nil {
+		command.Reset()
 	}
 	return approval.EffectCard{
 		Action:        action,
 		Summary:       summary,
-		Command:       secrets.Mask(compact.String()),
+		Command:       secrets.Mask(strings.TrimSpace(command.String())),
 		Effects:       effects,
 		Reversibility: approval.Reversible,
 		Tier:          approval.Tier1,
@@ -489,6 +528,9 @@ func checkURL(raw string, depth int) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, errors.New("url is required")
+	}
+	if len(raw) > maxURLBytes {
+		return nil, fmt.Errorf("url is longer than %d bytes", maxURLBytes)
 	}
 	if strings.ContainsAny(raw, "\\ \t\r\n") {
 		return nil, errors.New("url contains whitespace or backslashes")

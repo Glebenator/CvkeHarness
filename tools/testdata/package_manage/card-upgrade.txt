@@ -4,6 +4,7 @@
 Target:        debian-lab · unknown env (unverified)
 Reversibility: Cannot be undone automatically
 Why Tier 2:    cannot be undone automatically
+Targets:       nginx (re-type), debian-lab, apt
 Action:        package_manage — Upgrade 1 package with apt (0 install, 1 upgrade, 0 remove). Package
                changes are not automatically reversible.
 

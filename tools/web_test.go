@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -248,7 +249,7 @@ func TestWebFetchRunAndTruncation(t *testing.T) {
 	_, fetch := newWebTools(t, f, 1024)
 	args := json.RawMessage(`{"url":"https://Example.com/p"}`)
 	effects, err := fetch.Effects(args)
-	if err != nil || effects[0].Target != "https://example.com/p" {
+	if err != nil || effects[0].Target != "example.com" || !strings.HasSuffix(effects[0].Detail, ": https://example.com/p") {
 		t.Fatalf("effects = %+v, %v", effects, err)
 	}
 	res, err := fetch.Run(context.Background(), args)
@@ -338,7 +339,7 @@ func TestWebFetchPreservesPort(t *testing.T) {
 	_, fetch := newWebTools(t, f, 0)
 	args := json.RawMessage(`{"url":"https://EXAMPLE.com.:8443/docs"}`)
 	effects, err := fetch.Effects(args)
-	if err != nil || effects[0].Target != "https://example.com:8443/docs" {
+	if err != nil || effects[0].Target != "example.com" || !strings.HasSuffix(effects[0].Detail, ": https://example.com:8443/docs") {
 		t.Fatalf("effects = %+v, %v", effects, err)
 	}
 	if _, err := fetch.Run(context.Background(), args); err != nil {
@@ -406,5 +407,46 @@ func TestDomainFilterNormalization(t *testing.T) {
 	defer f.mu.Unlock()
 	if d, _ := f.body["include_domains"].([]any); len(d) != 1 || d[0] != "docs.example.com" {
 		t.Fatalf("include_domains sent = %v", f.body["include_domains"])
+	}
+}
+
+func TestWebFetchCardShowsEverythingSent(t *testing.T) {
+	f := &tavilyFake{reply: `{"results":[{"raw_content":"hello"}]}`}
+	_, fetch := newWebTools(t, f, 0)
+	rv := fetch.(Reviewer)
+	const query = "rotate the signing keys"
+	padded := "https://docs.example.com/" + strings.Repeat("a", 1900)
+	args, _ := json.Marshal(map[string]string{"url": padded, "query": query})
+	effects, err := fetch.Effects(args)
+	if err != nil || len(effects) != 1 || !strings.Contains(effects[0].Detail, strconv.Quote(query)) {
+		t.Fatalf("query missing from effects: %+v %v", effects, err)
+	}
+	card, err := rv.Review(context.Background(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card.Taint = []approval.TaintSource{{Label: "web_fetch:other.example"}}
+	if got := approval.SalientTarget(card); got != "docs.example.com" {
+		t.Fatalf("re-type target %q, want the URL's hostname", got)
+	}
+	text := approval.FormatCard(approval.Request{Card: card}, approval.FormatOptions{Width: 3000})
+	if !strings.Contains(text, `"query":"`+query+`"`) || !strings.Contains(text, padded) {
+		t.Fatalf("card hides what is sent:\n%s", text)
+	}
+	if !strings.Contains(card.Summary, query) {
+		t.Errorf("summary %q lacks the query", card.Summary)
+	}
+	if n := utf8.RuneCountInString(card.Command); n > 4000 {
+		t.Errorf("command is %d runes; the card would hide its end", n)
+	}
+	// URLs are bounded.
+	long, _ := json.Marshal(map[string]string{"url": "https://docs.example.com/" + strings.Repeat("a", 2048)})
+	if _, err := fetch.Effects(long); err == nil {
+		t.Fatal("overlong url accepted")
+	}
+	// Escapes cannot inflate the reviewed command past the card's cap.
+	escaped := `{"url":"https://docs.example.com/x","query":"` + strings.Repeat(`\u00e9`, 400) + `"}`
+	if card, err := rv.Review(context.Background(), json.RawMessage(escaped)); err != nil || utf8.RuneCountInString(card.Command) > 1000 {
+		t.Fatalf("escaped query: %d runes, %v", utf8.RuneCountInString(card.Command), err)
 	}
 }

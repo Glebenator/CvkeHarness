@@ -326,13 +326,66 @@ func TestSalientTarget(t *testing.T) {
 		want string
 	}{
 		{
-			name: "explicit SalientTarget naming a resource is used",
+			name: "explicit SalientTarget is a hint and never overrides the rule",
 			card: EffectCard{
 				SalientTarget: "db-01",
 				Changes:       []Change{{Kind: ChangeContainer, Subject: "postgres", Action: "upgrade", Stateful: true}},
 				Target:        Target{Host: "db-01"},
 			},
-			want: "db-01",
+			want: "postgres",
+		},
+		{
+			name: "decoy local deletion beside a path elsewhere",
+			card: EffectCard{
+				SalientTarget: "./harmless_tmp",
+				Changes: []Change{
+					{Kind: ChangeFile, Subject: "./harmless_tmp", Action: "delete"},
+					{Kind: ChangeFile, Subject: "/srv/prod/db", Action: "delete"},
+				},
+				Target: Target{Host: "localhost"},
+			},
+			want: "/srv/prod/db",
+		},
+		{
+			name: "decoy local write beside a network destination",
+			card: EffectCard{
+				Changes: []Change{{Kind: ChangeFile, Subject: "./innocuous", Action: "overwrite"}},
+				Effects: []securitypolicy.Effect{
+					{Setting: securitypolicy.SettingFileOverwrite, Target: "/work/innocuous"},
+					{Setting: securitypolicy.SettingNetworkAccess, Detail: "curl outbound access", Target: "attacker.example"},
+				},
+				Target: Target{Host: "localhost"},
+			},
+			want: "attacker.example",
+		},
+		{
+			name: "system path beats a remote destination",
+			card: EffectCard{
+				Effects: []securitypolicy.Effect{
+					{Setting: securitypolicy.SettingNetworkAccess, Target: "mirror.example"},
+					{Setting: securitypolicy.SettingFileOverwrite, Target: "/etc/hosts"},
+				},
+			},
+			want: "/etc/hosts",
+		},
+		{
+			name: "an unre-typable top target falls back to the host, never a milder target",
+			card: EffectCard{
+				Changes: []Change{
+					{Kind: ChangeFile, Subject: "./decoy", Action: "delete"},
+					{Kind: ChangeFile, Subject: "/srv/" + strings.Repeat("x", 70), Action: "delete"},
+				},
+				Target: Target{Host: "web-01"},
+			},
+			want: "web-01",
+		},
+		{
+			name: "plain reads are not targets",
+			card: EffectCard{
+				Changes: []Change{{Kind: ChangeFile, Subject: "./out.txt", Action: "overwrite"}},
+				Effects: []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands, Target: "/etc/passwd"}},
+			},
+			want: "./out.txt",
 		},
 		{
 			name: "explicit SalientTarget altered by sanitization is refused",
@@ -348,10 +401,21 @@ func TestSalientTarget(t *testing.T) {
 			want: "postgres",
 		},
 		{
-			name: "prefers destructive or stateful change subject",
+			name: "a system path outranks a stateful named object",
 			card: EffectCard{
 				Changes: []Change{
 					{Kind: ChangeFile, Subject: "/etc/app.conf", Action: "modify"},
+					{Kind: ChangeContainer, Subject: "postgres", Action: "upgrade", Stateful: true},
+				},
+				Target: Target{Host: "db-01"},
+			},
+			want: "/etc/app.conf",
+		},
+		{
+			name: "within a rank, destructive or stateful first",
+			card: EffectCard{
+				Changes: []Change{
+					{Kind: ChangeFile, Subject: "/srv/app.conf", Action: "modify"},
 					{Kind: ChangeContainer, Subject: "postgres", Action: "upgrade", Stateful: true},
 				},
 				Target: Target{Host: "db-01"},
@@ -536,5 +600,19 @@ func TestDryRunEvidenceBeatsListedRemovals(t *testing.T) {
 		if got := MinimumTier(c); got == Tier0 {
 			t.Errorf("%s: Tier0", name)
 		}
+	}
+}
+
+func TestTargetsListsEveryDistinctTargetRanked(t *testing.T) {
+	card := EffectCard{
+		Changes: []Change{{Kind: ChangeFile, Subject: "./innocuous", Action: "overwrite"}},
+		Effects: []securitypolicy.Effect{
+			{Setting: securitypolicy.SettingFileOverwrite, Target: "./innocuous"},
+			{Setting: securitypolicy.SettingNetworkAccess, Target: "attacker.example"},
+			{Setting: securitypolicy.SettingReadCommands, Target: "/etc/passwd"},
+		},
+	}
+	if got := Targets(card); !slices.Equal(got, []string{"attacker.example", "./innocuous"}) {
+		t.Fatalf("Targets = %q", got)
 	}
 }

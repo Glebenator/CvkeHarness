@@ -4,6 +4,7 @@
 Target:        debian-lab · unknown env (unverified)
 Reversibility: Cannot be undone automatically
 Why Tier 2:    destructive delete, cannot be undone automatically
+Targets:       obsolete (re-type), fresh, openssl, debian-lab, all upgradable, apt
 Action:        package_manage — Upgrade 3 packages with apt (1 install, 1 upgrade, 1 remove).
                Package changes are not automatically reversible. Download 112 kB. Expect a reboot or
                service restarts after core package updates.

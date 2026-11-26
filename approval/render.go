@@ -69,6 +69,9 @@ func FormatCard(req Request, opts FormatOptions) string {
 		if reasons := tier2Reasons(req.Card); len(reasons) > 0 {
 			writeKV(w, style, "Why Tier 2:", style.redBold(strings.Join(reasons, ", ")))
 		}
+		if targets := formatTargets(req.Card); targets != "" {
+			writeKV(w, style, "Targets:", targets)
+		}
 	}
 
 	if actionLine := formatActionSummary(req.Card); actionLine != "" {
@@ -197,6 +200,32 @@ func formatReversibility(r Reversibility, style cardStyler) string {
 	}
 }
 
+// maxListedTargets bounds the Tier 2 "Targets:" row; the rest are counted.
+const maxListedTargets = 8
+
+// formatTargets lists every distinct target the action mutates or
+// contacts, highest risk first, marking the one the operator re-types.
+func formatTargets(card EffectCard) string {
+	targets := Targets(card)
+	if len(targets) == 0 {
+		return ""
+	}
+	salient := SalientTarget(card)
+	parts := make([]string, 0, min(len(targets), maxListedTargets)+1)
+	for i, t := range targets {
+		if i == maxListedTargets {
+			parts = append(parts, fmt.Sprintf("and %d more", len(targets)-i))
+			break
+		}
+		shown := displayLine(t)
+		if t == salient {
+			shown += " (re-type)"
+		}
+		parts = append(parts, shown)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // pathRefs remembers where each path-like subject or target (one holding a
 // "/") was first printed, so it is shown once and referenced after.
 type pathRefs map[string]string
@@ -235,6 +264,9 @@ func writeChange(w *cardWriter, n int, ch Change, style cardStyler) {
 	kind := displayLine(string(ch.Kind))
 	action := displayLine(ch.Action)
 	subject := displayLine(ch.Subject)
+	if via := displayLine(ch.Via); via != "" && subject != "" {
+		subject = via + " -> " + subject
+	}
 
 	var head strings.Builder
 	if kind != "" {

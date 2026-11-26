@@ -4,6 +4,7 @@
 Target:        debian-lab · unknown env (unverified)
 Reversibility: Cannot be undone automatically
 Why Tier 2:    destructive delete, cannot be undone automatically
+Targets:       nginx (re-type), debian-lab, apt
 Action:        package_manage — Remove 1 package with apt (0 install, 0 upgrade, 1 remove). Package
                changes are not automatically reversible.
 

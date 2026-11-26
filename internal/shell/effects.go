@@ -53,12 +53,24 @@ func startupPath(name string) bool {
 	return false
 }
 
+// criticalMutation reports a write or delete target that is a critical or
+// system path: the root, $HOME itself, any glob, or a path under the OS
+// roots (/etc, /usr, /bin, /sbin, /lib*, /boot, /var, /run, /proc, /sys,
+// /root, macOS /System, /Library, /Applications, /Volumes) or the
+// application and service data roots /opt and /srv. A subdirectory of
+// $HOME outside the working directory is not critical (it is the
+// operator's own data): such a mutation still needs approval, and the card
+// lists it as a target outside the working directory, which outranks any
+// ./ path for the Tier 2 re-type rule. Startup files and VCS internals are
+// protected separately (startupPath). Callers apply it to the lexical path
+// and, through checkPaths, to the resolved real path.
 func criticalMutation(name, home string) bool {
 	s := pathKey(name)
 	if s == "/" || (home != "" && s == pathKey(home)) || strings.ContainsAny(s, "*?[{}") {
 		return true
 	}
-	for _, root := range []string{"/etc", "/system", "/library", "/applications", "/bin", "/sbin", "/usr", "/var", "/boot", "/volumes", "/proc", "/sys"} {
+	for _, root := range []string{"/etc", "/system", "/library", "/applications", "/bin", "/sbin", "/usr", "/var", "/boot",
+		"/volumes", "/proc", "/sys", "/opt", "/srv", "/root", "/run", "/lib", "/lib32", "/lib64", "/libx32"} {
 		if under(s, root) {
 			return true
 		}
@@ -406,9 +418,19 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		a.operationEffects(sp.SettingPackageChanges, key+" package operation", packageTargets(key, args))
 		a.add(sp.SettingNetworkAccess, "package registry access", "")
 	case "curl", "wget", "ping", "traceroute", "dig", "nslookup", "nc", "ncat", "telnet":
-		a.add(sp.SettingNetworkAccess, key+" outbound access", "")
+		// Every destination is the effect target, so the card names the
+		// host contacted and the Tier 2 re-type rule can rank it.
+		dests := networkDestinations(key, args)
+		if len(dests) == 0 {
+			dests = []string{""}
+		}
+		for _, dest := range dests {
+			a.add(sp.SettingNetworkAccess, key+" outbound access", dest)
+			if key == "curl" || key == "wget" {
+				a.add(sp.SettingRemoteMutation, key+" may issue a mutating request", dest)
+			}
+		}
 		if key == "curl" || key == "wget" {
-			a.add(sp.SettingRemoteMutation, key+" may issue a mutating request", "")
 			for _, v := range optionTargets(args, "-o", "--output") {
 				a.writeEffect("download output", v, remote)
 			}
@@ -716,4 +738,128 @@ func psShowsEnvironment(args []string) bool {
 		}
 	}
 	return false
+}
+
+// networkValueOptions are the options of the network commands whose next
+// word is a value rather than a destination.
+var networkValueOptions = map[string]map[string]bool{
+	"curl": setOf("-o", "--output", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "-H", "--header",
+		"-X", "--request", "-u", "--user", "-A", "--user-agent", "-e", "--referer", "-T", "--upload-file", "-w",
+		"--write-out", "-b", "--cookie", "-c", "--cookie-jar", "-K", "--config", "-m", "--max-time", "-r", "--range",
+		"-E", "--cert", "--key", "--cacert", "-F", "--form", "--connect-timeout", "--retry", "-U", "--proxy-user",
+		"--resolve", "--connect-to", "-z", "--time-cond", "-C", "--continue-at", "-Y", "--speed-limit", "-y",
+		"--speed-time", "--limit-rate", "--interface", "--local-port", "-Q", "--quote", "--max-filesize"),
+	"wget": setOf("-O", "--output-document", "-o", "--output-file", "-a", "--append-output", "-P",
+		"--directory-prefix", "-U", "--user-agent", "--header", "--post-data", "--post-file", "--body-data",
+		"--body-file", "--method", "-t", "--tries", "-T", "--timeout", "-w", "--wait", "-Q", "--quota",
+		"--user", "--password", "--http-user", "--http-password", "-i", "--input-file", "-B", "--base",
+		"--load-cookies", "--save-cookies", "--limit-rate", "--bind-address", "-e", "--execute"),
+	"ping":       setOf("-c", "-i", "-I", "-s", "-t", "-W", "-w", "-l", "-p", "-Q", "-S", "-M"),
+	"traceroute": setOf("-f", "-m", "-p", "-q", "-s", "-w", "-z", "-i", "-g", "-N", "-t"),
+	"dig":        setOf("-b", "-c", "-f", "-k", "-p", "-q", "-t", "-x", "-y"),
+	"nslookup":   setOf("-port", "-type", "-querytype", "-timeout"),
+	"nc":         setOf("-p", "-s", "-w", "-i", "-X", "-x", "-I", "-O", "-T", "-q"),
+	"ncat":       setOf("-p", "-s", "-w", "-i", "-x", "--proxy", "-e", "--exec", "-c", "--sh-exec"),
+	"telnet":     setOf("-l", "-b", "-e", "-n"),
+}
+
+func setOf(items ...string) map[string]bool {
+	m := make(map[string]bool, len(items))
+	for _, item := range items {
+		m[item] = true
+	}
+	return m
+}
+
+// networkDestinations returns the hosts a network command contacts, as far
+// as its words show them: the host of every URL, the value of --url and
+// --proxy/-x (a proxy is contacted too), and every other operand that looks
+// like a host name or address. Values of options that take one are
+// skipped. A destination only known at run time is reported as "*".
+func networkDestinations(key string, args []string) []string {
+	valueOpts := networkValueOptions[key]
+	var out []string
+	seen := map[string]bool{}
+	add := func(host string) {
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		if host != "" && !seen[host] {
+			seen[host] = true
+			out = append(out, host)
+		}
+	}
+	literal := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case !literal && arg == "--":
+			literal = true
+			continue
+		case !literal && (arg == "--url" || arg == "-x" || arg == "--proxy" || arg == "--preproxy"):
+			if i+1 < len(args) {
+				add(destinationHost(args[i+1]))
+				i++
+			}
+			continue
+		case !literal && strings.HasPrefix(arg, "--url="), !literal && strings.HasPrefix(arg, "--proxy="):
+			_, v, _ := strings.Cut(arg, "=")
+			add(destinationHost(v))
+			continue
+		case !literal && valueOpts[arg]:
+			i++
+			continue
+		case !literal && strings.HasPrefix(arg, "-"):
+			continue
+		case strings.HasPrefix(arg, "@"): // dig @server
+			add(destinationHost(arg[1:]))
+			continue
+		}
+		if host := destinationHost(arg); host != "" && (strings.Contains(arg, "://") || hostLike(host)) {
+			add(host)
+		}
+	}
+	return out
+}
+
+// destinationHost extracts the host of a URL or host[:port][/path] word.
+func destinationHost(word string) string {
+	if strings.Contains(word, dynMark) {
+		return "*"
+	}
+	if i := strings.Index(word, "://"); i >= 0 {
+		word = word[i+3:]
+	}
+	if i := strings.IndexAny(word, "/?#"); i >= 0 {
+		word = word[:i]
+	}
+	if i := strings.LastIndexByte(word, '@'); i >= 0 {
+		word = word[i+1:]
+	}
+	if strings.HasPrefix(word, "[") {
+		if i := strings.IndexByte(word, ']'); i > 0 {
+			return word[1:i]
+		}
+		return ""
+	}
+	if host, port, ok := strings.Cut(word, ":"); ok && port != "" && strings.Trim(port, "0123456789") == "" {
+		word = host
+	}
+	return word
+}
+
+// hostLike reports a word that names a host: a dotted name with a letter
+// in its last label, an IPv4 address, an IPv6 literal, or localhost.
+func hostLike(word string) bool {
+	if word == "localhost" || strings.Count(word, ":") >= 2 {
+		return true
+	}
+	labels := strings.Split(strings.TrimSuffix(word, "."), ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || strings.Trim(strings.ToLower(l), "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+			return false
+		}
+	}
+	return true
 }

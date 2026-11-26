@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
@@ -92,11 +93,22 @@ var reservedConfirmations = map[string]bool{
 // Tier 2 action, or "" when no acceptable string exists. An empty return
 // means the request cannot be approved from an interactive prompt at all.
 //
-// Candidates, in order: card.SalientTarget (only when it equals one of the
-// resource identifiers below, so it is always derived from the actual host
-// or resource), destructive or stateful Change subjects, other Change
-// subjects, Effect targets, then Target.Host. The tool/action name is never
-// used. A candidate (after trimming surrounding spaces) is accepted only if:
+// The re-type rule: the operator re-types the highest-risk target the
+// action mutates or contacts, so a decoy ("rm ./scratch /srv/prod/db",
+// "echo ok > ./note && curl ... attacker.example") cannot be confirmed by
+// naming its mildest part. Targets are every Change subject and the target
+// of every Effect other than a plain read (commands.read), ranked by
+// RiskRank and, within a rank, destructive or stateful first, then in card
+// order (see Targets). The pick is the first acceptable target of the
+// highest rank present; when none at that rank can be re-typed, the only
+// fallback is Target.Host (the machine the action runs on, never a
+// model-chosen decoy), and "" when the host is not acceptable either.
+// A card with no targets at all falls back to Target.Host the same way.
+// card.SalientTarget is a hint only: it never changes the pick. The tool
+// or action name is never used. The prompt states how many other targets
+// the action has (see Targets), and the Tier 2 card lists them all.
+//
+// A candidate (after trimming surrounding spaces) is acceptable only if:
 //   - it is printable ASCII (no controls, escapes, invisible or format
 //     characters, combining marks or non-ASCII confusables), with no '"' or
 //     '\' and no run of two or more spaces, so it reads unambiguously;
@@ -104,38 +116,140 @@ var reservedConfirmations = map[string]bool{
 //   - secret masking leaves it unchanged (it contains no secret);
 //   - it is not a reserved shortcut token (a, y, yes, n, no, approve, ...).
 func SalientTarget(card EffectCard) string {
-	var resources []string
-	for _, ch := range card.Changes {
-		if ch.Stateful || isDestructiveChangeAction(ch.Action) {
-			resources = append(resources, ch.Subject)
-		}
-	}
-	for _, ch := range card.Changes {
-		if !ch.Stateful && !isDestructiveChangeAction(ch.Action) {
-			resources = append(resources, ch.Subject)
-		}
-	}
-	for _, eff := range card.Effects {
-		resources = append(resources, eff.Target)
-	}
-	resources = append(resources, card.Target.Host)
-
-	if preferred := strings.TrimSpace(card.SalientTarget); preferred != "" {
-		for _, r := range resources {
-			if strings.TrimSpace(r) == preferred {
-				if acceptableSalient(preferred) {
-					return preferred
-				}
-				break
+	targets := rankedTargets(card)
+	if len(targets) > 0 {
+		top := targets[0].rank
+		for _, t := range targets {
+			if t.rank == top && acceptableSalient(t.name) {
+				return t.name
 			}
 		}
 	}
-	for _, r := range resources {
-		if s := strings.TrimSpace(r); acceptableSalient(s) {
-			return s
-		}
+	if host := strings.TrimSpace(card.Target.Host); acceptableSalient(host) {
+		return host
 	}
 	return ""
+}
+
+// Targets returns the distinct targets card's action mutates or contacts,
+// highest risk first (the order SalientTarget picks from). The Tier 2 card
+// lists them and the prompt counts the ones not re-typed.
+func Targets(card EffectCard) []string {
+	ranked := rankedTargets(card)
+	out := make([]string, len(ranked))
+	for i, t := range ranked {
+		out[i] = t.name
+	}
+	return out
+}
+
+// Risk ranks, highest first (see RiskRank).
+const (
+	RankSystemPath = 5
+	RankRemote     = 4
+	RankElsewhere  = 3
+	RankLocal      = 1
+)
+
+// systemRoots are the roots whose subtree counts as a critical or system
+// path for the re-type rule (compared case-insensitively). Application and
+// data roots such as /srv, /opt and /home rank with other paths outside
+// the working directory (RankElsewhere): above any ./ path, below the OS.
+var systemRoots = []string{
+	"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/var", "/root",
+	"/dev", "/proc", "/sys", "/run", "/system", "/library", "/applications", "/private",
+	"/volumes", "/nix", "/snap",
+}
+
+// RiskRank ranks one target for the re-type rule:
+//   - RankSystemPath: "/", "~" or "~/", a path under a system root (/etc,
+//     /usr, /var, /System, /Library, ...), or any glob;
+//   - RankRemote: a remote host or network destination (remote is set for
+//     a ChangeRemote subject or the target of a network.* or remote.*
+//     effect) that is not a local path;
+//   - RankElsewhere: any other absolute or home path (outside the working
+//     directory: /srv, /opt, /home, ~/x, ...), a ".../" shortened path, a
+//     "../" path, and named objects (services, packages, containers);
+//   - RankLocal: a path inside the working directory ("./x", ".").
+func RiskRank(target string, remote bool) int {
+	s := strings.TrimSpace(target)
+	lower := strings.ToLower(s)
+	switch {
+	case strings.ContainsAny(s, "*?["):
+		return RankSystemPath
+	case s == "/" || s == "~" || s == "~/":
+		return RankSystemPath
+	case strings.HasPrefix(s, "/"):
+		for _, root := range systemRoots {
+			if lower == root || strings.HasPrefix(lower, root+"/") {
+				return RankSystemPath
+			}
+		}
+		return RankElsewhere
+	case s == "." || strings.HasPrefix(s, "./"):
+		return RankLocal
+	case strings.HasPrefix(s, "~/"), strings.HasPrefix(s, ".../"), s == "..", strings.HasPrefix(s, "../"):
+		return RankElsewhere
+	case remote:
+		return RankRemote
+	}
+	return RankElsewhere
+}
+
+type rankedTarget struct {
+	name   string
+	rank   int
+	severe bool
+}
+
+func rankedTargets(card EffectCard) []rankedTarget {
+	var out []rankedTarget
+	index := map[string]int{}
+	add := func(name string, remote, severe bool) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		rank := RiskRank(name, remote)
+		if i, ok := index[name]; ok {
+			out[i].rank = max(out[i].rank, rank)
+			out[i].severe = out[i].severe || severe
+			return
+		}
+		index[name] = len(out)
+		out = append(out, rankedTarget{name: name, rank: rank, severe: severe})
+	}
+	for _, ch := range card.Changes {
+		add(ch.Subject, ch.Kind == ChangeRemote, ch.Stateful || isDestructiveChangeAction(ch.Action))
+	}
+	for _, eff := range card.Effects {
+		if eff.Setting == securitypolicy.SettingReadCommands {
+			continue
+		}
+		remote := strings.HasPrefix(eff.Setting, "network.") || strings.HasPrefix(eff.Setting, "remote.")
+		add(eff.Target, remote, destructiveSetting(eff.Setting))
+	}
+	slices.SortStableFunc(out, func(a, b rankedTarget) int {
+		if a.rank != b.rank {
+			return b.rank - a.rank
+		}
+		switch {
+		case a.severe && !b.severe:
+			return -1
+		case b.severe && !a.severe:
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+func destructiveSetting(setting string) bool {
+	switch setting {
+	case securitypolicy.SettingFileDelete, securitypolicy.SettingDatabaseDestructive, securitypolicy.SettingRawDeviceAccess:
+		return true
+	}
+	return false
 }
 
 func acceptableSalient(s string) bool {
@@ -272,10 +386,7 @@ func isProdLabel(lower string) bool {
 
 func hasDestructiveDelete(card EffectCard) bool {
 	for _, eff := range card.Effects {
-		switch eff.Setting {
-		case securitypolicy.SettingFileDelete,
-			securitypolicy.SettingDatabaseDestructive,
-			securitypolicy.SettingRawDeviceAccess:
+		if destructiveSetting(eff.Setting) {
 			return true
 		}
 	}

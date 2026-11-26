@@ -244,7 +244,7 @@ func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
 		Interpreter: x.Interpreter(),
 		Scope:       t.scope(args, a.Host, x.Digest()),
 	}
-	review.Card = t.card(command, review, x.Confined(), err)
+	review.Card = t.card(command, review, x.Confined(), x.ResolvedPaths(), err)
 	return review, refusal(err)
 }
 
@@ -301,7 +301,7 @@ func (t *ShellTool) Review(_ context.Context, args json.RawMessage) (approval.Ef
 	return review.Card, err
 }
 
-func (t *ShellTool) card(command string, review ShellReview, confined bool, err error) approval.EffectCard {
+func (t *ShellTool) card(command string, review ShellReview, confined bool, resolved map[string]string, err error) approval.EffectCard {
 	a := review.Assessment
 	card := approval.EffectCard{
 		Action: t.Name(), Command: secrets.Mask(command), Effects: a.Effects,
@@ -330,13 +330,33 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, err 
 			readOnly = false
 		}
 		if action != "" {
-			card.Changes = append(card.Changes, approval.Change{
-				Kind: kind, Subject: t.subject(effect, kind, a.Host, card.Target.Host), Action: action,
-			})
+			change := approval.Change{Kind: kind, Subject: t.subject(effect, kind, a.Host, card.Target.Host), Action: action}
+			if real, ok := resolved[effect.Target]; ok && kind == approval.ChangeFile && a.Host == "localhost" {
+				// A symlink: the card names what is really changed, and
+				// the spelling the command uses.
+				change.Via, change.Subject = change.Subject, shortPath(real, t.engine.Options.Dir)
+			}
+			card.Changes = append(card.Changes, change)
 		}
 	}
 	if readOnly {
 		card.Reversibility = approval.Reversible
+	}
+	// The card spells each local path once, the way its Change does
+	// (./x, or the real path behind a symlink), so Changes and Effects
+	// name one target and the re-type rule ranks the real location.
+	if a.Host == "localhost" {
+		card.Effects = slices.Clone(a.Effects)
+		for i, effect := range card.Effects {
+			if !filepath.IsAbs(effect.Target) {
+				continue
+			}
+			if real, ok := resolved[effect.Target]; ok {
+				card.Effects[i].Target = shortPath(real, t.engine.Options.Dir)
+			} else {
+				card.Effects[i].Target = shortPath(effect.Target, t.engine.Options.Dir)
+			}
+		}
 	}
 	card.SalientTarget = approval.SalientTarget(card)
 	card.Tier = approval.MinimumTier(card)
@@ -374,8 +394,10 @@ func (t *ShellTool) subject(effect sp.Effect, kind approval.ChangeKind, host, ma
 }
 
 // shortPath spells an absolute local path within maxSubjectBytes when it
-// can: relative to dir ("./x"), as is, or as ".../" plus its final
-// components (or just its base name).
+// can: relative to dir ("./x"), as is, for a path under a system root as
+// that root, "/.../" and its final components ("/etc/.../conf.d/x", so the
+// Tier 2 re-type rule still sees the root), as ".../" plus its final
+// components, or just its base name.
 func shortPath(p, dir string) string {
 	if dir != "" {
 		if rel, err := filepath.Rel(dir, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -399,6 +421,19 @@ func shortPath(p, dir string) string {
 			break
 		}
 		tail = next
+	}
+	if len(parts) > 2 && parts[0] == "" && tail != parts[1] && !strings.HasPrefix(tail, parts[1]+"/") &&
+		approval.RiskRank("/"+parts[1], false) == approval.RankSystemPath {
+		if rooted := "/" + parts[1] + "/.../" + tail; len(rooted) <= maxSubjectBytes {
+			return rooted
+		}
+		// Drop leading components of tail until the rooted form fits.
+		for t := tail; strings.Contains(t, "/"); {
+			t = t[strings.IndexByte(t, '/')+1:]
+			if rooted := "/" + parts[1] + "/.../" + t; len(rooted) <= maxSubjectBytes {
+				return rooted
+			}
+		}
 	}
 	if len(".../"+tail) <= maxSubjectBytes {
 		return ".../" + tail

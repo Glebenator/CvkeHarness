@@ -180,7 +180,13 @@ func TestFormatCardShowsEachPathOnce(t *testing.T) {
 			{Setting: securitypolicy.SettingFileCreate, Detail: "create", Target: "/srv/other"},
 		},
 	}}
-	out := FormatCard(req, FormatOptions{Now: fixedNow, Width: 100})
+	card := FormatCard(req, FormatOptions{Now: fixedNow, Width: 100})
+	// The Tier 2 "Targets:" row lists every target up front by design;
+	// below it each path is printed once.
+	if !strings.Contains(card, "Targets:       "+path+" (re-type), /srv/other") {
+		t.Errorf("Targets row:\n%s", card)
+	}
+	out := card[strings.Index(card, "Changes:"):]
 	if n := strings.Count(out, path); n != 1 {
 		t.Errorf("%s printed %d times:\n%s", path, n, out)
 	}

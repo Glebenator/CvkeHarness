@@ -130,6 +130,7 @@ func TestFormatCardGolden(t *testing.T) {
 			"Target:        prod-db-01 · PROD (verified)",
 			"Reversibility: Recoverable (snapshotted / journaled for rollback)",
 			"Why Tier 2:    PROD target, tainted session, stateful change",
+			"Targets:       postgres (re-type), /srv/db/compose.yaml",
 			"Action:        compose_manage — Upgrade postgres container image",
 			"Reason:        policy requires approval for remote.container_changes",
 			"",
@@ -301,7 +302,8 @@ func TestCLIBrokerTier2Retype(t *testing.T) {
 			if dec.Channel != "cli" {
 				t.Errorf("Channel = %q, want cli", dec.Channel)
 			}
-			if !strings.Contains(out.String(), "Type this name exactly and press Enter to approve once (anything else rejects):\n    postgres\n> ") {
+			if !strings.Contains(out.String(), "Type this name exactly and press Enter to approve once (anything else rejects):\n    postgres\n"+
+				"Approving also allows the 1 other target listed under Targets above.\n> ") {
 				t.Errorf("missing Tier 2 prompt in output:\n%s", out.String())
 			}
 		})

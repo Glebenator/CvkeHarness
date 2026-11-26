@@ -84,9 +84,16 @@ func (x *Execution) checkPaths() []string {
 		if !rawPath(lexical) && (rawPath(real) || res.device) {
 			x.addRuntimeEffect(sp.SettingRawDeviceAccess, "path resolves to a raw device", p)
 		}
-		if deniedPath(real, opts, protectCritical) && !lexicalDenied {
+		realDenied := deniedPath(real, opts, protectCritical)
+		if realDenied && !lexicalDenied {
 			entry, _ := opts.Protected.Contains(real)
 			x.addRuntimeEffect(sp.SettingCredentialAccess, protectedResolutionDetail(entry, opts.Home), p)
+		}
+		if !realDenied && !lexicalDenied && pathKey(real) != pathKey(lexical) {
+			if x.resolved == nil {
+				x.resolved = make(map[string]string)
+			}
+			x.resolved[secrets.Mask(lexical)] = secrets.Mask(real)
 		}
 		if protectCritical && criticalMutation(real, opts.Home) && !criticalMutation(lexical, opts.Home) &&
 			slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
