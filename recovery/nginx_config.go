@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -382,6 +383,7 @@ const (
 	ngxServerIf
 	ngxLocationIf
 	ngxUpstream
+	ngxLimitExcept
 )
 
 const (
@@ -407,6 +409,8 @@ func (c nginxCtx) String() string {
 		return "if"
 	case ngxUpstream:
 		return "upstream"
+	case ngxLimitExcept:
+		return "limit_except"
 	}
 	return "unknown"
 }
@@ -459,7 +463,9 @@ func init() {
 		{"root", ngxHSLI, 1, 1, checkContentRef},
 		{"alias", ngxLocation, 1, 1, checkContentRef},
 		{"tcp_nopush tcp_nodelay server_tokens reset_timedout_connection absolute_redirect port_in_redirect server_name_in_redirect log_not_found log_subrequest etag autoindex autoindex_exact_size autoindex_localtime real_ip_recursive gzip_vary limit_req_dry_run limit_conn_dry_run", ngxHSL, 1, 1, checkOnOff},
-		{"default_type send_timeout client_max_body_size client_body_buffer_size client_body_timeout types_hash_max_size types_hash_bucket_size resolver_timeout allow deny auth_basic real_ip_header set_real_ip_from gzip_comp_level gzip_min_length gzip_http_version limit_req_status limit_req_log_level limit_conn_status limit_conn_log_level", ngxHSL, 1, 1, nil},
+		{"allow deny auth_basic", ngxHSL | ngxLimitExcept, 1, 1, nil},
+		{"disable_symlinks", ngxHSL, 1, 2, checkDisableSymlinks},
+		{"default_type send_timeout client_max_body_size client_body_buffer_size client_body_timeout types_hash_max_size types_hash_bucket_size resolver_timeout real_ip_header set_real_ip_from gzip_comp_level gzip_min_length gzip_http_version limit_req_status limit_req_log_level limit_conn_status limit_conn_log_level", ngxHSL, 1, 1, nil},
 		{"index gzip_types gzip_proxied gzip_disable", ngxHSL, 1, -1, nil},
 		{"gzip_buffers limit_conn", ngxHSL, 2, 2, nil},
 		{"limit_req", ngxHSL, 1, 3, nil},
@@ -472,7 +478,7 @@ func init() {
 		{"if_modified_since", ngxHSL, 1, 1, oneOf("off", "exact", "before")},
 		{"satisfy", ngxHSL, 1, 1, oneOf("all", "any")},
 		{"gzip_static", ngxHSL, 1, 1, oneOf("on", "off", "always")},
-		{"auth_basic_user_file", ngxHSL, 1, 1, checkKeyRef},
+		{"auth_basic_user_file", ngxHSL | ngxLimitExcept, 1, 1, checkKeyRef},
 		{"try_files", ngxServer | ngxLocation, 2, -1, nil},
 		{"internal", ngxLocation, 0, 0, nil},
 		// rewrite module
@@ -500,7 +506,7 @@ func init() {
 		{"proxy_redirect proxy_cookie_path proxy_cookie_domain", ngxHSL, 1, 2, nil},
 		{"proxy_ignore_headers proxy_next_upstream", ngxHSL, 1, -1, nil},
 		{"proxy_ssl_protocols", ngxHSL, 1, 6, tls},
-		{"proxy_ssl_trusted_certificate proxy_ssl_certificate proxy_ssl_certificate_key", ngxHSL, 1, 1, checkKeyRef},
+		{"proxy_ssl_trusted_certificate proxy_ssl_certificate proxy_ssl_certificate_key proxy_ssl_crl", ngxHSL, 1, 1, checkKeyRef},
 		{"fastcgi_param uwsgi_param scgi_param", ngxHSL, 2, 3, nil},
 		{"fastcgi_split_path_info", ngxLocation, 1, 1, nil},
 		// upstream
@@ -528,8 +534,14 @@ func nginxBlocked(name string) (string, bool) {
 		return "controls the NGINX process environment", true
 	case "stream", "mail":
 		return "stream/mail proxying is outside the HTTP service adapter", true
-	case "proxy_store", "fastcgi_store", "uwsgi_store", "scgi_store", "dav_methods", "client_body_in_file_only", "proxy_cache_path", "fastcgi_cache_path", "uwsgi_cache_path", "scgi_cache_path":
+	case "proxy_store", "fastcgi_store", "uwsgi_store", "scgi_store", "dav_methods", "client_body_in_file_only":
 		return "writes files outside the managed temp paths", true
+	case "proxy_cache_path", "fastcgi_cache_path", "uwsgi_cache_path", "scgi_cache_path":
+		// Deliberately blocked: a cache is a directory tree NGINX (and its
+		// cache manager and loader processes) write request data into; it
+		// would need its own managed, identity-pinned path like the temp
+		// directories. Configure caching outside the harness.
+		return "writes a response cache outside the managed temp paths (proxy_cache_path and the other *_cache_path directives are deliberately unsupported)", true
 	case "js", "njs", "perl":
 		return "executes embedded code", true
 	}
@@ -699,9 +711,16 @@ func (w *nginxWalk) block(d *nginxDirective, c nginxCtx, depth int) error {
 	case d.Name == "upstream" && c == ngxHTTP && len(args) == 1 && nginxName(args[0]):
 		return w.walk(d.Children, ngxUpstream, depth+1)
 	case d.Name == "map" && c == ngxHTTP && len(args) == 2 && strings.HasPrefix(args[1], "$"):
-		return entries(d, 1, 2)
+		return w.entries(d, 1, 2)
 	case d.Name == "types" && c&ngxHSL != 0 && len(args) == 0:
-		return entries(d, 2, -1)
+		return w.entries(d, 2, -1)
+	case d.Name == "limit_except" && c == ngxLocation && len(args) > 0:
+		for _, m := range args {
+			if !nginxLimitMethods[m] {
+				return d.errorf("unsupported HTTP method %q", short(m))
+			}
+		}
+		return w.walk(d.Children, ngxLimitExcept, depth+1)
 	}
 	if _, ok := nginxRules[d.Name]; ok {
 		return d.errorf("does not take a block")
@@ -709,10 +728,19 @@ func (w *nginxWalk) block(d *nginxDirective, c nginxCtx, depth int) error {
 	return d.errorf("block is not supported in %s context (unknown directives fail closed)", c)
 }
 
-// entries checks a map or types body: plain key/value lines. NGINX handles
-// a key named include there as a file include, which is refused.
-func entries(d *nginxDirective, min, max int) error {
-	for _, e := range d.Children {
+// nginxLimitMethods are the methods limit_except accepts.
+var nginxLimitMethods = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "DELETE": true, "MKCOL": true, "COPY": true, "MOVE": true, "OPTIONS": true, "PROPFIND": true, "PROPPATCH": true, "LOCK": true, "UNLOCK": true, "PATCH": true}
+
+// entries checks a map or types body: plain key/value lines. NGINX reads a
+// key named include there as a file include; it is resolved like any
+// include (inside the service prefix, bound by digest) and its lines must
+// be entries too.
+func (w *nginxWalk) entries(d *nginxDirective, min, max int) error {
+	children, err := w.expand(d.Children, 0)
+	if err != nil {
+		return err
+	}
+	for _, e := range children {
 		if e.Block || e.Name == "include" || len(e.Args)+1 < min || max >= 0 && len(e.Args)+1 > max {
 			return e.errorf("is not a supported %s entry", d.Name)
 		}
@@ -784,11 +812,33 @@ func (w *nginxWalk) once(d *nginxDirective) error {
 }
 
 func checkWorkerProcesses(w *nginxWalk, d *nginxDirective) error {
+	if d.Args[0] == "auto" {
+		// NGINX starts one worker per available CPU; the executor counts
+		// them the same way for the resource budget.
+		if n := runtime.NumCPU(); n > 16 {
+			return fmt.Errorf("auto means %d workers here; set an explicit count in 1..16", n)
+		} else {
+			w.cfg.Resources.Workers = n
+		}
+		return w.once(d)
+	}
 	if !nginxInt(d.Args, 1, 16) {
-		return fmt.Errorf("must be an integer in 1..16")
+		return fmt.Errorf("must be auto or an integer in 1..16")
 	}
 	w.cfg.Resources.Workers, _ = strconv.Atoi(d.Args[0])
 	return w.once(d)
+}
+
+// checkDisableSymlinks accepts off, on and if_not_owner, optionally with
+// from=$document_root (a literal from= path is not supported).
+func checkDisableSymlinks(_ *nginxWalk, d *nginxDirective) error {
+	if err := checkOneOf("off", "on", "if_not_owner")(nil, &nginxDirective{Args: d.Args[:1]}); err != nil {
+		return err
+	}
+	if len(d.Args) == 2 && (d.Args[0] == "off" || d.Args[1] != "from=$document_root") {
+		return fmt.Errorf("only from=$document_root is supported, with on or if_not_owner")
+	}
+	return nil
 }
 
 func checkWorkerConnections(w *nginxWalk, d *nginxDirective) error {

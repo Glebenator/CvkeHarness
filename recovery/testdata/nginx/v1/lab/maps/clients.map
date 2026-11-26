@@ -1,0 +1,4 @@
+hostnames;
+default          anonymous;
+~^key-(?<id>[a-z0-9]+)$ $id;
+*.internal.example.com internal;

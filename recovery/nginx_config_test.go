@@ -3,6 +3,7 @@ package recovery
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -288,7 +289,7 @@ func TestNGINXRejectsWithDirectiveAndLine(t *testing.T) {
 		{"http", "upstream u { server 10.0.0.1 route=a; }", "server", "parameter"},
 		{"server", "location / { proxy_store on; }", "proxy_store", "writes files"},
 		{"server", "location / { dav_methods PUT; }", "dav_methods", "writes files"},
-		{"http", "proxy_cache_path /tmp/cache keys_zone=c:10m;", "proxy_cache_path", "writes files"},
+		{"http", "proxy_cache_path /tmp/cache keys_zone=c:10m;", "proxy_cache_path", "deliberately unsupported"},
 		{"server", "proxy_temp_path /tmp;", "proxy_temp_path", "not allowed in server"},
 		{"server", "foo_bar on;", "foo_bar", "fail closed"},
 		{"server", "location / { image_filter resize 10 10; }", "image_filter", "fail closed"},
@@ -306,8 +307,10 @@ func TestNGINXRejectsWithDirectiveAndLine(t *testing.T) {
 		{"server", "location / { return ok; }", "return", "status code"},
 		{"server", "location / { set upstream x; }", "set", "$variable"},
 		{"location", "location /nested { lua_need_request_body on; }", "lua_need_request_body", "embedded code"},
-		{"http", "map $a $b { include /lab/map.conf; }", "include", "map entry"},
-		{"http", "types { include /lab/mime.types; }", "include", "types entry"},
+		// Includes in map and types bodies are resolved like any include
+		// (see the versioned fixtures); this table parses without a resolver.
+		{"http", "map $a $b { include /lab/map.conf; }", "include", "cannot be resolved here"},
+		{"http", "types { include /lab/mime.types; }", "include", "cannot be resolved here"},
 		{"http", "upstream u { server 10.0.0.1; } upstream u2 { location / {} }", "location", "not supported in upstream"},
 		{"http", "server { location / { } }", "server", "listen"},
 	} {
@@ -553,36 +556,68 @@ func TestNGINXFixedHealthBounds(t *testing.T) {
 // The parser never panics, and an accepted config contains no blocked or
 // unknown directive anywhere in its tree (map/types bodies hold entries,
 // not directives).
+// nginxNeverAllowed is the fuzz oracle's own list of directives the adapter
+// must never accept, kept apart from the grammar's allowlist and denylist.
+var nginxNeverAllowed = []string{
+	"load_module", "env", "working_directory", "lock_file", "ssl_engine", "thread_pool", "worker_rlimit_core",
+	"stream", "mail", "proxy_store", "fastcgi_store", "dav_methods", "client_body_in_file_only",
+	"proxy_cache_path", "fastcgi_cache_path", "uwsgi_cache_path", "scgi_cache_path", "perl", "perl_modules", "perl_require",
+	"js_import", "js_content", "njs", "lua_code_cache", "content_by_lua_block", "access_by_lua_file", "set_by_lua", "mruby_content_handler",
+}
+
 func FuzzNGINXConfigBoundary(f *testing.F) {
 	f.Add(testNGINXConfig())
 	for _, cfg := range acceptedNGINX {
 		f.Add(cfg)
+	}
+	fixtures, _ := filepath.Glob(filepath.Join(nginxFixtures, "*", "*.conf"))
+	for _, p := range fixtures {
+		if b, err := os.ReadFile(p); err == nil {
+			f.Add(string(b))
+		}
 	}
 	f.Add(`http { include "/etc/passwd"; }`)
 	f.Add("load_module x;\n" + testNGINXConfig())
 	f.Add(strings.Replace(testNGINXConfig(), `return 200 "original";`, `content_by_lua_block { ngx.say("x") }`, 1))
 	f.Add(strings.Replace(testNGINXConfig(), `return 200 "original";`, `"lua_code_cache" off; return 200 "original";`, 1))
 	s := prodNGINXService()
+	include := fixtureIncluder()
 	f.Fuzz(func(t *testing.T, candidate string) {
 		if len(candidate) > 64<<10 {
 			t.Skip()
 		}
-		got, err := parseNGINXConfig(s, []byte(candidate), nil)
+		got, err := parseNGINXConfig(s, []byte(candidate), include)
 		if err != nil {
 			return
 		}
 		var walk func([]*nginxDirective)
 		walk = func(ds []*nginxDirective) {
 			for _, d := range ds {
-				if reason, blocked := nginxBlocked(d.Name); blocked {
-					t.Fatalf("accepted blocked directive %q (%s)", d.Name, reason)
+				for _, never := range nginxNeverAllowed {
+					if d.Name == never {
+						t.Fatalf("accepted %q", d.Name)
+					}
+				}
+				if strings.Contains(d.Name, "_by_lua") || strings.HasPrefix(d.Name, "lua_") || strings.HasPrefix(d.Name, "js_") {
+					t.Fatalf("accepted embedded code directive %q", d.Name)
 				}
 				_, known := nginxRules[d.Name]
 				switch d.Name {
-				case "events", "http", "server", "location", "if", "upstream", "map", "types":
+				case "events", "http", "server", "location", "if", "upstream", "map", "types", "limit_except":
 					known = true
 				case "include":
-					t.Fatal("accepted an unresolved include")
+					// Resolved by the fixture includer inside the prefix.
+					target := ""
+					if len(d.Args) == 1 {
+						target = d.Args[0]
+						if !strings.HasPrefix(target, "/") {
+							target = "/lab/" + target
+						}
+					}
+					if !strings.HasPrefix(path.Clean(target), "/lab/") {
+						t.Fatalf("accepted include %v", d.Args)
+					}
+					known = true
 				}
 				if !known {
 					t.Fatalf("accepted unknown directive %q", d.Name)
@@ -593,5 +628,10 @@ func FuzzNGINXConfigBoundary(f *testing.F) {
 			}
 		}
 		walk(got.tree)
+		for _, inc := range got.Includes {
+			if !strings.HasPrefix(inc.Pattern, "/lab/") {
+				t.Fatalf("include outside the prefix: %s", inc.Pattern)
+			}
+		}
 	})
 }
