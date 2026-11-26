@@ -721,16 +721,73 @@ func (e *Engine) applyEntry(op Operation, en Entry, index int) error {
 	if err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf(".cvkeharness-%s-%04d.pending", op.ID, index)
+	tmp := pendingName(op.ID, index)
+	// writeAt unlinks its own partial file on failure.
 	if err = writeAt(p, tmp, b, en.After); err != nil {
 		return err
 	}
-	// Recheck after staging, immediately before replacing the reviewed path.
-	actual, _, err = readRegular(p, filepath.Base(en.Path), e.limits.MaxFileBytes)
+	if err = e.commitStaged(p, tmp, en, index); err != nil {
+		return discardStaged(p, tmp, err)
+	}
+	return nil
+}
+
+// commitStaged rechecks the reviewed path after staging, immediately before
+// replacing it. Every failure leaves the staged file for discardStaged.
+func (e *Engine) commitStaged(p *safefs.Dir, tmp string, en Entry, index int) error {
+	if err := e.checkpoint("staged", index); err != nil {
+		return err
+	}
+	actual, _, err := readRegular(p, filepath.Base(en.Path), e.limits.MaxFileBytes)
 	if err != nil || !matches(actual, en.Before, true) {
 		return errors.Join(fmt.Errorf("file changed while staging: %s", en.Path), err)
 	}
+	if err = e.checkpoint("rechecked", index); err != nil {
+		return err
+	}
 	return renameAt(p, tmp, filepath.Base(en.Path))
+}
+
+// pendingName is the staging file applyEntry creates beside entry index.
+// checkPath refuses every .cvkeharness- component, so no reviewed target
+// can share the name.
+func pendingName(id string, index int) string {
+	return fmt.Sprintf(".cvkeharness-%s-%04d.pending", id, index)
+}
+
+// discardStaged unlinks a staging file relative to the same verified parent
+// descriptor and syncs that directory. The original cause is always
+// returned; a failed unlink is added to it, never substituted. A missing
+// file is fine: a rename that succeeded before its directory sync failed
+// has already consumed it.
+func discardStaged(p *safefs.Dir, name string, cause error) error {
+	if err := removeAt(p, name); err != nil && !isNotExist(err) {
+		return errors.Join(cause, fmt.Errorf("remove staging file %s: %w", name, err))
+	}
+	return cause
+}
+
+// removeOrphans deletes the staging files an interrupted apply of op left
+// beside its entries. Only the exact names this engine derives from op.ID and
+// an entry index are touched, each through that entry's identity-verified
+// parent, and only while the executor lock is held, so no apply is in flight.
+// A parent that no longer verifies is skipped: nothing there is provably ours.
+func (e *Engine) removeOrphans(op Operation) error {
+	var failures []error
+	for i, en := range op.Plan.Entries {
+		if en.Action == "delete" {
+			continue
+		}
+		p, err := e.entryParent(en)
+		if err != nil {
+			continue
+		}
+		if err = removeAt(p, pendingName(op.ID, i)); err != nil && !isNotExist(err) {
+			failures = append(failures, fmt.Errorf("remove orphaned staging file beside %s: %w", en.Path, err))
+		}
+		p.Close()
+	}
+	return errors.Join(failures...)
 }
 
 // Recover only restores entries which still match this operation's output.
@@ -808,6 +865,10 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 	if err = e.save(ctx, &op, RollingBack, ""); err != nil {
 		return op, err
 	}
+	// Staging files of the abandoned apply are never reused; drop them before
+	// restoring. A failure is reported with the outcome but does not stop the
+	// restoration, which never reads them.
+	orphans := e.removeOrphans(op)
 	if err = e.checkpoint("rolling_back", -1); err != nil {
 		return op, err
 	}
@@ -826,7 +887,7 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 	}
 	if len(failures) > 0 {
 		err = e.save(context.WithoutCancel(ctx), &op, RecoveryFailed, "restoration incomplete; destination conflict or recovery artifact unavailable")
-		return op, errors.Join(append(failures, err)...)
+		return op, errors.Join(append(failures, err, orphans)...)
 	}
 	for _, en := range op.Plan.Entries {
 		if _, err = e.readMatching(en, en.Before, false); err != nil {
@@ -842,6 +903,9 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 	}
 	if err = e.save(ctx, &op, Recovered, ""); err != nil {
 		return op, err
+	}
+	if orphans != nil {
+		return op, orphans
 	}
 	return op, e.checkpoint("recovered", -1)
 }
@@ -909,8 +973,11 @@ func (e *Engine) restoreEntry(op Operation, en Entry, index int) error {
 	return renameAt(p, tmp, filepath.Base(en.Path))
 }
 
-// Reconcile performs no target mutations and never interprets an incomplete
-// operation as success. Explicit recovery remains available for interrupted work.
+// Reconcile never writes a reviewed target and never interprets an
+// incomplete operation as success. Explicit recovery remains available for
+// interrupted work. Once an operation has left Ready (failed, interrupted
+// or finished), the only files it removes are that operation's own orphaned
+// staging files (see removeOrphans).
 func (e *Engine) Reconcile(ctx context.Context, id string) (Operation, error) {
 	unlock, err := e.locked()
 	if err != nil {
@@ -926,6 +993,9 @@ func (e *Engine) Reconcile(ctx context.Context, id string) (Operation, error) {
 		err = e.save(ctx, &op, PreparationFailed, "preparation interrupted; create a fresh plan")
 	case Validating, Applying, Verifying, RollingBack:
 		err = e.save(ctx, &op, Unknown, "execution interrupted; compare target state and recover explicitly")
+	}
+	if err == nil && op.Status != Ready {
+		err = e.removeOrphans(op)
 	}
 	return op, err
 }
