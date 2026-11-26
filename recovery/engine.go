@@ -50,7 +50,7 @@ type Engine struct {
 	sshServices map[string]SSHService
 	fleet       FleetConfig
 	// Test-only transport substitution; production always invokes pinned SSH.
-	fleetCall func(context.Context, FleetHostPlan, string, string, string) (Operation, error)
+	fleetCall func(context.Context, FleetHostPlan, FleetCommand, []byte) (FleetResponse, error)
 }
 
 // New opens the executor over the v2 state database. Private recovery

@@ -11,10 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	"github.com/glebenator/cvkeharness/internal/secrets"
-	"github.com/glebenator/cvkeharness/internal/termui"
 )
 
 // Fleet deliberately supports one pre-prepared file or NGINX operation per
@@ -47,8 +43,6 @@ type FleetHost struct {
 	SSHBinary      string `json:"ssh_binary" yaml:"ssh_binary"`
 	IdentityFile   string `json:"identity_file" yaml:"identity_file"`
 	KnownHostsFile string `json:"known_hosts_file" yaml:"known_hosts_file"`
-	Executor       string `json:"executor" yaml:"executor"`
-	StatePath      string `json:"state_path" yaml:"state_path"`
 	TimeoutSeconds int    `json:"timeout_seconds" yaml:"timeout_seconds"`
 }
 type FleetConfig struct {
@@ -98,7 +92,7 @@ func (f FleetConfig) validateStatic() error {
 			return fmt.Errorf("invalid or duplicate fleet host; literal IP and unique expected executor identity required")
 		}
 		names[h.Name], targets[h.ExpectedTarget] = true, true
-		for _, p := range []string{h.SSHBinary, h.IdentityFile, h.KnownHostsFile, h.Executor, h.StatePath} {
+		for _, p := range []string{h.SSHBinary, h.IdentityFile, h.KnownHostsFile} {
 			if !fleetPath(p) {
 				return fmt.Errorf("fleet paths must be clean absolute paths with simple literal characters")
 			}
@@ -164,22 +158,20 @@ type FleetRemoteNote struct {
 	Problem   string `json:"problem"`
 }
 
-const maxRemoteNote = 256
-
-// note keeps a bounded, sanitised display copy of op's free-form problem.
-func (b *FleetBatch) note(host string, op Operation) {
-	if op.Problem == "" || len(b.Remote) >= 64 {
-		return
-	}
-	text := termui.SanitizeLine(secrets.Mask(op.Problem))
-	if len(text) > maxRemoteNote {
-		cut := maxRemoteNote
-		for cut > 0 && !utf8.RuneStart(text[cut]) {
-			cut--
+// note keeps a bounded, sanitised display copy of what a target said in
+// free form: op's problem field and the response detail. The status shown
+// is the protocol-validated one.
+func (b *FleetBatch) note(host string, op Operation, detail string) {
+	for _, text := range []string{op.Problem, detail} {
+		if text == "" || len(b.Remote) >= 64 {
+			continue
 		}
-		text = text[:cut]
+		status := op.Status
+		if !KnownStatus(status) {
+			status = ""
+		}
+		b.Remote = append(b.Remote, FleetRemoteNote{Host: host, Operation: op.ID, Status: status, Problem: boundedNote(text)})
 	}
-	b.Remote = append(b.Remote, FleetRemoteNote{Host: host, Operation: op.ID, Status: op.Status, Problem: text})
 }
 
 const FleetStopped = "rollout_stopped"
@@ -274,11 +266,46 @@ func (e *Engine) InspectBatch(ctx context.Context, id string) (FleetBatch, error
 func (e *Engine) ListBatches(ctx context.Context) ([]BatchRecord, error) {
 	return e.journal.listBatches(ctx)
 }
-func (e *Engine) callFleet(ctx context.Context, h FleetHostPlan, action, id, digest string) (Operation, error) {
-	if e.fleetCall != nil {
-		return e.fleetCall(ctx, h, action, id, digest)
+
+// fleetRequest sends c to h's executor (bound to h's expected identity) and
+// validates the response envelope. A refusal or failure is returned as a
+// response; the error is for transport and protocol failures only.
+func (e *Engine) fleetRequest(ctx context.Context, h FleetHostPlan, c FleetCommand, payload []byte) (FleetResponse, error) {
+	if c.Verb != FleetIdentity {
+		c.Target = h.Config.ExpectedTarget
 	}
-	return callFleetSSH(ctx, e.assets, h, action, id, digest)
+	if c.validate() != nil {
+		return FleetResponse{}, fmt.Errorf("invalid remote fleet request")
+	}
+	var r FleetResponse
+	var err error
+	if e.fleetCall != nil {
+		r, err = e.fleetCall(ctx, h, c, payload)
+	} else {
+		r, err = callFleetSSH(ctx, e.assets, h, c, payload)
+	}
+	if err == nil {
+		err = r.checkEnvelope()
+	}
+	return r, err
+}
+
+// callFleet runs an operation verb on h. It returns the operation the
+// target reported (possibly alongside a failure: an error is never proof
+// nothing changed) and the target's free-form detail for display. The
+// error text carries only typed codes, never remote text.
+func (e *Engine) callFleet(ctx context.Context, h FleetHostPlan, verb, id, digest string) (Operation, string, error) {
+	r, err := e.fleetRequest(ctx, h, FleetCommand{Verb: verb, ID: id, Digest: digest}, nil)
+	if err != nil {
+		return Operation{}, "", err
+	}
+	if r.Operation == nil {
+		if r.Status == FleetOK {
+			return Operation{}, r.Detail, fmt.Errorf("target answered %s without an operation", verb)
+		}
+		return Operation{}, r.Detail, fmt.Errorf("target %s %s: %s", r.Status, verb, r.Code)
+	}
+	return *r.Operation, r.Detail, nil
 }
 func validateFleetOperation(op Operation, ref FleetReference, target string) error {
 	if !hexID(ref.ID, 32) || !hexID(ref.Digest, 64) || op.ID != ref.ID || op.Digest != ref.Digest || op.Target != target || op.Plan.Version != 1 || planDigest(op.Target, op.Policy, op.Plan) != op.Digest {
@@ -352,14 +379,15 @@ func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference) (Fleet
 		if err != nil {
 			return b, err
 		}
-		op, err := e.callFleet(ctx, h, "inspect", ref.ID, ref.Digest)
+		op, detail, err := e.callFleet(ctx, h, FleetInspect, ref.ID, ref.Digest)
+		b.note(host.Name, Operation{}, detail)
 		if err != nil {
 			return b, err
 		}
 		if err = validateFleetOperation(op, ref, host.ExpectedTarget); err != nil {
 			return b, err
 		}
-		b.note(host.Name, op)
+		b.note(host.Name, op, "")
 		if op.Status != Ready {
 			return b, fmt.Errorf("remote operation must be ready")
 		}
@@ -412,12 +440,19 @@ func (e *Engine) currentFleetPlan(b FleetBatch) error {
 	}
 	return nil
 }
-func (e *Engine) inspectFleetEntry(ctx context.Context, en FleetEntry) (Operation, error) {
-	op, err := e.callFleet(ctx, en.Host, "inspect", en.Operation.ID, en.Operation.Digest)
-	if err != nil {
-		return op, err
+
+// inspectFleetEntry reads and validates en's operation on its target,
+// noting the target's free-form text on b for display.
+func (e *Engine) inspectFleetEntry(ctx context.Context, b *FleetBatch, en FleetEntry) (Operation, error) {
+	op, detail, err := e.callFleet(ctx, en.Host, FleetInspect, en.Operation.ID, en.Operation.Digest)
+	if err == nil {
+		err = validateFleetOperation(op, FleetReference{ID: en.Operation.ID, Digest: en.Operation.Digest}, en.Operation.Target)
 	}
-	err = validateFleetOperation(op, FleetReference{ID: en.Operation.ID, Digest: en.Operation.Digest}, en.Operation.Target)
+	if err == nil {
+		b.note(en.Host.Config.Name, op, detail)
+	} else {
+		b.note(en.Host.Config.Name, Operation{}, detail)
+	}
 	return op, err
 }
 func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch, error) {
@@ -449,11 +484,10 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 	// immediately before its dispatch. The target executor enforces live file,
 	// service, policy, age and capacity preconditions under its own local lock.
 	for _, en := range b.Plan.Entries {
-		op, err := e.inspectFleetEntry(ctx, en)
+		op, err := e.inspectFleetEntry(ctx, &b, en)
 		if err != nil {
 			return b, err
 		}
-		b.note(en.Host.Config.Name, op)
 		if op.Status != Ready {
 			return b, fmt.Errorf("a target operation is no longer ready")
 		}
@@ -461,7 +495,7 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 	for i, en := range b.Plan.Entries {
 		if err = ctx.Err(); err == nil {
 			var op Operation
-			op, err = e.inspectFleetEntry(ctx, en)
+			op, err = e.inspectFleetEntry(ctx, &b, en)
 			if err == nil && op.Status != Ready {
 				err = fmt.Errorf("target is no longer ready")
 			}
@@ -477,7 +511,7 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 		if err = e.checkpoint("fleet_dispatched", i); err != nil {
 			return b, err
 		}
-		op, callErr := e.callFleet(ctx, en.Host, "apply", en.Operation.ID, en.Operation.Digest)
+		op, detail, callErr := e.callFleet(ctx, en.Host, FleetApply, en.Operation.ID, en.Operation.Digest)
 		if err = e.checkpoint("fleet_responded", i); err != nil {
 			return b, err
 		}
@@ -485,7 +519,9 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 			callErr = validateFleetOperation(op, FleetReference{ID: en.Operation.ID, Digest: en.Operation.Digest}, en.Operation.Target)
 		}
 		if callErr == nil {
-			b.note(en.Host.Config.Name, op)
+			b.note(en.Host.Config.Name, op, detail)
+		} else {
+			b.note(en.Host.Config.Name, Operation{}, detail)
 		}
 		if callErr != nil {
 			return b, errors.Join(callErr, e.saveBatch(context.WithoutCancel(ctx), &b, Unknown, "dispatched target outcome is unknown; rollout stopped; inspect before recovery", nil))
@@ -528,12 +564,11 @@ func (e *Engine) ReconcileBatch(ctx context.Context, id string) (FleetBatch, err
 			allCommitted = false
 			continue
 		}
-		op, err := e.inspectFleetEntry(ctx, en)
+		op, err := e.inspectFleetEntry(ctx, &b, en)
 		if err != nil {
 			problems = append(problems, err)
 			b.Outcomes[i].State = Unknown
 		} else {
-			b.note(en.Host.Config.Name, op)
 			b.Outcomes[i].State, b.Outcomes[i].ObservedRevision = op.Status, op.Revision
 			if op.Status == Ready {
 				b.Outcomes[i].State = Unknown
@@ -584,11 +619,10 @@ func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatc
 			continue
 		}
 		en := b.Plan.Entries[i]
-		op, err := e.inspectFleetEntry(ctx, en)
+		op, err := e.inspectFleetEntry(ctx, &b, en)
 		if err != nil {
 			return b, errors.Join(err, e.saveBatch(context.WithoutCancel(ctx), &b, Unknown, "recovery inspection unavailable; no retry was dispatched", nil))
 		}
-		b.note(en.Host.Config.Name, op)
 		if op.Status == Recovered {
 			b.Outcomes[i].State = Recovered
 			b.Outcomes[i].ObservedRevision = op.Revision
@@ -605,7 +639,7 @@ func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatc
 		if err = e.checkpoint("fleet_repair_dispatched", i); err != nil {
 			return b, err
 		}
-		op, err = e.callFleet(ctx, en.Host, "recover", en.Operation.ID, en.Operation.Digest)
+		op, detail, err := e.callFleet(ctx, en.Host, FleetRecover, en.Operation.ID, en.Operation.Digest)
 		if faultErr := e.checkpoint("fleet_repair_responded", i); faultErr != nil {
 			return b, faultErr
 		}
@@ -613,9 +647,10 @@ func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatc
 			err = validateFleetOperation(op, FleetReference{ID: en.Operation.ID, Digest: en.Operation.Digest}, en.Operation.Target)
 		}
 		if err != nil {
+			b.note(en.Host.Config.Name, Operation{}, detail)
 			return b, errors.Join(err, e.saveBatch(context.WithoutCancel(ctx), &b, Unknown, "repair outcome unknown; inspect before another bounded attempt", nil))
 		}
-		b.note(en.Host.Config.Name, op)
+		b.note(en.Host.Config.Name, op, detail)
 		b.Outcomes[i].State, b.Outcomes[i].ObservedRevision = op.Status, op.Revision
 		if op.Status != Recovered {
 			return b, errors.Join(fmt.Errorf("target recovery did not verify"), e.saveBatch(ctx, &b, RecoveryFailed, "target recovery did not verify; remaining repairs stopped", nil))

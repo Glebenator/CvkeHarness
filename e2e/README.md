@@ -12,12 +12,30 @@ credentials or a model.
 | `TestRecoveryCLIJourneyWithoutModel` | `e2e` | Go toolchain | prepare, a piped "a" is never an approval, `apply --confirm`, offline `recover` without `config.yaml` |
 | `TestRecoveryDockerFaultLab` | `e2e,recoverydocker` | Docker, `alpine:latest` | process death at every journal stage, reconcile + recover, partial batches, parent symlink swap, measured capacity refusal, real ENOSPC, conflicting writer preserved |
 | `TestRecoveryDockerNGINX` | `e2e,recoverydocker` | Docker, pinned `nginx:stable-alpine@sha256:dc50…` | real master/worker reload, descriptor and impact budgets, health rollback, crash stages, dead master |
-| `TestRecoveryDockerFleet` | `e2e,recoverydocker` | Docker, `cvkeharness-recovery-vm:alpine323` | pinned SSH dispatch to two targets, lost acknowledgement, controller crash stages, conflicts, budgets, host-key and executor identity |
+| `TestRecoveryDockerFleet` | `e2e,recoverydocker` | Docker, `cvkeharness-recovery-vm:alpine323` | snippet enrolment, forced `fleet-dispatch` refusing injected commands, pinned SSH dispatch to two targets, lost acknowledgement, controller crash stages, conflicts, budgets, host-key and executor identity |
 | `TestRecoveryVM*` | `e2e,recoveryvm` | arm64 Docker host, `cvkeharness-recovery-vm:alpine323` (QEMU guest) | kernel reboot persistence, native Btrfs checkpoints/restores, managed SSH guard with CLOCK_BOOTTIME watchdog |
 
 The Docker suites fail (never skip) when Docker or an image is missing.
 Containers and networks are labelled `cvkeharness.test=recovery`, have no
 host mounts, published ports or Docker socket, and are removed afterwards.
+
+## Fleet enrolment
+
+`TestRecoveryDockerFleet` enrols each target the supported way: the
+controller prints the exact `authorized_keys` line with
+
+```bash
+cvkeharness recovery fleet enroll-snippet --from <controller-ip> --key /state/client-key.pub
+# restrict,command="/usr/local/bin/cvkeharness recovery fleet-dispatch",from="<controller-ip>" ssh-ed25519 AAAA...
+```
+
+and the line is installed unchanged as the target's `AuthorizedKeysFile`. Every
+session is forced into `fleet-dispatch`, which accepts only the fixed
+`cvke-fleet/1` grammar; the suite checks that injected commands and the same
+key used from another address are refused. No shell script or wrapper runs on
+a target. The lost-acknowledgement case adds `environment="CVKE_RECOVERY_FAULT=committed"`
+to the enrolled line (the lab sshd admits only that variable), so the lab
+binary's dispatcher exits after its engine commits and before it answers.
 
 ## Running
 

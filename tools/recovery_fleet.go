@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/recovery"
@@ -24,7 +25,7 @@ var (
 
 func (t *RecoveryFleetTool) Name() string { return RecoveryFleetName }
 func (t *RecoveryFleetTool) Description() string {
-	return "Controller for operator-enrolled remote CvkeHarness executors. hosts lists pinned SSH targets. prepare takes exact host/id/digest references already prepared on each target, inspects their immutable file or NGINX manifests, and enforces aggregate host/file/byte/service limits. Review the returned batch and exact digest before apply. Hosts run serially; any uncertain or failed outcome stops rollout. Never retry apply on a dispatched batch. reconcile (exact batch id and digest) only inspects remote journals and never resumes. recover restores dispatched operations in reverse order with a durable per-target repair-attempt ceiling; conflicting writers are preserved. inspect/list show saved evidence without contacting targets. No model/provider is needed for the same recovery fleet CLI. This tool explicitly names enrolled remote hosts and never applies their changes locally. SSH listener changes and snapshots are currently outside batch coverage."
+	return "Controller for operator-enrolled remote CvkeHarness executors. hosts lists pinned SSH targets. prepare takes exact host/id/digest references already prepared on each target, inspects their immutable file or NGINX manifests, and enforces aggregate host/file/byte/service limits. Review the returned batch and exact digest before apply. Hosts run serially; any uncertain or failed outcome stops rollout. Never retry apply on a dispatched batch. reconcile (exact batch id and digest) only inspects remote journals and never resumes. recover restores dispatched operations in reverse order with a durable per-target repair-attempt ceiling; conflicting writers are preserved. inspect/list show saved evidence without contacting targets. No model/provider is needed for the same recovery fleet CLI. This tool explicitly names enrolled remote hosts and never applies their changes locally. Each target runs only its own executor through a forced fleet-dispatch command that accepts a fixed request grammar; the target re-checks every rule. The operator-configured SSH identity file is used by path for authentication and is never read into output. SSH listener changes and snapshots are currently outside batch coverage."
 }
 func (t *RecoveryFleetTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["hosts","list","prepare","inspect","apply","recover","reconcile"]},"id":{"type":"string","pattern":"^[0-9a-f]{32}$"},"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"operations":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","properties":{"host":{"type":"string"},"id":{"type":"string"},"digest":{"type":"string"}},"required":["host","id","digest"],"additionalProperties":false}}},"required":["action"],"additionalProperties":false}`)
@@ -82,27 +83,72 @@ func (t *RecoveryFleetTool) Precheck(raw json.RawMessage) error {
 	return nil
 }
 
-// recoveryFleetEffects is the v1 mapping, kept as-is for this transplant:
-// it still lists data.credential_access for the operator-pinned SSH
-// identity, which S2-06 replaces with remote.read / remote.mutations.
-func recoveryFleetEffects(action string) []sp.Effect {
+// recoveryFleetEffects classifies a call. Local reads of saved evidence are
+// commands.read. Every call that opens an SSH session declares one remote
+// effect per host it contacts, with the host as target: remote.read when
+// it only reads target journals, remote.mutations when it changes target
+// state. remote.* covers the SSH connection itself (no network.outbound),
+// and the operator-configured SSH identity is used by path, never read
+// into output, so no credential-access effect applies. Local batch
+// evidence is filesystem.create.
+func recoveryFleetEffects(action string, hosts []string) []sp.Effect {
+	var out []sp.Effect
+	remote := func(setting, detail string) {
+		for _, h := range hosts {
+			out = append(out, sp.Effect{Setting: setting, Detail: detail, Target: h})
+		}
+	}
 	switch action {
 	case "hosts", "list", "inspect":
 		return []sp.Effect{effect(sp.SettingReadCommands, "saved fleet manifest and operator transport inspection")}
-	case "prepare", "reconcile":
-		return []sp.Effect{effect(sp.SettingReadCommands, "exact remote operation inspection"), effect(sp.SettingNetworkAccess, "operator-pinned SSH executor connections"), effect(sp.SettingCredentialAccess, "operator-configured SSH identity authentication"), effect(sp.SettingFileCreate, "durable bounded batch evidence")}
-	default: // apply, recover
-		return []sp.Effect{effect(sp.SettingRemoteMutation, "exact enrolled remote executor mutation"), effect(sp.SettingFileCreate, "remote recovery staging"), effect(sp.SettingFileOverwrite, "prepared remote file replacement/restoration"), effect(sp.SettingFileDelete, "prepared remote quarantine/removal"), effect(sp.SettingServiceChanges, "prepared remote service transaction/rollback"), effect(sp.SettingNetworkAccess, "operator-pinned SSH dispatch and health checks"), effect(sp.SettingCredentialAccess, "operator-configured SSH identity authentication")}
+	case "prepare":
+		remote(sp.SettingRemoteRead, "exact remote operation inspection over the pinned SSH transport")
+		out = append(out, effect(sp.SettingFileCreate, "durable bounded batch evidence"))
+	case "reconcile":
+		remote(sp.SettingRemoteRead, "remote journal inspection over the pinned SSH transport; never resumes a rollout")
+	case "apply":
+		remote(sp.SettingRemoteMutation, "serial dispatch of the reviewed operation through the target's own executor")
+	case "recover":
+		remote(sp.SettingRemoteMutation, "reverse-order restoration through the target's own executor")
 	}
+	return out
 }
 
-// Effects classifies the call; invalid arguments fail closed.
+// Effects classifies the call; invalid arguments fail closed. For an
+// action on a saved batch the hosts come from its verified manifest.
 func (t *RecoveryFleetTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
 	a, err := decodeFleet(raw)
 	if err != nil {
 		return nil, err
 	}
-	return recoveryFleetEffects(a.Action), nil
+	var hosts []string
+	switch a.Action {
+	case "prepare":
+		for _, ref := range a.Operations {
+			hosts = append(hosts, ref.Host)
+		}
+	case "apply", "recover", "reconcile":
+		if t.cfg.Engine == nil {
+			return nil, errRecoveryUnconstructed
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		b, err := t.batch(ctx, a)
+		if err != nil {
+			return nil, err
+		}
+		hosts = batchHosts(b)
+	}
+	return recoveryFleetEffects(a.Action, hosts), nil
+}
+
+// batch reads the saved batch a call acts on, refusing a digest mismatch.
+func (t *RecoveryFleetTool) batch(ctx context.Context, a FleetArguments) (recovery.FleetBatch, error) {
+	b, err := t.cfg.Engine.InspectBatch(ctx, a.ID)
+	if err == nil && a.Digest != b.Digest {
+		err = fmt.Errorf("reviewed batch digest does not match")
+	}
+	return b, err
 }
 
 // Review builds the approval card from the saved batch for apply/recover,
@@ -123,12 +169,9 @@ func (t *RecoveryFleetTool) Review(ctx context.Context, raw json.RawMessage) (ap
 		card.Target.Host = t.cfg.Session.Host
 		return card, nil
 	}
-	b, err := t.cfg.Engine.InspectBatch(ctx, a.ID)
+	b, err := t.batch(ctx, a)
 	if err != nil {
 		return approval.EffectCard{}, err
-	}
-	if a.Digest != b.Digest {
-		return approval.EffectCard{}, fmt.Errorf("reviewed batch digest does not match")
 	}
 	card := FleetCard(a.Action, b)
 	card.Target.Host = t.cfg.Session.Host
@@ -215,11 +258,7 @@ func (t *RecoveryFleetTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 	case "recover":
 		result, err = e.RecoverBatch(ctx, a.ID, a.Digest)
 	case "reconcile":
-		var b recovery.FleetBatch
-		if b, err = e.InspectBatch(ctx, a.ID); err == nil && b.Digest != a.Digest {
-			err = fmt.Errorf("reviewed batch digest does not match")
-		}
-		if err == nil {
+		if _, err = t.batch(ctx, a); err == nil {
 			result, err = e.ReconcileBatch(ctx, a.ID)
 		}
 	}

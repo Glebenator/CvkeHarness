@@ -14,14 +14,16 @@ import (
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/recovery"
-	"github.com/glebenator/cvkeharness/securitypolicy"
 	"gopkg.in/yaml.v3"
 )
 
 // Three disposable containers share an owned internal Docker network. They
 // expose no ports, mounts, host credentials or Docker socket. Targets receive
 // only OpenSSH's required setuid/setgid/chroot capabilities, not host privileges.
-// This is container evidence for pinned SSH dispatch; reboot remains VM-tested.
+// Each target is enrolled with the authorized_keys line "recovery fleet
+// enroll-snippet" generates, so every session is forced into fleet-dispatch;
+// no shell or wrapper runs on a target. This is container evidence for
+// pinned SSH dispatch; reboot remains VM-tested.
 func TestRecoveryDockerFleet(t *testing.T) {
 	const image = "cvkeharness-recovery-vm:alpine323"
 	docker := func(input []byte, args ...string) ([]byte, error) {
@@ -62,7 +64,11 @@ func TestRecoveryDockerFleet(t *testing.T) {
 				t.Errorf("owned container cleanup %v\n%s", err, b)
 			}
 		})
-		must("cp", binary, c+":/cvkeharness")
+		if i == 0 {
+			must("cp", binary, c+":/cvkeharness")
+		} else {
+			must("cp", binary, c+":/usr/local/bin/cvkeharness")
+		}
 		must("start", c)
 		must("exec", c, "sh", "-c", "mkdir -p /lab /state /root/.cvkeharness /run/sshd; chmod 700 /state /root/.cvkeharness; head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n' > /etc/machine-id")
 	}
@@ -75,48 +81,42 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		}
 	}
 	must("exec", controller, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/state/client-key")
-	clientPub := must("exec", controller, "cat", "/state/client-key.pub")
+	controllerIP := strings.TrimSpace(string(must("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", controller)))
+	// The supported enrolment path: the controller prints the exact line.
+	snippet, err := exec.Command("docker", "exec", controller, "/cvkeharness", "recovery", "fleet", "enroll-snippet", "--from", controllerIP, "--key", "/state/client-key.pub").Output()
+	if err != nil {
+		t.Fatalf("enroll-snippet: %v", err)
+	}
+	enrolled := strings.TrimSpace(string(snippet))
+	if want := `restrict,command="/usr/local/bin/cvkeharness recovery fleet-dispatch",from="` + controllerIP + `" ssh-ed25519 `; !strings.HasPrefix(enrolled, want) || strings.Count(enrolled, "\n") != 0 {
+		t.Fatalf("enroll snippet %q", snippet)
+	}
 	targetConfig := config.DefaultConfig()
 	targetConfig.Recovery = &recovery.Config{Roots: []string{"/lab"}}
 	targetYAML, _ := yaml.Marshal(targetConfig)
+	// The default (reasonable) policy, unchanged: fleet needs no credential
+	// access override.
 	cfg := config.DefaultConfig()
 	cfg.Recovery = &recovery.Config{}
-	// This operator-authored lab policy explicitly permits asking to use its
-	// generated identity. The default profile's credential denial is preserved.
-	if err := cfg.Security.SetOverride(securitypolicy.SettingCredentialAccess, string(securitypolicy.DecisionAsk)); err != nil {
-		t.Fatal(err)
-	}
 	cfg.Recovery.Fleet.Limits = recovery.DefaultFleetLimits()
 	for i, c := range containers[1:] {
 		// Reuse only the pinned guest's installed OpenSSH payload in the owned
 		// container; no package downloads or image/host changes are needed.
 		must("exec", c, "sh", "-c", "cp /guest/usr/sbin/sshd /usr/sbin/sshd; cp -a /guest/usr/lib/ssh /usr/lib/; cp /guest/etc/passwd /etc/passwd; cp /guest/etc/group /etc/group; cp /guest/etc/shadow /etc/shadow")
-		write(c, "/state/authorized_keys", clientPub)
+		write(c, "/state/authorized_keys", []byte(enrolled+"\n"))
 		write(c, "/root/.cvkeharness/config.yaml", targetYAML)
 		must("exec", c, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/state/host-key")
-		write(c, "/state/sshd_config", []byte("Port 2222\nListenAddress 0.0.0.0\nHostKey /state/host-key\nPidFile /state/sshd.pid\nAuthorizedKeysFile /state/authorized_keys\nPermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowUsers root\nAllowTcpForwarding no\nX11Forwarding no\nUseDNS no\n"))
-		// A lab-only wrapper kills its own SSH session after the real executable
-		// commits, proving an actual lost transport acknowledgement.
-		write(c, "/fleet-executor", []byte(`#!/bin/sh
-if [ "$6" = apply ] && [ -f /state/drop-ack ]; then
- /cvkeharness "$@" > /state/lost-response
- result=$?
- if [ "$result" = 0 ]; then
-  listener=$(cat /state/sshd.pid)
-  if [ "$PPID" != "$listener" ] && [ "$PPID" -gt 1 ]; then kill -KILL "$PPID"; fi
-  exit 86
- fi
- exit "$result"
-fi
-exec /cvkeharness "$@"
-`))
-		must("exec", c, "chmod", "700", "/fleet-executor")
+		// PermitUserEnvironment admits only the lab binary's fault switch, so
+		// a test can make the real dispatcher die after its engine commits
+		// (an actual lost acknowledgement) by adding environment= to the
+		// enrolled line.
+		write(c, "/state/sshd_config", []byte("Port 2222\nListenAddress 0.0.0.0\nHostKey /state/host-key\nPidFile /state/sshd.pid\nAuthorizedKeysFile /state/authorized_keys\nPermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowUsers root\nAllowTcpForwarding no\nX11Forwarding no\nUseDNS no\nPermitUserEnvironment CVKE_RECOVERY_FAULT\n"))
 		must("exec", c, "/usr/sbin/sshd", "-t", "-f", "/state/sshd_config")
 		must("exec", "-d", c, "/usr/sbin/sshd", "-D", "-e", "-f", "/state/sshd_config")
-		identity := must("exec", c, "/cvkeharness", "recovery", "--state", "/state/state.db", "identity")
-		var id map[string]string
-		if err := json.Unmarshal(identity, &id); err != nil {
-			t.Fatal(err)
+		identity := must("exec", "-e", "SSH_ORIGINAL_COMMAND=cvke-fleet/1 identity", c, "/usr/local/bin/cvkeharness", "recovery", "fleet-dispatch")
+		var id recovery.FleetResponse
+		if err := json.Unmarshal(identity, &id); err != nil || id.Status != recovery.FleetOK || len(id.Target) != 64 {
+			t.Fatalf("identity %v %s", err, identity)
 		}
 		ip := strings.TrimSpace(string(must("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", c)))
 		pub := strings.Fields(string(must("exec", c, "cat", "/state/host-key.pub")))
@@ -124,18 +124,35 @@ exec /cvkeharness "$@"
 			t.Fatal("missing host public key")
 		}
 		known := fmt.Sprintf("/state/known-%d", i)
-		write(controller, known, []byte(id["target"]+" "+pub[0]+" "+pub[1]+"\n"))
-		cfg.Recovery.Fleet.Hosts = append(cfg.Recovery.Fleet.Hosts, recovery.FleetHost{Name: fmt.Sprintf("host%d", i), Address: ip, Port: 2222, User: "root", ExpectedTarget: id["target"], SSHBinary: "/usr/bin/ssh", IdentityFile: "/state/client-key", KnownHostsFile: known, Executor: "/fleet-executor", StatePath: "/state/state.db", TimeoutSeconds: 10})
+		write(controller, known, []byte(id.Target+" "+pub[0]+" "+pub[1]+"\n"))
+		cfg.Recovery.Fleet.Hosts = append(cfg.Recovery.Fleet.Hosts, recovery.FleetHost{Name: fmt.Sprintf("host%d", i), Address: ip, Port: 2222, User: "root", ExpectedTarget: id.Target, SSHBinary: "/usr/bin/ssh", IdentityFile: "/state/client-key", KnownHostsFile: known, TimeoutSeconds: 10})
 	}
 	saveConfig := func() { b, _ := yaml.Marshal(cfg); write(controller, "/root/.cvkeharness/config.yaml", b) }
 	saveConfig()
+	// The controller keeps its state in /state (its fleet key and
+	// known-hosts must live in the protected state directory); targets use
+	// the default ~/.cvkeharness/state.db, which is what fleet-dispatch opens.
 	cli := func(container, fault string, args ...string) ([]byte, error) {
 		a := []string{"exec"}
 		if fault != "" {
 			a = append(a, "-e", "CVKE_RECOVERY_FAULT="+fault)
 		}
-		a = append(a, container, "/cvkeharness", "recovery", "--state", "/state/state.db")
+		if container == controller {
+			a = append(a, container, "/cvkeharness", "recovery", "--state", "/state/state.db")
+		} else {
+			a = append(a, container, "/usr/local/bin/cvkeharness", "recovery")
+		}
 		return docker(nil, append(a, args...)...)
+	}
+	// sshTarget opens one session to target i with the pinned controller
+	// key and host key, requesting remote (which the enrolled line forces
+	// into fleet-dispatch whatever it is).
+	sshTarget := func(from string, i int, remote string) ([]byte, error) {
+		h := cfg.Recovery.Fleet.Hosts[i]
+		// stdout only: the dispatcher's refusal also writes a line to stderr.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "docker", "exec", from, "/usr/bin/ssh", "-F", "none", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+h.KnownHostsFile, "-o", "HostKeyAlias="+h.ExpectedTarget, "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=5", "-i", "/state/client-key", "-p", "2222", "-l", "root", "--", h.Address, remote).Output()
 	}
 	batchCLI := func(fault string, args ...string) (recovery.FleetBatch, []byte, error) {
 		out, err := cli(controller, fault, append([]string{"fleet"}, args...)...)
@@ -200,9 +217,35 @@ exec /cvkeharness "$@"
 		assertFile(1, "serial", "original")
 		saveConfig()
 	})
+	t.Run("enrolled_key_only_reaches_fleet_dispatch", func(t *testing.T) {
+		out, err := sshTarget(controller, 0, "cvke-fleet/1 identity")
+		var r recovery.FleetResponse
+		if err != nil || json.Unmarshal(out, &r) != nil || r.Target != cfg.Recovery.Fleet.Hosts[0].ExpectedTarget {
+			t.Fatalf("protocol identity over SSH %v %s", err, out)
+		}
+		for _, remote := range []string{"id", "sh -c 'touch /lab/owned'", "cvke-fleet/1 identity; touch /lab/owned", "/usr/local/bin/cvkeharness recovery list", "cvke-fleet/1 identity $(touch /lab/owned)"} {
+			out, err = sshTarget(controller, 0, remote)
+			if err == nil || json.Unmarshal(out, &r) != nil || r.Status != recovery.FleetRefused || r.Code != recovery.CodeBadCommand {
+				t.Fatalf("%q was not refused by fleet-dispatch: %v %s", remote, err, out)
+			}
+		}
+		if _, err = docker(nil, "exec", containers[1], "test", "-e", "/lab/owned"); err == nil {
+			t.Fatal("an injected command ran on the target")
+		}
+		// from= binds the key to the controller's address.
+		key := must("exec", controller, "cat", "/state/client-key")
+		write(containers[2], "/state/client-key", key)
+		write(containers[2], cfg.Recovery.Fleet.Hosts[0].KnownHostsFile, must("exec", controller, "cat", cfg.Recovery.Fleet.Hosts[0].KnownHostsFile))
+		if out, err = sshTarget(containers[2], 0, "cvke-fleet/1 identity"); err == nil {
+			t.Fatalf("key accepted from a non-controller address: %s", out)
+		}
+		must("exec", containers[2], "rm", "-f", "/state/client-key")
+	})
 	t.Run("disconnect_after_apply_stops_second_target", func(t *testing.T) {
 		b := prepareBatch("disconnect")
-		must("exec", containers[1], "touch", "/state/drop-ack")
+		// The lab binary's dispatcher exits right after its engine commits,
+		// before answering: the controller never sees the acknowledgement.
+		write(containers[1], "/state/authorized_keys", []byte(`environment="CVKE_RECOVERY_FAULT=committed",`+enrolled+"\n"))
 		_, out, err := batchCLI("", "apply", b.ID, "--confirm", b.Digest)
 		if err == nil {
 			t.Fatal("dropped connection was reported committed")
@@ -214,7 +257,7 @@ exec /cvkeharness "$@"
 		}
 		assertFile(0, "disconnect", "changed")
 		assertFile(1, "disconnect", "original")
-		must("exec", containers[1], "rm", "/state/drop-ack")
+		write(containers[1], "/state/authorized_keys", []byte(enrolled+"\n"))
 		if _, _, err = batchCLI("", "apply", b.ID, "--confirm", b.Digest); err == nil {
 			t.Fatal("uncertain apply replayed")
 		}

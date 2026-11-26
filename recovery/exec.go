@@ -1,12 +1,14 @@
 package recovery
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/glebenator/cvkeharness/internal/proc"
@@ -38,6 +40,12 @@ type fixedCommand struct {
 	extraEnv []string
 	// stdoutCap > 0 captures stdout (failing when exceeded); 0 discards it.
 	stdoutCap int
+	// stdin, when non-nil, is the child's standard input (else the null
+	// device).
+	stdin []byte
+	// answerCodes are non-zero exit statuses whose captured stdout is still
+	// an answer (the fleet protocol's typed refusals) rather than a failure.
+	answerCodes []int
 }
 
 // command returns a fixedCommand bound to e's private temporary directory.
@@ -97,7 +105,11 @@ func (c fixedCommand) run(ctx context.Context, binary string, args ...string) ([
 	if stdoutCap <= 0 {
 		stdoutCap = 1
 	}
-	res, err := proc.Run(ctx, proc.Options{Tier: c.tier, Timeout: c.timeout, StdoutCap: stdoutCap, StderrCap: 1}, cmd)
+	opts := proc.Options{Tier: c.tier, Timeout: c.timeout, StdoutCap: stdoutCap, StderrCap: 1}
+	if c.stdin != nil {
+		opts.Stdin = bytes.NewReader(c.stdin)
+	}
+	res, err := proc.Run(ctx, opts, cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +119,7 @@ func (c fixedCommand) run(ctx context.Context, binary string, args ...string) ([
 	if res.TimedOut || res.Canceled {
 		return nil, fmt.Errorf("command timed out or was cancelled: %w", context.DeadlineExceeded)
 	}
-	if code := res.ExitCode(); code != 0 {
+	if code := res.ExitCode(); code != 0 && (res.Stages[0].Signal != "" || !slices.Contains(c.answerCodes, code)) {
 		if s := res.Stages[0].Signal; s != "" {
 			return nil, fmt.Errorf("command terminated by signal %s", s)
 		}

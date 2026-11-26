@@ -1,6 +1,11 @@
 package cmd
 
 import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
 	"github.com/glebenator/cvkeharness/recovery"
 	"github.com/glebenator/cvkeharness/tools"
 	"github.com/spf13/cobra"
@@ -68,5 +73,49 @@ func newRecoveryFleetCommand(r *recoveryCLI, run recoveryRunner) *cobra.Command 
 		c.Flags().StringVar(&confirm, "confirm", "", "Exact reviewed batch digest; authorizes bounded dispatch")
 		root.AddCommand(c)
 	}
+	root.AddCommand(newFleetEnrollSnippetCommand())
 	return root
+}
+
+// newFleetEnrollSnippetCommand prints the authorized_keys line enrolling a
+// controller key on a target. It opens no state and contacts nothing.
+func newFleetEnrollSnippetCommand() *cobra.Command {
+	var from []string
+	var key, binary string
+	c := &cobra.Command{Use: "enroll-snippet", Short: "Print the authorized_keys line that enrols this controller's key on a target", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if key == "" {
+				return fmt.Errorf("--key is required")
+			}
+			b, err := readBounded(key, 16<<10)
+			if err != nil {
+				return displayError(err)
+			}
+			line, err := recovery.FleetEnrollLine(binary, from, b)
+			if err != nil {
+				return displayError(err)
+			}
+			fmt.Fprintln(cmd.ErrOrStderr(), "This line lets the controller's key open sessions on a target only to run 'cvkeharness recovery fleet-dispatch' (no shell, terminal or forwarding), and only from "+strings.Join(from, ", ")+".")
+			fmt.Fprintln(cmd.ErrOrStderr(), "Append it to the authorized_keys file of the target account the fleet host entry names (usually ~/.ssh/authorized_keys) on every target host.")
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), line)
+			return err
+		}}
+	c.Flags().StringSliceVar(&from, "from", nil, "Controller address(es) or CIDR block(s) the key may connect from (literal IPs only)")
+	c.Flags().StringVar(&key, "key", "", "Controller public key file (OpenSSH .pub); private keys are refused")
+	c.Flags().StringVar(&binary, "binary", recovery.DefaultFleetDispatcher, "Absolute path of cvkeharness on the targets")
+	return c
+}
+
+// readBounded reads at most limit bytes of path.
+func readBounded(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		err = fmt.Errorf("%s exceeds %d bytes", path, limit)
+	}
+	return b, err
 }

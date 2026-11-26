@@ -6,22 +6,65 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-func TestFleetPolicyIncludesRemoteMutationAndCredentialUse(t *testing.T) {
-	tool := &RecoveryFleetTool{}
-	for _, setting := range []string{sp.SettingRemoteMutation, sp.SettingCredentialAccess, sp.SettingServiceChanges, sp.SettingNetworkAccess} {
-		policy := policyWith(t, map[string]string{sp.SettingCredentialAccess: "ask", setting: "deny"})
-		for _, action := range []string{"apply", "recover"} {
-			effects, err := tool.Effects(mustJSON(t, FleetArguments{Action: action, ID: strings.Repeat("a", 32), Digest: strings.Repeat("b", 64)}))
-			if err != nil {
-				t.Fatal(err)
+// The fleet mapping no longer declares credential access (which the
+// reasonable profile denies outright, so fleet could never run): reads of
+// targets are remote.read, changes remote.mutations, one per host.
+func TestFleetPolicyAcrossProfiles(t *testing.T) {
+	hosts := []string{"web1", "web2"}
+	want := map[sp.Profile]map[string]sp.Decision{
+		sp.ProfileExtraStrict: {"hosts": sp.DecisionAllow, "prepare": sp.DecisionAsk, "reconcile": sp.DecisionAsk, "apply": sp.DecisionDeny, "recover": sp.DecisionDeny},
+		sp.ProfileReasonable:  {"hosts": sp.DecisionAllow, "prepare": sp.DecisionAllow, "reconcile": sp.DecisionAllow, "apply": sp.DecisionAsk, "recover": sp.DecisionAsk},
+		sp.ProfileLLMAdvisor:  {"hosts": sp.DecisionAllow, "prepare": sp.DecisionAllow, "reconcile": sp.DecisionAllow, "apply": sp.DecisionAsk, "recover": sp.DecisionAsk},
+		sp.ProfileLessStrict:  {"hosts": sp.DecisionAllow, "prepare": sp.DecisionAllow, "reconcile": sp.DecisionAllow, "apply": sp.DecisionAsk, "recover": sp.DecisionAsk},
+		sp.ProfileMinimal:     {"hosts": sp.DecisionAllow, "prepare": sp.DecisionAllow, "reconcile": sp.DecisionAllow, "apply": sp.DecisionAllow, "recover": sp.DecisionAllow},
+	}
+	if len(want) != len(sp.Profiles()) {
+		t.Fatalf("profile table covers %d of %d profiles", len(want), len(sp.Profiles()))
+	}
+	for profile, actions := range want {
+		policy, err := sp.Resolve(&sp.Selection{Version: sp.SchemaVersion, Profile: profile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for action, decision := range actions {
+			effects := recoveryFleetEffects(action, hosts)
+			for _, e := range effects {
+				if e.Setting == sp.SettingCredentialAccess || e.Setting == sp.SettingNetworkAccess {
+					t.Fatalf("%s declares %s", action, e.Setting)
+				}
 			}
-			if v := policy.Evaluate(effects); v.Decision != sp.DecisionDeny {
-				t.Fatalf("%s bypassed %s denial", action, setting)
+			if got := policy.Evaluate(effects).Decision; got != decision {
+				t.Errorf("%s %s = %s, want %s", profile, action, got, decision)
 			}
 		}
+	}
+	for _, action := range []string{"prepare", "reconcile", "apply", "recover"} {
+		targets := map[string]bool{}
+		for _, e := range recoveryFleetEffects(action, hosts) {
+			if e.Setting == sp.SettingRemoteRead || e.Setting == sp.SettingRemoteMutation {
+				targets[e.Target] = true
+			}
+		}
+		if len(targets) != 2 || !targets["web1"] || !targets["web2"] {
+			t.Fatalf("%s remote effects do not name every host: %v", action, targets)
+		}
+	}
+	// A remote.mutations denial denies dispatch; prepare's arguments name
+	// its hosts.
+	deny := policyWith(t, map[string]string{sp.SettingRemoteMutation: "deny"})
+	if v := deny.Evaluate(recoveryFleetEffects("apply", hosts)); v.Decision != sp.DecisionDeny {
+		t.Fatal("apply bypassed a remote.mutations denial")
+	}
+	effects, err := (&RecoveryFleetTool{}).Effects(mustJSON(t, FleetArguments{Action: "prepare", Operations: []recovery.FleetReference{{Host: "web1", ID: strings.Repeat("a", 32), Digest: strings.Repeat("b", 64)}}}))
+	if err != nil || effects[0].Setting != sp.SettingRemoteRead || effects[0].Target != "web1" {
+		t.Fatalf("prepare effects %+v %v", effects, err)
+	}
+	if _, err = (&RecoveryFleetTool{}).Effects(mustJSON(t, FleetArguments{Action: "apply", ID: strings.Repeat("a", 32), Digest: strings.Repeat("b", 64)})); err == nil {
+		t.Fatal("apply effects without a verified batch")
 	}
 }
 

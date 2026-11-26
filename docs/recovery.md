@@ -416,19 +416,44 @@ its multi-host evidence is container-based rather than a fleet reboot claim.
 
 ## Bounded remote batches
 
-The controller connects to operator-enrolled literal IP addresses and invokes
-the installed target-side CvkeHarness executable. It never interprets a target
+The controller connects to operator-enrolled literal IP addresses, where the
+enrolled key can only start the installed target-side CvkeHarness dispatcher
+(`cvkeharness recovery fleet-dispatch`). It never interprets a target
 path as a controller-host path. The first batch adapter supports one already-
 prepared regular-file or NGINX operation per distinct machine/principal. SSH
 listener changes and Btrfs operations retain their separate workflows.
 
-Enrollment is an operator task: install the executable and configure recovery
-roots/services on each target; obtain its host public key through a trusted
-channel; run `cvkeharness recovery --state /STATE/state.db identity` there and
-record the returned hash. Do not learn an unknown server's identity by accepting
-its first SSH key. Create a dedicated client identity and a known-hosts file
-inside the controller's protected state directory, each mode 0600 or stricter.
-The known-hosts entry uses the expected executor hash as its alias:
+Enrollment is an operator task: install the executable (by default at
+`/usr/local/bin/cvkeharness`) and configure recovery roots/services on each
+target; obtain its host public key through a trusted channel; run
+`cvkeharness recovery identity` there as the account the controller will log in
+as and record the returned hash. Do not learn an unknown server's identity by
+accepting its first SSH key. Create a dedicated client identity and a
+known-hosts file inside the controller's protected state directory, each mode
+0600 or stricter. On the controller, print the target's `authorized_keys` line:
+
+```sh
+cvkeharness recovery fleet enroll-snippet --from 198.51.100.7 --key /var/lib/cvkeharness/state/fleet/client-key.pub
+# restrict,command="/usr/local/bin/cvkeharness recovery fleet-dispatch",from="198.51.100.7" ssh-ed25519 AAAA... comment
+```
+
+Append that line to the target account's `authorized_keys`; it is the
+supported way to enrol a host. `restrict` disables terminals and forwarding,
+`command=` forces every session into the dispatcher whatever the client asks
+for, and `from=` (literal addresses or CIDR blocks, comma-separated) binds the
+key to the controller. `--binary` names a different executable path; private
+keys are refused. The dispatcher uses the account's default state database
+(`~/.cvkeharness/state.db`) and configuration.
+
+The dispatcher accepts `SSH_ORIGINAL_COMMAND` only when it is exactly one line
+of a fixed grammar (`cvke-fleet/1 <verb> <expected-target> [arguments]`; verbs
+`identity`, `inspect`, `apply`, `recover`), with single spaces and strict
+character classes per field; it refuses an interactive session, anything else
+and any identity other than its own with a fixed error, a non-zero exit and an
+audit event, then calls its own engine in-process and writes one bounded JSON
+response. A target applies or restores only under its own policy, lock, roots
+and audit log, exactly as `recovery apply|recover <id> --confirm <digest>` run
+there would. The known-hosts entry uses the expected executor hash as its alias:
 
 ```text
 EXPECTED_TARGET_HASH ssh-ed25519 OPERATOR_VERIFIED_PUBLIC_KEY
@@ -441,8 +466,6 @@ state_db_path: /var/lib/cvkeharness/state/state.db
 security:
   version: 1
   profile: reasonable
-  overrides:
-    data.credential_access: ask
 recovery:
   fleet:
     limits:
@@ -461,16 +484,16 @@ recovery:
         ssh_binary: /usr/bin/ssh
         identity_file: /var/lib/cvkeharness/state/fleet/client-key
         known_hosts_file: /var/lib/cvkeharness/state/fleet/server-one-known
-        executor: /usr/local/bin/cvkeharness
-        state_path: /var/lib/cvkeharness/state/state.db
         timeout_seconds: 30
 ```
 
-The default reasonable profile denies credential access. The example explicitly
-allows asking to use this operator-configured identity; the feature does not
-change that policy itself. Fleet mutation is additionally checked against remote,
-file, service and network permissions. Model calls still require the exact scoped
-approval. Non-root target accounts work only within their existing filesystem and
+Fleet calls that only read target journals declare `remote.read` and calls
+that change target state declare `remote.mutations`, one effect per host; local
+reads of saved evidence are `commands.read`. The SSH identity is operator
+configuration referenced by path and never read into output, so no credential
+access is declared: under the reasonable profile, reads run and dispatch or
+restoration asks; extra_strict denies dispatch. Model calls still require the
+exact scoped approval. Non-root target accounts work only within their existing filesystem and
 service permissions; the controller never adds sudo or changes privileges.
 
 Prepare each operation with the target CLI, then create a controller request:
@@ -527,8 +550,9 @@ preserved, and a failed batch is not falsely described as globally atomic.
 
 Connections ignore ambient SSH configuration and agents, disable forwarding and
 multiplexing, require strict host-key verification and use one configured key.
-The remote command is fixed typed CLI syntax with literal paths and validated
-IDs, never model-provided shell text. This uses OpenSSH's documented
+The remote command is one line of the fixed dispatcher grammar with validated
+identities and IDs, never model-provided shell text, and the target's forced
+command refuses anything else. This uses OpenSSH's documented
 [remote command behavior](https://man.openbsd.org/ssh.1) and
 [host-key/configuration controls](https://man.openbsd.org/ssh_config.5).
 

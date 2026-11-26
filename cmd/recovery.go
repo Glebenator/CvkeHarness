@@ -367,6 +367,7 @@ func newRecoveryCommand() *cobra.Command {
 	root.AddCommand(newRecoveryCalculateCommand())
 	root.AddCommand(newRecoverySSHCommand(r, run))
 	root.AddCommand(newRecoveryFleetCommand(r, run))
+	root.AddCommand(newRecoveryFleetDispatchCommand(r))
 	root.AddCommand(&cobra.Command{Use: "identity", Short: "Show this machine/principal executor identity for operator enrollment", Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string, e *recovery.Engine) error {
 			return printRecovery(cmd, map[string]string{"target": e.Target()}, nil)
