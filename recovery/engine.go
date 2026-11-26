@@ -438,13 +438,17 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 	return op, e.checkpoint("ready", -1)
 }
 
+// save journals status/problem for op. The manifest is encoded and written
+// once, with the first record; later saves change the status alone. op's
+// status changes only once the write is durable, so a failed save leaves
+// the caller holding (and reporting) the last persisted state.
 func (e *Engine) save(ctx context.Context, op *Operation, status, problem string) error {
-	op.Status = status
-	op.Problem = problem
-	if err := encodePlan(op); err != nil {
-		return err
+	if op.Revision == 0 {
+		if err := encodePlan(op); err != nil {
+			return err
+		}
 	}
-	return e.journal.save(ctx, &op.OperationRecord)
+	return e.journal.save(ctx, &op.OperationRecord, status, problem)
 }
 
 func (e *Engine) checkpoint(stage string, index int) error {

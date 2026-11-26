@@ -136,19 +136,64 @@ func batchDigest(target, policy string, p FleetPlan) string {
 	}{target, policy, p})
 	return sum(b)
 }
+
+// saveBatch journals status/problem and the current outcomes of b. The
+// plan is encoded and written once, with the first record. On failure the
+// outcomes revert to the last durable evidence, so a caller never reports
+// progress that was not persisted.
 func (e *Engine) saveBatch(ctx context.Context, b *FleetBatch, status, problem string, claims []BatchClaim) error {
-	b.Status, b.Problem = status, problem
-	var err error
-	b.Manifest, err = json.Marshal(b.Plan)
-	if err != nil {
-		return err
+	if b.Revision == 0 {
+		var err error
+		if b.Manifest, err = json.Marshal(b.Plan); err != nil {
+			return err
+		}
 	}
-	b.Progress, err = json.Marshal(b.Outcomes)
-	if err != nil {
-		return err
+	progress, err := encodeOutcomes(b.Outcomes)
+	if err == nil {
+		err = e.journal.saveBatch(ctx, &b.BatchRecord, status, problem, progress, claims)
 	}
-	return e.journal.saveBatch(ctx, &b.BatchRecord, claims)
+	if err != nil && b.Revision != 0 {
+		if durable, derr := decodeOutcomes(b.Progress); derr == nil {
+			b.Outcomes = durable
+		}
+	}
+	return err
 }
+
+// encodeOutcomes is the journaled form of the per-entry evidence: one
+// [dispatched, status code, repairs, observed revision] integer tuple per
+// entry, which secret masking cannot alter.
+func encodeOutcomes(outcomes []FleetOutcome) (json.RawMessage, error) {
+	rows := make([][4]int64, len(outcomes))
+	for i, o := range outcomes {
+		code, err := statusCode(o.State)
+		if err != nil {
+			return nil, err
+		}
+		if o.Dispatched {
+			rows[i][0] = 1
+		}
+		rows[i][1], rows[i][2], rows[i][3] = code, int64(o.Repairs), o.ObservedRevision
+	}
+	return json.Marshal(rows)
+}
+
+func decodeOutcomes(raw json.RawMessage) ([]FleetOutcome, error) {
+	var rows [][4]int64
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, fmt.Errorf("invalid batch progress: %w", err)
+	}
+	out := make([]FleetOutcome, len(rows))
+	for i, r := range rows {
+		state, ok := statusNames[r[1]]
+		if (r[0] != 0 && r[0] != 1) || !ok || r[2] < 0 || r[2] > 3 || r[3] < 0 {
+			return nil, fmt.Errorf("invalid batch progress")
+		}
+		out[i] = FleetOutcome{Dispatched: r[0] == 1, State: state, Repairs: int(r[2]), ObservedRevision: r[3]}
+	}
+	return out, nil
+}
+
 func (e *Engine) InspectBatch(ctx context.Context, id string) (FleetBatch, error) {
 	r, err := e.journal.getBatch(ctx, id)
 	if err != nil {
@@ -158,7 +203,7 @@ func (e *Engine) InspectBatch(ctx context.Context, id string) (FleetBatch, error
 	if err = json.Unmarshal(r.Manifest, &b.Plan); err != nil {
 		return b, err
 	}
-	if err = json.Unmarshal(r.Progress, &b.Outcomes); err != nil {
+	if b.Outcomes, err = decodeOutcomes(r.Progress); err != nil {
 		return b, err
 	}
 	if !hexID(id, 32) || b.Target != e.target || b.Plan.Version != 1 || batchDigest(b.Target, b.Policy, b.Plan) != b.Digest || len(b.Outcomes) != len(b.Plan.Entries) || len(b.Outcomes) < 1 || len(b.Outcomes) > 32 {

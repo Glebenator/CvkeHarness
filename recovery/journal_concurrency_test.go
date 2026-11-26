@@ -81,8 +81,8 @@ func TestRecoveryEvidenceAndHeartbeatConcurrentStores(t *testing.T) {
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "state", "state.db")
 	s, h := openJournal(t, path), openJournal(t, path)
-	op := OperationRecord{ID: "operation", Target: "target", Policy: "policy", Status: "ready", Digest: "digest", Manifest: json.RawMessage(`{}`)}
-	if err := s.save(ctx, &op); err != nil {
+	op := OperationRecord{ID: "operation", Target: "target", Policy: "policy", Digest: "digest", Manifest: json.RawMessage(`{}`)}
+	if err := s.save(ctx, &op, Ready, ""); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -121,8 +121,8 @@ func TestRecoveryJournalCompareAndSwapUnderContention(t *testing.T) {
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "state", "state.db")
 	j := openJournal(t, path)
-	op := OperationRecord{ID: "operation", Target: "target", Policy: "policy", Status: Ready, Digest: "digest", Manifest: json.RawMessage(`{}`)}
-	if err := j.save(ctx, &op); err != nil {
+	op := OperationRecord{ID: "operation", Target: "target", Policy: "policy", Digest: "digest", Manifest: json.RawMessage(`{}`)}
+	if err := j.save(ctx, &op, Ready, ""); err != nil {
 		t.Fatal(err)
 	}
 	const writers = 8
@@ -131,8 +131,7 @@ func TestRecoveryJournalCompareAndSwapUnderContention(t *testing.T) {
 		other := openJournal(t, path)
 		go func() {
 			mine := op
-			mine.Status = Applying
-			results <- other.save(ctx, &mine)
+			results <- other.save(ctx, &mine, Applying, "")
 		}()
 	}
 	wins := 0
@@ -150,20 +149,20 @@ func TestRecoveryJournalCompareAndSwapUnderContention(t *testing.T) {
 	}
 }
 
-// Nothing the journal persists may be rewritten by the store's masking hook:
-// a manifest that would be altered is refused before it is written.
+// An ingested manifest the store's masking hook would rewrite is refused
+// before it is written.
 func TestRecoveryJournalRefusesMaskAlteredValues(t *testing.T) {
 	ctx := context.Background()
 	j := openJournal(t, filepath.Join(t.TempDir(), "state", "state.db"))
-	op := OperationRecord{ID: "operation", Target: "target", Policy: "policy", Status: Ready, Digest: "digest", Manifest: json.RawMessage(`{"path":"/srv/app/conf","password":"hunter2hunter2"}`)}
-	if err := j.save(ctx, &op); err == nil {
+	op := OperationRecord{ID: "operation", Target: "target", Policy: "policy", Digest: "digest", Manifest: json.RawMessage(`{"path":"/srv/app/conf","password":"hunter2hunter2"}`)}
+	if err := j.save(ctx, &op, Ready, ""); err == nil {
 		t.Fatal("mask-altered manifest persisted")
 	}
 	if _, err := j.get(ctx, op.ID); err == nil {
 		t.Fatal("refused operation row exists")
 	}
 	op.Manifest = json.RawMessage(`{"entries":[{"path":"/srv/app/conf","before":{"sha256":"` + sum([]byte("x")) + `"}}]}`)
-	if err := j.save(ctx, &op); err != nil {
+	if err := j.save(ctx, &op, Ready, ""); err != nil {
 		t.Fatalf("digest-only manifest refused: %v", err)
 	}
 	got, err := j.get(ctx, op.ID)

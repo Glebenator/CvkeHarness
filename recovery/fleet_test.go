@@ -334,24 +334,34 @@ func TestFleetSSHFixedArgumentsAndAssetBinding(t *testing.T) {
 	}
 }
 
+// The immutable plan is written once: a later save never re-submits it, so
+// an in-memory change cannot reach the journal, and a stale revision loses
+// the compare-and-swap.
 func TestFleetStoreRejectsImmutableRewrite(t *testing.T) {
 	f := makeFleet(t, 1)
 	b := f.prepare(t)
+	ctx := context.Background()
 	b.Plan.Impact.Files++
-	if err := f.controller.saveBatch(context.Background(), &b, Applying, "", nil); err == nil {
-		t.Fatal("immutable plan rewritten")
+	if err := f.controller.saveBatch(ctx, &b, Applying, "", nil); err != nil {
+		t.Fatal(err)
 	}
-	r, err := f.controller.journal.getBatch(context.Background(), b.ID)
+	persisted, err := f.controller.InspectBatch(ctx, b.ID)
+	if err != nil || persisted.Plan.Impact.Files != b.Plan.Impact.Files-1 {
+		t.Fatalf("immutable plan rewritten: %+v %v", persisted.Plan.Impact, err)
+	}
+	r, err := f.controller.journal.getBatch(ctx, b.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stale := r
-	r.Status = Applying
-	if err = f.controller.journal.saveBatch(context.Background(), &r, nil); err != nil {
+	if err = f.controller.journal.saveBatch(ctx, &r, Verifying, "", r.Progress, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.controller.journal.saveBatch(context.Background(), &stale, []BatchClaim{}); err == nil {
+	if err = f.controller.journal.saveBatch(ctx, &stale, Verifying, "", stale.Progress, nil); err == nil {
 		t.Fatal("stale state update accepted")
+	}
+	if err = f.controller.journal.saveBatch(ctx, &r, Verifying, "", r.Progress, []BatchClaim{{Target: "t", OperationID: "o"}}); err == nil {
+		t.Fatal("claims altered after creation")
 	}
 }
 
