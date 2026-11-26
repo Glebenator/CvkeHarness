@@ -34,14 +34,17 @@ type Options struct {
 }
 
 type Engine struct {
-	journal     *journal
-	assets      string
-	executable  string
-	roots       []string
-	limits      Limits
-	policy      string
-	target      string
-	fault       func(string, int) error
+	journal    *journal
+	assets     string
+	executable string
+	roots      []string
+	limits     Limits
+	policy     string
+	target     string
+	fault      func(string, int) error
+	// identityErr is set when the identity probe failed and the recorded
+	// identity is in use (see establishIdentity).
+	identityErr error
 	services    map[string]NGINXService
 	snapshots   map[string]SnapshotTarget
 	sshServices map[string]SSHService
@@ -139,20 +142,16 @@ func New(ctx context.Context, store *state.Store, opts Options) (*Engine, error)
 		e.roots = append(e.roots, canonical)
 	}
 	sort.Slice(e.roots, func(i, j int) bool { return len(e.roots[i]) > len(e.roots[j]) })
-	host, err := os.Hostname()
+	// The private directory exists before any subprocess runs: every child
+	// (the identity probe included) gets its TMPDIR there.
+	root, err := e.privateRoot()
 	if err != nil {
 		return nil, err
 	}
-	// Linux target-side executors include machine-id. A hostname alone is not
-	// sufficient to bind actions across machines sharing a host name.
-	machine, _ := os.ReadFile("/etc/machine-id")
-	if len(machine) == 0 {
-		machine, err = platformMachineID()
-		if err != nil {
-			return nil, err
-		}
+	defer root.Close()
+	if err = e.establishIdentity(root); err != nil {
+		return nil, err
 	}
-	e.target = sum([]byte(fmt.Sprintf("%s\x00%s\x00%d", host, strings.TrimSpace(string(machine)), os.Geteuid())))
 	return e, nil
 }
 
@@ -170,7 +169,7 @@ func (e *Engine) noArmedSSH(ctx context.Context) error {
 }
 
 func (e *Engine) locked() (func(), error) {
-	d, err := privateDirectory(e.assets)
+	d, err := e.privateRoot()
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +274,9 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return Operation{}, err
 	}
@@ -409,7 +411,12 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 	if err = e.checkpoint("preparing", -1); err != nil {
 		return op, err
 	}
-	assets, err := privateDirectory(filepath.Join(e.assets, op.ID))
+	root, err := e.privateRoot()
+	if err != nil {
+		return op, e.preparationFailed(ctx, &op, err)
+	}
+	assets, err := childPrivateDirectory(root, op.ID, true)
+	root.Close()
 	if err != nil {
 		return op, e.preparationFailed(ctx, &op, err)
 	}
@@ -507,6 +514,9 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return Operation{}, err
 	}

@@ -106,8 +106,8 @@ func sshReload(expected ServiceProcess, executable string) error {
 	return sshSignal(expected, executable, unix.SIGHUP)
 }
 
-func validateSSHConfig(ctx context.Context, s SSHService, path string) error {
-	run := fixedCommand{tier: proc.TierB, timeout: time.Duration(s.TimeoutSeconds) * time.Second}
+func (e *Engine) validateSSHConfig(ctx context.Context, s SSHService, path string) error {
+	run := e.command(proc.TierB, time.Duration(s.TimeoutSeconds)*time.Second)
 	if _, err := run.run(ctx, s.Binary, "-t", "-f", path); err != nil {
 		return fmt.Errorf("managed SSH syntax/key validation failed: %w", err)
 	}

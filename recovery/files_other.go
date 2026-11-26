@@ -30,5 +30,7 @@ func childPrivateDirectory(*safefs.Dir, string, bool) (*safefs.Dir, error) {
 }
 func moveAt(*safefs.Dir, string, *safefs.Dir, string) error { return ErrUnsupportedPlatform }
 func removeAt(*safefs.Dir, string) error                    { return ErrUnsupportedPlatform }
-func privateDirectory(string) (*safefs.Dir, error)          { return nil, ErrUnsupportedPlatform }
-func platformMachineID() ([]byte, error)                    { return nil, ErrUnsupportedPlatform }
+func openPrivateDirectory(string) (*safefs.Dir, error)      { return nil, ErrUnsupportedPlatform }
+func secureParent(*safefs.Dir) error                        { return ErrUnsupportedPlatform }
+func privateRunTemp(string) (string, func(), error)         { return "", nil, ErrUnsupportedPlatform }
+func platformMachineID(fixedCommand) ([]byte, error)        { return nil, ErrUnsupportedPlatform }

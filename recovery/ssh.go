@@ -205,6 +205,9 @@ func (e *Engine) ApplySSH(ctx context.Context, id, digest string) (Operation, er
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	op, err := e.Inspect(ctx, id)
 	if err != nil {
 		return op, err
@@ -260,7 +263,7 @@ func (e *Engine) ApplySSH(ctx context.Context, id, digest string) (Operation, er
 	if err = sshPortReady(ctx, p.Master, p.Config, p.OldPort); err != nil {
 		return op, fmt.Errorf("original SSH listener failed: %w", err)
 	}
-	if err = validateSSHConfig(ctx, p.Config, filepath.Join(e.assets, op.ID, en.Candidate)); err != nil {
+	if err = e.validateSSHConfig(ctx, p.Config, filepath.Join(e.assets, op.ID, en.Candidate)); err != nil {
 		return op, err
 	}
 	boot, now, err := sshClock()
@@ -301,7 +304,7 @@ func (e *Engine) ApplySSH(ctx context.Context, id, digest string) (Operation, er
 	if err = e.checkpoint("ssh_applied", -1); err != nil {
 		return op, err
 	}
-	if err = validateSSHConfig(ctx, p.Config, p.Config.ConfigPath); err != nil {
+	if err = e.validateSSHConfig(ctx, p.Config, p.Config.ConfigPath); err != nil {
 		return e.sshApplyFailure(ctx, op, err)
 	}
 	if err = sshReload(p.Master, p.Config.Binary); err != nil {
@@ -346,6 +349,9 @@ func (e *Engine) ConfirmSSH(ctx context.Context, id, digest string) (Operation, 
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	op, err := e.Inspect(ctx, id)
 	if err != nil {
 		return op, err
@@ -484,7 +490,7 @@ func (e *Engine) rollbackSSH(ctx context.Context, op Operation, lease *SSHLease)
 	if _, err := e.readMatching(op.Plan.Entries[0], op.Plan.Entries[0].Before, false); err != nil {
 		return fail(err)
 	}
-	if err := validateSSHConfig(ctx, p.Config, p.Config.ConfigPath); err != nil {
+	if err := e.validateSSHConfig(ctx, p.Config, p.Config.ConfigPath); err != nil {
 		return fail(err)
 	}
 	if lease == nil {

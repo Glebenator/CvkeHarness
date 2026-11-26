@@ -9,8 +9,10 @@ import (
 	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
-func platformMachineID() ([]byte, error) {
-	run := fixedCommand{tier: proc.TierA, timeout: 10 * time.Second, stdoutCap: 1 << 20}
+// platformMachineID reads the hardware UUID through ioreg, run with run's
+// private temporary directory.
+func platformMachineID(run fixedCommand) ([]byte, error) {
+	run.tier, run.timeout, run.stdoutCap = proc.TierA, 10*time.Second, 1<<20
 	b, err := run.run(context.Background(), "/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice")
 	if err != nil {
 		return nil, fmt.Errorf("read local machine identity: %w", err)

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -32,7 +31,12 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	if _, _, err := sshClock(); err != nil {
 		return err
 	}
-	dir, err := privateDirectory(filepath.Join(e.assets, "ssh-guard-"+s.Name))
+	root, err := e.privateRoot()
+	if err != nil {
+		return err
+	}
+	dir, err := childPrivateDirectory(root, "ssh-guard-"+s.Name, true)
+	root.Close()
 	if err != nil {
 		return err
 	}
@@ -109,7 +113,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	if err != nil {
 		return err
 	}
-	if err = validateSSHConfig(ctx, s, s.ConfigPath); err != nil {
+	if err = e.validateSSHConfig(ctx, s, s.ConfigPath); err != nil {
 		return err
 	}
 	// Linux's parent-death signal is bound to the creating thread. Pin this
@@ -117,11 +121,11 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	// that thread while an arbitrary goroutine migrates between OS threads.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	env, err := proc.Env(proc.TierB, proc.EnvOptions{})
+	env, cleanupTemp, err := subprocessEnv(proc.TierB, e.assets)
 	if err != nil {
 		return err
 	}
-	defer env.Cleanup()
+	defer cleanupTemp()
 	command := exec.CommandContext(ctx, s.Binary, "-D", "-e", "-f", s.ConfigPath)
 	command.Env = env.Vars
 	// stdout/stderr stay nil (the null device). proc.Harden gives the

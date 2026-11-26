@@ -320,7 +320,7 @@ func TestFleetSSHFixedArgumentsAndAssetBinding(t *testing.T) {
 	if err = os.WriteFile(h.KnownHostsFile, []byte("replaced"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = callFleetSSH(context.Background(), p, "apply", f.refs[0].ID, f.refs[0].Digest); err == nil || !strings.Contains(err.Error(), "changed") {
+	if _, err = callFleetSSH(context.Background(), f.controller.assets, p, "apply", f.refs[0].ID, f.refs[0].Digest); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Fatal(err)
 	}
 	if err = os.Remove(h.IdentityFile); err != nil {

@@ -15,7 +15,10 @@ func sshTicksNow() (uint64, error)                                        { retu
 func verifySSHProcess(ServiceProcess, string) error                       { return sshUnsupported() }
 func verifySSHGuard(SSHGuardIdentity) error                               { return sshUnsupported() }
 func sshReload(ServiceProcess, string) error                              { return sshUnsupported() }
-func validateSSHConfig(context.Context, SSHService, string) error         { return sshUnsupported() }
 func sshPortReady(context.Context, ServiceProcess, SSHService, int) error { return sshUnsupported() }
 func newSSHConnectionProof(SSHPlan, uint64) ([]ServiceProcess, error)     { return nil, sshUnsupported() }
 func (e *Engine) SuperviseSSH(context.Context, SSHService) error          { return sshUnsupported() }
+
+func (e *Engine) validateSSHConfig(context.Context, SSHService, string) error {
+	return sshUnsupported()
+}

@@ -223,7 +223,7 @@ func (e *Engine) callFleet(ctx context.Context, h FleetHostPlan, action, id, dig
 	if e.fleetCall != nil {
 		return e.fleetCall(ctx, h, action, id, digest)
 	}
-	return callFleetSSH(ctx, h, action, id, digest)
+	return callFleetSSH(ctx, e.assets, h, action, id, digest)
 }
 func validateFleetOperation(op Operation, ref FleetReference, target string) error {
 	if !hexID(ref.ID, 32) || !hexID(ref.Digest, 64) || op.ID != ref.ID || op.Digest != ref.Digest || op.Target != target || op.Plan.Version != 1 || planDigest(op.Target, op.Policy, op.Plan) != op.Digest {
@@ -266,6 +266,9 @@ func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference) (Fleet
 		return FleetBatch{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return FleetBatch{}, err
+	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return FleetBatch{}, err
 	}
@@ -360,6 +363,9 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 		return FleetBatch{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return FleetBatch{}, err
+	}
 	b, err := e.InspectBatch(ctx, id)
 	if err != nil {
 		return b, err

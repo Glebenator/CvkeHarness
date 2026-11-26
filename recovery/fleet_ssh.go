@@ -76,7 +76,7 @@ func fleetSSHArguments(h FleetHost, action, id, digest string) ([]string, error)
 	return args, nil
 }
 
-func callFleetSSH(ctx context.Context, h FleetHostPlan, action, id, digest string) (Operation, error) {
+func callFleetSSH(ctx context.Context, private string, h FleetHostPlan, action, id, digest string) (Operation, error) {
 	current, err := captureFleetHost(h.Config)
 	if err != nil {
 		return Operation{}, err
@@ -92,7 +92,7 @@ func callFleetSSH(ctx context.Context, h FleetHostPlan, action, id, digest strin
 	// into model-visible records (stderr is discarded). Operators can diagnose
 	// the fixed transport. No agent socket or ambient SSH variable reaches the
 	// child: proc.Env passes only its allowlist.
-	run := fixedCommand{tier: proc.TierB, timeout: time.Duration(h.Config.TimeoutSeconds) * time.Second, stdoutCap: 16 << 20, extraEnv: []string{"LC_ALL=C", "SSH_ASKPASS_REQUIRE=never"}}
+	run := fixedCommand{tier: proc.TierB, timeout: time.Duration(h.Config.TimeoutSeconds) * time.Second, private: private, stdoutCap: 16 << 20, extraEnv: []string{"SSH_ASKPASS_REQUIRE=never"}}
 	stdout, err := run.run(ctx, h.Config.SSHBinary, args...)
 	if err != nil {
 		return Operation{}, fmt.Errorf("fixed SSH recovery %s failed or disconnected: %w", action, err)

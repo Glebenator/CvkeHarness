@@ -18,7 +18,9 @@ func TestRecoveryPlatformRefusesFilesystemOperations(t *testing.T) {
 			t.Fatalf("expected unsupported platform, got %v", err)
 		}
 	}
-	_, err := privateDirectory(path)
+	_, err := openPrivateDirectory(path)
+	check(err)
+	_, _, err = privateRunTemp(path)
 	check(err)
 	_, err = openDirectory(path)
 	check(err)
@@ -36,7 +38,7 @@ func TestRecoveryPlatformRefusesFilesystemOperations(t *testing.T) {
 	check(err)
 	check(moveAt(nil, "old", nil, "new"))
 	check(removeAt(nil, "target"))
-	_, err = platformMachineID()
+	_, err = platformMachineID(fixedCommand{})
 	check(err)
 	_, err = snapshotInventory(context.Background(), nil, SnapshotTarget{})
 	check(err)

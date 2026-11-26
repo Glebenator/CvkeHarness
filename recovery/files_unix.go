@@ -3,6 +3,8 @@
 package recovery
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -184,36 +186,115 @@ func renameAt(dir *safefs.Dir, old, new string) error {
 	return dir.File().Sync()
 }
 
+// childPrivateDirectory creates (when create) and opens the private
+// directory name inside the verified parent: mkdirat 0700 relative to the
+// parent descriptor, an open that refuses a symlink and checks the opened
+// directory is the entry the parent holds (safefs openSame), then executor
+// ownership and mode 0700. A newly created entry is made durable by syncing
+// the parent. Nothing here resolves a path.
 func childPrivateDirectory(parent *safefs.Dir, name string, create bool) (*safefs.Dir, error) {
-	if filepath.Base(name) != name {
+	if filepath.Base(name) != name || name == "." || name == ".." {
 		return nil, fmt.Errorf("invalid private directory name")
 	}
+	created := false
 	if create {
-		if err := unix.Mkdirat(dirFD(parent), name, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
+		err := unix.Mkdirat(dirFD(parent), name, 0700)
+		if err != nil && !errors.Is(err, unix.EEXIST) {
 			return nil, err
 		}
+		created = err == nil
 	}
 	d, err := parent.OpenDir(name)
 	if err != nil {
 		return nil, err
 	}
-	i, err := d.File().Stat()
-	if err != nil {
+	if err = privateOwned(d); err != nil {
 		d.Close()
 		return nil, err
 	}
-	s := i.Sys().(*syscall.Stat_t)
-	if i.Mode().Perm() != 0700 || int(s.Uid) != os.Geteuid() {
-		d.Close()
-		return nil, fmt.Errorf("quarantine directory is not private")
-	}
-	if create {
+	if created {
 		if err = parent.File().Sync(); err != nil {
 			d.Close()
 			return nil, err
 		}
 	}
 	return d, nil
+}
+
+// privateOwned requires d to be owned by the executor with mode 0700.
+func privateOwned(d *safefs.Dir) error {
+	i, err := d.File().Stat()
+	if err != nil {
+		return err
+	}
+	s := i.Sys().(*syscall.Stat_t)
+	if i.Mode().Perm() != 0700 || int(s.Uid) != os.Geteuid() {
+		return fmt.Errorf("recovery private directory %s must be owned by the executor with mode 0700", d.RealPath())
+	}
+	return nil
+}
+
+// secureParent requires d (the state directory every private recovery
+// directory descends from) to be owned by the executor and writable by
+// nobody else, so no other principal can rename entries inside it.
+func secureParent(d *safefs.Dir) error {
+	i, err := d.File().Stat()
+	if err != nil {
+		return err
+	}
+	s := i.Sys().(*syscall.Stat_t)
+	if i.Mode().Perm()&0022 != 0 || int(s.Uid) != os.Geteuid() {
+		return fmt.Errorf("state directory %s must be owned by the executor and not group/other-writable", d.RealPath())
+	}
+	return nil
+}
+
+// openPrivateDirectory opens an existing private directory by path through
+// the descriptor walk (no symlinks) and checks ownership and mode.
+func openPrivateDirectory(path string) (*safefs.Dir, error) {
+	d, err := openDirectory(path)
+	if err != nil {
+		return nil, err
+	}
+	if err = privateOwned(d); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// privateRunTemp creates a fresh private directory for one subprocess under
+// <private>/tmp, each component created relative to a verified parent
+// descriptor. cleanup removes it without following symlinks.
+func privateRunTemp(private string) (string, func(), error) {
+	root, err := openPrivateDirectory(private)
+	if err != nil {
+		return "", nil, err
+	}
+	defer root.Close()
+	tmp, err := childPrivateDirectory(root, "tmp", true)
+	if err != nil {
+		return "", nil, err
+	}
+	defer tmp.Close()
+	random := make([]byte, 8)
+	if _, err = rand.Read(random); err != nil {
+		return "", nil, err
+	}
+	name := "run-" + hex.EncodeToString(random)
+	run, err := childPrivateDirectory(tmp, name, true)
+	if err != nil {
+		return "", nil, err
+	}
+	run.Close()
+	parent := tmp.RealPath()
+	cleanup := func() {
+		if r, err := os.OpenRoot(parent); err == nil {
+			_ = r.RemoveAll(name)
+			r.Close()
+		}
+	}
+	return filepath.Join(parent, name), cleanup, nil
 }
 
 func moveAt(from *safefs.Dir, old string, to *safefs.Dir, name string) error {
@@ -231,26 +312,4 @@ func removeAt(dir *safefs.Dir, name string) error {
 		return err
 	}
 	return dir.File().Sync()
-}
-
-func privateDirectory(path string) (*safefs.Dir, error) {
-	// New recovery trees are created underneath an already secured state parent.
-	if err := os.MkdirAll(path, 0700); err != nil {
-		return nil, err
-	}
-	d, err := openDirectory(path)
-	if err != nil {
-		return nil, err
-	}
-	i, err := d.File().Stat()
-	if err != nil {
-		d.Close()
-		return nil, err
-	}
-	s := i.Sys().(*syscall.Stat_t)
-	if i.Mode().Perm() != 0700 || int(s.Uid) != os.Geteuid() {
-		d.Close()
-		return nil, fmt.Errorf("recovery directory must be owned by executor and mode 0700")
-	}
-	return d, nil
 }

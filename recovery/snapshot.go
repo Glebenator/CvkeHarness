@@ -167,7 +167,9 @@ func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
 	if err != nil || fs != h.identity.Filesystem {
 		return nil, fmt.Errorf("snapshot source is a mount point or crosses a filesystem")
 	}
-	h.store, err = privateDirectory(cfg.Store)
+	// The sibling store is created relative to the verified parent
+	// descriptor, never by path.
+	h.store, err = childPrivateDirectory(h.parent, filepath.Base(cfg.Store), true)
 	if err != nil {
 		return nil, err
 	}
@@ -206,6 +208,9 @@ func (e *Engine) PrepareSnapshot(ctx context.Context, name string) (Operation, e
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return Operation{}, err
 	}
@@ -255,6 +260,9 @@ func (e *Engine) PrepareSnapshotRestore(ctx context.Context, id, digest string) 
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return Operation{}, err
 	}
@@ -345,6 +353,9 @@ func (e *Engine) runSnapshot(ctx context.Context, id, digest string, resume bool
 		return op, nil
 	}
 	if !resume {
+		if err = e.fresh(); err != nil {
+			return op, err
+		}
 		if op.Status != Ready || op.Policy != e.policy || time.Since(op.Plan.CreatedAt) > time.Duration(op.Plan.Limits.MaxAgeSeconds)*time.Second {
 			return op, fmt.Errorf("snapshot plan is stale, already started or has a different policy")
 		}

@@ -472,17 +472,18 @@ func (e *Engine) validateStaged(ctx context.Context, op Operation) error {
 	if err = writeAt(dir, name, b, Fingerprint{}); err != nil {
 		return err
 	}
-	err = validateServiceConfig(ctx, p, filepath.Join(filepath.Dir(p.Config.ConfigPath), name))
+	err = e.validateServiceConfig(ctx, p, filepath.Join(filepath.Dir(p.Config.ConfigPath), name))
 	return discardStaged(dir, name, err)
 }
 
-func validateServiceConfig(ctx context.Context, p ServicePlan, path string) error {
+func (e *Engine) validateServiceConfig(ctx context.Context, p ServicePlan, path string) error {
 	if err := verifyServiceIdentity(p); err != nil {
 		return err
 	}
 	// NGINX diagnostics can include raw configuration. Never return or persist
 	// them, and never accumulate unbounded child output in memory.
-	run := fixedCommand{tier: proc.TierB, timeout: time.Duration(p.Config.TimeoutSeconds) * time.Second, dir: p.Config.Prefix}
+	run := e.command(proc.TierB, time.Duration(p.Config.TimeoutSeconds)*time.Second)
+	run.dir = p.Config.Prefix
 	if _, err := run.run(ctx, p.Config.Binary, "-t", "-e", "stderr", "-p", p.Config.Prefix, "-c", path); err != nil {
 		return fmt.Errorf("NGINX syntax validation failed (diagnostic content suppressed): %w", err)
 	}
@@ -493,7 +494,7 @@ func (e *Engine) reloadService(ctx context.Context, op Operation) error {
 	p := *op.Plan.Service
 	// Validate the actual destination again: staged validation alone is not
 	// evidence that the installed file is still valid.
-	if err := validateServiceConfig(ctx, p, p.Config.ConfigPath); err != nil {
+	if err := e.validateServiceConfig(ctx, p, p.Config.ConfigPath); err != nil {
 		return err
 	}
 	previous, err := serviceWorkers(p.Master)
