@@ -268,7 +268,7 @@ func (b *CLIBroker) promptTier2(ctx context.Context, style cardStyler, target st
 	w.line("    ", "    ", style.bold(target))
 	switch {
 	case target == card.Operation.label():
-		w.line("", "  ", style.redBold(fmt.Sprintf("Approving allows this operation and %d paths listed above.", operationPathCount(card))))
+		w.line("", "  ", style.redBold("Approving allows this operation and "+operationPaths(card)+" listed above."))
 	case others == 1:
 		w.line("", "  ", style.redBold("Approving also allows the 1 other target listed under Targets above."))
 	case others > 1:

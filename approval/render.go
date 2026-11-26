@@ -241,7 +241,7 @@ func formatTargets(card EffectCard, retype bool) string {
 		shown := displayLine(t)
 		if t == salient {
 			if t == card.Operation.label() {
-				shown += fmt.Sprintf(" (re-type to approve this operation and %d paths)", operationPathCount(card))
+				shown += " (re-type to approve this operation and " + operationPaths(card) + ")"
 			} else {
 				shown += " (re-type)"
 			}

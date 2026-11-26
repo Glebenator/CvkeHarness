@@ -178,6 +178,9 @@ func (r *recoveryCLI) authorize(cmd *cobra.Command, a authorization) error {
 		card := a.card
 		card.Effects = effects
 		card.Target.Host = host
+		if r.cfg.Target != nil {
+			card.Target.Environment = r.cfg.Target.Environment
+		}
 		card.Tier = max(card.Tier, approval.Tier1)
 		card.Summary += " · digest " + a.digest
 		if card.SalientTarget == "" {

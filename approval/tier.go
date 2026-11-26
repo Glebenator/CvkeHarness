@@ -3,6 +3,7 @@ package approval
 import (
 	"encoding/hex"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
@@ -474,12 +475,15 @@ func (b *OperationBinding) label() string {
 	return label
 }
 
-func operationPathCount(card EffectCard) int {
+func operationPaths(card EffectCard) string {
 	paths := make(map[string]struct{})
 	for _, change := range card.Changes {
 		if change.Kind == ChangeFile {
 			paths[change.Subject] = struct{}{}
 		}
 	}
-	return len(paths)
+	if len(paths) == 1 {
+		return "1 path"
+	}
+	return strconv.Itoa(len(paths)) + " paths"
 }
