@@ -879,8 +879,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S3-04" data-status="in-progress" data-note="wave 10">
-        <input type="checkbox" aria-label="S3-04" />
+      <li class="task" id="S3-04" data-status="done" data-note="Gemini 4 Neon · fake-crontab tests incl. TOCTOU abort pass · unreviewed; not yet registered for the agent (cron CLI works)">
+        <input type="checkbox" checked aria-label="S3-04" />
         <div>
           <div class="task-head"><span class="task-id">S3-04</span><span class="task-title">Transplant &amp; harden <code>systemcron/</code> + <code>system_cron_manage</code></span></div>
           <div class="task-desc">Validate <code>name</code> against <code>\n\r\x00</code> and leading <code>#</code>; classify scheduled command via <code>AssessShellCommand</code>; unambiguous 1-based line/id/hash targeting; SHA-256 CAS check on <code>crontab -l</code> before install; route confirmation through unified <code>ApprovalBroker</code>; mask <code>show</code> &amp; audit.</div>
