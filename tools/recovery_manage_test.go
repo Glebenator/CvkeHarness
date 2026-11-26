@@ -13,6 +13,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/shell"
 	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/state"
@@ -404,5 +405,34 @@ func TestRecoveryResultMasksBeforeTruncating(t *testing.T) {
 	out, err := recoveryResult(payload, limit, nil)
 	if err != nil || !out.Truncated || strings.Contains(out.Output, literal[:len(literal)/2]) {
 		t.Fatalf("secret fragment survived truncation: %+v %v", out, err)
+	}
+}
+
+// Without an interactive working directory (the target side of a fleet
+// session, or any caller that does not know one) every mutated path carries
+// the unknown/critical effect, so a profile that denies those denies the
+// change whatever the root.
+func TestRecoveryEffectsWithoutWorkingDirectory(t *testing.T) {
+	e, target := recoveryFixture(t)
+	path := filepath.Join(target, "app.conf")
+	writeFile(t, path, "old")
+	op := prepareOp(t, e, recovery.Change{Action: "replace", Path: path, Content: "new"})
+	unknown := func(s RecoverySession) bool {
+		for _, effect := range recoveryOperationEffects("apply", op, s) {
+			if effect.Setting == sp.SettingUnknownCommands && effect.Target == path {
+				return true
+			}
+		}
+		return false
+	}
+	if !unknown(RecoverySession{Local: true}) || !unknown(RecoverySession{Local: true, Home: target}) {
+		t.Fatal("no unknown effect without a working directory")
+	}
+	// (macOS temp directories lie under /var, a critical tree.)
+	if !shell.CriticalMutation(path, "") && unknown(RecoverySession{Local: true, WorkDir: target}) {
+		t.Fatal("unknown effect inside the working directory")
+	}
+	if !unknown(RecoverySession{Local: true, WorkDir: filepath.Join(target, "elsewhere")}) {
+		t.Fatal("no unknown effect outside the working directory")
 	}
 }

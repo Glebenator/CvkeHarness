@@ -31,7 +31,11 @@ const (
 type RecoverySession struct {
 	// Host is the session's host label. It is shown as the target host on
 	// every recovery card.
-	Host          string
+	Host string
+	// Home is the session account's home directory, for the critical-path
+	// rule. WorkDir is the interactive working directory; when it is empty
+	// (the target side of a fleet session, or any caller without one) every
+	// mutated path carries the unknown/critical effect.
 	Home, WorkDir string
 	// Local reports that the session's active target is this machine, the
 	// one the recovery engine runs on. When false (a remote or ambiguous
@@ -277,11 +281,28 @@ func fileEffect(en recovery.Entry, restore bool) sp.Effect {
 // adapter's service, network or native snapshot effects. The operator CLI
 // evaluates the same effects.
 func RecoveryOperationEffects(action string, op recovery.Operation) []sp.Effect {
-	return recoveryOperationEffects(action, op, RecoverySession{})
+	return withPathEffects(manifestEffects(action, op), func(p string) bool { return shell.CriticalMutation(p, "") })
 }
 
+// recoveryOperationEffects is RecoveryOperationEffects for session: a path
+// that is critical, outside its working directory, or mutated without one
+// carries the unknown/critical effect.
 func recoveryOperationEffects(action string, op recovery.Operation, session RecoverySession) []sp.Effect {
-	out := manifestEffects(action, op)
+	return withPathEffects(manifestEffects(action, op), func(p string) bool {
+		return shell.CriticalMutation(p, session.Home) || session.WorkDir == "" || !pathWithin(p, session.WorkDir)
+	})
+}
+
+// RecoverySessionEffects is the effect set the operator CLI and the fleet
+// dispatcher evaluate for action on op in session (the agent's tools
+// evaluate the same through Effects).
+func RecoverySessionEffects(action string, op recovery.Operation, session RecoverySession) []sp.Effect {
+	return recoveryOperationEffects(action, op, session)
+}
+
+// withPathEffects adds one unknown-commands effect per distinct file target
+// flagged reports.
+func withPathEffects(out []sp.Effect, flagged func(string) bool) []sp.Effect {
 	seen := make(map[string]bool)
 	for _, e := range out {
 		switch e.Setting {
@@ -293,8 +314,8 @@ func recoveryOperationEffects(action string, op recovery.Operation, session Reco
 			continue
 		}
 		seen[e.Target] = true
-		if shell.CriticalMutation(e.Target, session.Home) || (session.WorkDir != "" && !pathWithin(e.Target, session.WorkDir)) {
-			out = append(out, sp.Effect{Setting: sp.SettingUnknownCommands, Target: e.Target, Detail: "mutation targets a critical path or a path outside the working directory"})
+		if flagged(e.Target) {
+			out = append(out, sp.Effect{Setting: sp.SettingUnknownCommands, Target: e.Target, Detail: "mutation targets a critical path, a path outside the working directory, or runs without one"})
 		}
 	}
 	return out

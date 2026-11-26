@@ -14,6 +14,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/recovery"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -91,9 +92,21 @@ func TestRecoveryDockerFleet(t *testing.T) {
 	if want := `restrict,command="/usr/local/bin/cvkeharness recovery fleet-dispatch",from="` + controllerIP + `" ssh-ed25519 `; !strings.HasPrefix(enrolled, want) || strings.Count(enrolled, "\n") != 0 {
 		t.Fatalf("enroll snippet %q", snippet)
 	}
-	targetConfig := config.DefaultConfig()
-	targetConfig.Recovery = &recovery.Config{Roots: []string{"/lab"}}
-	targetYAML, _ := yaml.Marshal(targetConfig)
+	// A target applies its own policy to controller requests and delegates
+	// them only with remote.mutations: allow (see README "What enrolling a
+	// controller delegates"); targetYAMLWith builds the variants.
+	targetYAMLWith := func(remoteMutations string) []byte {
+		c := config.DefaultConfig()
+		c.Recovery = &recovery.Config{Roots: []string{"/lab"}}
+		if remoteMutations != "" {
+			if err := c.Security.SetOverride(sp.SettingRemoteMutation, remoteMutations); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, _ := yaml.Marshal(c)
+		return b
+	}
+	targetYAML := targetYAMLWith("allow")
 	// The default (reasonable) policy, unchanged: fleet needs no credential
 	// access override.
 	cfg := config.DefaultConfig()
@@ -342,6 +355,21 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		}
 		if got := strings.TrimSpace(string(must("exec", containers[1], "cat", "/etc/hostname"))); got == "owned" {
 			t.Fatal("refused plan changed the target")
+		}
+	})
+	t.Run("target_policy_gates_controller_requests", func(t *testing.T) {
+		defer write(containers[1], "/root/.cvkeharness/config.yaml", targetYAML)
+		for policy, code := range map[string]string{"": recovery.CodeLocalApproval, "deny": recovery.CodePolicyDenied} {
+			write(containers[1], "/root/.cvkeharness/config.yaml", targetYAMLWith(policy))
+			writePlans("gated")
+			out, err := cli(controller, "", "fleet", "prepare", "--request", "/state/batch.json")
+			if err == nil || !bytes.Contains(out, []byte(code)) {
+				t.Fatalf("remote.mutations %q: prepare not refused with %s: %v %s", policy, code, err, out)
+			}
+			if code == recovery.CodeLocalApproval && !bytes.Contains(out, []byte("remote.mutations: allow")) {
+				t.Fatalf("ask refusal does not explain delegation: %s", out)
+			}
+			assertFile(0, "gated", "original")
 		}
 	})
 	t.Run("typed_diagnostics_on_live_target", func(t *testing.T) {

@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,5 +42,31 @@ func TestRecoveryRequestFileRefusesDuplicateKeys(t *testing.T) {
 	var fleet fleetPrepareFile
 	if err := decodeFile(write(`{"operations":[{"host":"a","id":"1","digest":"2","host":"b"}]}`), 1<<20, &fleet); err == nil {
 		t.Error("duplicate key in a fleet request accepted")
+	}
+}
+
+// The enrol snippet tells the operator what enrolling delegates.
+func TestFleetEnrollSnippetExplainsDelegation(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blob []byte
+	for _, p := range [][]byte{[]byte("ssh-ed25519"), pub} {
+		blob = binary.BigEndian.AppendUint32(blob, uint32(len(p)))
+		blob = append(blob, p...)
+	}
+	key := filepath.Join(t.TempDir(), "key.pub")
+	if err := os.WriteFile(key, []byte("ssh-ed25519 "+base64.StdEncoding.EncodeToString(blob)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runRecovery(t, "", "fleet", "enroll-snippet", "--from", "10.0.0.5", "--key", key)
+	if err != nil || !strings.HasPrefix(out, `restrict,command=`) {
+		t.Fatalf("%v %q", err, out)
+	}
+	for _, want := range []string{"remote.mutations: allow", "needing local approval", "delegates every non-denied change", "outside recovery.roots"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q: %s", want, stderr)
+		}
 	}
 }

@@ -20,6 +20,9 @@ type fleetFixture struct {
 	calls      []string
 	loseHost   string
 	failRepair bool
+	// refuse makes a host's target authorizer refuse verb (host:verb) with
+	// a typed code, as a target whose policy says ask or deny does.
+	refuse map[string]string
 }
 
 func makeFleet(t *testing.T, n int) *fleetFixture {
@@ -63,7 +66,13 @@ func makeFleet(t *testing.T, n int) *fleetFixture {
 		if cmd.Verb == FleetRecover && f.failRepair {
 			return FleetResponse{}, errors.New("repair transport failed")
 		}
-		r := target.ServeFleet(ctx, cmd, bytes.NewReader(payload), func(context.Context, string, Operation) error { return nil })
+		authorize := func(_ context.Context, verb string, _ Operation) error {
+			if code := f.refuse[h.Config.Name+":"+verb]; code != "" {
+				return &FleetAuthError{Code: code, Reason: "target policy: " + code}
+			}
+			return nil
+		}
+		r := target.ServeFleet(ctx, cmd, bytes.NewReader(payload), authorize)
 		if cmd.Verb == FleetApply && h.Config.Name == f.loseHost && r.Status == FleetOK {
 			return FleetResponse{}, errors.New("lost acknowledgement after apply")
 		}
@@ -437,5 +446,91 @@ func TestFleetStoppedBeforeDispatchIsNotRecovered(t *testing.T) {
 		if err != nil || op.Status != Ready {
 			t.Fatalf("target %d: %s %v", i, op.Status, err)
 		}
+	}
+}
+
+// A target whose own policy refuses the controller's apply has run
+// nothing: the rollout stops cleanly at that host, which is reported as
+// never dispatched (not as an unknown outcome), and the controller says how
+// the target can delegate.
+func TestFleetTargetPolicyRefusalStopsRollout(t *testing.T) {
+	for _, code := range []string{CodeLocalApproval, CodePolicyDenied} {
+		f := makeFleet(t, 2)
+		b := f.prepare(t)
+		ctx := context.Background()
+		f.refuse = map[string]string{"host1:" + FleetApply: code}
+		b, err := f.controller.ApplyBatch(ctx, b.ID, b.Digest)
+		if err == nil || b.Status != FleetStopped || !b.Outcomes[0].Dispatched || b.Outcomes[1].Dispatched || b.Outcomes[1].State != Ready {
+			t.Fatalf("%s: apply %s %v %+v", code, b.Status, err, b.Outcomes)
+		}
+		if !strings.Contains(err.Error(), code) || (code == CodeLocalApproval && !strings.Contains(err.Error(), "remote.mutations: allow")) {
+			t.Fatalf("%s: refusal not explained: %v", code, err)
+		}
+		content(t, f.paths[0], "changed")
+		content(t, f.paths[1], "original")
+		if b, err = f.controller.ReconcileBatch(ctx, b.ID); err != nil || b.Status != FleetStopped || !strings.Contains(b.Problem, "host1") {
+			t.Fatalf("%s: reconcile %s %q %v", code, b.Status, b.Problem, err)
+		}
+		if b, err = f.controller.RecoverBatch(ctx, b.ID, b.Digest); err != nil || b.Status != Recovered {
+			t.Fatalf("%s: recover %s %v", code, b.Status, err)
+		}
+		content(t, f.paths[0], "original")
+	}
+}
+
+// A target refusing restoration keeps its operation as inspected; the
+// attempt does not consume a repair.
+func TestFleetTargetPolicyRefusesRecover(t *testing.T) {
+	f := makeFleet(t, 1)
+	b := f.prepare(t)
+	ctx := context.Background()
+	b, err := f.controller.ApplyBatch(ctx, b.ID, b.Digest)
+	if err != nil || b.Status != Committed {
+		t.Fatalf("apply %s %v", b.Status, err)
+	}
+	f.refuse = map[string]string{"host0:" + FleetRecover: CodeLocalApproval}
+	b, err = f.controller.RecoverBatch(ctx, b.ID, b.Digest)
+	if err == nil || !strings.Contains(err.Error(), "remote.mutations: allow") || b.Status != RecoveryFailed || b.Outcomes[0].State != Committed || b.Outcomes[0].Repairs != 0 {
+		t.Fatalf("recover %s %v %+v", b.Status, err, b.Outcomes)
+	}
+	content(t, f.paths[0], "changed")
+	f.refuse = nil
+	if b, err = f.controller.RecoverBatch(ctx, b.ID, b.Digest); err != nil || b.Status != Recovered {
+		t.Fatalf("recover after delegation %s %v", b.Status, err)
+	}
+}
+
+// The target asks its authorizer before preparing anything, with the
+// requested paths, and fails closed without one.
+func TestFleetServePrepareIsAuthorized(t *testing.T) {
+	f := makeFleet(t, 1)
+	e := f.targets[0]
+	ctx := context.Background()
+	payload := `{"changes":[{"action":"replace","path":"` + f.paths[0] + `","content":"x"}],"service":""}`
+	var seen []Operation
+	refuse := func(_ context.Context, verb string, op Operation) error {
+		if verb != FleetPrepare {
+			t.Fatalf("verb %s", verb)
+		}
+		seen = append(seen, op)
+		return &FleetAuthError{Code: CodeLocalApproval, Reason: "needs local approval"}
+	}
+	r := e.ServeFleet(ctx, FleetCommand{Verb: FleetPrepare, Target: e.target}, strings.NewReader(payload), refuse)
+	if r.Status != FleetRefused || r.Code != CodeLocalApproval || r.Operation != nil || r.Detail != "needs local approval" {
+		t.Fatalf("refused prepare %+v", r)
+	}
+	if len(seen) != 1 || len(seen[0].Plan.Entries) != 1 || seen[0].Plan.Entries[0].Path != f.paths[0] || seen[0].Plan.Entries[0].Action != "replace" || seen[0].ID != "" {
+		t.Fatalf("authorizer saw %+v", seen)
+	}
+	r = e.ServeFleet(ctx, FleetCommand{Verb: FleetPrepare, Target: e.target}, strings.NewReader(payload), nil)
+	if r.Status != FleetRefused || r.Code != CodeNotAuthorized {
+		t.Fatalf("unauthorized prepare %+v", r)
+	}
+	r = e.ServeFleet(ctx, FleetCommand{Verb: FleetPrepare, Target: e.target}, strings.NewReader(payload), func(context.Context, string, Operation) error { return errors.New("untyped") })
+	if r.Code != CodeNotAuthorized {
+		t.Fatalf("untyped refusal %+v", r)
+	}
+	if ops, err := e.List(ctx); err != nil || len(ops) != 1 {
+		t.Fatalf("a refused prepare journaled an operation: %d %v", len(ops), err)
 	}
 }

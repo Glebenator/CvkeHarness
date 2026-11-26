@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -191,13 +192,58 @@ const (
 	CodeUnsupported     = "unsupported"
 	CodeDiagFailed      = "diagnostic_failed"
 	CodeOutputLimit     = "output_limit"
+	// CodePolicyDenied: the target's own security policy denies the change.
+	CodePolicyDenied = "policy_denied"
+	// CodeLocalApproval: the target's policy asks for approval and no
+	// operator is present on the target. The target delegates fleet changes
+	// only with remote.mutations: allow; otherwise its operator confirms
+	// locally ("recovery apply|recover <id> --confirm <digest>").
+	CodeLocalApproval = "local_approval_required"
 )
+
+// FleetAuthError is a FleetAuthorizer's typed refusal: Code
+// (CodePolicyDenied or CodeLocalApproval) goes on the wire; Reason is a
+// bounded display note.
+type FleetAuthError struct{ Code, Reason string }
+
+func (e *FleetAuthError) Error() string { return e.Reason }
+
+// fleetAuthHint explains an authorization code for the controller's
+// operator. It is derived from the typed code only, never from remote text.
+func fleetAuthHint(code string) string {
+	switch code {
+	case CodePolicyDenied:
+		return "the target's own security policy denies this change"
+	case CodeLocalApproval:
+		return "the target's policy asks for approval and no operator is present there: set remote.mutations: allow in the target's security policy to delegate fleet changes to enrolled controllers, or have the target's operator confirm it locally with 'cvkeharness recovery apply|recover <id> --confirm <digest>'"
+	}
+	return ""
+}
+
+// FleetCodeError is a target's typed refusal or failure of one verb, as
+// the controller reports it.
+type FleetCodeError struct{ Status, Verb, Code string }
+
+func (e *FleetCodeError) Error() string {
+	msg := "target " + e.Status + " " + e.Verb + ": " + e.Code
+	if hint := fleetAuthHint(e.Code); hint != "" {
+		msg += " (" + hint + ")"
+	}
+	return msg
+}
+
+// authRefusal reports a target refusing before it ran anything because its
+// own policy did not authorize the request.
+func authRefusal(err error) bool {
+	var ce *FleetCodeError
+	return errors.As(err, &ce) && ce.Status == FleetRefused && (ce.Code == CodePolicyDenied || ce.Code == CodeLocalApproval)
+}
 
 var fleetCodes = map[string]bool{
 	CodeNoCommand: true, CodeBadCommand: true, CodeUnavailable: true, CodeTargetMismatch: true,
 	CodeBadPayload: true, CodePayloadTooLarge: true, CodeNotFound: true, CodeDigestMismatch: true,
 	CodeUnsupportedPlan: true, CodeNotAuthorized: true, CodePrepareRefused: true, CodeOperationFailed: true,
-	CodeUnsupported: true, CodeDiagFailed: true, CodeOutputLimit: true,
+	CodeUnsupported: true, CodeDiagFailed: true, CodeOutputLimit: true, CodePolicyDenied: true, CodeLocalApproval: true,
 }
 
 // FleetResponse is the one JSON value a target writes per session.

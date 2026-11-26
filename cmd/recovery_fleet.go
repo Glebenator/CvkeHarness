@@ -137,6 +137,8 @@ func newFleetEnrollSnippetCommand() *cobra.Command {
 			}
 			fmt.Fprintln(cmd.ErrOrStderr(), "This line lets the controller's key open sessions on a target only to run 'cvkeharness recovery fleet-dispatch' (no shell, terminal or forwarding), and only from "+strings.Join(from, ", ")+".")
 			fmt.Fprintln(cmd.ErrOrStderr(), "Append it to the authorized_keys file of the target account the fleet host entry names (usually ~/.ssh/authorized_keys) on every target host.")
+			fmt.Fprintln(cmd.ErrOrStderr(), "Each target applies its own security policy to this controller's requests: denied changes are refused, and unless the target sets remote.mutations: allow every prepare, apply and recover is refused as needing local approval. With remote.mutations: allow, enrolling this key delegates every non-denied change inside the target's recovery roots and services to whoever holds it, with no approval on the target.")
+			fmt.Fprintln(cmd.ErrOrStderr(), "Use a dedicated target account whose home is 0700 and outside recovery.roots: sshd runs the forced command through that account's login shell.")
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), line)
 			return err
 		}}

@@ -73,6 +73,13 @@ func TestRecoveryPlatformCLIRefusal(t *testing.T) {
 // recovery root and the given policy overrides; no model is configured.
 func recoveryHome(t *testing.T, overrides map[string]string) (home, root string) {
 	t.Helper()
+	return recoveryHomeProfile(t, "", overrides)
+}
+
+// recoveryHomeProfile is recoveryHome under security profile (empty keeps
+// the default).
+func recoveryHomeProfile(t *testing.T, profile sp.Profile, overrides map[string]string) (home, root string) {
+	t.Helper()
 	if !recovery.Supported() {
 		t.Skip("recovery executor is unsupported on this platform")
 	}
@@ -88,6 +95,9 @@ func recoveryHome(t *testing.T, overrides map[string]string) (home, root string)
 		t.Fatal(err)
 	}
 	cfg := config.DefaultConfig()
+	if profile != "" {
+		cfg.Security.Profile = profile
+	}
 	for id, v := range overrides {
 		if err := cfg.Security.SetOverride(id, v); err != nil {
 			t.Fatal(err)

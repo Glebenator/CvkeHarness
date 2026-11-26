@@ -12,7 +12,7 @@ credentials or a model.
 | `TestRecoveryCLIJourneyWithoutModel` | `e2e` | Go toolchain | prepare, a piped "a" is never an approval, `apply --confirm`, offline `recover` without `config.yaml` |
 | `TestRecoveryDockerFaultLab` | `e2e,recoverydocker` | Docker, `alpine:latest` | process death at every journal stage, reconcile + recover, partial batches, parent symlink swap, measured capacity refusal, real ENOSPC, conflicting writer preserved |
 | `TestRecoveryDockerNGINX` | `e2e,recoverydocker` | Docker, pinned `nginx:stable-alpine@sha256:dc50…` | real master/worker reload, descriptor and impact budgets, health rollback, crash stages, dead master |
-| `TestRecoveryDockerFleet` | `e2e,recoverydocker` | Docker, `cvkeharness-recovery-vm:alpine323` | snippet enrolment, forced `fleet-dispatch` refusing injected commands, remote prepare (no out-of-band target preparation) and target-side refusal, typed diagnostics against live targets, inter-host soak/health gate (pass, drift on the first host halts before the second, uncertain probe halts and recovers), pinned SSH dispatch to two targets, lost acknowledgement, controller crash stages, conflicts, budgets, host-key and executor identity |
+| `TestRecoveryDockerFleet` | `e2e,recoverydocker` | Docker, `cvkeharness-recovery-vm:alpine323` | snippet enrolment, forced `fleet-dispatch` refusing injected commands, remote prepare (no out-of-band target preparation) and target-side refusal, the target's own policy gating controller requests (`local_approval_required`, `policy_denied`), typed diagnostics against live targets, inter-host soak/health gate (pass, drift on the first host halts before the second, uncertain probe halts and recovers), pinned SSH dispatch to two targets, lost acknowledgement, controller crash stages, conflicts, budgets, host-key and executor identity |
 | `TestRecoveryVM*` | `e2e,recoveryvm` | arm64 Docker host, `cvkeharness-recovery-vm:alpine323` (QEMU guest) | kernel reboot persistence, native Btrfs checkpoints/restores, managed SSH guard with CLOCK_BOOTTIME watchdog |
 
 The Docker suites fail (never skip) when Docker or an image is missing.
@@ -37,7 +37,45 @@ a target. The lost-acknowledgement case adds `environment="CVKE_RECOVERY_FAULT=c
 to the enrolled line (the lab sshd admits only that variable), so the lab
 binary's dispatcher exits after its engine commits and before it answers.
 No target is prepared out of band: the controller sends each reviewed plan
-to the target's `prepare` verb. The lab targets run no systemd, so
+to the target's `prepare` verb.
+
+### What enrolling a controller delegates
+
+A target applies its **own** security policy to every controller request.
+`prepare`, `apply` and `recover` are each evaluated on the target with the
+`recovery_manage` effects of the request (with no interactive working
+directory, so every mutated path is also an unknown/critical effect) plus
+`remote.mutations`:
+
+- an effect the target's policy denies refuses the request with the typed
+  status `refused`/`policy_denied`;
+- unless the target sets `remote.mutations: allow`, the request is refused
+  with `refused`/`local_approval_required`: no operator is present on the
+  target to answer an ask. Its operator can still confirm locally with
+  `cvkeharness recovery apply|recover <id> --confirm <digest>`;
+- with `remote.mutations: allow` the exact digest the controller sent counts
+  as that local `--confirm`, and the decision is audited on the target.
+
+So a target that wants fleet changes must opt in explicitly:
+
+```yaml
+security:
+  version: 1
+  profile: reasonable
+  overrides:
+    remote.mutations: allow
+```
+
+Enrolling a controller key then delegates every non-denied change inside the
+target's `recovery.roots` and services to whoever holds that key; there is
+no interactive approval on the target. Use a dedicated target account whose
+home is `0700` and outside `recovery.roots` (sshd runs the forced command
+through that account's login shell, and recovery refuses to write shell
+startup files), and never enable `PermitUserEnvironment` beyond what a lab
+needs. The lab targets set `remote.mutations: allow`; the suite also checks
+that a target with the default policy refuses with
+`local_approval_required` and that one denying `remote.mutations` refuses
+with `policy_denied`. The lab targets run no systemd, so
 `diag-service`/`diag-logs` answer the typed `unsupported` status while
 `diag-fingerprint` returns real fingerprints.
 

@@ -125,7 +125,10 @@ func (e *Engine) PrepareRemoteBatch(ctx context.Context, reqs []FleetPrepareRequ
 		}
 		b.note(r.Host, Operation{}, resp.Detail)
 		if resp.Status != FleetOK || resp.Operation == nil {
-			return b, fmt.Errorf("host %s %s prepare: %s", r.Host, resp.Status, resp.Code)
+			if resp.Status == FleetOK {
+				return b, fmt.Errorf("host %s answered prepare without an operation", r.Host)
+			}
+			return b, fmt.Errorf("host %s: %w", r.Host, &FleetCodeError{Status: resp.Status, Verb: FleetPrepare, Code: resp.Code})
 		}
 		op := *resp.Operation
 		if err = validateFleetOperation(op, FleetReference{ID: op.ID, Digest: op.Digest}, host.ExpectedTarget); err != nil {

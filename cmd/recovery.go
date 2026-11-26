@@ -110,17 +110,38 @@ func (r *recoveryCLI) authority(ctx context.Context) (authority.Authority, error
 
 // manageTool and fleetTool are the recovery tools whose Effects the CLI
 // evaluates and whose cards it shows, bound to the opened engine. The
-// operator CLI always runs on the executor it changes.
-func (r *recoveryCLI) manageTool(e *recovery.Engine) tools.Tool { return r.recoveryTool(e, 0) }
-func (r *recoveryCLI) fleetTool(e *recovery.Engine) tools.Tool  { return r.recoveryTool(e, 1) }
+// operator CLI always runs on the executor it changes, in the operator's
+// working directory.
+func (r *recoveryCLI) manageTool(e *recovery.Engine) tools.Tool {
+	return r.recoveryTool(e, operatorSession(), 0)
+}
+func (r *recoveryCLI) fleetTool(e *recovery.Engine) tools.Tool {
+	return r.recoveryTool(e, operatorSession(), 1)
+}
 
-func (r *recoveryCLI) recoveryTool(e *recovery.Engine, i int) tools.Tool {
-	host, _ := os.Hostname()
-	list, err := tools.NewRecoveryTools(tools.RecoveryToolsConfig{Engine: e, Session: tools.RecoverySession{Host: host, Local: true}})
+func (r *recoveryCLI) recoveryTool(e *recovery.Engine, session tools.RecoverySession, i int) tools.Tool {
+	list, err := tools.NewRecoveryTools(tools.RecoveryToolsConfig{Engine: e, Session: session})
 	if err != nil {
 		panic(err) // unreachable: e is non-nil
 	}
 	return list[i]
+}
+
+// operatorSession is the local operator's session: this host, the
+// account's home and the current directory.
+func operatorSession() tools.RecoverySession {
+	s := dispatchSession()
+	s.WorkDir, _ = os.Getwd()
+	return s
+}
+
+// dispatchSession is the target side of a fleet session: this host and the
+// account's home, and no interactive working directory, so every mutated
+// path carries the unknown/critical effect.
+func dispatchSession() tools.RecoverySession {
+	host, _ := os.Hostname()
+	home, _ := os.UserHomeDir()
+	return tools.RecoverySession{Host: host, Home: home, Local: true}
 }
 
 // authorization describes one mutating CLI action.

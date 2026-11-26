@@ -15,6 +15,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/recovery"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/spf13/cobra"
 )
 
@@ -139,7 +140,8 @@ func FuzzFleetDispatch(f *testing.F) {
 // a hostile one is refused with an audit event, a wrong expected identity
 // never opens the engine, and an interactive session is refused.
 func TestFleetDispatchCommandAgainstExecutor(t *testing.T) {
-	home, root := recoveryHome(t, nil)
+	// This target delegates fleet changes to enrolled controllers.
+	home, root := recoveryHome(t, map[string]string{sp.SettingRemoteMutation: "allow"})
 	path := filepath.Join(root, "app.conf")
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
@@ -237,4 +239,102 @@ func fileSHA(t *testing.T, path string) string {
 	}
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
+}
+
+// dispatchAs runs one fleet-dispatch session with stdin as its payload.
+func dispatchAs(t *testing.T, original, stdin string) (recovery.FleetResponse, error) {
+	t.Helper()
+	t.Setenv("SSH_ORIGINAL_COMMAND", original)
+	out, _, err := runRecovery(t, stdin, "fleet-dispatch")
+	var resp recovery.FleetResponse
+	if dErr := json.Unmarshal([]byte(out), &resp); dErr != nil {
+		t.Fatalf("%q: %v %q", original, dErr, out)
+	}
+	return resp, err
+}
+
+// The target's own policy decides a controller's prepare, apply and
+// recover: deny is a typed refusal, and ask (no operator is present on the
+// target) is a typed refusal naming remote.mutations: allow or a local
+// confirmation. Nothing changes on the target either way.
+func TestFleetDispatchEnforcesTargetPolicy(t *testing.T) {
+	cases := []struct {
+		name      string
+		profile   sp.Profile
+		overrides map[string]string
+		prepare   string // refusal code for a controller's prepare
+		apply     string // refusal code for apply of a locally prepared plan
+	}{
+		{"reasonable default asks", "", nil, recovery.CodeLocalApproval, recovery.CodeLocalApproval},
+		{"remote.mutations deny", "", map[string]string{sp.SettingRemoteMutation: "deny"}, recovery.CodePolicyDenied, recovery.CodePolicyDenied},
+		{"extra_strict", sp.ProfileExtraStrict, nil, recovery.CodePolicyDenied, recovery.CodePolicyDenied},
+		// Delegation does not lift a denial: with no interactive working
+		// directory every target path is an unknown/critical effect, which
+		// extra_strict denies. Prepare already evaluates the requested
+		// changes' effects.
+		{"extra_strict delegating", sp.ProfileExtraStrict, map[string]string{sp.SettingRemoteMutation: "allow"}, recovery.CodePolicyDenied, recovery.CodePolicyDenied},
+		{"file overwrite denied", "", map[string]string{sp.SettingRemoteMutation: "allow", sp.SettingFileOverwrite: "deny"}, recovery.CodePolicyDenied, recovery.CodePolicyDenied},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home, root := recoveryHomeProfile(t, c.profile, c.overrides)
+			path := filepath.Join(root, "app.conf")
+			if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			op := prepareViaCLI(t, home, path, "new")
+			plan, _ := json.Marshal(recovery.Request{Changes: []recovery.Change{{Action: "replace", Path: path, Content: "remote"}}})
+			resp, err := dispatchAs(t, "cvke-fleet/1 prepare "+op.Target, string(plan))
+			if err == nil || resp.Status != recovery.FleetRefused || resp.Code != c.prepare || resp.Operation != nil {
+				t.Fatalf("prepare %+v %v", resp, err)
+			}
+			ref := op.Target + " " + op.ID + " " + op.Digest
+			resp, err = dispatchAs(t, "cvke-fleet/1 apply "+ref, "")
+			if err == nil || resp.Status != recovery.FleetRefused || resp.Code != c.apply {
+				t.Fatalf("apply %+v %v", resp, err)
+			}
+			if c.apply == recovery.CodeLocalApproval && (!strings.Contains(resp.Detail, "remote.mutations: allow") || !strings.Contains(resp.Detail, "--confirm")) {
+				t.Fatalf("ask refusal does not say how to delegate or confirm: %q", resp.Detail)
+			}
+			if got, _ := os.ReadFile(path); string(got) != "old" {
+				t.Fatalf("a refused controller request changed the target: %q", got)
+			}
+			if after, _ := dispatchAs(t, "cvke-fleet/1 inspect "+ref, ""); after.Operation == nil || after.Operation.Status != recovery.Ready {
+				t.Fatalf("operation moved: %+v", after)
+			}
+			dir, err := config.Dir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			audit, _ := os.ReadFile(filepath.Join(dir, "audit.jsonl"))
+			if !bytes.Contains(audit, []byte(recovery.CodeLocalApproval)) && !bytes.Contains(audit, []byte(recovery.CodePolicyDenied)) {
+				t.Fatalf("refusal not audited: %s", audit)
+			}
+		})
+	}
+}
+
+// Restoration over the fleet is gated like apply: under the default policy
+// the controller cannot recover either, while the local operator can.
+func TestFleetDispatchRecoverNeedsDelegation(t *testing.T) {
+	home, root := recoveryHome(t, nil)
+	path := filepath.Join(root, "app.conf")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	op := prepareViaCLI(t, home, path, "new")
+	if _, _, err := runRecovery(t, "", "apply", op.ID, "--confirm", op.Digest); err != nil {
+		t.Fatal(err)
+	}
+	ref := op.Target + " " + op.ID + " " + op.Digest
+	resp, err := dispatchAs(t, "cvke-fleet/1 recover "+ref, "")
+	if err == nil || resp.Code != recovery.CodeLocalApproval {
+		t.Fatalf("fleet recover under ask: %+v %v", resp, err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "new" {
+		t.Fatalf("refused recover changed the target: %q", got)
+	}
+	if _, _, err := runRecovery(t, "", "recover", op.ID, "--confirm", op.Digest); err != nil {
+		t.Fatalf("local operator recovery: %v", err)
+	}
 }

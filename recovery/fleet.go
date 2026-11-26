@@ -326,7 +326,7 @@ func (e *Engine) callFleet(ctx context.Context, h FleetHostPlan, verb, id, diges
 		if r.Status == FleetOK {
 			return Operation{}, r.Detail, fmt.Errorf("target answered %s without an operation", verb)
 		}
-		return Operation{}, r.Detail, fmt.Errorf("target %s %s: %s", r.Status, verb, r.Code)
+		return Operation{}, r.Detail, &FleetCodeError{Status: r.Status, Verb: verb, Code: r.Code}
 	}
 	return *r.Operation, r.Detail, nil
 }
@@ -551,6 +551,12 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 		} else {
 			b.note(en.Host.Config.Name, Operation{}, detail)
 		}
+		if authRefusal(callErr) {
+			// The target's own policy refused before its executor ran
+			// anything: this host was never dispatched.
+			b.Outcomes[i].Dispatched, b.Outcomes[i].State = false, Ready
+			return b, errors.Join(fmt.Errorf("host %s: %w", en.Host.Config.Name, callErr), e.saveBatch(context.WithoutCancel(ctx), &b, FleetStopped, "the target's policy refused the dispatch before anything ran; rollout stopped; later hosts untouched", nil))
+		}
 		if callErr != nil {
 			return b, errors.Join(callErr, e.saveBatch(context.WithoutCancel(ctx), &b, Unknown, "dispatched target outcome is unknown; rollout stopped; inspect before recovery", nil))
 		}
@@ -705,9 +711,17 @@ func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatc
 		if err = e.checkpoint("fleet_repair_dispatched", i); err != nil {
 			return b, err
 		}
+		inspected := op
 		op, detail, err := e.callFleet(ctx, en.Host, FleetRecover, en.Operation.ID, en.Operation.Digest)
 		if faultErr := e.checkpoint("fleet_repair_responded", i); faultErr != nil {
 			return b, faultErr
+		}
+		if authRefusal(err) {
+			// Refused before anything ran: no repair was attempted.
+			b.note(en.Host.Config.Name, Operation{}, detail)
+			b.Outcomes[i].Repairs--
+			b.Outcomes[i].State, b.Outcomes[i].ObservedRevision = inspected.Status, inspected.Revision
+			return b, errors.Join(fmt.Errorf("host %s: %w", en.Host.Config.Name, err), e.saveBatch(context.WithoutCancel(ctx), &b, RecoveryFailed, "the target's policy refused restoration before anything ran; use the target-side recovery CLI or delegate with remote.mutations: allow", nil))
 		}
 		if err == nil {
 			err = validateFleetOperation(op, FleetReference{ID: en.Operation.ID, Digest: en.Operation.Digest}, en.Operation.Target)

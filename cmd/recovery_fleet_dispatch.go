@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -112,19 +113,65 @@ func (r *recoveryCLI) fleetDispatch(cmd *cobra.Command, d dispatchDeps) error {
 	return writeDispatch(cmd, resp)
 }
 
-// authorizeFleet applies the target's own rules to a controller's apply or
-// recover, exactly as "recovery apply|recover <id> --confirm <digest>" on
-// this host would: the exact digest is the confirmation, apply (forward
-// work) must pass this host's policy and be audited, restoration stays
-// available.
+// authorizeFleet applies this target's own policy to a controller's
+// prepare, apply or recover. No operator is present on the target, so:
+//
+//   - an effect the policy denies refuses the request (CodePolicyDenied);
+//   - unless remote.mutations is allow, the request is refused
+//     (CodeLocalApproval): an ask needs this host's operator, who can
+//     confirm locally with "recovery apply|recover <id> --confirm <digest>";
+//   - with remote.mutations: allow the exact digest the controller sent is
+//     the confirmation, as --confirm is locally: enrolling a controller
+//     delegates every non-denied change inside this target's roots and
+//     services to it.
+//
+// The effects are the recovery tool's for a session without an interactive
+// working directory (every mutated path is an unknown/critical effect),
+// plus remote.mutations for the controller's request. Every decision is
+// audited; an approval that cannot be recorded refuses the request.
 func (r *recoveryCLI) authorizeFleet(cmd *cobra.Command, e *recovery.Engine, verb string, op recovery.Operation) error {
-	kind := toolAction(verb, op)
-	forward := verb == recovery.FleetApply
-	return r.authorize(cmd, authorization{
-		tool: r.manageTool(e), args: tools.RecoveryArguments{Action: kind, ID: op.ID, Digest: op.Digest},
-		card: tools.RecoveryCard(kind, op), digest: op.Digest, confirm: op.Digest,
-		checkPolicy: forward, auditRequired: forward,
-	})
+	session := dispatchSession()
+	kind, effects := "", []sp.Effect(nil)
+	if verb == recovery.FleetPrepare {
+		kind = "prepare"
+		raw, _ := json.Marshal(tools.RecoveryArguments{Action: kind})
+		var err error
+		if effects, err = r.recoveryTool(e, session, 0).Effects(raw); err != nil {
+			return err
+		}
+		// The changes the plan would make, refused now rather than at apply.
+		effects = append(effects, tools.RecoverySessionEffects("apply", op, session)...)
+	} else {
+		kind = toolAction(verb, op)
+		raw, _ := json.Marshal(tools.RecoveryArguments{Action: kind, ID: op.ID, Digest: op.Digest})
+		var err error
+		if effects, err = r.recoveryTool(e, session, 0).Effects(raw); err != nil {
+			return err
+		}
+	}
+	controller := "enrolled fleet controller"
+	if client := sshClient(os.LookupEnv); client != "" {
+		controller += " at " + client
+	}
+	remote := sp.Effect{Setting: sp.SettingRemoteMutation, Target: e.Target(), Detail: verb + " requested by an " + controller}
+	effects = append(effects, remote)
+	target := op.Digest
+	if target == "" {
+		target = verb
+	}
+	refuse := func(code, reason string) error {
+		_ = r.audit(cmd, false, authority.AuditEvent{Kind: authority.AuditToolDenied, ActionKind: fleetDispatchName, Target: target, Decision: string(sp.DecisionDeny), Reason: "fleet-dispatch " + code + ": " + reason})
+		return &recovery.FleetAuthError{Code: code, Reason: reason}
+	}
+	verdict := r.policy.Evaluate(effects)
+	if verdict.Decision == sp.DecisionDeny {
+		return refuse(recovery.CodePolicyDenied, "this target's security policy denies "+verb+": "+strings.Join(verdict.Reasons, "; "))
+	}
+	if d := r.policy.Evaluate([]sp.Effect{remote}).Decision; d != sp.DecisionAllow {
+		return refuse(recovery.CodeLocalApproval, fmt.Sprintf("this target's remote.mutations is %s and no operator is present here; set remote.mutations: allow to delegate fleet changes to enrolled controllers, or confirm on this host with 'cvkeharness recovery %s <id> --confirm <digest>'", d, verb))
+	}
+	return r.audit(cmd, true, authority.AuditEvent{Kind: authority.AuditApprovalDecided, ActionKind: tools.RecoveryManageName, Target: target, Decision: string(approval.Approved),
+		Reason: "fleet-dispatch " + kind + " delegated to the " + controller + " (remote.mutations: allow)"})
 }
 
 // auditRefusal records a refused session. The audit never carries the
