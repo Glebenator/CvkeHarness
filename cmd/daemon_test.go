@@ -49,7 +49,7 @@ func TestJobsCLIAndDaemonStatus(t *testing.T) {
 func TestDaemonUnitDirectives(t *testing.T) {
 	unit := systemdUnit("/usr/local/bin/cvkeharness")
 	expected := map[string]string{
-		"WorkingDirectory": "%h", "ExecStart": `:"/usr/local/bin/cvkeharness" daemon run`,
+		"WorkingDirectory": "%h", "ExecStart": `"/usr/local/bin/cvkeharness" daemon run`,
 		"UMask": "0077", "StateDirectoryMode": "0700", "LimitCORE": "0", "KillMode": "control-group",
 		"LockPersonality": "yes", "RestrictSUIDSGID": "yes", "Restart": "on-failure", "RestartPreventExitStatus": "78",
 	}

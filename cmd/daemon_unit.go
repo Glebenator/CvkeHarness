@@ -22,8 +22,8 @@ func newDaemonUnitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if strings.ContainsAny(binary, "\x00\r\n") {
-				return usageError("install the binary at a path without newlines")
+			if safeLine(binary) != binary {
+				return usageError("install the binary at a path that can be printed safely")
 			}
 			if runtime.GOOS == "linux" || systemd {
 				_, err = fmt.Fprint(c.OutOrStdout(), systemdUnit(binary))
@@ -31,6 +31,9 @@ func newDaemonUnitCmd() *cobra.Command {
 				home, homeErr := os.UserHomeDir()
 				if homeErr != nil {
 					return homeErr
+				}
+				if safeLine(home) != home {
+					return usageError("the home directory path cannot be printed safely in a plist")
 				}
 				_, err = fmt.Fprint(c.OutOrStdout(), launchdUnit(binary, home))
 			}
@@ -50,7 +53,7 @@ Description=CvkeHarness job scheduler
 
 [Service]
 WorkingDirectory=%%h
-ExecStart=:%q daemon run
+ExecStart=%q daemon run
 UMask=0077
 StateDirectoryMode=0700
 LimitCORE=0
