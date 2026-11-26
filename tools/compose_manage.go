@@ -843,7 +843,7 @@ func (t *composeManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 	switch {
 	case a.Action == "plan":
 		return t.result(p, header, "", ""), nil
-	case p.digest != review.digest || !time.Now().Before(review.expires):
+	case p.digest != review.digest || !review.live():
 		return Result{}, errors.New("compose_manage: the compose plan changed since it was reviewed; review it again")
 	case len(p.affected()) == 0:
 		return t.result(p, header+"nothing to do", "", ""), nil

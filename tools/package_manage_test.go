@@ -426,7 +426,7 @@ func TestPackageReviewBinding(t *testing.T) {
 	// An expired review is refused.
 	packageReviewFor(t, f.tool, old)
 	key := sha256.Sum256(old)
-	f.tool.reviews[key] = planReview{f.tool.reviews[key].digest, time.Now().Add(-time.Second)}
+	f.tool.reviews[key] = planReview{digest: f.tool.reviews[key].digest, expires: time.Now().Add(-time.Second)}
 	if _, err := f.tool.Run(ctx, old); !errors.Is(err, errPackageUnreviewed) {
 		t.Fatalf("expired review = %v", err)
 	}
@@ -693,5 +693,36 @@ func TestPackageApplyFailureIsFailed(t *testing.T) {
 	res, err := f.tool.Run(context.Background(), raw)
 	if err == nil || !res.Failed || res.FailDetail != "exit status 100" || !strings.Contains(res.Output, "dpkg: error") {
 		t.Fatalf("failed apply: %+v %v", res, err)
+	}
+}
+
+// A plan that expires after Run took it must not leave a snapshot behind:
+// expiry is checked before the first side effect, on the dispatcher clock.
+func TestPackageExpiredPlanTakesNoSnapshot(t *testing.T) {
+	f := packageFakes(t, "linux")
+	f.apt(t, "apt-single.txt")
+	f.tool.btrfsRoot = func() bool { return true }
+	snapshots := 0
+	f.tool.cfg.Snapshotter = testPackageSnapshot(func(context.Context, string) (string, error) {
+		snapshots++
+		return "snapshot-1", nil
+	})
+	raw := json.RawMessage(`{"action":"upgrade","packages":["nginx"],"snapshot":true}`)
+	card := packageReviewFor(t, f.tool, raw)
+	// Two reads of the clock are live (binding, take); every later one is past the TTL.
+	reads := 0
+	clock := func() time.Time {
+		reads++
+		if reads > 2 {
+			return time.Unix(1000+120, 0)
+		}
+		return time.Unix(1000, 0)
+	}
+	ctx := WithReviewedPlan(t.Context(), raw, card.PlanDigest, clock, time.Minute)
+	if _, err := f.tool.Run(ctx, raw); !errors.Is(err, errPackageExpired) {
+		t.Fatalf("expired plan = %v", err)
+	}
+	if snapshots != 0 || strings.Contains(f.calls(t), "\t-y\t") {
+		t.Fatalf("a side effect ran after the plan expired: %d snapshots\n%s", snapshots, f.calls(t))
 	}
 }

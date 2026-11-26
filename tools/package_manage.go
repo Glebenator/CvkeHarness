@@ -594,6 +594,8 @@ func (t *packageManageTool) applyArgv(a packageOperation) ([]string, error) {
 	return argv, nil
 }
 
+var errPackageExpired = errors.New("package review expired before the change started; nothing was changed; review it again")
+
 var errPackageUnreviewed = errors.New("package_manage refused: no current review of these exact arguments; nothing was changed")
 
 func packageDigest(m packageManifest, argv []string) [sha256.Size]byte {
@@ -753,8 +755,8 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
 	}
-	if !time.Now().Before(review.expires) {
-		return Result{}, errors.New("package review expired; review it again")
+	if !review.live() {
+		return Result{}, errPackageExpired
 	}
 	essential, err := t.precheck(ctx, a)
 	if err != nil {
@@ -785,6 +787,9 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 		return t.result(a.Manager, "", "No package changes to apply.", false), nil
 	}
 	header := ""
+	if !review.live() {
+		return Result{}, errPackageExpired
+	}
 	if a.Snapshot {
 		id, err := t.cfg.Snapshotter.Snapshot(ctx, "cvkeharness-package-"+a.Action)
 		if err != nil {
@@ -798,8 +803,8 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 			return t.result(a.Manager, header, "", false), err
 		}
 	}
-	if !time.Now().Before(review.expires) {
-		return t.result(a.Manager, header, "", false), errors.New("package review expired; review it again")
+	if !review.live() && !a.Snapshot {
+		return t.result(a.Manager, header, "", false), errPackageExpired
 	}
 	r, err := t.command(ctx, argv, 20*time.Minute, t.cfg.OutputBytes+maskSlack)
 	if r == nil {

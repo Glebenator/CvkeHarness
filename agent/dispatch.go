@@ -36,6 +36,9 @@ const (
 	maxArgsBytes     = 256 << 10
 	maxArgsDepth     = 64
 	maxDetailToModel = 2048
+	// reviewedPlanMargin is how long past the grant TTL a reviewed plan
+	// stays valid for the tool's re-verification before its first change.
+	reviewedPlanMargin = time.Minute
 )
 
 // ErrToolCrashed ends a turn whose tool panicked: what it did on the host
@@ -121,12 +124,18 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		reviewed = &card
 	}
 	card := a.genericCard(tool, display, reviewed, effects)
-	runCtx := ctx
-	if card.PlanDigest != "" {
-		runCtx = tools.WithReviewedPlan(ctx, args, card.PlanDigest, time.Now().Add(approvalWindow))
+	// The reviewed plan is bound only once the call is authorized, on the
+	// loop's clock, for as long as a grant lives (plus a margin for the
+	// tool's own re-check): a decision taken late in the approval window
+	// must not leave the tool a plan that expires between side effects.
+	runCtx := func() context.Context {
+		if card.PlanDigest == "" {
+			return ctx
+		}
+		return tools.WithReviewedPlan(ctx, args, card.PlanDigest, a.opts.Now, a.opts.GrantTTL+reviewedPlanMargin)
 	}
 	if decision == sp.DecisionAllow {
-		return a.runTool(runCtx, tool, args, ev)
+		return a.runTool(runCtx(), tool, args, ev)
 	}
 
 	scope := a.genericScope(tool.Name(), args, effects)
@@ -162,7 +171,7 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	}
 	// The marker tells tools that gate their own unconfined steps on an
 	// approval (log_inspect, service_inspect) that this call was approved.
-	return a.runTool(tools.WithGrantRequired(runCtx), tool, args, ev)
+	return a.runTool(tools.WithGrantRequired(runCtx()), tool, args, ev)
 }
 
 // dispatchShell follows tools.ShellTool's contract: Preflight, then either
