@@ -152,7 +152,7 @@ esac
 			func(ctx context.Context, req provider.Request, event func(provider.Event)) (provider.Response, error) {
 				out := lastToolResult(t, req)
 				lines := strings.Split(out, "\n")
-				if len(lines) < 3 || json.Unmarshal([]byte(lines[1]), &op) != nil || op.ID == "" || op.Digest == "" {
+				if len(lines) < 4 || json.Unmarshal([]byte(lines[2]), &op) != nil || op.ID == "" || op.Digest == "" {
 					t.Fatalf("prepare result %s", out)
 				}
 				return callTool("apply", tool.Name(), fmt.Sprintf(`{"action":"apply","id":%q,"digest":%q}`, op.ID, op.Digest))(ctx, req, event)

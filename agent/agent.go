@@ -76,8 +76,11 @@ type Options struct {
 	ResumeApproval func(context.Context, approval.Request) (bool, error)
 	// Observer receives the event stream; nil discards it.
 	Observer Observer
-	// TaintLock is the S3-06 post-taint seam; nil means none.
+	// TaintLock replaces the default post-taint lock (see the package doc).
 	TaintLock TaintLock
+	// NoTaintLock runs without any post-taint lock (tests of the bare
+	// loop only); TaintLock must then be nil.
+	NoTaintLock bool
 
 	// Host is the session's host label, used in the system prompt, on
 	// generic approval cards and in generic grant scopes. The caller should
@@ -164,6 +167,12 @@ func New(opts Options) (*Agent, error) {
 		return nil, errors.New("agent: an Authority is required")
 	case opts.Broker == nil:
 		return nil, errors.New("agent: an approval broker is required")
+	}
+	switch {
+	case opts.NoTaintLock && opts.TaintLock != nil:
+		return nil, errors.New("agent: NoTaintLock and TaintLock are mutually exclusive")
+	case !opts.NoTaintLock && opts.TaintLock == nil:
+		opts.TaintLock = postTaintLock{}
 	}
 	if opts.Host == "" {
 		opts.Host = "localhost"

@@ -570,8 +570,8 @@ func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res t
 		body := "error: the tool crashed; its outcome is unknown. Do not retry it; tell the user what was attempted and that its effect must be checked."
 		return wrapResult(name, ToolCrashed, "", false, body), ErrToolCrashed
 	}
-	if res.Taint != "" {
-		a.taint.add(res.Taint, a.opts.Now())
+	if res.Taint != "" && a.taint.add(res.Taint, a.opts.Now()) {
+		a.emit(Event{Kind: EventNotice, Text: oneLine(taintNotice(res.Taint, a.opts.TaintLock != nil), 300)})
 	}
 	out, cut := boundOutput(res.Output, a.opts.MaxOutputBytes)
 	ev.Bytes, ev.Lines, ev.Truncated = len(out), countLines(out), cut || res.Truncated

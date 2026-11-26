@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 
@@ -33,12 +34,98 @@ type TaintCall struct {
 // the strictest of the policy decision and the returned one, so a lock can
 // escalate allow to ask or anything to deny, never relax a decision.
 //
-// v2.0 ships no lock (nil): tainted sessions are handled only by the Tier 2
-// floor approval.MinimumTier applies to every card carrying taint. S3-06
-// implements this interface (escalate mutating/network/schedule tools,
-// deny unattended, demote memory writes) without changing the loop.
+// New installs the default lock (see the package doc) unless
+// Options.TaintLock replaces it or Options.NoTaintLock removes it.
 type TaintLock interface {
 	Gate(ctx context.Context, call TaintCall, decision sp.Decision) (sp.Decision, string)
+}
+
+// effectClass is how the post-taint lock treats one effect setting.
+type effectClass int
+
+const (
+	classMutating   effectClass = iota // escalated; also every setting not listed below
+	classRead                          // unaffected: reading more is how the operator investigates
+	classMemory                        // unaffected: the memory layer demotes tainted writes
+	classNetwork                       // escalated: egress can carry session data out
+	classRemote                        // escalated: runs on another host with the operator's credentials
+	classSchedule                      // escalated: outlives the session
+	classPrivilege                     // escalated
+	classCredential                    // escalated
+)
+
+// lockClasses classifies the catalogue's decision settings for the lock, in
+// the catalogue's own grouping. A setting missing here (a new one, or a
+// non-decision setting) counts as mutating: the lock fails closed.
+var lockClasses = map[string]effectClass{
+	// Commands
+	sp.SettingReadCommands:    classRead,
+	sp.SettingUnknownCommands: classMutating,
+	sp.SettingScriptExecution: classMutating,
+	// Filesystem
+	sp.SettingFileCreate:    classMutating,
+	sp.SettingFileOverwrite: classMutating,
+	sp.SettingFileAppend:    classMutating,
+	sp.SettingFileDelete:    classMutating,
+	// System
+	sp.SettingPrivilegeEscalation: classPrivilege,
+	sp.SettingServiceChanges:      classMutating,
+	sp.SettingPackageChanges:      classMutating,
+	sp.SettingRawDeviceAccess:     classMutating,
+	// Network and remote
+	sp.SettingNetworkAccess:       classNetwork,
+	sp.SettingRemoteRead:          classRemote,
+	sp.SettingRemoteMutation:      classRemote,
+	sp.SettingCloudChanges:        classRemote,
+	sp.SettingContainerChanges:    classMutating,
+	sp.SettingDatabaseDestructive: classMutating,
+	// Autonomy
+	sp.SettingScheduledChanges: classSchedule,
+	// Data
+	sp.SettingCredentialAccess: classCredential,
+	sp.SettingMemoryWrite:      classMemory,
+}
+
+// lockedCall reports whether the lock escalates a call with these effects:
+// any effect outside the read and memory classes (an empty list included).
+func lockedCall(effects []sp.Effect) bool {
+	if len(effects) == 0 {
+		return true
+	}
+	for _, e := range effects {
+		if c, ok := lockClasses[e.Setting]; !ok || (c != classRead && c != classMemory) {
+			return true
+		}
+	}
+	return false
+}
+
+// postTaintLock is the default TaintLock. It holds no state: the session's
+// taint record (append-only, never cleared) is the only input, so nothing
+// a tool or the model does can lift it.
+type postTaintLock struct{}
+
+func (postTaintLock) Gate(_ context.Context, call TaintCall, decision sp.Decision) (sp.Decision, string) {
+	if len(call.Taint) == 0 || !lockedCall(call.Effects) {
+		return decision, ""
+	}
+	source := call.Taint[0].Label
+	if n := len(call.Taint) - 1; n > 0 {
+		source += fmt.Sprintf(" and %d more", n)
+	}
+	read := "this session has read untrusted content (" + source + "); "
+	if call.Unattended {
+		return sp.DecisionDeny, read + "changes are denied in an unattended run"
+	}
+	return sp.DecisionAsk, read + "changes now need your approval"
+}
+
+// taintNotice is the one notice emitted when the session becomes tainted.
+func taintNotice(source string, locked bool) string {
+	if !locked {
+		return "Session is now tainted by " + source + ": approvals need the target re-typed"
+	}
+	return "Session is now tainted by " + source + ": changes will ask for approval and need the target re-typed"
 }
 
 // taintRecord is the session's taint provenance. It has its own lock so an
@@ -48,16 +135,17 @@ type taintRecord struct {
 	sources []approval.TaintSource
 }
 
-func (r *taintRecord) add(label string, now time.Time) {
+// add records label and reports whether it is the session's first source.
+func (r *taintRecord) add(label string, now time.Time) bool {
 	label = termui.SanitizeLine(secrets.Mask(label))
 	if label == "" {
-		return
+		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, s := range r.sources {
 		if s.Label == label {
-			return
+			return false
 		}
 	}
 	switch {
@@ -66,6 +154,7 @@ func (r *taintRecord) add(label string, now time.Time) {
 	case len(r.sources) == maxTaintSources-1:
 		r.sources = append(r.sources, approval.TaintSource{Label: "(further untrusted sources)", At: now})
 	}
+	return len(r.sources) == 1
 }
 
 func (r *taintRecord) snapshot() []approval.TaintSource {
