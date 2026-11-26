@@ -861,8 +861,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S3-02" data-status="in-progress" data-note="merged; two cmd tests fail after merge with the taint lock — reconciliation in flight">
-        <input type="checkbox" aria-label="S3-02" />
+      <li class="task" id="S3-02" data-status="done" data-note="Sol · exit-78 tripwire, signed fixed-schema webhook and pin MAC tests pass · unreviewed">
+        <input type="checkbox" checked aria-label="S3-02" />
         <div>
           <div class="task-head"><span class="task-id">S3-02</span><span class="task-title">Implement per-job pinning, policy-change tripwire &amp; fixed-schema webhook</span></div>
           <div class="task-desc">Pin <code>prompt_digest</code>, config-scoped <code>policy_hash</code>, and tool allowlist (read-only default) per job + <code>cvkeharness jobs repin</code>; tripwire exits daemon <code>78</code> (after firing webhook) on policy hash change until <code>cvkeharness policy ack</code>; operator-config webhook sends fixed JSON schema only (zero model text).</div>
@@ -870,8 +870,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S3-03" data-status="in-progress" data-note="merged; reconciliation with the taint lock in flight">
-        <input type="checkbox" aria-label="S3-03" />
+      <li class="task" id="S3-03" data-status="done" data-note="Sol · healthy probe makes zero model calls; drift runs are read-only under the taint lock · unreviewed">
+        <input type="checkbox" checked aria-label="S3-03" />
         <div>
           <div class="task-head"><span class="task-id">S3-03</span><span class="task-title">Add minimal deterministic probe → LLM-on-drift scheduled job mode</span></div>
           <div class="task-desc">Support fixed-argv probe + expected exit code/regex evaluated cheaply on schedule, invoking the LLM only on failure/drift under a per-hour run/token circuit breaker.</div>
