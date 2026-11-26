@@ -221,12 +221,24 @@ func startupPath(path string) bool {
 	return shell.StartupPath(path) || hasComponent(path, startupComponents)
 }
 
+// ErrProtectedPath marks a refusal of a path recovery never changes
+// (errors.Is); the error text says which rule refused it.
+var ErrProtectedPath = errors.New("path is protected")
+
+type protectedPathError struct{ error }
+
+func (p protectedPathError) Is(target error) bool { return target == ErrProtectedPath }
+func (p protectedPathError) Unwrap() error        { return p.error }
+
+// errFileGrew marks a reviewed file larger than its manifest allows.
+var errFileGrew = errors.New("file grew beyond its reviewed size")
+
 func (e *Engine) checkPath(path string) (string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\n\r") {
 		return "", fmt.Errorf("path must be clean, absolute and contain no control separators")
 	}
 	if err := e.protectedPath(path); err != nil {
-		return "", err
+		return "", protectedPathError{err}
 	}
 	for _, root := range e.roots {
 		if path != root && within(path, root) {
@@ -746,6 +758,12 @@ func (e *Engine) readMatching(en Entry, want Fingerprint, identity bool) (Finger
 	// Restoration remains bounded by the prepared manifest even if an
 	// operator subsequently lowers limits for new mutations.
 	got, _, err := readRegular(p, filepath.Base(en.Path), max(en.Before.Bytes, en.After.Bytes, 1))
+	if errors.Is(err, errFileGrew) {
+		if want == en.Before {
+			return got, fmt.Errorf("%s: The file grew after preparation. Inspect the current file and prepare a new operation.", en.Path)
+		}
+		return got, fmt.Errorf("file conflict: %s grew since this operation recorded it; inspect it (recovery never overwrites a conflicting file)", en.Path)
+	}
 	if err != nil {
 		return got, err
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,5 +69,27 @@ func TestFleetEnrollSnippetExplainsDelegation(t *testing.T) {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q: %s", want, stderr)
 		}
+	}
+}
+
+// A refused preparation prints no operation JSON, only the refusal.
+func TestRecoveryPrepareRefusalPrintsNoOperation(t *testing.T) {
+	home, root := recoveryHome(t, nil)
+	request := filepath.Join(home, "request.json")
+	b, _ := json.Marshal(recovery.Request{Changes: []recovery.Change{{Action: "replace", Path: filepath.Join(root, ".bashrc"), Content: "x"}}})
+	if err := os.WriteFile(request, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runRecovery(t, "", "prepare", "--request", request)
+	if err == nil || !strings.HasPrefix(err.Error(), "Preparation refused. This path is protected") || out != "" {
+		t.Fatalf("protected prepare: %v; stdout %q", err, out)
+	}
+}
+
+// At a terminal the dispatcher explains itself; the wire keeps the code.
+func TestFleetDispatchAtTerminalExplains(t *testing.T) {
+	_, _, _, resp, err := dispatchWith(t, "", false)
+	if resp.Code != recovery.CodeNoCommand || err == nil || err.Error() != `This command is reserved for enrolled fleet SSH sessions. Use "recovery fleet --help" for operator commands.` {
+		t.Fatalf("%+v %v", resp, err)
 	}
 }

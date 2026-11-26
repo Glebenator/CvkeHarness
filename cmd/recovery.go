@@ -144,6 +144,10 @@ func dispatchSession() tools.RecoverySession {
 	return tools.RecoverySession{Host: host, Home: home, Local: true}
 }
 
+// approvalNoTerminal is the CLI broker's note for a request it could not
+// show because stdin is not a terminal.
+const approvalNoTerminal = "input is not a terminal"
+
 // authorization describes one mutating CLI action.
 type authorization struct {
 	tool tools.Tool
@@ -226,6 +230,9 @@ func (r *recoveryCLI) authorize(cmd *cobra.Command, a authorization) error {
 				note = " (" + dec.Note + ")"
 			}
 			r.audit(cmd, false, authority.AuditEvent{Kind: authority.AuditApprovalDecided, ActionKind: a.tool.Name(), Target: a.digest, Decision: string(decision), Reason: "operator recovery CLI" + note})
+			if dec.Note == approvalNoTerminal {
+				return errors.New("Approval requires a terminal. For scripted use, inspect the operation and pass its reviewed digest with --confirm.")
+			}
 			return fmt.Errorf("not approved%s; pass --confirm %s to authorize non-interactively", note, a.digest)
 		}
 	}
@@ -397,7 +404,15 @@ func newRecoveryCommand() *cobra.Command {
 			}
 			return run(func(cmd *cobra.Command, _ []string, e *recovery.Engine) error {
 				op, err := e.Prepare(cmd.Context(), req)
-				return printRecovery(cmd, op, err)
+				if errors.Is(err, recovery.ErrProtectedPath) {
+					err = fmt.Errorf("Preparation refused. This path is protected: %w", err)
+				}
+				// Operation JSON only when an operation exists.
+				var v any
+				if op.ID != "" {
+					v = op
+				}
+				return printRecovery(cmd, v, err)
 			})(cmd, args)
 		}}
 	prepare.Flags().StringVar(&requestPath, "request", "", "JSON request file containing an exact changes array")

@@ -281,3 +281,17 @@ func TestByteBudgetAndPrivateArtifacts(t *testing.T) {
 		t.Fatal("journal contains file contents")
 	}
 }
+
+// A reviewed file that grew before apply is refused with a plain next step.
+func TestGrownFileRefusalSaysWhatToDo(t *testing.T) {
+	e, root := fixture(t)
+	p := filepath.Join(root, "config")
+	put(t, p, "old")
+	op := prepare(t, e, Change{Action: "replace", Path: p, Content: "new"})
+	put(t, p, "old, and then much longer")
+	_, err := e.Apply(context.Background(), op.ID, op.Digest)
+	if err == nil || !strings.Contains(err.Error(), "The file grew after preparation. Inspect the current file and prepare a new operation.") || strings.Contains(err.Error(), "byte limit") {
+		t.Fatalf("grown file: %v", err)
+	}
+	content(t, p, "old, and then much longer")
+}

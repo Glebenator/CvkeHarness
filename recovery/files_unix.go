@@ -102,14 +102,14 @@ func fingerprintFile(f *os.File, max int64) (Fingerprint, []byte, error) {
 		return Fingerprint{}, nil, err
 	}
 	if i.Size() > max {
-		return Fingerprint{}, nil, fmt.Errorf("file exceeds %d-byte limit", max)
+		return Fingerprint{}, nil, fmt.Errorf("%w: file exceeds %d-byte limit", errFileGrew, max)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {
 		return Fingerprint{}, nil, err
 	}
 	if int64(len(b)) > max {
-		return Fingerprint{}, nil, fmt.Errorf("file grew beyond limit")
+		return Fingerprint{}, nil, fmt.Errorf("%w: file grew beyond limit", errFileGrew)
 	}
 	after, err := f.Stat()
 	if err != nil {

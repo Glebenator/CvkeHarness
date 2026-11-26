@@ -30,7 +30,13 @@ type fleetServer interface {
 // dispatchExit carries the dispatcher's exit status.
 type dispatchExit struct{ code string }
 
-func (e dispatchExit) Error() string { return "fleet-dispatch: " + e.code }
+func (e dispatchExit) Error() string {
+	if e.code == recovery.CodeNoCommand {
+		// Someone ran it at a terminal; the JSON answer keeps the code.
+		return `This command is reserved for enrolled fleet SSH sessions. Use "recovery fleet --help" for operator commands.`
+	}
+	return "fleet-dispatch: " + e.code
+}
 func (e dispatchExit) ExitCode() int { return recovery.FleetExitAnswer }
 
 func newRecoveryFleetDispatchCommand(r *recoveryCLI) *cobra.Command {

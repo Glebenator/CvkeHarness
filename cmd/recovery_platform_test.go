@@ -138,7 +138,7 @@ func TestRecoveryCLIConfirmationAndOfflineRestore(t *testing.T) {
 
 	// Without --confirm the CLI asks through the approval broker, which
 	// never approves when stdin is not a terminal.
-	if _, _, err := runRecovery(t, "a\n", "apply", op.ID); err == nil || !strings.Contains(err.Error(), "not approved") {
+	if _, _, err := runRecovery(t, "a\n", "apply", op.ID); err == nil || err.Error() != "Approval requires a terminal. For scripted use, inspect the operation and pass its reviewed digest with --confirm." {
 		t.Fatalf("non-terminal approval: %v", err)
 	}
 	if _, _, err := runRecovery(t, "", "apply", op.ID, "--confirm", strings.Repeat("0", 64)); err == nil || !strings.Contains(err.Error(), "does not match") {
