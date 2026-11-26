@@ -183,3 +183,25 @@ func TestForgedDelimiterStaysInsideFrame(t *testing.T) {
 		}
 	}
 }
+
+func TestTaintedPolicyAskIncludesBothReasons(t *testing.T) {
+	f := newFixture(t, fixtureConfig{},
+		callTool("read", "logs", `{}`), callTool("restart", "restart_demo", `{}`), say("ok"))
+	f.register(t, &fakeTool{name: "logs", effects: []sp.Effect{{Setting: sp.SettingReadCommands}},
+		result: tools.Result{Output: "test log", Taint: "log_inspect:journal"}})
+	restart := &fakeTool{name: "restart_demo", effects: []sp.Effect{{Setting: sp.SettingServiceChanges, Target: "demo.service"}},
+		card: reversibleCard("restart_demo")}
+	f.register(t, reviewedTool{restart})
+	f.broker.decide = approveAll
+	f.run(t, f.agent(t), "restart demo")
+	reqs := f.broker.requests()
+	if len(reqs) != 1 || reqs[0].Card.Tier != approval.Tier2 {
+		t.Fatalf("expected one Tier 2 approval request: %+v", reqs)
+	}
+	card := approval.FormatCard(reqs[0], approval.FormatOptions{Width: 220})
+	for _, want := range []string{"ask (reasonable profile)", "this session has read untrusted content (log_inspect:journal)"} {
+		if !strings.Contains(card, want) {
+			t.Errorf("approval card is missing %q:\n%s", want, card)
+		}
+	}
+}

@@ -325,6 +325,9 @@ func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, e
 		}, decision)
 		if s := stricter(decision, locked); s != decision {
 			decision, reason = s, why
+		} else if decision == sp.DecisionAsk && locked == decision && why != "" {
+			// Leave space for the lock explanation in the displayed reason.
+			reason = oneLine(reason, 100) + "; " + why
 		}
 	}
 	if reason == "" {
