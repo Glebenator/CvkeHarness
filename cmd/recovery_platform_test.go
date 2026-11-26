@@ -77,11 +77,13 @@ func recoveryHome(t *testing.T, overrides map[string]string) (home, root string)
 		t.Skip("recovery executor is unsupported on this platform")
 	}
 	home, cfgDir := setupCmdHome(t)
-	home, err := filepath.EvalSymlinks(home)
+	// The target root lives outside HOME: setupCmdHome may fall back to a
+	// ~/.cvkeharness-cmdtest-* directory, which recovery always protects.
+	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	root = filepath.Join(home, "srv")
+	root = filepath.Join(base, "srv")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}

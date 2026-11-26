@@ -1,0 +1,42 @@
+name: Recovery e2e (Docker)
+
+# Manually triggered: the Docker recovery suites build a Linux binary with the
+# recoveryfault tag, start disposable labelled containers (no host mounts,
+# published ports or Docker socket inside them) and need the pinned images
+# below. The recovery unit and concurrency tests already run in test.yml as
+# part of go test ./... . The VM suite (recoveryvm) needs an arm64 Docker host
+# with the QEMU lab image and is run locally, see e2e/README.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    name: Recovery Docker suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Pull pinned images
+        run: |
+          docker pull alpine:latest
+          docker pull nginx:stable-alpine@sha256:dc5069ad14f19660b141b21236140b91656bf89bbc3e2417c70ae650cd66104c
+      - name: Build the recovery lab image (fleet SSH payload)
+        run: bash scripts/build-recovery-vm.sh
+      - name: Host CLI journey (no model configured)
+        run: go test -count=1 -tags=e2e ./e2e -run '^TestRecoveryCLIJourneyWithoutModel$' -v
+      - name: Docker fault, NGINX and fleet suites
+        run: bash scripts/test-recovery-docker.sh
+      - name: Remove leftover lab containers and networks
+        if: always()
+        run: |
+          docker ps -aq --filter label=cvkeharness.test=recovery | xargs -r docker rm -f -v
+          docker network ls -q --filter label=cvkeharness.test=recovery | xargs -r docker network rm

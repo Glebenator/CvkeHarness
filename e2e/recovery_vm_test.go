@@ -167,13 +167,12 @@ func TestRecoveryVMKernelPersistenceAndOfflineRecovery(t *testing.T) {
 func TestRecoveryVMNativeSnapshots(t *testing.T) {
 	v := startRecoveryVM(t)
 	cfg := config.DefaultConfig()
-	cfg.StateDBPath = "/persist/state/state.db"
-	cfg.Recovery.Snapshots = []recovery.SnapshotTarget{{Name: "work", Path: "/data/work", Store: "/data/.cvkeharness-snapshots", MaxEntries: 100, MaxLogicalBytes: 1 << 20}}
+	cfg.Recovery = &recovery.Config{Snapshots: []recovery.SnapshotTarget{{Name: "work", Path: "/data/work", Store: "/data/.cvkeharness-snapshots", MaxEntries: 100, MaxLogicalBytes: 1 << 20}}}
 	b, err := yaml.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.must("mkdir -p /root/.cvkeharness /data/work/nested")
+	v.must("mkdir -p /root/.cvkeharness /data/work/nested && chmod 700 /root/.cvkeharness")
 	v.write("/root/.cvkeharness/config.yaml", b)
 	v.write("/data/work/config", []byte("original"))
 	v.write("/data/work/nested/keep", []byte("keep"))
@@ -245,7 +244,7 @@ func TestRecoveryVMNativeSnapshots(t *testing.T) {
 	}
 	// The application config does not survive a guest reboot; restore it only
 	// for new checkpoint preparation. Recovery above worked without it.
-	v.must("mkdir -p /root/.cvkeharness")
+	v.must("mkdir -p /root/.cvkeharness && chmod 700 /root/.cvkeharness")
 	v.write("/root/.cvkeharness/config.yaml", b)
 	for _, stage := range []string{"snapshot_applying", "snapshot_cloned", "snapshot_receipted", "snapshot_complete"} {
 		op := readOp(cli + "snapshot prepare work")

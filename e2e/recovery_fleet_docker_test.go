@@ -7,10 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,13 +40,7 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		return b
 	}
 	must("image", "inspect", image, "--format", "{{.Id}}")
-	binary := filepath.Join(t.TempDir(), "cvkeharness-linux")
-	build := exec.Command("go", "build", "-tags=recoveryfault", "-o", binary, ".")
-	build.Dir = repositoryRoot
-	build.Env = envWith(os.Environ(), map[string]string{"GOOS": "linux", "GOARCH": runtime.GOARCH, "CGO_ENABLED": "0"})
-	if b, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, b)
-	}
+	binary := buildBinary(t, "linux", "recoveryfault")
 	name := fmt.Sprintf("cvkeharness-fleet-%d", time.Now().UnixNano())
 	network := name + "-network"
 	must("network", "create", "--internal", "--label", "cvkeharness.test=recovery", network)
@@ -86,11 +77,10 @@ func TestRecoveryDockerFleet(t *testing.T) {
 	must("exec", controller, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/state/client-key")
 	clientPub := must("exec", controller, "cat", "/state/client-key.pub")
 	targetConfig := config.DefaultConfig()
-	targetConfig.StateDBPath = "/state/state.db"
-	targetConfig.Recovery.Roots = []string{"/lab"}
+	targetConfig.Recovery = &recovery.Config{Roots: []string{"/lab"}}
 	targetYAML, _ := yaml.Marshal(targetConfig)
 	cfg := config.DefaultConfig()
-	cfg.StateDBPath = "/state/state.db"
+	cfg.Recovery = &recovery.Config{}
 	// This operator-authored lab policy explicitly permits asking to use its
 	// generated identity. The default profile's credential denial is preserved.
 	if err := cfg.Security.SetOverride(securitypolicy.SettingCredentialAccess, string(securitypolicy.DecisionAsk)); err != nil {

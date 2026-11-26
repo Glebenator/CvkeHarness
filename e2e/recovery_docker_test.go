@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -24,13 +23,7 @@ func TestRecoveryDockerFaultLab(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatal("Docker is required for this explicitly selected suite")
 	}
-	linuxBinary := filepath.Join(t.TempDir(), "cvkeharness-linux")
-	build := exec.Command("go", "build", "-tags=recoveryfault", "-o", linuxBinary, ".")
-	build.Dir = repositoryRoot
-	build.Env = envWith(os.Environ(), map[string]string{"GOOS": "linux", "GOARCH": runtime.GOARCH, "CGO_ENABLED": "0"})
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build Linux lab executable: %v\n%s", err, out)
-	}
+	linuxBinary := buildBinary(t, "linux", "recoveryfault")
 	container := fmt.Sprintf("cvkeharness-recovery-%d", time.Now().UnixNano())
 	docker := func(args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -223,7 +216,7 @@ func TestRecoveryDockerFaultLab(t *testing.T) {
 		}
 		must("cp", file, container+":/math.json")
 		out, err := docker("exec", container, "/cvkeharness", "recovery", "calculate", "--request", "/math.json")
-		if err == nil || !strings.Contains(string(out), `"value":"6144"`) || !strings.Contains(string(out), `"expected_matches":false`) {
+		if err == nil || !strings.Contains(string(out), `"value": "6144"`) || !strings.Contains(string(out), `"expected_matches": false`) {
 			t.Fatalf("mistaken arithmetic accepted: %v\n%s", err, out)
 		}
 	})

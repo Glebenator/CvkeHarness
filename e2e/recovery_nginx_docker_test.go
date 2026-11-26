@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,13 +42,7 @@ func TestRecoveryDockerNGINX(t *testing.T) {
 	if out, err := docker("image", "inspect", "--format", "{{.Id}}", image); err != nil {
 		t.Fatalf("explicit NGINX lab requires preloaded official image %s (docker pull it first): %v\n%s", image, err, out)
 	}
-	binary := filepath.Join(t.TempDir(), "cvkeharness-linux")
-	build := exec.Command("go", "build", "-tags=recoveryfault", "-o", binary, ".")
-	build.Dir = repositoryRoot
-	build.Env = envWith(os.Environ(), map[string]string{"GOOS": "linux", "GOARCH": runtime.GOARCH, "CGO_ENABLED": "0"})
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	binary := buildBinary(t, "linux", "recoveryfault")
 	container := fmt.Sprintf("cvkeharness-nginx-%d", time.Now().UnixNano())
 	must("create", "--name", container, "--label", "cvkeharness.test=recovery", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ulimit", "nofile=512:512", "--entrypoint", "sleep", image, "600")
 	t.Cleanup(func() {
@@ -75,14 +68,14 @@ func TestRecoveryDockerNGINX(t *testing.T) {
 	healthHash := sha256.Sum256([]byte("healthy"))
 	svc := recovery.NGINXService{Name: "lab", Binary: "/usr/sbin/nginx", Prefix: "/lab", ConfigPath: "/lab/nginx.conf", PIDFile: "/lab/nginx.pid", HealthURL: "http://127.0.0.1:8080/health", HealthStatus: 200, HealthSHA256: hex.EncodeToString(healthHash[:]), TimeoutSeconds: 3}
 	cfg := config.DefaultConfig()
-	cfg.Recovery.Roots = []string{"/lab"}
-	cfg.Recovery.Services = []recovery.NGINXService{svc}
-	cfg.StateDBPath = "/state/state.db"
+	cfg.Recovery = &recovery.Config{Roots: []string{"/lab"}, Services: []recovery.NGINXService{svc}}
 	configBytes, err := yaml.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	copyText("/root/.cvkeharness/config.yaml", configBytes)
+	// v2 loads config.yaml only when it is owner-only (0600).
+	must("exec", container, "chmod", "600", "/root/.cvkeharness/config.yaml")
 	original := `user root;
 worker_processes 1;
 pid /lab/nginx.pid;

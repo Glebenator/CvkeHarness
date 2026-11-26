@@ -77,14 +77,12 @@ func TestRecoveryVMSSHGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.DefaultConfig()
-	cfg.StateDBPath = "/persist/state/state.db"
-	cfg.Recovery.Roots = []string{"/persist/ssh"}
-	cfg.Recovery.SSHServices = []recovery.SSHService{service}
+	cfg.Recovery = &recovery.Config{Roots: []string{"/persist/ssh"}, SSHServices: []recovery.SSHService{service}}
 	configBytes, err := yaml.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.must("mkdir -p /root/.cvkeharness")
+	v.must("mkdir -p /root/.cvkeharness && chmod 700 /root/.cvkeharness")
 	v.write("/root/.cvkeharness/config.yaml", configBytes)
 	baseline := string(v.must("cat /persist/ssh/sshd_config"))
 	cli := "cvkeharness recovery --state /persist/state/state.db "

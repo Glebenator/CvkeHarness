@@ -301,7 +301,7 @@ func decodeFile(path string, limit int64, v any) error {
 
 func newRecoveryCommand() *cobra.Command {
 	r := &recoveryCLI{}
-	root := &cobra.Command{Use: "recovery", Short: "Prepare, inspect and restore recoverable system changes without a model", Args: cobra.NoArgs}
+	root := &cobra.Command{Use: "recovery", Short: "Prepare, inspect and restore recoverable system changes without a model", Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVar(&r.statePath, "state", "", "State database path (defaults to ~/.cvkeharness/state.db)")
 	root.PersistentFlags().StringVar(&r.expectedTarget, "expect-target", "", "Refuse actions unless this executor identity matches")
 	root.PersistentFlags().StringSliceVar(&r.roots, "root", nil, "Operator-authorized file root; repeat for multiple roots (replaces recovery.roots)")
