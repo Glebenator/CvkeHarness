@@ -7,7 +7,7 @@
 //
 //	func init() { rootCmd.AddCommand(newXxxCmd()) }
 //
-// so tasks adding commands (config migrate-secrets S1-04, __sandbox-exec
+// so tasks adding commands (config init S1-04, __sandbox-exec
 // S1-11, doctor S1-12, run S1-13, safety S1-14, ...) never edit a shared
 // file. Commands must not read os.Stdin or prompt directly; interactive
 // confirmation goes through an approval.Broker.

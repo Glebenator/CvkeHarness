@@ -710,8 +710,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S1-12" data-status="in-progress" data-note="wave 3">
-        <input type="checkbox" aria-label="S1-12" />
+      <li class="task" id="S1-12" data-status="done" data-note="Gemini 4 Neon · reviewed by Opus (1 critical, 4 important), fixed by Opus · other processes' command lines remain visible in Tier A on macOS (Seatbelt cannot mediate it)">
+        <input type="checkbox" checked aria-label="S1-12" />
         <div>
           <div class="task-head"><span class="task-id">S1-12</span><span class="task-title">Implement macOS Seatbelt Tier A sandbox &amp; Windows stub + <code>cvkeharness doctor</code></span></div>
           <div class="task-desc">Build <code>sandbox_darwin.go</code> (<code>(allow default)</code> + global <code>file-write*</code> deny + private <code>TMPDIR</code> + <code>lsopen</code>/<code>appleevent-send</code>/<code>job-creation</code>/Mach/Keychain/Docker unix-socket denies), <code>sandbox_windows.go</code> stub, and <code>cvkeharness doctor</code> runtime probe (Landlock version, <code>docker</code> group warning, config perms).</div>
