@@ -562,3 +562,28 @@ func TestPrivateTempMutationAndTaint(t *testing.T) {
 		t.Fatal("an unstable or critical path lost its approval floor")
 	}
 }
+
+// I7a: a startup file that stays readable is still never written through a
+// link that hides it, and a read through the link runs.
+func TestPreflightRefusesWritesResolvingToStartupFiles(t *testing.T) {
+	e, _ := executionEngine(t, "cat")
+	units := filepath.Join(e.Options.Home, ".config", "systemd", "user")
+	if err := os.MkdirAll(units, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unit := filepath.Join(units, "app.service")
+	if err := os.WriteFile(unit, []byte("[Service]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(unit, filepath.Join(e.Options.Dir, "unit")); err != nil {
+		t.Fatal(err)
+	}
+	x, err := e.Preflight("cat unit")
+	if err != nil || effectsHave(x.Assessment(), sp.SettingCredentialAccess) {
+		t.Fatalf("read of a unit through a link: %+v %v", x.Assessment(), err)
+	}
+	x, err = e.Preflight("touch unit")
+	if !errors.Is(err, ErrDenied) || !effectsHave(x.Assessment(), sp.SettingCredentialAccess) {
+		t.Fatalf("write of a unit through a link: %+v %v", x.Assessment(), err)
+	}
+}

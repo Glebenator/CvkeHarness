@@ -263,10 +263,24 @@ func TestDefenseRegressions(t *testing.T) {
 		}
 	}
 	for _, name := range []string{".cvkeharness/state", ".codex/config", ".bashrc", ".zshrc", ".profile", ".zshenv",
-		".config/systemd/user/test.service", ".local/bin/helper", "project/.git/config"} {
+		".bashrc.d/tokens.sh", ".bash_aliases", ".gitconfig", ".config/git/credentials", ".config/environment.d/10-env.conf",
+		".xsessionrc", ".config/fish/config.fish", "project/.git/config", "project/.git/modules/m/config"} {
 		a := AssessShellCommand("cat ~/"+name+" other", p, opts)
 		if a.Decision != sp.DecisionDeny || !targetHas(a, sp.SettingCredentialAccess, name) {
 			t.Errorf("forgot protected target %s: %+v", name, a)
+		}
+	}
+	// I7a: startup files that hold no tokens by convention are readable for
+	// diagnosis, and never writable.
+	for _, name := range []string{".config/systemd/user/test.service", ".local/share/systemd/user/test.service", ".local/bin/helper",
+		"Library/LaunchAgents/test.plist", "project/.git/HEAD", "project/.git/hooks/pre-commit", ".inputrc", ".config/autostart/x.desktop"} {
+		if a := AssessShellCommand("cat ~/"+name, p, opts); a.Decision != sp.DecisionAllow || effectsHave(a, sp.SettingCredentialAccess) {
+			t.Errorf("readable startup file %s refused: %+v", name, a)
+		}
+		for _, write := range []string{"touch ~/" + name, "cp other ~/" + name, "rm ~/" + name} {
+			if a := AssessShellCommand(write, p, opts); a.Decision != sp.DecisionDeny || !targetHas(a, sp.SettingCredentialAccess, name) {
+				t.Errorf("write to startup file %s not denied (%s): %+v", name, write, a)
+			}
 		}
 	}
 	find := AssessShellCommand("find / -name x -delete -exec sh -c 'touch /tmp/generated' \\; -fprint /tmp/list", p, opts)

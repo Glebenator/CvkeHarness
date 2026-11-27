@@ -11,7 +11,7 @@ Prefer typed tools over `shell` whenever available — typed tools provide struc
 - **Platforms:** Linux, macOS, Windows.
 - **What it does:** Reads bounded byte/line slices of regular text files (default line/byte caps bound output to policy `limits.output_bytes`).
 - **What is refused and why:**
-  - Protected and credential paths (`~/.cvkeharness`, `~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`, keychains, `.env` secrets, private keys), shell startup files, `.git/`, `/proc`, and `/sys` when protection settings are on.
+  - Protected and credential paths (`~/.cvkeharness`, `~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`, keychains, `.env` secrets, private keys), token-bearing startup files (shell rc/profile/environment files, X session files, `.gitconfig`, `.config/git`, a repository's `.git/config`), `/proc`, and `/sys` when protection settings are on. Other startup files (systemd user units, LaunchAgent plists, git hooks, `.git/HEAD`) are readable; no tool writes any of them.
   - Symlinks resolving into protected locations, binary/non-regular files, and paths containing hidden control characters.
 - **Taint:** Reading logs (`/var/log`, `/Library/Logs`, `*.log`), shared temp dirs (`/tmp`, `/var/tmp`, `/dev/shm`), other-owned or group/world-writable files/trees, or paths under `taint.untrusted_roots` taints the session.
 

@@ -455,17 +455,18 @@ func TestShellToolProtectedSymlinkRedaction(t *testing.T) {
 	}
 	f := newShellFixture(t, config.SandboxRequired, true, nil)
 	const leaf = "fixture-private-filename"
-	for _, tc := range []struct{ store, detail string }{
-		{".ssh", "path resolves into ~/.ssh"},
-		// Startup paths are checked by shell after safefs resolves them.
-		{".git", "path resolves to a protected or credential-bearing path"},
+	for _, tc := range []struct{ store, file, detail string }{
+		{".ssh", leaf, "path resolves into ~/.ssh"},
+		// Token-bearing startup paths (a repository config) are checked by
+		// shell after safefs resolves them.
+		{".git", filepath.Join(leaf, "config"), "path resolves to a protected or credential-bearing path"},
 	} {
 		t.Run(tc.store, func(t *testing.T) {
 			store := filepath.Join(f.dir, tc.store)
-			if err := os.Mkdir(store, 0o700); err != nil {
+			target := filepath.Join(store, tc.file)
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			target := filepath.Join(store, leaf)
 			if err := os.WriteFile(target, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}

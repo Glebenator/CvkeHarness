@@ -54,7 +54,7 @@ Every setting is defined in `securitypolicy/` and can be customized under `secur
 
 | Setting | Default (all profiles) | What it governs |
 | :--- | :--- | :--- |
-| `filesystem.protect_critical_paths` | `true` | Marks mutations to OS roots (`/etc`, `/usr`, `/var`, `/srv`, `/opt`, `/`, `$HOME`) as critical/unknown and protects shell startup files and `.git/` |
+| `filesystem.protect_critical_paths` | `true` | Marks mutations to OS roots (`/etc`, `/usr`, `/var`, `/srv`, `/opt`, `/`, `$HOME`) as critical/unknown and protects startup files: writing any of them is credential access (shell rc and profile files and `.bashrc.d`, `.bash_aliases`, `.bash_completion`, `.inputrc`, X session files `.xprofile`/`.xsessionrc`/`.xsession`/`.xinitrc`, `.gitconfig`/`.config/git`/`.git-credentials`, `.config/fish`, `.config/environment.d`, `.config/systemd`, `.local/share/systemd`, `.config/autostart*`, `.config/plasma-workspace`, `.local/bin`, `~/Library/LaunchAgents`, anything under `.git/`); reading is credential access only for the token-bearing ones (rc, profile, environment, X session and git configuration files, `.git/config`), so unit files, LaunchAgent plists, hooks and `.git/HEAD` stay readable |
 | `filesystem.protect_credential_paths` | `true` | Blocks reads and writes to `~/.cvkeharness`, `~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`, keychains, and credential filenames |
 
 ### Integer limits

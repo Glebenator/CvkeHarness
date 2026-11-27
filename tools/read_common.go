@@ -239,18 +239,20 @@ type Prechecker interface {
 	Precheck(args json.RawMessage) error
 }
 
-// startupReason is the refusal reason for shell startup files and VCS
-// internals (see shell.StartupPath).
-const startupReason = "shell startup file or version-control internals"
+// startupReason is the refusal reason for token-bearing startup files and
+// git configuration (see shell.StartupSecretPath).
+const startupReason = "token-bearing shell startup file or git configuration"
 
 // denied applies the typed reads' deny rule to one path: the protected set
-// and credential names, plus shell startup files and VCS internals, which
-// the shell classifier also refuses to read (shell.StartupPath).
+// and credential names, plus token-bearing startup files and git
+// configuration, which the shell classifier also refuses to read
+// (shell.StartupSecretPath). Unit files, LaunchAgent plists, hooks and
+// other startup files are readable; only writing them is refused.
 func (e *readEnv) denied(target string) (string, bool) {
 	if reason, denied := e.set.Denied(target); denied {
 		return reason, true
 	}
-	if shell.StartupPath(target) {
+	if shell.StartupSecretPath(target) {
 		return startupReason, true
 	}
 	return "", false
@@ -264,11 +266,12 @@ func (e *readEnv) refuseProtected(tool, target string) error {
 	return nil
 }
 
-// refuseResolved refuses an opened file whose real path is a startup file
-// or VCS internals (safefs has already refused protected targets). The
-// message names the operand as given, never the resolved file.
+// refuseResolved refuses an opened file whose real path is a token-bearing
+// startup file or git configuration (safefs has already refused protected
+// targets). The message names the operand as given, never the resolved
+// file.
 func (e *readEnv) refuseResolved(tool, operand, real string) error {
-	if !shell.StartupPath(real) {
+	if !shell.StartupSecretPath(real) {
 		return nil
 	}
 	return &RefusalError{Tool: tool, Target: operand, Reason: "path that resolves to a " + startupReason}

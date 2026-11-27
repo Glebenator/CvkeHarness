@@ -99,11 +99,16 @@ func (x *Execution) checkPaths() []string {
 			}
 			x.resolved[secrets.Mask(lexical)] = secrets.Mask(real)
 		}
-		if protectCritical && CriticalMutation(real, opts.Home) && !CriticalMutation(lexical, opts.Home) &&
-			slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
-				return e.Target == secrets.Mask(lexical) && filesystemChange(e.Setting)
-			}) {
+		changed := slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
+			return e.Target == secrets.Mask(lexical) && filesystemChange(e.Setting)
+		})
+		if protectCritical && CriticalMutation(real, opts.Home) && !CriticalMutation(lexical, opts.Home) && changed {
 			x.addRuntimeEffect(sp.SettingUnknownCommands, criticalResolutionEffect, p)
+		}
+		// A readable startup file is still never written, through a link
+		// either (a token-bearing one is already denied above).
+		if protectCritical && changed && !realDenied && startupPath(real) && !startupPath(lexical) {
+			x.addRuntimeEffect(sp.SettingCredentialAccess, startupResolutionEffect, p)
 		}
 	}
 	return bindings

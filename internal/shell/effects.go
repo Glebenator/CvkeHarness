@@ -41,17 +41,47 @@ func rawPath(name string) bool {
 	return under(k, "/dev") || under(k, "/private/dev")
 }
 
-// startupEntries is the one list of shell and session startup files and
-// trees, relative to a home directory: a login or interactive shell, PAM,
-// the desktop session or launchd runs them, and OpenSSH runs a forced
-// command through the account's login shell, so a written one runs code
-// on the operator's next shell, login or connection. Entries are
-// slash-separated and compared case-folded.
+// startupEntries is the one list of shell, session and tool startup files
+// and trees, relative to a home directory: a login or interactive shell,
+// PAM, systemd's user manager, the X or desktop session, readline, git or
+// launchd reads or runs them, and OpenSSH runs a forced command through the
+// account's login shell, so a written one runs code (or rewrites what the
+// operator types or commits) on the operator's next shell, login, commit or
+// connection. Writing any of them is refused; reading is refused only for
+// the token-bearing ones (startupSecretEntries). Entries are
+// slash-separated and compared case-folded. Checked against the default
+// dotfiles of Fedora (/etc/skel .bashrc sources ~/.bashrc.d), Debian
+// (.bashrc sources ~/.bash_aliases; Xsession reads ~/.xsessionrc and
+// ~/.xsession; bash-completion reads ~/.bash_completion), macOS (zsh, bash,
+// LaunchAgents) and the systemd user manager (~/.config/systemd/user,
+// ~/.local/share/systemd/user, ~/.config/environment.d). Zsh reads no
+// .zshrc.d or ~/.zsh directory by default, so neither is listed.
 var startupEntries = []string{
 	".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
+	".bashrc.d", ".bash_aliases", ".bash_completion", ".local/share/bash-completion",
+	".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout",
+	".kshrc", ".cshrc", ".tcshrc", ".login", ".pam_environment", ".inputrc",
+	".xprofile", ".xsessionrc", ".xsession", ".xinitrc",
+	".gitconfig", ".git-credentials", ".config/git",
+	".config/fish", ".config/systemd", ".local/share/systemd", ".config/environment.d",
+	".config/autostart", ".config/autostart-scripts", ".config/plasma-workspace",
+	".local/bin", "Library/LaunchAgents",
+}
+
+// startupSecretEntries are the startup entries that commonly hold tokens
+// (exported in rc and environment files, embedded in git remote URLs and
+// credential helpers): reading them is refused too. The rest (unit files,
+// LaunchAgent plists, hooks, scripts in ~/.local/bin, readline and
+// completion files) stay readable for diagnosis. Every entry is in
+// startupEntries.
+var startupSecretEntries = []string{
+	".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
+	".bashrc.d", ".bash_aliases",
 	".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout",
 	".kshrc", ".cshrc", ".tcshrc", ".login", ".pam_environment",
-	".config/fish", ".config/systemd", ".config/autostart", ".local/bin", "Library/LaunchAgents",
+	".xprofile", ".xsessionrc", ".xsession", ".xinitrc",
+	".gitconfig", ".git-credentials", ".config/git",
+	".config/fish", ".config/environment.d", ".config/plasma-workspace/env",
 }
 
 // StartupEntries returns a copy of the startup list (see startupEntries),
@@ -60,21 +90,44 @@ var startupEntries = []string{
 func StartupEntries() []string { return slices.Clone(startupEntries) }
 
 // StartupPath reports a path at or beneath a startup entry anywhere on the
-// path (~/.bashrc, ~/.zshrc, ~/.profile, ~/.config/systemd, ~/.local/bin,
+// path (~/.bashrc, ~/.zshrc, ~/.gitconfig, ~/.config/systemd, ~/.local/bin,
 // ~/Library/LaunchAgents, ...; see startupEntries) or anything under a .git
-// directory (config, hooks). The classifier treats reading and writing them
-// alike, as credential access, while filesystem.protect_critical_paths is
-// on: they hold tokens (exported in rc files, embedded in remote URLs) and
-// run code on the operator's next shell or commit. The typed read tools,
-// recovery and compose_manage refuse them the same way, from this list.
+// directory (config, hooks). While filesystem.protect_critical_paths is on
+// the classifier treats writing one as credential access, and recovery,
+// fleet apply and compose_manage bind mounts refuse them, from this list.
+// Reads are refused only for StartupSecretPath.
 func StartupPath(name string) bool { return startupPath(name) }
 
+// StartupSecretPath reports a startup path that commonly holds tokens (rc
+// and environment files, git configuration and credentials, a .git
+// directory's config): the classifier and the typed read tools refuse to
+// read it as well as to write it.
+func StartupSecretPath(name string) bool { return startupSecretPath(name) }
+
+func startupKey(name string) string {
+	return "/" + strings.Trim(secrets.FoldName(filepath.ToSlash(name)), "/") + "/"
+}
+
 func startupPath(name string) bool {
-	s := "/" + strings.Trim(secrets.FoldName(filepath.ToSlash(name)), "/") + "/"
-	if strings.Contains(s, "/.git/") {
-		return true
+	s := startupKey(name)
+	return strings.Contains(s, "/.git/") || hasEntry(s, startupEntries)
+}
+
+func startupSecretPath(name string) bool {
+	s := startupKey(name)
+	if i := strings.LastIndex(s, "/.git/"); i >= 0 {
+		// .git/config, .git/config.worktree, .git/modules/<m>/config,
+		// .git/worktrees/<w>/config.worktree: remote URLs and helpers.
+		base := path.Base(strings.TrimSuffix(s[i:], "/"))
+		if base == "config" || strings.HasPrefix(base, "config.") {
+			return true
+		}
 	}
-	for _, entry := range startupEntries {
+	return hasEntry(s, startupSecretEntries)
+}
+
+func hasEntry(s string, entries []string) bool {
+	for _, entry := range entries {
 		if strings.Contains(s, "/"+secrets.FoldName(entry)+"/") {
 			return true
 		}
@@ -98,6 +151,11 @@ func CriticalMutation(name, home string) bool {
 }
 
 const criticalMutationEffect = "mutation targets a critical path"
+
+// startupWriteEffect is the credential-access detail of a write to a
+// startup file that may be read (StartupPath but not StartupSecretPath).
+const startupWriteEffect = "write to a shell, session or tool startup file"
+const startupResolutionEffect = "write resolves to a shell, session or tool startup file"
 const criticalResolutionEffect = "mutation resolves to a critical path"
 
 func criticalMutation(name, home string, local bool) bool {
@@ -158,6 +216,10 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	target := cleanTarget(a.opts.Dir, shown(value), remote)
 	a.add(setting, detail, target)
 	a.inspectPath(value, remote)
+	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) &&
+		startupPath(target) && !startupSecretPath(target) {
+		a.add(sp.SettingCredentialAccess, startupWriteEffect, target)
+	}
 	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) && criticalMutation(target, a.opts.Home, !remote) {
 		detail := criticalMutationEffect
 		if strings.ContainsAny(pathKey(target), "*?[{}") {
@@ -223,7 +285,7 @@ func deniedPath(target string, opts Options, protectCritical bool) bool {
 	if under(k, "/proc") || under(k, "/sys") {
 		return true
 	}
-	if protectCritical && startupPath(target) {
+	if protectCritical && startupSecretPath(target) {
 		return true
 	}
 	// Protected matching is lexical here, including for remote paths.

@@ -284,15 +284,18 @@ func TestProtectedRefusalNeverNamesTheResolvedFile(t *testing.T) {
 	}
 }
 
-// Shell startup files and version-control internals are refused by the
-// typed reads exactly as the shell classifier refuses reading them.
+// Token-bearing startup files and git configuration are refused by the
+// typed reads exactly as the shell classifier refuses reading them; the
+// other startup files (units, hooks) are readable, as in the shell (I7a).
 func TestStartupFilesAndVCSInternalsMatchTheShell(t *testing.T) {
 	f := newReadFixture(t)
-	for _, rel := range []string{".zshrc", ".bashrc", ".profile", ".zshenv"} {
+	for _, rel := range []string{".zshrc", ".bashrc", ".profile", ".zshenv", ".gitconfig", ".bash_aliases"} {
 		writeFile(t, filepath.Join(f.home, rel), "export TOKEN=x\n")
 	}
 	writeFile(t, filepath.Join(f.work, ".git", "config"), "[remote]\n")
 	writeFile(t, filepath.Join(f.work, ".git", "hooks", "pre-commit"), "#!/bin/sh\n")
+	writeFile(t, filepath.Join(f.work, ".git", "HEAD"), "ref: refs/heads/main\n")
+	writeFile(t, filepath.Join(f.home, ".config", "systemd", "user", "app.service"), "[Service]\n")
 	writeFile(t, filepath.Join(f.work, "src", "main.go"), "package main // TOKEN\n")
 	read, err := NewFileRead(f.cfg)
 	if err != nil {
@@ -302,7 +305,7 @@ func TestStartupFilesAndVCSInternalsMatchTheShell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"~/.zshrc", "~/.bashrc", "~/.profile", "~/.zshenv", ".git/config", ".git/hooks/pre-commit"} {
+	for _, p := range []string{"~/.zshrc", "~/.bashrc", "~/.profile", "~/.zshenv", "~/.gitconfig", "~/.bash_aliases", ".git/config"} {
 		raw := args(t, map[string]any{"path": p})
 		if err := read.(Prechecker).Precheck(raw); !errors.Is(err, ErrNotApprovable) {
 			t.Errorf("file_read precheck %s = %v", p, err)
@@ -312,11 +315,20 @@ func TestStartupFilesAndVCSInternalsMatchTheShell(t *testing.T) {
 			t.Errorf("file_read effects %s = %v %v", p, effects, err)
 		}
 	}
+	for _, p := range []string{".git/hooks/pre-commit", ".git/HEAD", "~/.config/systemd/user/app.service"} {
+		raw := args(t, map[string]any{"path": p})
+		if err := read.(Prechecker).Precheck(raw); err != nil {
+			t.Errorf("file_read precheck %s = %v", p, err)
+		}
+		if res, err := read.Run(context.Background(), raw); err != nil || res.Output == "" {
+			t.Errorf("file_read %s = %+v %v", p, res, err)
+		}
+	}
 	res, err := search.Run(context.Background(), args(t, map[string]any{"root": f.work, "pattern": "TOKEN"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(res.Output, ".git/") || !strings.Contains(res.Output, "src/main.go") {
+	if strings.Contains(res.Output, ".git/config") || !strings.Contains(res.Output, "src/main.go") {
 		t.Errorf("file_search output:\n%s", res.Output)
 	}
 	if res, err = search.Run(context.Background(), args(t, map[string]any{"root": f.home, "pattern": "TOKEN"})); err != nil {

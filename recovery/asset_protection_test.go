@@ -79,6 +79,11 @@ func TestShellStartupFilesRefused(t *testing.T) {
 		".config/fish/config.fish", ".config/systemd/user/evil.service", ".config/systemd/evil.conf",
 		".config/autostart/evil.desktop", ".local/bin/cvkeharness", "Library/LaunchAgents/evil.plist", ".ssh/rc",
 		"other/.ZSHENV", "home/alice/.BashRC",
+		// Item 2 additions (also refused by fleet apply, which runs this
+		// engine on each target).
+		".bashrc.d/10-x.sh", ".bash_aliases", ".bash_completion", ".gitconfig", ".config/git/config",
+		".local/share/systemd/user/evil.service", ".config/environment.d/10-x.conf", ".xprofile", ".xsessionrc",
+		".xsession", ".xinitrc", ".inputrc", ".config/plasma-workspace/env/x.sh", "repo/.git/hooks/pre-commit",
 	} {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		if _, err := e.checkPath(path); err == nil || !strings.Contains(err.Error(), "protected") {
