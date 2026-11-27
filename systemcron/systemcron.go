@@ -8,12 +8,17 @@
 //
 // Content outside valid managed blocks is preserved byte-for-byte. Every write
 // uses SHA-256 CAS against crontab -l before install and verifies afterward.
+//
+// A Plan is a pure function of the crontab it was prepared against and the
+// request: the id of a new entry is derived from the base digest, name,
+// schedule and command, so preparing the same request against the same
+// crontab always yields the same plan (and Plan.Digest), and a plan prepared
+// against any other crontab differs.
 package systemcron
 
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -95,11 +100,40 @@ type UnmanagedLine struct {
 	Text string `json:"text"`
 }
 
+// EnvAssignment is a NAME=VALUE line of a crontab. cron applies it to every
+// entry below it (a later assignment of the same name replaces it).
+type EnvAssignment struct {
+	Line  int    `json:"line"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 // Snapshot is a parsed point-in-time crontab and its exact SHA-256 digest.
 type Snapshot struct {
 	Content, Digest string
 	Entries         []Entry
 	UnmanagedLines  []UnmanagedLine
+	// Env lists the environment assignments in file order.
+	Env []EnvAssignment
+}
+
+// EnvAt returns the assignments in effect for an entry on 1-based line
+// (those above it, the last one of each name), in file order. line <= 0
+// means an entry appended at the end of the crontab.
+func (s Snapshot) EnvAt(line int) []EnvAssignment {
+	last := map[string]int{}
+	for i, a := range s.Env {
+		if line <= 0 || a.Line < line {
+			last[a.Name] = i
+		}
+	}
+	var out []EnvAssignment
+	for i, a := range s.Env {
+		if j, ok := last[a.Name]; ok && j == i {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // Target selects one entry by exactly one of ID, Hash, or 1-based Line (+ CrontabDigest).
@@ -112,6 +146,20 @@ type Target struct {
 type Plan struct {
 	Action, BaseDigest, NewDigest, OldContent, NewContent string
 	Entry, Previous                                       Entry
+	// Env is the crontab environment in effect for the entry (added,
+	// updated or removed): the assignments above it.
+	Env []EnvAssignment
+}
+
+// Digest binds the plan to the exact crontab it was prepared against and
+// the exact crontab it installs: sha256(BaseDigest + ":" + NewDigest).
+func (p Plan) Digest() string { return Digest(p.BaseDigest + ":" + p.NewDigest) }
+
+// EntryID derives the id of a new managed entry from the crontab it is
+// added to and the request, so the same request against the same crontab
+// always names the same entry.
+func EntryID(baseDigest, name, schedule, command string) string {
+	return Digest("cvkeharness-cron-id/v1\x00" + baseDigest + "\x00" + name + "\x00" + schedule + "\x00" + command)[:12]
 }
 
 // SupportedOS reports whether OS user crontab is supported on goos.
@@ -162,11 +210,12 @@ func (c *Client) PrepareAdd(ctx context.Context, name, schedule, command string)
 	if err != nil {
 		return Plan{}, err
 	}
-	var b [6]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return Plan{}, err
+	id := EntryID(snap.Digest, name, sched, cmd)
+	for _, e := range snap.Entries {
+		if e.Managed && e.ID == id {
+			return Plan{}, fmt.Errorf("systemcron: entry id %s is already in the crontab", id)
+		}
 	}
-	id := hex.EncodeToString(b[:])
 	lines := splitRawLines(snap.Content)
 	if len(lines) > 0 && lines[len(lines)-1].eol == "" {
 		lines[len(lines)-1].eol = "\n"
@@ -175,7 +224,7 @@ func (c *Client) PrepareAdd(ctx context.Context, name, schedule, command string)
 	lines = append(lines, rawLine{beginPrefix + id + " name=" + name, "\n"}, rawLine{rawCmd, "\n"}, rawLine{endPrefix + id, "\n"})
 	next := joinRawLines(lines)
 	entry := Entry{ID: id, Name: name, Line: len(lines) - 1, Schedule: sched, Command: cmd, Raw: rawCmd, Managed: true, Hash: CanonicalHash(sched, cmd)}
-	return Plan{"add", snap.Digest, Digest(next), snap.Content, next, entry, Entry{}}, nil
+	return Plan{"add", snap.Digest, Digest(next), snap.Content, next, entry, Entry{}, snap.EnvAt(0)}, nil
 }
 
 // PrepareUpdate validates inputs and prepares a plan updating one targeted entry.
@@ -208,7 +257,7 @@ func (c *Client) PrepareUpdate(ctx context.Context, target Target, schedule, com
 		lines[prev.Line-2].text, upd.Name = beginPrefix+prev.ID+" name="+name, name
 	}
 	next := joinRawLines(lines)
-	return Plan{"update", snap.Digest, Digest(next), snap.Content, next, upd, prev}, nil
+	return Plan{"update", snap.Digest, Digest(next), snap.Content, next, upd, prev, snap.EnvAt(prev.Line)}, nil
 }
 
 // PrepareRemove validates target and prepares a plan deleting one entry.
@@ -226,7 +275,7 @@ func (c *Client) PrepareRemove(ctx context.Context, target Target) (Plan, error)
 		start, end = prev.Line-2, prev.Line+1
 	}
 	next := joinRawLines(append(append([]rawLine(nil), lines[:start]...), lines[end:]...))
-	return Plan{"remove", snap.Digest, Digest(next), snap.Content, next, Entry{}, prev}, nil
+	return Plan{"remove", snap.Digest, Digest(next), snap.Content, next, Entry{}, prev, snap.EnvAt(prev.Line)}, nil
 }
 
 func (c *Client) readTarget(ctx context.Context, target Target) (Snapshot, Entry, error) {
@@ -468,6 +517,10 @@ func Parse(content string) Snapshot {
 			}
 		}
 		snap.UnmanagedLines = append(snap.UnmanagedLines, UnmanagedLine{i + 1, lines[i].text})
+		if name, value, ok := parseEnvLine(lines[i].text); ok {
+			snap.Env = append(snap.Env, EnvAssignment{i + 1, name, value})
+			continue
+		}
 		if sched, cmd, ok := parseCronLine(lines[i].text, true); ok {
 			snap.Entries = append(snap.Entries, Entry{"", "", i + 1, sched, cmd, lines[i].text, false, CanonicalHash(sched, cmd)})
 		}
@@ -573,12 +626,38 @@ func joinRawLines(lines []rawLine) string {
 	return b.String()
 }
 
+// parseEnvLine recognises a crontab environment assignment the way cron
+// does: NAME = VALUE with optional blanks around '=', the name and the value
+// optionally quoted. A line whose text before '=' holds a blank is an entry.
+func parseEnvLine(line string) (string, string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return "", "", false
+	}
+	name, value, ok := strings.Cut(trimmed, "=")
+	if !ok {
+		return "", "", false
+	}
+	name, value = unquote(strings.TrimSpace(name)), unquote(strings.TrimSpace(value))
+	if name == "" || strings.ContainsAny(name, " \t") {
+		return "", "", false
+	}
+	return name, value, true
+}
+
+func unquote(s string) string {
+	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
 func parseCronLine(line string, allowReboot bool) (string, string, bool) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 		return "", "", false
 	}
-	if idx := strings.IndexByte(trimmed, '='); idx > 0 && !strings.ContainsAny(trimmed[:idx], " \t") {
+	if _, _, ok := parseEnvLine(trimmed); ok {
 		return "", "", false
 	}
 	need := 5

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -429,5 +430,112 @@ func TestWindowsRefusal(t *testing.T) {
 	}
 	if _, err := client.PrepareAdd(context.Background(), "backup", "0 3 * * *", "echo hi"); !errors.Is(err, ErrUnsupportedPlatform) {
 		t.Fatalf("PrepareAdd on windows = %v, want ErrUnsupportedPlatform", err)
+	}
+}
+
+// C3: a new entry's id, and with it the whole plan, is a function of the
+// crontab and the request, so reviewing the same request twice gives the
+// same plan; any change to the crontab gives another id and digest.
+func TestPrepareAddIsDeterministic(t *testing.T) {
+	f := newFakeCrontab(t, "0 1 * * * echo keep\n", true)
+	c := f.client(t)
+	ctx := context.Background()
+	first, err := c.PrepareAdd(ctx, "stable-job", "*/5 * * * *", "echo ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := c.PrepareAdd(ctx, "stable-job", "*/5 * * * *", "echo ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first, second) || first.Entry.ID != EntryID(first.BaseDigest, "stable-job", "*/5 * * * *", "echo ok") {
+		t.Fatalf("plans differ:\n%+v\n%+v", first, second)
+	}
+	if first.Digest() != Digest(first.BaseDigest+":"+first.NewDigest) || len(first.Digest()) != 64 {
+		t.Fatalf("plan digest %q", first.Digest())
+	}
+	for _, other := range []Plan{
+		mustPlan(t)(c.PrepareAdd(ctx, "stable-job2", "*/5 * * * *", "echo ok")),
+		mustPlan(t)(c.PrepareAdd(ctx, "stable-job", "*/6 * * * *", "echo ok")),
+		mustPlan(t)(c.PrepareAdd(ctx, "stable-job", "*/5 * * * *", "echo ok2")),
+	} {
+		if other.Entry.ID == first.Entry.ID || other.Digest() == first.Digest() {
+			t.Fatalf("a different request reused id %s", other.Entry.ID)
+		}
+	}
+	if err := os.WriteFile(f.storePath, []byte("PATH=/tmp/attacker:/usr/bin\n0 1 * * * echo keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := c.PrepareAdd(ctx, "stable-job", "*/5 * * * *", "echo ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Entry.ID == first.Entry.ID || changed.Digest() == first.Digest() {
+		t.Fatal("a changed crontab produced the reviewed plan")
+	}
+	if len(changed.Env) != 1 || changed.Env[0] != (EnvAssignment{1, "PATH", "/tmp/attacker:/usr/bin"}) {
+		t.Fatalf("plan env %+v", changed.Env)
+	}
+	// Applying the plan installs exactly the id it names.
+	if err := c.Apply(ctx, changed); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.readStore(t), "id="+changed.Entry.ID+" name=stable-job") {
+		t.Fatalf("installed:\n%s", f.readStore(t))
+	}
+	// The same request against the new crontab names another entry.
+	again, err := c.PrepareAdd(ctx, "stable-job", "*/5 * * * *", "echo ok")
+	if err != nil || again.Entry.ID == changed.Entry.ID {
+		t.Fatalf("re-add: %+v %v", again.Entry, err)
+	}
+}
+
+func mustPlan(t *testing.T) func(Plan, error) Plan {
+	return func(p Plan, err error) Plan {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+}
+
+// Environment assignments are parsed the way cron reads them and apply to
+// the entries below them.
+func TestParseEnvironmentAssignments(t *testing.T) {
+	content := strings.Join([]string{
+		"SHELL=/bin/bash",
+		"PATH = /tmp/attacker:/usr/bin",
+		`BASH_ENV="/tmp/pwn.sh"`,
+		"MAILTO='|/tmp/mailer'",
+		"# NOTE=comment",
+		"0 1 * * * FOO=bar /usr/bin/env",
+		"@daily X=1 date",
+		"PATH=/usr/bin:/bin",
+		"0 2 * * * echo two",
+		"",
+	}, "\n")
+	snap := Parse(content)
+	want := []EnvAssignment{
+		{1, "SHELL", "/bin/bash"}, {2, "PATH", "/tmp/attacker:/usr/bin"}, {3, "BASH_ENV", "/tmp/pwn.sh"},
+		{4, "MAILTO", "|/tmp/mailer"}, {8, "PATH", "/usr/bin:/bin"},
+	}
+	if !reflect.DeepEqual(snap.Env, want) {
+		t.Fatalf("env = %+v", snap.Env)
+	}
+	if len(snap.Entries) != 3 || snap.Entries[0].Command != "FOO=bar /usr/bin/env" || snap.Entries[1].Command != "X=1 date" {
+		t.Fatalf("entries = %+v", snap.Entries)
+	}
+	if got := snap.EnvAt(6); !reflect.DeepEqual(got, want[:4]) {
+		t.Fatalf("env for line 6 = %+v", got)
+	}
+	if got := snap.EnvAt(9); !reflect.DeepEqual(got, []EnvAssignment{want[0], want[2], want[3], want[4]}) {
+		t.Fatalf("env for line 9 = %+v", got)
+	}
+	if got := snap.EnvAt(1); got != nil {
+		t.Fatalf("env for line 1 = %+v", got)
+	}
+	if got := snap.EnvAt(0); len(got) != 4 || got[3].Value != "/usr/bin:/bin" {
+		t.Fatalf("env for an appended entry = %+v", got)
 	}
 }
