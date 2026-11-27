@@ -20,7 +20,8 @@ func dirIdentity(*safefs.Dir) (uint64, uint64, error) {
 func readRegular(*safefs.Dir, string, int64) (Fingerprint, []byte, error) {
 	return Fingerprint{}, nil, ErrUnsupportedPlatform
 }
-func lockDirectory(*safefs.Dir) (func(), error) { return nil, ErrUnsupportedPlatform }
+func lockDirectory(*safefs.Dir) (func(), error)              { return nil, ErrUnsupportedPlatform }
+func lockDirectoryEntry(*safefs.Dir, string) (func(), error) { return nil, ErrUnsupportedPlatform }
 func writeAt(*safefs.Dir, string, []byte, Fingerprint) error {
 	return ErrUnsupportedPlatform
 }

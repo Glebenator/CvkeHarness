@@ -122,7 +122,11 @@ func fingerprintFile(f *os.File, max int64) (Fingerprint, []byte, error) {
 }
 
 func lockDirectory(dir *safefs.Dir) (func(), error) {
-	fd, err := unix.Openat(dirFD(dir), "executor.lock", unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	return lockDirectoryEntry(dir, "executor.lock")
+}
+
+func lockDirectoryEntry(dir *safefs.Dir, name string) (func(), error) {
+	fd, err := unix.Openat(dirFD(dir), name, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if err != nil {
 		return nil, err
 	}

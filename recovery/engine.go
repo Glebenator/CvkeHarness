@@ -696,8 +696,8 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 			if service {
 				return e.serviceFailure(ctx, op, err)
 			}
-			_ = e.save(context.WithoutCancel(ctx), &op, Unknown, "postcondition failed")
-			return op, err
+			saveErr := e.save(context.WithoutCancel(ctx), &op, Unknown, "postcondition failed")
+			return op, errors.Join(err, saveErr)
 		}
 	}
 	if service {
@@ -1038,8 +1038,8 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 	}
 	for _, en := range op.Plan.Entries {
 		if _, err = e.readMatching(en, en.Before, false); err != nil {
-			_ = e.save(context.WithoutCancel(ctx), &op, RecoveryFailed, "restoration verification failed")
-			return op, err
+			saveErr := e.save(context.WithoutCancel(ctx), &op, RecoveryFailed, "restoration verification failed")
+			return op, errors.Join(err, saveErr)
 		}
 	}
 	if op.Plan.Service != nil {

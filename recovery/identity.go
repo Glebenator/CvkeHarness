@@ -66,13 +66,13 @@ func (e *Engine) establishIdentity(root *safefs.Dir) error {
 		}
 	}
 	if probeErr == nil {
-		e.target = current.target()
 		recorded, err := readIdentity(root)
 		if err != nil || recorded != current {
-			// Best effort: a failure to record leaves the next offline
-			// recovery dependent on a fresh probe, as before.
-			_ = writeIdentity(root, current)
+			if err = refreshIdentity(root, current); err != nil {
+				return err
+			}
 		}
+		e.target = current.target()
 		return nil
 	}
 	recorded, err := readIdentity(root)
@@ -111,6 +111,24 @@ func readIdentity(root *safefs.Dir) (identityRecord, error) {
 		return r, err
 	}
 	return r, nil
+}
+
+func refreshIdentity(root *safefs.Dir, current identityRecord) error {
+	unlock, err := lockDirectoryEntry(root, "identity.lock")
+	if err != nil {
+		return fmt.Errorf("lock executor identity: %w", err)
+	}
+	defer unlock()
+	if recorded, err := readIdentity(root); err == nil && recorded == current {
+		return nil
+	}
+	if err := removeAt(root, identityFile); err != nil && !isNotExist(err) {
+		return fmt.Errorf("retire previous executor identity: %w", err)
+	}
+	if err := writeIdentity(root, current); err != nil {
+		return fmt.Errorf("record executor identity: %w", err)
+	}
+	return nil
 }
 
 // writeIdentity replaces the record atomically relative to root.

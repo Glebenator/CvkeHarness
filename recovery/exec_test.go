@@ -103,3 +103,21 @@ func TestRecordedIdentityKeepsRecoveryAvailable(t *testing.T) {
 		t.Fatal("engine opened with neither a probe nor a recorded identity")
 	}
 }
+
+func TestFailedIdentityRefreshRetiresOldRecord(t *testing.T) {
+	e, root := fixture(t)
+	probe := readMachineID
+	t.Cleanup(func() { readMachineID = probe })
+	readMachineID = func(fixedCommand) ([]byte, error) { return []byte("different-machine"), nil }
+	if err := os.Mkdir(filepath.Join(e.assets, identityFile+".new"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Roots: []string{root}, Policy: "test-policy"}
+	if _, err := New(t.Context(), e.journal.store, opts); err == nil || !strings.Contains(err.Error(), "record executor identity") {
+		t.Errorf("refresh error = %v", err)
+	}
+	readMachineID = func(fixedCommand) ([]byte, error) { return nil, errors.New("probe unavailable") }
+	if _, err := New(t.Context(), e.journal.store, opts); err == nil {
+		t.Fatal("stale identity used after a failed refresh")
+	}
+}

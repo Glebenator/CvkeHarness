@@ -101,33 +101,8 @@ var Migration = state.Migration{Domain: "recovery", Steps: []state.Step{state.SQ
 	)`,
 )}}
 
-// journal persists recovery state through the v2 state store, whose every
-// write goes through a masking hook (secrets.Mask on each bound text
-// argument, WHERE values included). The process-wide secret registry can
-// gain literals at any time (a secret resolved after an operation was
-// prepared), so the journal is laid out so that a later registration can
-// never make a status write fail or alter state a decision depends on:
-//
-//   - Immutable inputs (an operation manifest, a batch plan and its target
-//     claims) are validated once, at ingestion, and written once, by the
-//     INSERT that creates the row: stable refuses that write up front when
-//     masking would alter it. No later statement re-submits them, not even
-//     as a compare-and-swap key. Inspect recomputes the plan digest over
-//     the stored bytes, which masking never rewrites after the fact.
-//   - Every status transition binds only values masking cannot change or
-//     whose change is harmless: status codes, revisions, Unix-nanosecond
-//     timestamps and integer progress tuples (never masked), the hex row ID
-//     as the compare-and-swap key, and the engine's own fixed problem text,
-//     which is display-only (nothing parses it; output boundaries mask it).
-//   - New evidence (checks) and a newly armed SSH guard are ingested values,
-//     validated with stable when recorded. Clearing a guard compares its
-//     stored receipt in Go, never through a masked WHERE value.
-//
-// The manifest is kept as the JSON the digest covers rather than hex/base64
-// text or a separate file: a registered literal made of the encoding's
-// alphabet occurs in an encoded blob as readily as in JSON, and a file is a
-// second artifact to make durable and verify, whereas bytes the store wrote
-// once are exact and digest-checked on every read.
+type journalID string
+
 type journal struct{ store *state.Store }
 
 func newJournal(ctx context.Context, store *state.Store) (*journal, error) {
@@ -254,7 +229,7 @@ func (j *journal) recordCheck(ctx context.Context, op OperationRecord, kind stri
 			return fmt.Errorf("operation measurement limit exceeded; prepare a new reviewed operation")
 		}
 		result, err := j.exec(ctx, tx, `INSERT INTO recovery_checks(operation_id,sequence,revision,kind,observed_at,evidence) SELECT id,?,?,?,?,? FROM recovery_operations WHERE id=? AND revision=?`,
-			out.Sequence, op.Revision, kind, stampNS(out.ObservedAt), []byte(evidence), op.ID, op.Revision)
+			out.Sequence, op.Revision, kind, stampNS(out.ObservedAt), []byte(evidence), journalID(op.ID), op.Revision)
 		return oneRow(result, err, "recovery operation changed before measurement could be recorded")
 	})
 	return out, err
@@ -294,7 +269,7 @@ func (j *journal) save(ctx context.Context, op *OperationRecord, status, problem
 		return fmt.Errorf("invalid recovery record")
 	}
 	if op.Revision == 0 {
-		if err = stable(op.ID, op.Target, op.Policy, op.Digest, op.Manifest); err != nil {
+		if err = stable(op.Target, op.Policy, op.Digest, op.Manifest); err != nil {
 			return err
 		}
 	}
@@ -303,17 +278,17 @@ func (j *journal) save(ctx context.Context, op *OperationRecord, status, problem
 	err = j.store.InTx(ctx, func(tx *state.Tx) error {
 		if op.Revision == 0 {
 			if _, err := j.exec(ctx, tx, `INSERT INTO recovery_operations(id,target,policy,status,digest,manifest,revision,updated_at,problem) VALUES(?,?,?,?,?,?,?,?,?)`,
-				op.ID, op.Target, op.Policy, code, op.Digest, []byte(op.Manifest), next, stampNS(now), problem); err != nil {
+				journalID(op.ID), op.Target, op.Policy, code, op.Digest, []byte(op.Manifest), next, stampNS(now), problem); err != nil {
 				return err
 			}
 		} else {
 			result, err := j.exec(ctx, tx, `UPDATE recovery_operations SET status=?, revision=?, updated_at=?, problem=? WHERE id=? AND revision=?`,
-				code, next, stampNS(now), problem, op.ID, op.Revision)
+				code, next, stampNS(now), problem, journalID(op.ID), op.Revision)
 			if err := oneRow(result, err, "recovery journal changed concurrently"); err != nil {
 				return err
 			}
 		}
-		_, err := j.exec(ctx, tx, `INSERT INTO recovery_events(operation_id,revision,status,at) VALUES(?,?,?,?)`, op.ID, next, code, stampNS(now))
+		_, err := j.exec(ctx, tx, `INSERT INTO recovery_events(operation_id,revision,status,at) VALUES(?,?,?,?)`, journalID(op.ID), next, code, stampNS(now))
 		return err
 	})
 	if err != nil {
@@ -434,9 +409,9 @@ func (j *journal) saveBatch(ctx context.Context, b *BatchRecord, status, problem
 		if len(claims) < 1 || len(claims) > 32 {
 			return fmt.Errorf("batch requires bounded target claims")
 		}
-		args := []any{b.ID, b.Target, b.Policy, b.Digest, b.Manifest, progress}
+		args := []any{b.Target, b.Policy, b.Digest, b.Manifest, progress}
 		for _, c := range claims {
-			args = append(args, c.Target, c.OperationID)
+			args = append(args, c.Target)
 		}
 		if err = stable(args...); err != nil {
 			return err
@@ -448,22 +423,22 @@ func (j *journal) saveBatch(ctx context.Context, b *BatchRecord, status, problem
 	err = j.store.InTx(ctx, func(tx *state.Tx) error {
 		if b.Revision == 0 {
 			for _, c := range claims {
-				if _, err := j.exec(ctx, tx, `INSERT INTO recovery_batch_claims(target,operation_id,batch_id) VALUES(?,?,?)`, c.Target, c.OperationID, b.ID); err != nil {
+				if _, err := j.exec(ctx, tx, `INSERT INTO recovery_batch_claims(target,operation_id,batch_id) VALUES(?,?,?)`, c.Target, journalID(c.OperationID), journalID(b.ID)); err != nil {
 					return fmt.Errorf("target operation already belongs to a batch: %w", err)
 				}
 			}
 			if _, err := j.exec(ctx, tx, `INSERT INTO recovery_batches(id,target,policy,digest,manifest,progress,status,problem,revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-				b.ID, b.Target, b.Policy, b.Digest, []byte(b.Manifest), []byte(progress), code, problem, next, stampNS(now)); err != nil {
+				journalID(b.ID), b.Target, b.Policy, b.Digest, []byte(b.Manifest), []byte(progress), code, problem, next, stampNS(now)); err != nil {
 				return err
 			}
 		} else {
 			result, err := j.exec(ctx, tx, `UPDATE recovery_batches SET progress=?,status=?,problem=?,revision=?,updated_at=? WHERE id=? AND revision=?`,
-				[]byte(progress), code, problem, next, stampNS(now), b.ID, b.Revision)
+				[]byte(progress), code, problem, next, stampNS(now), journalID(b.ID), b.Revision)
 			if err := oneRow(result, err, "batch changed concurrently"); err != nil {
 				return err
 			}
 		}
-		_, err := j.exec(ctx, tx, `INSERT INTO recovery_batch_events(batch_id,revision,status,progress,at) VALUES(?,?,?,?,?)`, b.ID, next, code, []byte(progress), stampNS(now))
+		_, err := j.exec(ctx, tx, `INSERT INTO recovery_batch_events(batch_id,revision,status,progress,at) VALUES(?,?,?,?,?)`, journalID(b.ID), next, code, []byte(progress), stampNS(now))
 		return err
 	})
 	if err != nil {

@@ -47,10 +47,20 @@ func TestLaterSecretCannotBlockReconcileOrRecovery(t *testing.T) {
 	}
 	e.fault = nil
 	content(t, a, "a1")
-	if !secrets.RegisterLiteral(marker) || secrets.Mask(a) == a {
+	if !secrets.RegisterLiteral(op.ID[:12]) || secrets.Mask(op.ID) == op.ID || !secrets.RegisterLiteral(marker) || secrets.Mask(a) == a {
 		t.Fatal("literal not registered")
 	}
-	op, err := e.Reconcile(ctx, op.ID)
+	if _, err := e.journal.recordCheck(ctx, op.OperationRecord, "audit-test", []byte(`{"ready":true}`)); err == nil {
+		t.Fatal("a stale operation revision accepted a measurement")
+	}
+	op, err := e.Inspect(ctx, op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.journal.recordCheck(ctx, op.OperationRecord, "audit-test", []byte(`{"ready":true}`)); err != nil {
+		t.Fatalf("measurement write after secret registration: %v", err)
+	}
+	op, err = e.Reconcile(ctx, op.ID)
 	if err != nil || op.Status != Unknown {
 		t.Fatalf("reconcile: %s %v", op.Status, err)
 	}
@@ -63,6 +73,11 @@ func TestLaterSecretCannotBlockReconcileOrRecovery(t *testing.T) {
 	if got, err := e.Inspect(ctx, op.ID); err != nil || got.Status != Recovered || got.Plan.Entries[0].Path != a {
 		t.Fatalf("journal after masking: %+v %v", got.OperationRecord, err)
 	}
+	var events int64
+	if err = e.journal.store.QueryRow(ctx, "SELECT COUNT(*) FROM recovery_events WHERE operation_id=?", op.ID).Scan(&events); err != nil || events != op.Revision {
+		t.Fatalf("recorded events = %d, revision = %d, err = %v", events, op.Revision, err)
+	}
+
 }
 
 // Preparation is the ingestion point: a plan whose stored form masking
@@ -105,7 +120,7 @@ func TestLaterSecretCannotBlockFleetRecovery(t *testing.T) {
 	// Every path of this test (targets and remote manifests) contains the
 	// per-test temporary directory name.
 	marker := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(f.paths[0]))))
-	if !secrets.RegisterLiteral(marker) || secrets.Mask(f.paths[0]) == f.paths[0] {
+	if !secrets.RegisterLiteral(b.ID[:12]) || secrets.Mask(b.ID) == b.ID || !secrets.RegisterLiteral(marker) || secrets.Mask(f.paths[0]) == f.paths[0] {
 		t.Fatalf("literal %q not registered", marker)
 	}
 	b, err := f.controller.ReconcileBatch(ctx, b.ID)
