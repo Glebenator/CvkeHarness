@@ -162,6 +162,8 @@ func (v *OnboardingView) Hints() []KeyHint {
 		return []KeyHint{{"Enter", "write config"}, {"↑↓", "scroll"}, {"Esc", "back"}}
 	case stepDoctorResult:
 		return []KeyHint{{"r", "re-run doctor"}, {"Enter", "continue to Chat"}, {"4", "Config & Doctor"}}
+	case stepProvider:
+		return []KeyHint{{"↑↓", "move"}, {"Space", "select"}, {"Enter", "next"}, {"Esc", "back"}}
 	}
 	return []KeyHint{{"↑↓", "choose"}, {"Enter", "next"}, {"Esc", "back"}}
 }
@@ -224,20 +226,19 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 	case stepProvider:
 		switch ks {
 		case "up", "down":
+			// Moving focus never selects: the Base URL field sits below the
+			// list, and reaching it must keep the chosen provider.
 			v.provFocus = clampIdx(v.provFocus+map[string]int{"up": -1, "down": 1}[ks], len(providerPresets)+1)
-			if v.provFocus < len(providerPresets) && v.provFocus != v.provIdx {
-				v.provIdx = v.provFocus
-				if !v.envEdited {
-					v.envVar = v.preset().DefaultEnv
-				}
-				if !v.baseEdited {
-					v.baseURL = v.preset().DefaultURL
-				}
-				if !v.preset().Local && v.refKind == refNone {
-					v.refKind = refEnv
-				}
+		case " ":
+			if v.provFocus < len(providerPresets) {
+				v.selectProvider(v.provFocus)
+			} else if v.editField(&v.baseURL, k, 256, fieldURL) {
+				v.baseEdited = true
 			}
 		case "enter":
+			if v.provFocus < len(providerPresets) {
+				v.selectProvider(v.provFocus)
+			}
 			if u := strings.TrimSpace(v.baseURL); u != "" {
 				if secretLike(u) {
 					v.refuseSecret(&v.baseURL, fieldURL)
@@ -339,6 +340,22 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 }
 
 func (v *OnboardingView) preset() providerPreset { return providerPresets[v.provIdx] }
+
+func (v *OnboardingView) selectProvider(i int) {
+	if i == v.provIdx {
+		return
+	}
+	v.provIdx = i
+	if !v.envEdited {
+		v.envVar = v.preset().DefaultEnv
+	}
+	if !v.baseEdited {
+		v.baseURL = v.preset().DefaultURL
+	}
+	if !v.preset().Local && v.refKind == refNone {
+		v.refKind = refEnv
+	}
+}
 func (v *OnboardingView) refChoices() []refChoice {
 	out := []refChoice{refEnv, refFile}
 	if v.goos == "darwin" {
@@ -546,7 +563,7 @@ func (v *OnboardingView) View(width, height int) string {
 		if foc {
 			val, st = SafeLine(v.baseURL)+"_", v.theme.Selected
 		}
-		rows = append(rows, "", " "+st.Render(clipDisplay(selPtr(foc)+"Base URL (optional): "+val, w)))
+		rows = append(rows, "", " "+st.Render(clipDisplay(selPtr(foc)+"Base URL for "+v.preset().Label+" (optional): "+val, w)))
 	case stepSecretRef:
 		rows = head(2, "Where your API key lives", "CvkeHarness never stores raw API keys in config.yaml. Point to an environment variable, a 0600 file, or Keychain.")
 		for _, c := range v.refChoices() {

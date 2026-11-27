@@ -247,7 +247,8 @@ func TestOnboardingBackNavigationPreservesStateAndCancelWritesNothing(t *testing
 	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewChat: ov}, Theme: &th, Width: 100, Height: 30})
 
 	// Step 1: pick OpenRouter, set custom Base URL.
-	sendKey(s, tea.KeyMsg{Type: tea.KeyDown}) // openrouter
+	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})                      // focus openrouter
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")}) // select it
 	for i := 0; i < 3; i++ {
 		sendKey(s, tea.KeyMsg{Type: tea.KeyDown}) // focus base URL
 	}
@@ -541,4 +542,43 @@ func TestOnboardingPasteBypassesRefused(t *testing.T) {
 			t.Fatalf("valid keychain ref refused:\n%s", frame)
 		}
 	})
+}
+
+// I6: moving down to the Base URL field moves focus only, so a gateway user
+// keeps the provider they chose instead of landing on the last one.
+func TestOnboardingBaseURLKeepsSelectedProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		keys   func(s *tui.Shell)
+		envVar string
+	}{
+		{"default", func(*tui.Shell) {}, "env://OPENAI_API_KEY"},
+		{"space selects", func(s *tui.Shell) {
+			sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
+			sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
+			sendKey(s, tea.KeyMsg{Type: tea.KeyUp})
+		}, "env://OPENROUTER_API_KEY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, cfgDir := privateTempHome(t)
+			th := plainTheme()
+			ov := tui.NewOnboardingView(tui.OnboardingOptions{
+				Theme: th, ConfigDir: cfgDir, HomeDir: home, OS: "darwin",
+				LookupEnv: func(string) (string, bool) { return "", false },
+			})
+			s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewChat: ov}, Theme: &th, Width: 100, Height: 30})
+			tc.keys(s)
+			for range 6 { // past every provider to the Base URL field
+				sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
+			}
+			if frame := s.View(); !strings.Contains(frame, "▸ Base URL for") {
+				t.Fatalf("Base URL not focused:\n%s", frame)
+			}
+			sendRunes(s, "https://gateway.example.com/v1")
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+			if frame := s.View(); !strings.Contains(frame, "Setup · Step 2 of 5") || !strings.Contains(frame, tc.envVar) {
+				t.Fatalf("selected provider lost, want %s:\n%s", tc.envVar, frame)
+			}
+		})
+	}
 }
