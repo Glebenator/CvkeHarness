@@ -34,6 +34,9 @@ type composeEnvFile struct {
 	rel    string   // path inside the project
 	names  []string // variable names, in file order, unique
 	values []string // values, only ever used to mask them
+	// settings holds the last value of each Compose or engine setting
+	// (composeEnvSetting), checked by composeEnvRefusal; never shown.
+	settings map[string]string
 }
 
 // composeEnvNameOnly reports whether real is refused as a credential only
@@ -116,10 +119,19 @@ func parseComposeEnv(rel string, data []byte) (composeEnvFile, error) {
 			value = value[:c]
 		}
 		value = strings.TrimSpace(value)
+		if composeEnvSetting(name) {
+			if out.settings == nil {
+				out.settings = map[string]string{}
+			}
+			out.settings[strings.ToUpper(name)] = value
+		}
 		if !slices.Contains(out.names, name) {
 			out.names = append(out.names, name)
 		}
-		if len(value) >= composeEnvMinMask && !slices.Contains(out.values, value) {
+		// The reviewed project name and tuning values are not secrets, and
+		// masking the project name would garble every container name.
+		public := strings.EqualFold(name, "COMPOSE_PROJECT_NAME") || slices.Contains(composeEnvTuning, strings.ToUpper(name))
+		if len(value) >= composeEnvMinMask && !public && !slices.Contains(out.values, value) {
 			out.values = append(out.values, value)
 		}
 	}
@@ -143,12 +155,39 @@ func closingQuote(s string, q byte) int {
 // composeEnvSettings are the variable prefixes that configure Compose or
 // the engine client rather than the containers (COMPOSE_PROFILES,
 // COMPOSE_PROJECT_NAME, DOCKER_HOST, ...). An interpolation file (.env, an
-// include's env_file) may not set them: the reviewed project, services and
-// engine are named by the tool's arguments, never by a file.
+// include's env_file) may not set them (composeEnvRefusal): the reviewed
+// project, files, profiles and engine are named by the tool's arguments
+// and the operator's environment, never by a file.
 var composeEnvSettings = []string{"COMPOSE_", "DOCKER_", "BUILDKIT_"}
 
 func composeEnvSetting(name string) bool {
 	return slices.ContainsFunc(composeEnvSettings, func(p string) bool { return strings.HasPrefix(strings.ToUpper(name), p) })
+}
+
+// composeEnvTuning are the settings an interpolation file may set: they
+// change how Compose reports progress or how many operations it runs at
+// once, never which project, files, profiles, engine, credentials or
+// images it uses, nor what it removes (COMPOSE_REMOVE_ORPHANS stays
+// refused).
+var composeEnvTuning = []string{
+	"COMPOSE_ANSI", "COMPOSE_HTTP_TIMEOUT", "COMPOSE_IGNORE_ORPHANS", "COMPOSE_MENU", "COMPOSE_PARALLEL_LIMIT",
+	"COMPOSE_PROGRESS", "COMPOSE_STATUS_STDOUT", "BUILDKIT_PROGRESS", "DOCKER_CLI_HINTS",
+}
+
+// composeEnvRefusal reports whether an interpolation file may not set the
+// Compose or engine setting name to value, for the reviewed project. The
+// project name is accepted when it repeats the reviewed one (Compose
+// projects often pin it in .env); everything that selects the files,
+// profiles, engine (DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, DOCKER_TLS*,
+// DOCKER_CERT_PATH) or platform stays refused.
+func composeEnvRefusal(name, value, project string) bool {
+	switch name = strings.ToUpper(name); {
+	case !composeEnvSetting(name):
+		return false
+	case name == "COMPOSE_PROJECT_NAME":
+		return value != project
+	}
+	return !slices.Contains(composeEnvTuning, name)
 }
 
 // envSummary is the one-line, value-free description of the environment

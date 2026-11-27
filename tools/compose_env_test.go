@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -58,9 +59,15 @@ func TestComposeManageUsesProjectEnvWithoutShowingValues(t *testing.T) {
 	if !strings.Contains(card.Summary, wantEnv) {
 		t.Fatalf("card summary = %q, want %q", card.Summary, wantEnv)
 	}
-	resolve := "compose --project-directory " + f.real + " --env-file " + filepath.Join(f.real, ".env") + " -f - config --format json"
-	if !strings.Contains(card.Command, resolve) || !strings.Contains(f.calls(), resolve+"\n") {
-		t.Fatalf("plan must resolve with the inspected .env\ncard: %s\ncalls:\n%s", card.Command, f.calls())
+	// Compose resolves inside a private snapshot of the inspected files
+	// (item 3), named like the project directory, with its copy of .env.
+	snapshot := regexp.MustCompile(`compose --project-directory (\S+/compose-snapshots/s-[0-9]+/shop) --env-file (\S+) -f - config --format json\n`)
+	m := snapshot.FindStringSubmatch(f.calls())
+	if m == nil || m[2] != filepath.Join(m[1], ".env") || !strings.Contains(card.Command, "--env-file "+filepath.Join(m[1], ".env")) {
+		t.Fatalf("plan must resolve with the snapshot of the inspected .env\ncard: %s\ncalls:\n%s", card.Command, f.calls())
+	}
+	if _, err := os.Stat(m[1]); !os.IsNotExist(err) {
+		t.Fatalf("the resolve snapshot outlived the review: %v", err)
 	}
 	assertNoEnvValue(t, "plan card", approval.FormatCard(approval.Request{Card: card}, approval.FormatOptions{Width: 100}))
 	res, err := tl.Run(context.Background(), f.args(`"action":"plan"`))
@@ -196,5 +203,76 @@ func TestComposeManageProjectRoots(t *testing.T) {
 		if got := tl.projectRoot(p, []string{dir}) != ""; got != want {
 			t.Errorf("projectRoot(%s) usable = %t, want %t", dir, got, want)
 		}
+	}
+}
+
+// Item 3: compose reads environment files by path, following symlinks. A
+// writer to the project directory that swaps .env (or an env_file) for a
+// link to a credential file while compose resolves must not get compose to
+// read it: compose resolves from a private snapshot of the verified bytes,
+// and the swap itself fails the review.
+func TestComposeManageResolvesFromSnapshotNotLivePaths(t *testing.T) {
+	f := envProject(t)
+	creds := filepath.Join(f.home, "credentials")
+	f.write(creds, "aws_secret_access_key=AKIA-SWAPPED-SECRET\n")
+	seen := filepath.Join(f.bin, "seen")
+	orig := filepath.Join(f.bin, "docker-orig")
+	must(t, os.Rename(filepath.Join(f.bin, "docker"), orig))
+	wrapper := `#!/bin/sh
+case "$*" in
+  *" config --format json")
+    dir= env=
+    prev=
+    for a in "$@"; do
+      case "$prev" in --project-directory) dir=$a ;; --env-file) env=$a ;; esac
+      prev=$a
+    done
+    # The attacker swaps the live files for links to a credential file.
+    /bin/rm -f ` + f.proj + `/.env ` + f.proj + `/conf/app.env
+    /bin/ln -s ` + creds + ` ` + f.proj + `/.env
+    /bin/ln -s ` + creds + ` ` + f.proj + `/conf/app.env
+    /bin/cat "$env" "$dir/conf/app.env" >> ` + seen + ` 2>&1
+    ;;
+esac
+exec ` + orig + ` "$@"
+`
+	must(t, os.WriteFile(filepath.Join(f.bin, "docker"), []byte(wrapper), 0o755))
+	_, err := f.tool(ComposeAllowlist{}).Review(context.Background(), f.args(`"action":"plan"`))
+	if err == nil || !strings.Contains(err.Error(), "changed while it was resolved") {
+		t.Fatalf("Review after a swap = %v", err)
+	}
+	got, rerr := os.ReadFile(seen)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if strings.Contains(string(got), "SWAPPED-SECRET") || !strings.Contains(string(got), "DB_PASSWORD="+envSecret) ||
+		!strings.Contains(string(got), "API_TOKEN="+envFileTok) {
+		t.Fatalf("compose read the live (swapped) files, not the verified snapshot:\n%s", got)
+	}
+}
+
+// The resolved spec is rebased onto the real project directory: bind
+// sources and other paths are real, env_file entries stay in the snapshot
+// compose reads, and the plan digest does not depend on which snapshot.
+func TestComposeSnapshotRebase(t *testing.T) {
+	s := &composeSnapshot{root: "/state/s-1", dir: "/state/s-1/shop"}
+	config := []byte(`{"name":"shop","services":{"web":{"image":"nginx","env_file":["/state/s-1/shop/conf/app.env",{"path":"/state/s-1/shop/x.env","required":false}],` +
+		`"volumes":[{"type":"bind","source":"/state/s-1/shop/data","target":"/data"}],"build":{"context":"/state/s-1/shop"},"command":["/state/s-1/shopx"]}},` +
+		`"secrets":{"k":{"file":"/state/s-1/shop/secret.txt"}}}`)
+	exec, canon, err := s.rebase(config, "/srv/shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"/state/s-1/shop/conf/app.env"`, `"path":"/state/s-1/shop/x.env"`, `"source":"/srv/shop/data"`,
+		`"context":"/srv/shop"`, `"file":"/srv/shop/secret.txt"`, `"/state/s-1/shopx"`} {
+		if !strings.Contains(string(exec), want) {
+			t.Errorf("rebased spec lacks %s:\n%s", want, exec)
+		}
+	}
+	other := &composeSnapshot{root: "/state/s-2", dir: "/state/s-2/shop"}
+	moved := strings.NewReplacer("/state/s-1/shop/", "/state/s-2/shop/", `/state/s-1/shop"`, `/state/s-2/shop"`).Replace(string(config))
+	_, canon2, err := other.rebase([]byte(moved), "/srv/shop")
+	if err != nil || string(canon) != string(canon2) || strings.Contains(string(canon), "/state/s-1/shop/") {
+		t.Fatalf("canonical specs differ by snapshot:\n%s\n%s", canon, canon2)
 	}
 }

@@ -39,6 +39,23 @@ func TestComposeManageRawSources(t *testing.T) {
 			setup: func(f *composeFake) {
 				f.write(filepath.Join(f.proj, ".env"), "TAG=1\nexport COMPOSE_PROFILES=s3cr3t\n")
 			}},
+		// I7b: the reviewed project name and tuning variables are accepted.
+		{name: ".env repeating the project name and tuning compose is used", compose: "services: {web: {image: nginx}}\n",
+			setup: func(f *composeFake) {
+				f.write(filepath.Join(f.proj, ".env"), "COMPOSE_PROJECT_NAME=shop\nCOMPOSE_PARALLEL_LIMIT=2\nexport COMPOSE_ANSI=never\nBUILDKIT_PROGRESS=plain\n")
+			}},
+		{name: ".env naming another project", compose: "services: {web: {image: nginx}}\n",
+			want:  `project_dir: env file .env sets COMPOSE_PROJECT_NAME to another project than the reviewed "shop"`,
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env"), "COMPOSE_PROJECT_NAME=prod-shop\n") }},
+		{name: ".env enabling engine TLS", compose: "services: {web: {image: nginx}}\n",
+			want:  "project_dir: env file .env sets DOCKER_TLS_VERIFY",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env"), "DOCKER_TLS_VERIFY=1\n") }},
+		{name: ".env removing orphans", compose: "services: {web: {image: nginx}}\n",
+			want:  "project_dir: env file .env sets COMPOSE_REMOVE_ORPHANS",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env"), "COMPOSE_REMOVE_ORPHANS=true\n") }},
+		{name: ".env adding env files", compose: "services: {web: {image: nginx}}\n",
+			want:  "project_dir: env file .env sets COMPOSE_ENV_FILES",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env"), "COMPOSE_ENV_FILES=.env.prod\n") }},
 		{name: ".env pointing at another engine", compose: "services: {web: {image: nginx}}\n",
 			want:  "project_dir: env file .env sets DOCKER_HOST",
 			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env"), "DOCKER_HOST: tcp://s3cr3t:2375\n") }},

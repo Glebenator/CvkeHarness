@@ -101,6 +101,7 @@ type composeSource struct {
 type composeRef struct {
 	rel     string
 	sum     [sha256.Size]byte
+	data    []byte // the verified bytes, copied into the resolve snapshot
 	missing bool
 	env     bool // an environment file (read with readComposeEnvFile)
 }
@@ -148,7 +149,11 @@ func (t *composeManageTool) source(a composeManageArgs) (*composeSource, error) 
 	if src.file == "" {
 		return nil, fmt.Errorf("compose_manage: no %s in %s", strings.Join(names, ", "), src.dir)
 	}
-	in := &composeInspect{t: t, dir: dir, lexical: filepath.Clean(a.ProjectDir), src: src, seen: map[string]bool{}}
+	// The project is named after its directory, as the effects and the
+	// operator's confirmation name it before anything runs; a compose file
+	// may repeat that name but not choose another (M2), nor may .env.
+	src.project = composeDirProject(a.ProjectDir)
+	in := &composeInspect{t: t, dir: dir, src: src, seen: map[string]bool{}}
 	// A project .env is what Compose interpolates the compose file with. It
 	// is read and digested here like every other reference, and compose
 	// resolves with exactly this file (--env-file); later commands get the
@@ -165,10 +170,6 @@ func (t *composeManageTool) source(a composeManageArgs) (*composeSource, error) 
 		slices.Sort(in.bad)
 		return nil, composeRefusal(src.dir, "the compose project cannot be resolved safely: "+strings.Join(slices.Compact(in.bad), "; "), errComposeRefused)
 	}
-	// The project is named after its directory, as the effects and the
-	// operator's confirmation name it before anything runs; a compose file
-	// may repeat that name but not choose another (M2).
-	src.project = composeDirProject(a.ProjectDir)
 	if !composeProject.MatchString(src.project) {
 		return nil, composeRefusal(src.dir, "the project directory name gives no valid Compose project name", errComposeRefused)
 	}
@@ -230,12 +231,11 @@ func readProjectFile(dir *safefs.Dir, rel string) ([]byte, string, error) {
 }
 
 type composeInspect struct {
-	t       *composeManageTool
-	dir     *safefs.Dir
-	lexical string
-	src     *composeSource
-	seen    map[string]bool
-	bad     []string
+	t    *composeManageTool
+	dir  *safefs.Dir
+	src  *composeSource
+	seen map[string]bool
+	bad  []string
 }
 
 func (in *composeInspect) refuse(format string, args ...any) {
@@ -316,17 +316,17 @@ func (in *composeInspect) read(owner, field, base string, p any, required bool, 
 	case strings.ContainsAny(s, "$") || strings.HasPrefix(s, "~"):
 		in.refuse("%s: %s %s uses a variable or ~; spell the path literally", owner, field, s)
 		return "", nil, false
+	case filepath.IsAbs(s) && !pathWithin(filepath.Clean(s), in.src.dir):
+		in.refuse("%s: %s %s is outside the project directory", owner, field, s)
+		return "", nil, false
+	case filepath.IsAbs(s):
+		// Compose resolves the project from a private snapshot of the
+		// verified bytes; an absolute path would make it read the live
+		// file again (see composeSnapshot).
+		in.refuse("%s: %s %s is an absolute path; spell it relative to the project directory", owner, field, s)
+		return "", nil, false
 	}
 	rel := filepath.Clean(filepath.Join(base, s))
-	if filepath.IsAbs(s) {
-		rel = ""
-		for _, root := range []string{in.src.dir, in.lexical} {
-			if r, err := filepath.Rel(root, filepath.Clean(s)); err == nil && pathWithin(filepath.Join(root, r), root) {
-				rel = r
-				break
-			}
-		}
-	}
 	if rel == "" || rel == "." || !pathWithin(filepath.Join(in.src.dir, rel), in.src.dir) {
 		in.refuse("%s: %s %s is outside the project directory", owner, field, s)
 		return "", nil, false
@@ -353,18 +353,23 @@ func (in *composeInspect) read(owner, field, base string, p any, required bool, 
 		}
 		if kind == refInterpolation {
 			for _, name := range parsed.names {
-				if composeEnvSetting(name) {
+				if composeEnvRefusal(name, parsed.settings[strings.ToUpper(name)], in.src.project) {
+					if strings.EqualFold(name, "COMPOSE_PROJECT_NAME") {
+						in.refuse("%s: %s %s sets COMPOSE_PROJECT_NAME to another project than the reviewed %q; "+
+							"compose_manage names the project after its directory", owner, field, s, in.src.project)
+						return "", nil, false
+					}
 					in.refuse("%s: %s %s sets %s, which configures Compose or the container engine rather than the containers; "+
-						"the project, services and engine come from the tool arguments and the operator's environment", owner, field, s, name)
+						"the project, files, profiles and engine come from the tool arguments and the operator's environment", owner, field, s, name)
 					return "", nil, false
 				}
 			}
 		}
 		in.src.envs = append(in.src.envs, parsed)
-		in.src.refs = append(in.src.refs, composeRef{rel: rel, sum: sha256.Sum256(data), env: true})
+		in.src.refs = append(in.src.refs, composeRef{rel: rel, sum: sha256.Sum256(data), data: data, env: true})
 		return rel, data, true
 	case err == nil:
-		in.src.refs = append(in.src.refs, composeRef{rel: rel, sum: sha256.Sum256(data)})
+		in.src.refs = append(in.src.refs, composeRef{rel: rel, sum: sha256.Sum256(data), data: data})
 		return rel, data, true
 	case errors.Is(err, fs.ErrNotExist) && !required:
 		in.src.refs = append(in.src.refs, composeRef{rel: rel, missing: true, env: env})

@@ -266,6 +266,7 @@ type composePlan struct {
 	a                       composeManageArgs
 	bin, dir, file, project string
 	envFile                 string           // the project .env the spec was resolved with, "" for none
+	snap                    *composeSnapshot // the private copy compose resolves from; close removes it
 	envs                    []composeEnvFile // every environment file the spec used (names for display)
 	mask                    envMasker        // masks their values in compose output and errors
 	spec                    composeSpec
@@ -292,14 +293,28 @@ func (p *composePlan) resolvedCompose(extra string, args ...string) []string {
 	return append(append(slices.Clone(argv[:4]), "--env-file", os.DevNull), argv[4:]...)
 }
 
-// resolveArgv resolves the inspected compose bytes (on stdin) with the
-// project .env source read and digested, or none.
+// resolveArgv resolves the inspected compose bytes (on stdin) inside the
+// snapshot of the verified files, with its copy of the project .env, or
+// none (see composeSnapshot).
 func (p *composePlan) resolveArgv() []string {
 	argv := p.resolvedCompose("", "config", "--format", "json")
+	if p.snap != nil {
+		argv[3] = p.snap.dir
+	}
 	if p.envFile != "" {
 		argv[5] = p.envFile
+		if p.snap != nil {
+			argv[5] = filepath.Join(p.snap.dir, ".env")
+		}
 	}
 	return argv
+}
+
+// close removes the plan's resolve snapshot; p may be nil.
+func (p *composePlan) close() {
+	if p != nil {
+		p.snap.close()
+	}
 }
 
 func (p *composePlan) affected() []composeServicePlan {
@@ -307,10 +322,10 @@ func (p *composePlan) affected() []composeServicePlan {
 }
 
 // load validates the arguments, reads the project locally (source), then
-// resolves it with compose itself, from the exact bytes and the .env source
-// inspected, and applies the gate. Only Review and Run reach it:
-// both run after the policy decision.
-func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*composePlan, error) {
+// resolves it with compose itself, from a snapshot of the exact bytes
+// inspected, and applies the gate. Only Review and Run reach it: both run
+// after the policy decision. The caller closes the returned plan.
+func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (p *composePlan, err error) {
 	a, err := t.parse(raw)
 	if err != nil {
 		return nil, err
@@ -319,9 +334,18 @@ func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*com
 	if err != nil {
 		return nil, err
 	}
-	p := &composePlan{a: a, dir: src.dir, file: src.file, envFile: src.envFile, envs: src.envs, mask: newEnvMasker(src.envs)}
+	p = &composePlan{a: a, dir: src.dir, file: src.file, envFile: src.envFile, envs: src.envs, mask: newEnvMasker(src.envs)}
+	defer func() {
+		if err != nil {
+			p.close()
+			p = nil
+		}
+	}()
 	if p.bin, err = t.trustedBinary("docker"); err != nil {
 		return nil, composeRefusal("docker", err.Error(), errors.ErrUnsupported)
+	}
+	if p.snap, err = t.snapshot(src); err != nil {
+		return nil, err
 	}
 	pr, err := t.dockerInput(ctx, composeReadTO, composeSpecCap+1, src.raw, p.resolveArgv()...)
 	switch {
@@ -342,8 +366,15 @@ func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*com
 	if err := t.unchanged(src); err != nil {
 		return nil, err
 	}
-	p.config = pr.Stdout
-	p.configHash, p.project, p.targets = sha256.Sum256(p.config), p.spec.Name, slices.Sorted(maps.Keys(p.spec.Services))
+	config, canon, err := p.snap.rebase(pr.Stdout, p.dir)
+	if err != nil {
+		return nil, fmt.Errorf("compose_manage: the resolved spec could not be rebased onto the project: %w", err)
+	}
+	if p.spec = (composeSpec{}); json.Unmarshal(config, &p.spec) != nil {
+		return nil, fmt.Errorf("compose_manage: the resolved spec is not valid JSON with a project name and services")
+	}
+	p.config = config
+	p.configHash, p.project, p.targets = sha256.Sum256(canon), p.spec.Name, slices.Sorted(maps.Keys(p.spec.Services))
 	if len(a.Services) > 0 {
 		p.targets = slices.Sorted(slices.Values(a.Services))
 	}
@@ -356,12 +387,17 @@ func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*com
 }
 
 // plan resolves what the action does to each target service and the digest
-// that binds Review to Run.
-func (t *composeManageTool) plan(ctx context.Context, raw json.RawMessage) (*composePlan, error) {
+// that binds Review to Run. The caller closes the returned plan.
+func (t *composeManageTool) plan(ctx context.Context, raw json.RawMessage) (_ *composePlan, err error) {
 	p, err := t.load(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			p.close()
+		}
+	}()
 	states, err := t.states(ctx, p)
 	if err != nil {
 		return nil, err
@@ -599,6 +635,7 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	if err != nil {
 		return approval.EffectCard{}, err
 	}
+	defer p.close()
 	a := p.a
 	var changes []approval.Change
 	var names, subjects, notes, unchanged []string
@@ -761,6 +798,7 @@ func (t *composeManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 	if err != nil {
 		return Result{}, err
 	}
+	defer p.close()
 	header := planText(p)
 	switch {
 	case a.Action == "plan":
