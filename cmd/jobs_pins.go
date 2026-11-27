@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/scheduler"
 	"github.com/glebenator/cvkeharness/state"
@@ -39,7 +39,7 @@ func selectRegistry(reg *tools.Registry, names []string) (*tools.Registry, error
 
 // jobRegistry builds the unattended tool registry a job's pins select from.
 func jobRegistry(c *cobra.Command, db *state.Store, cfg *config.Config, auth authority.Authority) (*tools.Registry, error) {
-	home, err := os.UserHomeDir()
+	home, err := osroot.Home()
 	if err != nil {
 		return nil, err
 	}
