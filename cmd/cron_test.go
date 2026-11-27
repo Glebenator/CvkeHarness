@@ -14,6 +14,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/state"
 	"github.com/glebenator/cvkeharness/systemcron"
@@ -237,5 +238,29 @@ func TestCronCLIAddListShowUpdateRemoveAndMasking(t *testing.T) {
 	want := "0 1 * * * echo https://ops:OtherSecret99@unmanaged.example\n"
 	if got := env.store(t); got != want {
 		t.Fatalf("store after remove = %q, want %q", got, want)
+	}
+}
+
+func TestCronAddRejectsBrokenConfig(t *testing.T) {
+	_, dir := setupCmdHome(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("broken: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"cron", "add", "--name", "fixture", "--schedule", "@daily", "--command", "echo ready"},
+		{"cron", "list"},
+		{"cron", "show", "--line", "1"},
+	} {
+		cmd := newCronCommand(defaultCronOpener)
+		cmd.SetArgs(args[1:])
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		var configErr error
+		_, configErr = config.Load()
+		if err := cmd.Execute(); err == nil || configErr == nil || err.Error() != configErr.Error() {
+			t.Fatalf("%v returned %v, want %v", args, err, configErr)
+		}
 	}
 }

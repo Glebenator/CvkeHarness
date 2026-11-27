@@ -41,7 +41,7 @@ var (
 	errCronCommandDenied = errors.New("scheduled command is denied by security policy")
 	errCronRecursion     = errors.New("scheduled command would start the harness itself")
 	errCronUnreviewed    = errors.New("crontab mutation was not reviewed or its review expired; review it again")
-	errCronChanged       = errors.New("the crontab changed after review — review again")
+	errCronChanged       = errors.New("the crontab changed after review; installation refused without merging; review again")
 	errCronNotApproved   = errors.New("system_cron_manage not run: every crontab call needs a consumed operator approval and this call was not approved; nothing was read or changed")
 )
 
@@ -168,7 +168,8 @@ func NewSystemCronManage(cfg SystemCronConfig) (Tool, error) {
 	if set.Home() == "" {
 		return nil, errors.New("system_cron_manage: protected set with home directory is required")
 	}
-	client, err := systemcron.New(systemcron.Config{TrustedPath: cfg.TrustedPath, Binary: cfg.Binary, Env: cfg.Env, Timeout: cfg.Timeout, GOOS: cfg.GOOS})
+	client, err := systemcron.New(systemcron.Config{TrustedPath: cfg.TrustedPath, Binary: cfg.Binary, Env: cfg.Env, Timeout: cfg.Timeout, GOOS: cfg.GOOS,
+		StateDir: filepath.Join(home, config.DirName)})
 	if err != nil {
 		return nil, err
 	}

@@ -42,9 +42,18 @@ type cronRuntime struct {
 type cronOpener func(*cobra.Command) (*cronRuntime, error)
 
 func defaultCronOpener(cmd *cobra.Command) (*cronRuntime, error) {
+	offline, _ := cmd.Flags().GetBool("offline")
+	if offline {
+		client, err := systemcron.New(systemcron.Config{})
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintln(cmd.ErrOrStderr(), "Reading the crontab offline without loading the harness config.")
+		return &cronRuntime{client: client, closeFn: func() {}}, nil
+	}
 	cfg, err := config.Load()
 	if err != nil {
-		cfg = config.DefaultConfig()
+		return nil, err
 	}
 	policy, err := cfg.EffectiveSecurity()
 	if err != nil {
@@ -63,7 +72,7 @@ func defaultCronOpener(cmd *cobra.Command) (*cronRuntime, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("authority: %w", err)
 	}
-	client, err := systemcron.New(systemcron.Config{Env: proc.EnvOptions{Scrub: slices.Clone(cfg.ReferencedEnvVars())}})
+	client, err := systemcron.New(systemcron.Config{StateDir: dir, Env: proc.EnvOptions{Scrub: slices.Clone(cfg.ReferencedEnvVars())}})
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -75,7 +84,10 @@ func defaultCronOpener(cmd *cobra.Command) (*cronRuntime, error) {
 }
 
 func newCronCommand(open cronOpener) *cobra.Command {
-	root := &cobra.Command{Use: "cron", Short: "Manage the current user's OS crontab", Args: cobra.NoArgs}
+	root := &cobra.Command{Use: "cron", Short: "Manage the current user's OS crontab",
+		Long: "Manage the current user's OS crontab. Harness writers serialize installation. " +
+			"If the final read detects an external edit since review, the harness refuses installation without merging. " +
+			"Other programs can still write between that read and installation.", Args: cobra.NoArgs}
 
 	var listJSON, includeUnmanaged bool
 	listCmd := &cobra.Command{Use: "list", Short: "List current-user crontab entries", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -108,6 +120,7 @@ func newCronCommand(open cronOpener) *cobra.Command {
 		}
 		return nil
 	}}
+	listCmd.Flags().Bool("offline", false, "Read crontab without loading the harness config")
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output JSON")
 	listCmd.Flags().BoolVar(&includeUnmanaged, "include-unmanaged", false, "Include masked unmanaged crontab lines")
 
@@ -136,6 +149,7 @@ func newCronCommand(open cronOpener) *cobra.Command {
 		return err
 	}}
 	addTargetFlags(showCmd, &showTarget)
+	showCmd.Flags().Bool("offline", false, "Read crontab without loading the harness config")
 	showCmd.Flags().BoolVar(&showJSON, "json", false, "Output JSON")
 
 	var addName, addSched, addCmdStr string

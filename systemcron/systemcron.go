@@ -42,7 +42,7 @@ const (
 
 var (
 	ErrUnsupportedPlatform = errors.New("systemcron: user crontab is not supported on Windows")
-	ErrCrontabChanged      = errors.New("the crontab changed since it was read; nothing was installed")
+	ErrCrontabChanged      = errors.New("the crontab changed after review; installation refused without merging; review again")
 	ErrVerifyFailed        = errors.New("systemcron: post-install verification failed")
 	ErrNotFound            = errors.New("systemcron: no matching crontab entry")
 	ErrAmbiguous           = errors.New("systemcron: target matched multiple crontab entries")
@@ -65,16 +65,19 @@ var (
 // Config configures a Client (zero value uses runtime.GOOS and proc.TrustedPath).
 type Config struct {
 	TrustedPath []string
-	Binary      string
-	Env         proc.EnvOptions
-	Timeout     time.Duration
-	MaxBytes    int
-	GOOS        string
+	// StateDir holds the shared writer lock. Set it for harness installations.
+	StateDir string
+	Binary   string
+	Env      proc.EnvOptions
+	Timeout  time.Duration
+	MaxBytes int
+	GOOS     string
 }
 
 // Client reads and mutates the invoking user's crontab.
 type Client struct {
 	trustedPath []string
+	stateDir    string
 	binary      string
 	envOpts     proc.EnvOptions
 	timeout     time.Duration
@@ -176,7 +179,7 @@ func New(cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("systemcron: binary %q must be a clean absolute path", cfg.Binary)
 	}
 	return &Client{
-		trustedPath: append([]string(nil), cfg.TrustedPath...), binary: cfg.Binary, envOpts: cfg.Env,
+		trustedPath: append([]string(nil), cfg.TrustedPath...), stateDir: cfg.StateDir, binary: cfg.Binary, envOpts: cfg.Env,
 		timeout: cmp.Or(cfg.Timeout, 10*time.Second), maxBytes: cmp.Or(cfg.MaxBytes, 1<<20),
 		goos: cmp.Or(strings.TrimSpace(cfg.GOOS), runtime.GOOS),
 	}, nil
@@ -288,13 +291,24 @@ func (c *Client) readTarget(ctx context.Context, target Target) (Snapshot, Entry
 }
 
 // Apply verifies plan.BaseDigest via crontab -l before installing via crontab -,
-// then re-reads crontab -l to verify plan.NewDigest.
+// then re-reads crontab -l to verify plan.NewDigest. Harness writers sharing
+// a state directory hold its lock across all three steps. External editors
+// can still write between the final pre-install read and installation.
 func (c *Client) Apply(ctx context.Context, plan Plan) error {
 	if !c.Supported() {
 		return ErrUnsupportedPlatform
 	}
 	if !digestRe.MatchString(plan.BaseDigest) || !digestRe.MatchString(plan.NewDigest) {
 		return errors.New("systemcron: invalid plan digests")
+	}
+	if c.stateDir != "" {
+		lockCtx, cancel := context.WithTimeout(ctx, c.timeout)
+		unlock, err := lockWriter(lockCtx, c.stateDir)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("lock crontab writer: %w", err)
+		}
+		defer unlock()
 	}
 	current, err := c.readRaw(ctx)
 	if err != nil {
