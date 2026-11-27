@@ -40,6 +40,7 @@ func TestMemoryCommand(t *testing.T) {
 			return store, func() {}, nil
 		})
 		var out bytes.Buffer
+		cmd.SetIn(strings.NewReader("yes\n"))
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
 		cmd.SetArgs(args)
@@ -126,5 +127,21 @@ Body: "nginx uses TLS\nused REDACTED"
 	}
 	if _, err := run("inspect", id); err == nil {
 		t.Fatal("pruned row remains inspectable")
+	}
+	b := must("add", "--target", "web-prod", "--kind", "caution", "--text", "check access")
+	itemID := strings.Fields(b)[1]
+	_, err = db.Exec(ctx, "DELETE FROM memory_items WHERE id=?", itemID)
+	check(err)
+	if _, err := run("list", "--target", "web-prod"); err == nil || !strings.Contains(err.Error(), "failed its integrity check") {
+		t.Fatalf("list after deletion = %v", err)
+	}
+	if got := must("export", "--target", "web-prod"); got != "[]\n" {
+		t.Fatalf("export after deletion = %q", got)
+	}
+	if _, err := run("reseal", "web-prod"); err == nil || !strings.Contains(err.Error(), "open a terminal") {
+		t.Fatalf("nonterminal reseal = %v", err)
+	}
+	if _, err := run("list", "--target", "web-prod"); err == nil {
+		t.Fatal("nonterminal reseal reset the integrity failure")
 	}
 }

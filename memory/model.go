@@ -73,6 +73,8 @@ type TargetRef struct {
 }
 
 type TargetInspection struct {
+	generation            int64
+	itemsDigest, itemsMAC string
 	Target
 	MACValid bool `json:"mac_valid"`
 	Usable   bool `json:"usable"`

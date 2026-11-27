@@ -65,6 +65,9 @@ func (s *Store) Remember(ctx context.Context, req WriteRequest) (WriteResult, er
 		if reason != "" {
 			return fmt.Errorf("memory: %s; run memory targets", reason)
 		}
+		if err := s.requireSeal(ctx, tx, t); err != nil {
+			return err
+		}
 		now := s.now().UTC().Truncate(time.Millisecond)
 		key := digest(t.Target, req.Kind, body)
 		existing, err := s.loadItem(ctx, tx.QueryRow(ctx, `SELECT `+itemFields+`, mac FROM memory_items
@@ -108,6 +111,13 @@ func (s *Store) Remember(ctx context.Context, req WriteRequest) (WriteResult, er
 		}
 		stored, err := s.saveItem(ctx, tx, i)
 		if err != nil {
+			return err
+		}
+		t, err = s.targetByID(ctx, tx, t.ID)
+		if err != nil {
+			return err
+		}
+		if err := s.seal(ctx, tx, t); err != nil {
 			return err
 		}
 		out.Inspection, err = s.assess(ctx, stored, t, now)
@@ -162,6 +172,9 @@ func (s *Store) transition(ctx context.Context, id string, status Status) (Inspe
 		if !t.Usable || t.Environment != i.Environment {
 			return errTargetStore
 		}
+		if err := s.requireSeal(ctx, tx, t); err != nil {
+			return err
+		}
 		if now.Before(i.UpdatedAt) {
 			return errors.New("memory: item timestamp is in the future")
 		}
@@ -174,6 +187,9 @@ func (s *Store) transition(ctx context.Context, id string, status Status) (Inspe
 		i.Status, i.UpdatedAt = status, now
 		i, err = s.saveItem(ctx, tx, i.Item)
 		if err != nil {
+			return err
+		}
+		if err := s.seal(ctx, tx, t); err != nil {
 			return err
 		}
 		out, err = s.assess(ctx, i, t, now)
@@ -239,9 +255,20 @@ func (s *Store) prune(ctx context.Context, tx *state.Tx, targetID string, now ti
 		return 0, err
 	}
 	var count int
+	affected := map[string]TargetInspection{}
 	for _, i := range rows {
 		if !i.MACValid || !i.Item.valid() {
 			continue
+		}
+		if _, ok := affected[i.TargetID]; !ok {
+			t, err := s.targetByID(ctx, tx, i.TargetID)
+			if err != nil {
+				return 0, err
+			}
+			if err := s.requireSeal(ctx, tx, t); err != nil {
+				return 0, err
+			}
+			affected[i.TargetID] = t
 		}
 		res, err := tx.Exec(ctx, `DELETE FROM memory_items WHERE id = ? AND mac = ?`, i.ID, i.MAC)
 		if err != nil {
@@ -257,6 +284,11 @@ func (s *Store) prune(ctx context.Context, tx *state.Tx, targetID string, now ti
 		count++
 		if count == limit {
 			break
+		}
+	}
+	for _, t := range affected {
+		if err := s.seal(ctx, tx, t); err != nil {
+			return 0, err
 		}
 	}
 	return count, nil

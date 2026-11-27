@@ -1,0 +1,70 @@
+package doctor
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/memory"
+	"github.com/glebenator/cvkeharness/state"
+)
+
+func checkMemoryIntegrity(ctx context.Context, dir string, add func(Check)) {
+	path := filepath.Join(dir, "state.db")
+	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		return
+	}
+	base := Check{Group: "Configuration & State", ID: "state.memory", Name: "Operational memory", Status: StatusProblem}
+	problem := func(err error) {
+		c := base
+		c.Message = err.Error()
+		add(c)
+	}
+	db, err := state.Open(path)
+	if err != nil {
+		problem(err)
+		return
+	}
+	defer db.Close()
+	var exists bool
+	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE domain='memory')").Scan(&exists); err != nil {
+		problem(err)
+		return
+	}
+	if !exists {
+		return
+	}
+	// Doctor must not create a new authority key for existing memory.
+	if _, err := os.Stat(filepath.Join(dir, "authority.key")); err != nil {
+		c := base
+		c.Message = "Memory integrity check requires the existing authority key."
+		c.NextStep = "Restore authority.key from a trusted backup."
+		add(c)
+		return
+	}
+	policy, err := config.DefaultConfig().EffectiveSecurity()
+	if err != nil {
+		problem(err)
+		return
+	}
+	auth, err := authority.New(ctx, db, authority.Options{Policy: policy})
+	if err != nil {
+		problem(err)
+		return
+	}
+	mem, err := memory.New(ctx, db, auth, memory.Options{})
+	if err != nil {
+		problem(err)
+		return
+	}
+	issues, err := mem.IntegrityIssues(ctx)
+	if err != nil {
+		problem(err)
+		return
+	}
+	for _, issue := range issues {
+		problem(issue)
+	}
+}

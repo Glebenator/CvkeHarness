@@ -16,6 +16,7 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/tui"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
+	"github.com/glebenator/cvkeharness/state"
 )
 
 func writeSampleV2Config(t *testing.T, cfgDir string, profile sp.Profile, withFast bool) *config.Config {
@@ -214,7 +215,11 @@ func TestConfigDoctorHostileStringsSanitized(t *testing.T) {
 func TestConfigDoctorGoldenSnapshots(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
-	if err := os.WriteFile(cfgDir+"/state.db", []byte("sqlite"), 0o600); err != nil {
+	db, err := state.Open(cfgDir + "/state.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	th := plainTheme()

@@ -85,20 +85,56 @@ func (s *Store) Inspect(ctx context.Context, id string) (Inspection, error) {
 		if err != nil {
 			return err
 		}
+		rows, err := s.targetItems(ctx, tx, i.TargetID)
+		if err != nil {
+			return err
+		}
+		ok, err := s.checkSeal(ctx, target, rows)
+		if err != nil {
+			return err
+		}
 		out, err = s.assess(ctx, i, target, s.now())
+		if !ok {
+			out.failIntegrity()
+		}
 		return err
 	})
 	return out, err
 }
 
+func (i *Inspection) failIntegrity() {
+	i.Live, i.EffectiveStatus, i.EffectiveTrust = false, Candidate, Untrusted
+	i.Reason = integrityError(i.TargetID).Error()
+}
+
 func (s *Store) List(ctx context.Context, opts ListOptions) ([]Inspection, error) {
+	rows, issues, err := s.list(ctx, opts)
+	return rows, errors.Join(append(issues, err)...)
+}
+
+// Export allows inspection of stored entries even when the target fails
+// verification. Entries from such targets are marked unusable.
+func (s *Store) Export(ctx context.Context, opts ListOptions) ([]Inspection, error) {
+	opts.All = true
+	rows, _, err := s.list(ctx, opts)
+	return rows, err
+}
+
+// IntegrityIssues reports target integrity failures separately from
+// database errors. It checks even targets with no remaining items.
+func (s *Store) IntegrityIssues(ctx context.Context) ([]error, error) {
+	_, issues, err := s.list(ctx, ListOptions{})
+	return issues, err
+}
+
+func (s *Store) list(ctx context.Context, opts ListOptions) ([]Inspection, []error, error) {
 	if opts.Kind != "" && !opts.Kind.Valid() {
-		return nil, errors.New("memory: invalid kind; use fact, playbook, finding or caution")
+		return nil, nil, errors.New("memory: invalid kind; use fact, playbook, finding or caution")
 	}
 	out := []Inspection{}
+	var issues []error
 	err := s.db.InTx(ctx, func(tx *state.Tx) error {
-		items, err := s.readItems(ctx, tx, `WHERE (? = '' OR target_id = ?) AND (? = '' OR kind = ?)
-			ORDER BY updated_at DESC, id`, opts.TargetID, opts.TargetID, string(opts.Kind), string(opts.Kind))
+		items, err := s.readItems(ctx, tx, `WHERE (? = '' OR target_id = ?) ORDER BY updated_at DESC, id`, opts.TargetID, opts.TargetID)
 		if err != nil {
 			return err
 		}
@@ -108,16 +144,42 @@ func (s *Store) List(ctx context.Context, opts ListOptions) ([]Inspection, error
 		}
 		byID := make(map[string]TargetInspection, len(targets))
 		for _, t := range targets {
-			byID[t.ID] = t
+			if opts.TargetID == "" || t.ID == opts.TargetID {
+				byID[t.ID] = t
+			}
+		}
+		perTarget := make(map[string][]Inspection, len(byID))
+		for _, i := range items {
+			perTarget[i.TargetID] = append(perTarget[i.TargetID], i)
+			if _, exists := byID[i.TargetID]; !exists {
+				byID[i.TargetID] = TargetInspection{}
+			}
 		}
 		if _, ok := byID[opts.TargetID]; opts.TargetID != "" && !ok {
 			return errors.New("memory: unknown target ID; run memory targets")
 		}
+		valid := make(map[string]bool, len(byID))
+		for id, target := range byID {
+			ok, err := s.checkSeal(ctx, target, perTarget[id])
+			if err != nil {
+				return err
+			}
+			valid[id] = ok
+			if !ok {
+				issues = append(issues, integrityError(id))
+			}
+		}
 		now := s.now()
 		for _, i := range items {
+			if opts.Kind != "" && opts.Kind != i.Kind {
+				continue
+			}
 			checked, err := s.assess(ctx, i, byID[i.TargetID], now)
 			if err != nil {
 				return err
+			}
+			if !valid[i.TargetID] {
+				checked.failIntegrity()
 			}
 			if opts.All || checked.Live {
 				out = append(out, checked)
@@ -125,7 +187,8 @@ func (s *Store) List(ctx context.Context, opts ListOptions) ([]Inspection, error
 		}
 		return nil
 	})
-	return out, err
+	sort.Slice(issues, func(i, j int) bool { return issues[i].Error() < issues[j].Error() })
+	return out, issues, err
 }
 
 func (s *Store) Retrieve(ctx context.Context, ref TargetRef, opts RetrieveOptions) (Recall, error) {
@@ -141,13 +204,23 @@ func (s *Store) Retrieve(ctx context.Context, ref TargetRef, opts RetrieveOption
 			return err
 		}
 		out.Target = t.Target
-		items, err := s.readItems(ctx, tx, `WHERE target_id = ? AND (? = '' OR kind = ?)`,
-			t.ID, string(opts.Kind), string(opts.Kind))
+		items, err := s.targetItems(ctx, tx, t.ID)
 		if err != nil {
 			return err
 		}
+		ok, err := s.checkSeal(ctx, t, items)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			out.Reason = integrityError(t.ID).Error()
+			return nil
+		}
 		now = s.now()
 		for _, i := range items {
+			if opts.Kind != "" && opts.Kind != i.Kind {
+				continue
+			}
 			reason, err := s.liveOperationalItem(ctx, i, t, now)
 			if err != nil {
 				return err

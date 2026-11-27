@@ -204,7 +204,11 @@ func Run(ctx context.Context, opts Options) Report {
 		})
 	}
 	checkEnvPassthrough(add, cfg)
-	add(checkStateFiles(cfgDir, goos))
+	stateCheck := checkStateFiles(cfgDir, goos)
+	add(stateCheck)
+	if stateCheck.Status == StatusOK {
+		checkMemoryIntegrity(ctx, cfgDir, add)
+	}
 
 	// 3. Security Policy group.
 	checkSecurityPolicy(add, cfg, skipped)

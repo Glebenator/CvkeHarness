@@ -16,6 +16,7 @@ import (
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/securitypolicy"
+	"github.com/glebenator/cvkeharness/state"
 )
 
 func writeDoctorFixtureConfig(t *testing.T, cfgDir, yamlBody string, dirPerm, filePerm os.FileMode) {
@@ -57,7 +58,11 @@ sandbox: preferred
 	if err := os.WriteFile(filepath.Join(cfgDir, "authority.key"), []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "state.db"), []byte("sqlite"), 0o600); err != nil {
+	db, err := state.Open(filepath.Join(cfgDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(cfgDir, "audit.jsonl"), nil, 0o600); err != nil {

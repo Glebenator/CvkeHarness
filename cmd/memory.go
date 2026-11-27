@@ -216,7 +216,10 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 				return errors.New("select one export format with --format json or --format md")
 			}
 			exportOpts.All = true
-			rows, err := memoryRows(c.Context(), s, exportOpts)
+			rows, err := s.Export(c.Context(), exportOpts)
+			for n := range rows {
+				rows[n] = displayMemoryItem(rows[n])
+			}
 			if err != nil {
 				return err
 			}
@@ -240,6 +243,29 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 	export.Flags().StringVar(&format, "format", "json", "json or md")
 	export.Flags().BoolVar(&jsonExport, "json", false, "Print JSON")
 
+	reseal := command("reseal <target>", "Review and re-seal a target's current memory", cobra.ExactArgs(1),
+		func(c *cobra.Command, s *memory.Store, args []string) error {
+			if !isTerminal(c.InOrStdin()) {
+				return usageError("open a terminal to confirm memory reseal")
+			}
+			target := safeLine(args[0])
+			ok, err := s.Reseal(c.Context(), args[0], func(rows []memory.Inspection) (bool, error) {
+				for n := range rows {
+					rows[n] = displayMemoryItem(rows[n])
+				}
+				fmt.Fprintf(c.OutOrStdout(), "Review all remaining memory for %s. Invalid rows will be discarded. Check for missing or rolled-back entries before continuing.\n", target)
+				if err := memoryJSON(c.OutOrStdout(), rows); err != nil {
+					return false, err
+				}
+				return confirmSchedulerChange(c, "memory_reseal", "Reseal the reviewed memory for "+target)
+			})
+			if err != nil || !ok {
+				return err
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "Resealed memory for %s\n", target)
+			return err
+		})
+
 	prune := command("prune", "Remove authenticated expired and retired items", cobra.NoArgs,
 		func(c *cobra.Command, s *memory.Store, _ []string) error {
 			n, err := s.Prune(c.Context())
@@ -249,7 +275,7 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 			_, err = fmt.Fprintf(c.OutOrStdout(), "Pruned %d items\n", n)
 			return err
 		})
-	root.AddCommand(list, inspect, add, export, prune,
+	root.AddCommand(list, inspect, add, export, reseal, prune,
 		transition("confirm", "Mark a current item active and operator-verified", (*memory.Store).Confirm),
 		transition("retire", "Retire an item and exclude it from recall", (*memory.Store).Retire))
 	return root

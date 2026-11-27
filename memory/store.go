@@ -19,7 +19,10 @@ var migration = state.Migration{Domain: "memory", Steps: []state.Step{state.SQL(
 		id TEXT PRIMARY KEY NOT NULL,
 		environment TEXT NOT NULL,
 		label TEXT NOT NULL,
-		mac TEXT NOT NULL
+		mac TEXT NOT NULL,
+		generation INTEGER NOT NULL DEFAULT 0 CHECK(generation >= 0),
+		items_digest TEXT NOT NULL DEFAULT '',
+		items_mac TEXT NOT NULL DEFAULT ''
 	) STRICT`,
 	`CREATE TABLE memory_items (
 		id TEXT PRIMARY KEY NOT NULL,
@@ -169,10 +172,12 @@ func (s *Store) itemByID(ctx context.Context, tx *state.Tx, id string) (Inspecti
 	return i, err
 }
 
+const targetColumns = "id, environment, label, mac, generation, items_digest, items_mac"
+
 func (s *Store) loadTarget(ctx context.Context, row scanner) (TargetInspection, error) {
 	var t TargetInspection
 	var mac string
-	if err := row.Scan(&t.ID, &t.Environment, &t.Label, &mac); err != nil {
+	if err := row.Scan(&t.ID, &t.Environment, &t.Label, &mac, &t.generation, &t.itemsDigest, &t.itemsMAC); err != nil {
 		return t, err
 	}
 	ok, err := s.verify(ctx, targetDomain, fields(t.ID, t.Environment, t.Label), mac)
@@ -181,7 +186,7 @@ func (s *Store) loadTarget(ctx context.Context, row scanner) (TargetInspection, 
 }
 
 func (s *Store) targetByID(ctx context.Context, tx *state.Tx, id string) (TargetInspection, error) {
-	t, err := s.loadTarget(ctx, tx.QueryRow(ctx, `SELECT id, environment, label, mac FROM memory_targets WHERE id = ?`, id))
+	t, err := s.loadTarget(ctx, tx.QueryRow(ctx, `SELECT `+targetColumns+` FROM memory_targets WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -193,7 +198,7 @@ type queryer interface {
 }
 
 func (s *Store) targets(ctx context.Context, q queryer) ([]TargetInspection, error) {
-	rows, err := q.Query(ctx, `SELECT id, environment, label, mac FROM memory_targets ORDER BY id`)
+	rows, err := q.Query(ctx, `SELECT `+targetColumns+` FROM memory_targets ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -237,20 +242,28 @@ func (s *Store) AddTarget(ctx context.Context, t Target) error {
 		if count >= MaxTargets {
 			return fmt.Errorf("memory: target cap (%d) reached", MaxTargets)
 		}
-		mac, err := s.sign(ctx, targetDomain, fields(t.ID, t.Environment, t.Label))
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO memory_targets (id, environment, label, mac) VALUES (?, ?, ?, ?)`,
-			t.ID, t.Environment, t.Label, mac); err != nil {
+		if err := s.insertTarget(ctx, tx, t); err != nil {
 			return err
 		}
 		stored, err := s.targetByID(ctx, tx, t.ID)
 		if err == nil && (!stored.Usable || stored.Target != t) {
 			return errTargetStore
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return s.seal(ctx, tx, stored)
 	})
+}
+
+func (s *Store) insertTarget(ctx context.Context, tx *state.Tx, t Target) error {
+	mac, err := s.sign(ctx, targetDomain, fields(t.ID, t.Environment, t.Label))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO memory_targets (id, environment, label, mac) VALUES (?, ?, ?, ?)`,
+		t.ID, t.Environment, t.Label, mac)
+	return err
 }
 
 // resolveTarget returns a reason for an unresolved or unsafe target and

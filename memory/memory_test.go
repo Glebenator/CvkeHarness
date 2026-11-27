@@ -104,7 +104,7 @@ func TestTamperedSQLiteFields(t *testing.T) {
 			}
 			i, err := f.Inspect(f.ctx, id)
 			check(t, err)
-			if i.MACValid || i.Live || i.EffectiveStatus != Candidate || i.EffectiveTrust != Untrusted || i.Reason != "item MAC verification failed" {
+			if i.MACValid || i.Live || i.EffectiveStatus != Candidate || i.EffectiveTrust != Untrusted || !strings.Contains(i.Reason, "failed its integrity check") {
 				t.Fatalf("inspection accepted edit: %+v", i)
 			}
 			for _, ref := range []TargetRef{f.ref, {ID: "db-prod", Environment: "prod"}} {
@@ -115,8 +115,8 @@ func TestTamperedSQLiteFields(t *testing.T) {
 						t.Fatalf("unexpected recalled row: %+v", got)
 					}
 				}
-				if ref == f.ref && len(r.Items) != 1 {
-					t.Fatalf("valid control row missing: %+v", r)
+				if ref == f.ref && (r.Prompt != "" || !strings.Contains(r.Reason, "failed its integrity check")) {
+					t.Fatalf("target remained usable: %+v", r)
 				}
 			}
 			if _, err := f.Confirm(f.ctx, id); err == nil {
@@ -344,12 +344,7 @@ func TestTotalCap(t *testing.T) {
 		for n := range MaxItems {
 			target := Target{ID: fmt.Sprintf("host-%d", n/MaxItemsPerTarget), Environment: "prod", Label: "fleet"}
 			if n%MaxItemsPerTarget == 0 {
-				mac, err := f.sign(f.ctx, targetDomain, fields(target.ID, target.Environment, target.Label))
-				if err != nil {
-					return err
-				}
-				_, err = tx.Exec(f.ctx, "INSERT INTO memory_targets VALUES (?, ?, ?, ?)", target.ID, target.Environment, target.Label, mac)
-				if err != nil {
+				if err := f.insertTarget(f.ctx, tx, target); err != nil {
 					return err
 				}
 			}
@@ -359,6 +354,15 @@ func TestTotalCap(t *testing.T) {
 				CreatedAt: f.now, UpdatedAt: f.now, Digest: digest(target, Fact, body)})
 			if err != nil {
 				return err
+			}
+			if (n+1)%MaxItemsPerTarget == 0 {
+				t, err := f.targetByID(f.ctx, tx, target.ID)
+				if err != nil {
+					return err
+				}
+				if err := f.seal(f.ctx, tx, t); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -416,5 +420,74 @@ func TestAuthorityRecordDomainsAndFieldBoundaries(t *testing.T) {
 		if ok != tc.valid {
 			t.Errorf("domain/fields %+v: ok=%v", tc, ok)
 		}
+	}
+}
+
+func TestTargetSealRejectsRollbackAndDeletion(t *testing.T) {
+	f := setup(t)
+	a := f.write(t, Fact, "old fact", operator)
+	b := f.write(t, Caution, "do not run unattended", operator)
+	f.now = f.now.Add(time.Minute)
+	retired, err := f.Retire(f.ctx, a.ID)
+	check(t, err)
+	_, err = f.raw.Exec("UPDATE memory_items SET status=?, updated_at=?, mac=? WHERE id=?", a.Status, millis(a.UpdatedAt), a.MAC, a.ID)
+	check(t, err)
+	r, err := f.Retrieve(f.ctx, f.ref, RetrieveOptions{})
+	check(t, err)
+	if r.Prompt != "" || !strings.Contains(r.Reason, "failed its integrity check") {
+		t.Errorf("rollback recall = %+v", r)
+	}
+	// Test deletion on its own by restoring the authentic retired row.
+	_, err = f.raw.Exec("UPDATE memory_items SET status=?, updated_at=?, mac=? WHERE id=?",
+		retired.Status, millis(retired.UpdatedAt), retired.MAC, a.ID)
+	check(t, err)
+	_, err = f.raw.Exec("DELETE FROM memory_items WHERE id=?", b.ID)
+	check(t, err)
+	r, err = f.Retrieve(f.ctx, f.ref, RetrieveOptions{})
+	check(t, err)
+	if r.Prompt != "" || !strings.Contains(r.Reason, "failed its integrity check") {
+		t.Errorf("deletion recall = %+v", r)
+	}
+}
+
+func TestResealRequiresReviewAndRejectsChanges(t *testing.T) {
+	f := setup(t)
+	a := f.write(t, Fact, "keep this", operator)
+	b := f.write(t, Caution, "original caution", operator)
+	_, err := f.raw.Exec("UPDATE memory_items SET body='changed' WHERE id=?", b.ID)
+	check(t, err)
+
+	if _, err := f.List(f.ctx, ListOptions{}); err == nil || !strings.Contains(err.Error(), "memory reseal") {
+		t.Fatalf("list ignored integrity issue: %v", err)
+	}
+	i, err := f.Inspect(f.ctx, a.ID)
+	check(t, err)
+	if !i.MACValid || i.Live || !strings.Contains(i.Reason, "memory export") {
+		t.Fatalf("inspect = %+v", i)
+	}
+	if changed, err := f.Reseal(f.ctx, f.ref.ID, func([]Inspection) (bool, error) { return false, nil }); err != nil || changed {
+		t.Fatalf("declined reseal = %t, %v", changed, err)
+	}
+	changed, err := f.Reseal(f.ctx, f.ref.ID, func(rows []Inspection) (bool, error) {
+		for _, row := range rows {
+			if row.ID == b.ID && !strings.Contains(row.Reason, "discard") {
+				t.Fatalf("invalid row not marked for removal: %+v", row)
+			}
+		}
+		_, err := f.raw.Exec("UPDATE memory_items SET body='changed during review' WHERE id=?", b.ID)
+		return true, err
+	})
+	if changed || err == nil || !strings.Contains(err.Error(), "changed during review") {
+		t.Fatalf("stale reseal = %t, %v", changed, err)
+	}
+	changed, err = f.Reseal(f.ctx, f.ref.ID, func([]Inspection) (bool, error) { return true, nil })
+	check(t, err)
+	if !changed {
+		t.Fatal("confirmed reseal did not run")
+	}
+	r, err := f.Retrieve(f.ctx, f.ref, RetrieveOptions{})
+	check(t, err)
+	if len(r.Items) != 1 || r.Items[0].ID != a.ID || r.Items[0].Status != Active {
+		t.Fatalf("resealed recall = %+v", r)
 	}
 }
