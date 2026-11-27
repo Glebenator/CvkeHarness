@@ -571,11 +571,15 @@ func (c *Config) checkReadyBinding(field string, binding ModelBinding) error {
 	if err := validateConnection(loc, binding.Connection, conn); err != nil {
 		return err
 	}
-	if conn.APIKey.IsZero() {
+	if conn.APIKey.IsZero() && !KeylessProvider(conn.Provider) {
 		return fmt.Errorf("%s.api_key: set a secret_ref for this connection", prefix)
 	}
 	return nil
 }
+
+// KeylessProvider reports whether provider is a local server that runs
+// without an API key (LM Studio); its connection may omit api_key.
+func KeylessProvider(provider string) bool { return provider == "lmstudio" }
 
 // EffectiveSandboxMode returns the active Tier A sandbox mode. Unattended
 // runs always require confinement. Interactive runs default to preferred.

@@ -481,9 +481,16 @@ func TestCheckReady(t *testing.T) {
 		{"unknown kind", func(c *Config) { c.Connections["main"] = Connection{Provider: "other"} }, "connections.main.provider"},
 		{"fast missing model", func(c *Config) { c.Models.Fast = ModelBinding{Connection: "main"} }, "models.fast.model"},
 		{"fast missing key", func(c *Config) {
-			c.Connections["fast"] = Connection{Provider: "lmstudio"}
+			c.Connections["fast"] = Connection{Provider: "anthropic"}
 			c.Models.Fast = ModelBinding{Connection: "fast", Model: "fixture"}
 		}, "connections.fast.api_key"},
+		// Local providers run without a key, as onboarding offers.
+		{"keyless local primary", func(c *Config) { c.Connections["main"] = Connection{Provider: "lmstudio"} }, ""},
+		{"keyless local fast", func(c *Config) {
+			c.Connections["fast"] = Connection{Provider: "lmstudio", BaseURL: "http://127.0.0.1:1234/v1"}
+			c.Models.Fast = ModelBinding{Connection: "fast", Model: "fixture"}
+		}, ""},
+		{"local malformed key", func(c *Config) { c.Connections["main"] = Connection{Provider: "lmstudio", APIKey: "env://"} }, "connections.main.api_key"},
 		{"valid without resolving a key", nil, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
