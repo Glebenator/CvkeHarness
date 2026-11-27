@@ -1,3 +1,5 @@
+// Reads jobs, runs, and daemon status from the scheduler store.
+
 package scheduler
 
 import (

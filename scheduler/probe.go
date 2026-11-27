@@ -1,3 +1,5 @@
+// Defines scheduled probe specifications, validation, and health results.
+
 package scheduler
 
 import (

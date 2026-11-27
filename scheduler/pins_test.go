@@ -1,3 +1,5 @@
+// Tests pin validation, acknowledgment integrity, and lease release after a policy change.
+
 package scheduler
 
 import (

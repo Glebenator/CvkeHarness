@@ -1,3 +1,5 @@
+// Tests scheduler leases, worker takeover, completion, and recurring job timing.
+
 package scheduler
 
 import (

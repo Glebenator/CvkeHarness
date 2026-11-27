@@ -1,3 +1,5 @@
+// Tracks hourly probe and model usage and enforces run and token budgets.
+
 package scheduler
 
 import (

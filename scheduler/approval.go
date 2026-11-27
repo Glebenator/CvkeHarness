@@ -1,3 +1,5 @@
+// Stores pending job approvals and verifies signed review and grant data.
+
 package scheduler
 
 import (

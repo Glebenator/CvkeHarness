@@ -1,3 +1,5 @@
+// Stores and verifies scheduler policy acknowledgments and initializes policy tracking.
+
 package scheduler
 
 import (

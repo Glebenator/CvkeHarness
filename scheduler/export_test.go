@@ -1,3 +1,5 @@
+// Exposes job creation helpers to external tests.
+
 package scheduler
 
 import (

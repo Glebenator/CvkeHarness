@@ -1,3 +1,5 @@
+// Signs and verifies job pins and refreshes them when jobs or probes are repinned.
+
 package scheduler
 
 import (

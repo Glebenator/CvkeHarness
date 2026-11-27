@@ -1,3 +1,5 @@
+// Defines scheduler notifications and their JSON representation.
+
 package scheduler
 
 import (

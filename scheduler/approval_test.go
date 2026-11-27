@@ -1,3 +1,5 @@
+// Tests queued approvals, grant handling, and execution when scheduled jobs resume.
+
 package scheduler
 
 import (

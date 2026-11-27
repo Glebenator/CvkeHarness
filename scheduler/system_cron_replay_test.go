@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests that queued crontab changes resume only against the reviewed crontab.
+
 package scheduler
 
 import (

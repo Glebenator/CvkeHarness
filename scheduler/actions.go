@@ -1,3 +1,5 @@
+// Journals approved action executions and returns recorded outcomes to resumed runs.
+
 package scheduler
 
 import (

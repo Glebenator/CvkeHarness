@@ -1,4 +1,4 @@
-// Package scheduler stores jobs, executions, leases and deferred approvals in SQLite.
+// Package scheduler stores recurring jobs, run records, leases, and deferred approvals.
 package scheduler
 
 import (

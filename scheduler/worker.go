@@ -1,3 +1,5 @@
+// Claims and renews job leases, runs jobs, and records their outcomes.
+
 package scheduler
 
 import (
