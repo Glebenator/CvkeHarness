@@ -301,20 +301,60 @@ func TestProbeOutputBounds(t *testing.T) {
 }
 
 func TestProbeSandboxPrepareFailurePreventsExecution(t *testing.T) {
-	prev := newSandboxRunner
-	t.Cleanup(func() { newSandboxRunner = prev })
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	_, work := setupRunHome(t, server, "")
 	newSandboxRunner = func() sandbox.Runner {
 		return probeSandbox{prepare: func(context.Context, sandbox.Spec) (*sandbox.Prepared, error) {
 			return nil, sandbox.ErrUnavailable
 		}}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db, store, err := openJobs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	cfg, err := loadJobConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := jobAuthority(ctx, db, cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
 	exe, err := trustedProbePath("/usr/bin/true")
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := &scheduler.ProbeSpec{Argv: []string{exe}, Timeout: time.Second}
-	o := runJobProbe(t.Context(), config.DefaultConfig(), p, t.TempDir())
-	if !o.sandboxUnavailable || o.result.ExitCode != nil {
-		t.Fatalf("probe observation = %+v", o)
+	job, err := store.CreatePinnedProbe(ctx, scheduler.Definitions{
+		Name: "Unavailable", Schedule: "at 2000-01-01T00:00:00Z", Prompt: "Inspect health.",
+	}, []string{"file_read"}, p, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := newDaemonRunner(db, store, work, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Serve(ctx, func(ctx context.Context, claim scheduler.Claim) (scheduler.Result, error) {
+		defer cancel()
+		return run(ctx, claim)
+	}, scheduler.WorkerOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	finished, err := store.Get(t.Context(), job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := finished.LastRun; r == nil || r.Status != scheduler.Failed || r.ErrorCode != scheduler.CodeSandbox ||
+		finished.LastProbe != nil || requests.Load() != 0 {
+		t.Fatalf("run = %+v, probe = %+v, model requests = %d", r, finished.LastProbe, requests.Load())
 	}
 }

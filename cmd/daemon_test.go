@@ -98,7 +98,7 @@ func TestScheduledSessionOffersConfiguredMemoryTools(t *testing.T) {
 	}}
 	srv := httptest.NewServer(chat)
 	defer srv.Close()
-	_, work := setupRunHome(t, srv, "target: {id: lab, environment: staging}\n")
+	_, work := setupRunHome(t, srv, "target: {id: lab, environment: staging}\nscheduler: {tokens_per_run: 480}\n")
 	ctx := t.Context()
 	db, store, err := openJobs(ctx)
 	if err != nil {
@@ -145,6 +145,9 @@ func TestScheduledSessionOffersConfiguredMemoryTools(t *testing.T) {
 	defer chat.mu.Unlock()
 	if len(chat.bodies) != 1 {
 		t.Fatalf("model requests = %d, want 1", len(chat.bodies))
+	}
+	if cap, ok := chat.bodies[0]["max_tokens"].(float64); !ok || cap <= 0 || cap > 480 {
+		t.Fatalf("provider request token cap = %v", chat.bodies[0]["max_tokens"])
 	}
 	specs, ok := chat.bodies[0]["tools"].([]any)
 	if !ok || len(specs) != 1 {

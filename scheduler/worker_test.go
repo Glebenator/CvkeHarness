@@ -401,3 +401,26 @@ func TestLostOneShotCanBeRemoved(t *testing.T) {
 	}
 	check(t, s.Remove(t.Context(), j.ID))
 }
+
+func TestExpiredRecurringClaimWaitsForNextSlot(t *testing.T) {
+	s, clock := setup(t)
+	ctx := t.Context()
+	job := add(t, s, "recurring", "every 1m")
+	clock.advance(time.Minute)
+	take(t, s, "old")
+	clock.advance(90 * time.Second)
+	for range 2 {
+		c, err := s.claim(ctx, "new", time.Minute)
+		check(t, err)
+		if c != nil {
+			t.Fatalf("replaced lost recurring run before the next slot: %+v", c)
+		}
+	}
+	now, err := s.Get(ctx, job.ID)
+	check(t, err)
+	if now.NextRunAt == nil || !now.NextRunAt.Equal(clock.now().Add(30*time.Second)) {
+		t.Fatalf("next run = %v", now.NextRunAt)
+	}
+	clock.advance(30 * time.Second)
+	take(t, s, "new")
+}

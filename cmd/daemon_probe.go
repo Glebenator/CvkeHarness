@@ -126,6 +126,9 @@ func runJobProbe(ctx context.Context, cfg *config.Config, p *scheduler.ProbeSpec
 		return probeObservation{result: scheduler.ProbeResult{Health: scheduler.ProbeStartFailed}}
 	}
 	exit := res.ExitCode()
+	if exit == sandbox.HelperFailedExit && strings.HasPrefix(string(res.Stderr), "cvkeharness sandbox:") {
+		return probeObservation{sandboxUnavailable: true}
+	}
 	o := probeObservation{
 		result:    scheduler.ProbeResult{Health: scheduler.ProbeHealthy, ExitCode: &exit},
 		output:    fmt.Sprintf("stdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr),

@@ -463,7 +463,10 @@ func (a *Agent) stopForApproval(ev *ToolEvent, status ToolStatus) error {
 	case status == ToolCancelled:
 		return approval.ErrOperatorCancelled
 	case a.opts.ResumeApproval != nil && status == ToolDeferred:
-		return errors.Join(ErrApprovalDeferred, ev.approvalErr)
+		if ev.approvalErr != nil {
+			return errors.Join(ErrApprovalDeferred, ev.approvalErr)
+		}
+		return ErrApprovalDeferred
 	}
 	return nil
 }

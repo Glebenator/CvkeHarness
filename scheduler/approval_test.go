@@ -340,3 +340,30 @@ func TestRefusalPersistsAcrossApprovalReplay(t *testing.T) {
 		t.Fatalf("run = %+v, refusal notification = %t", got, notified)
 	}
 }
+
+func TestEditedActionResultFailsClosedOnReplay(t *testing.T) {
+	s, _ := setup(t)
+	ctx := t.Context()
+	auth := testAuthority(t, s, sp.ProfileReasonable)
+	job := add(t, s, "tamper", "at 2030-01-01T00:00:00Z")
+	c := take(t, s, "first")
+	executions := 0
+	const first, second = `{}`, `{"other":true}`
+	if err := agentAttempt(t, s, c, auth, &executions, first, second); !errors.Is(err, agent.ErrApprovalDeferred) {
+		t.Fatal(err)
+	}
+	check(t, s.Decide(ctx, onlyPending(t, s, auth), yes, auth))
+	c = take(t, s, "second")
+	if err := agentAttempt(t, s, c, auth, &executions, first, second); !errors.Is(err, agent.ErrApprovalDeferred) {
+		t.Fatal(err)
+	}
+	_, err := s.db.Exec(ctx, `UPDATE scheduler_actions SET result=cast('{}' as blob) WHERE run_id=?`, c.RunID)
+	check(t, err)
+	check(t, s.Decide(ctx, onlyPending(t, s, auth), yes, auth))
+	c = take(t, s, "third")
+	err = agentAttempt(t, s, c, auth, &executions, first, second)
+	var refusal runRefusal
+	if !errors.As(err, &refusal) || refusal.code != CodeActionReplay || executions != 1 {
+		t.Fatalf("replayed edited result: %v, executions %d, run %+v", err, executions, last(t, s, job.ID))
+	}
+}
