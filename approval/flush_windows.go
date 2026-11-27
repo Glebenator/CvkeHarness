@@ -1,3 +1,5 @@
+// Discards queued console input on Windows.
+
 package approval
 
 import (

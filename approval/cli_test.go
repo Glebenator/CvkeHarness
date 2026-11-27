@@ -1,3 +1,5 @@
+// Tests CLI approval tiers, prompt rendering, expiry, and concurrent requests.
+
 package approval
 
 import (

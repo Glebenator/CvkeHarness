@@ -1,3 +1,5 @@
+// Checks the public display helpers exposed by the approval package.
+
 package approval_test
 
 import (

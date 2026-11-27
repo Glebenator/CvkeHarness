@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Polls terminal readiness for cancellable approval input on Linux and macOS.
+
 package approval
 
 import (

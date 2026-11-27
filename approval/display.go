@@ -1,3 +1,5 @@
+// Cleans approval text and wraps card lines to fit the available display width.
+
 package approval
 
 import (

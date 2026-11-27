@@ -1,3 +1,5 @@
+// Computes the required approval tier and selects the target for typed confirmation.
+
 package approval
 
 import (

@@ -1,5 +1,7 @@
 //go:build !linux && !darwin && !windows
 
+// Reports that discarding queued terminal input is unavailable on this platform.
+
 package approval
 
 import (

@@ -1,3 +1,5 @@
+// Discards queued terminal input on Linux.
+
 package approval
 
 import (

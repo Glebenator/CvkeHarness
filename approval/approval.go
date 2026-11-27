@@ -1,3 +1,5 @@
+// Defines approval tiers, effect cards, requests, decisions, and the broker interface.
+
 package approval
 
 import (

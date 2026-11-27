@@ -1,3 +1,5 @@
+// Presents terminal approval prompts and reads responses according to the required tier.
+
 package approval
 
 import (

@@ -1,3 +1,5 @@
+// Tests approval tier rules, environment labels, and confirmation target selection.
+
 package approval
 
 import (

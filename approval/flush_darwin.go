@@ -1,3 +1,5 @@
+// Discards queued terminal input on macOS.
+
 package approval
 
 import (

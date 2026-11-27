@@ -1,3 +1,5 @@
+// Tests approval card layout, wrapping, redaction, and target display.
+
 package approval
 
 import (

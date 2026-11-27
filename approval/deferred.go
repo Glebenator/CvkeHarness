@@ -1,3 +1,5 @@
+// Provides a broker that defers approval requests for later review.
+
 package approval
 
 import "context"

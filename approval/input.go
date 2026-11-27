@@ -1,3 +1,5 @@
+// Adapts a blocking input reader to support cancellation between approval prompts.
+
 package approval
 
 import (

@@ -1,3 +1,5 @@
+// Tests how the asynchronous reader handles pending input between approval prompts.
+
 package approval
 
 import (

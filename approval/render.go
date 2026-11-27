@@ -1,3 +1,5 @@
+// Formats approval cards with targets, changes, effects, reversibility, and scope.
+
 package approval
 
 import (

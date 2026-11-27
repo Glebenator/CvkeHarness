@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests approval prompts on a pseudo-terminal, including queued input and cancellation.
+
 package approval
 
 import (

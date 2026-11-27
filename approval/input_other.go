@@ -1,5 +1,7 @@
 //go:build !linux && !darwin
 
+// Selects the asynchronous terminal reader outside Linux and macOS.
+
 package approval
 
 import "os"
