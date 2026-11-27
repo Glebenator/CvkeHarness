@@ -67,7 +67,7 @@ func FormatCard(req Request, opts FormatOptions) string {
 	}
 
 	writeKV(w, style, "Target:", formatTarget(req.Card.Target, style))
-	writeKV(w, style, "Reversibility:", formatReversibility(req.Card.Reversibility, style))
+	writeKV(w, style, "Reversibility:", formatReversibility(req.Card, style))
 	if undo := displayLine(req.Card.Undo); undo != "" {
 		writeKV(w, style, "Undo:", undo)
 	}
@@ -96,10 +96,20 @@ func FormatCard(req Request, opts FormatOptions) string {
 		writeKV(w, style, "Reason:", reason)
 	}
 
-	if cmd := displayBlock(req.Card.Command, maxCommandField); cmd != "" {
-		w.blank()
-		w.line("", "", style.bold("Command:"))
-		w.block("  ", cmd)
+	// The command comes before the changes unless it is long: then the
+	// changes, what the operator is really approving, come first so a
+	// long argv does not push them out of view.
+	cmd := displayBlock(req.Card.Command, maxCommandField)
+	command := func() {
+		if cmd != "" {
+			w.blank()
+			w.line("", "", style.bold("Command:"))
+			w.block("  ", cmd)
+		}
+	}
+	longCommand := cmd != "" && len(req.Card.Changes) > 0 && commandLines(w.width, cmd) > maxLeadingCommandLines
+	if !longCommand {
+		command()
 	}
 
 	// A path is printed once: a later Change or Effect naming the same
@@ -112,6 +122,9 @@ func FormatCard(req Request, opts FormatOptions) string {
 			writeChange(w, i+1, ch, style)
 			refs.note(ch.Subject, fmt.Sprintf("change %d", i+1))
 		}
+	}
+	if longCommand {
+		command()
 	}
 
 	if len(req.Card.Effects) > 0 {
@@ -146,6 +159,17 @@ func FormatCard(req Request, opts FormatOptions) string {
 	}
 
 	return w.b.String()
+}
+
+// maxLeadingCommandLines is the most physical lines a command may take and
+// still be shown above the changes.
+const maxLeadingCommandLines = 1
+
+// commandLines is how many physical lines cmd takes in the Command block.
+func commandLines(width int, cmd string) int {
+	scratch := newCardWriter(width)
+	scratch.block("  ", cmd)
+	return strings.Count(scratch.b.String(), "\n")
 }
 
 // displayBlock is CleanText with trailing newlines removed and the result
@@ -205,12 +229,31 @@ func formatTarget(t Target, style cardStyler) string {
 	return fmt.Sprintf("%s · %s (%s)", host, envPart, verified)
 }
 
-func formatReversibility(r Reversibility, style cardStyler) string {
-	description := ReversibilityDescription(r)
-	if r == Reversible || r == Recoverable {
+func formatReversibility(card EffectCard, style cardStyler) string {
+	description := ReversibilityText(card)
+	if r := card.Reversibility; r == Reversible || r == Recoverable {
 		return description
 	}
 	return style.redBold(description)
+}
+
+// maxReversibilityNote caps a tool's reversibility qualifier, in runes.
+const maxReversibilityNote = 120
+
+// ReversibilityText is the card's reversibility line: the level and, when
+// the tool supplied EffectCard.ReversibilityNote, that qualifier in place
+// of the level's generic description ("Reversible (Restart — the previous
+// process state is not restored)"). The note is sanitised and capped.
+func ReversibilityText(card EffectCard) string {
+	note := displayLine(card.ReversibilityNote)
+	if strings.TrimSpace(note) == "" {
+		return ReversibilityDescription(card.Reversibility)
+	}
+	level := map[Reversibility]string{Reversible: "Reversible", Recoverable: "Recoverable", Irreversible: "Irreversible"}[card.Reversibility]
+	if level == "" {
+		level = ReversibilityDescription(card.Reversibility)
+	}
+	return level + " (" + CapRunes(note, maxReversibilityNote) + ")"
 }
 
 // ReversibilityDescription describes the undo guarantees in plain text.

@@ -640,13 +640,20 @@ func TestComposeManageStatefulGuard(t *testing.T) {
 var composeGoldenDigest = regexp.MustCompile(`shop-[0-9a-f]{12}\.`)
 
 func TestComposeManageCards(t *testing.T) {
-	for _, c := range []struct{ name, args string }{
-		{"card-stateless-update.txt", `"action":"up","services":["web"]`},
-		{"card-stateful-update.txt", `"action":"up","services":["db"]`},
-		{"card-stop.txt", `"action":"stop"`},
+	for _, c := range []struct {
+		name, args string
+		env        bool
+	}{
+		{"card-stateless-update.txt", `"action":"up","services":["web"]`, false},
+		{"card-stateful-update.txt", `"action":"up","services":["db"]`, false},
+		{"card-stop.txt", `"action":"stop"`, false},
+		{"card-env-restart.txt", `"action":"restart","services":["web","db"]`, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newComposeFake(t)
+			if c.env {
+				f.write(filepath.Join(f.proj, ".env"), "TAG=1.27\nPOSTGRES_PASSWORD=hunter2-very-secret\n")
+			}
 			card, err := f.tool(ComposeAllowlist{}).Review(context.Background(), f.args(c.args))
 			if err != nil {
 				t.Fatal(err)

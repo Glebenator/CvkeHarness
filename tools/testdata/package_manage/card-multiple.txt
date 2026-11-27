@@ -13,10 +13,6 @@ Action:        package_manage — Upgrade 3 packages with apt (1 install, 1 upgr
                shutdown and … (45 more characters)
 Plan SHA-256:  72bcaeb99045751b52051553b04c7e15e228d4ecdea43091a34597bf4b79eecb
 
-Command:
-  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
-  ↳ DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false dist-upgrade
-
 Changes:
   1. [package] install apt/fresh
      absent -> 1.0
@@ -24,6 +20,10 @@ Changes:
      1.2 -> absent
   3. [package] upgrade apt/openssl
      3.0.0 -> 3.0.1
+
+Command:
+  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
+  ↳ DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false dist-upgrade
 
 Effects:
   1. system.package_changes: upgrade with apt (apt/all upgradable)

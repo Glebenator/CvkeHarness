@@ -693,6 +693,9 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	card := approval.EffectCard{Action: composeManageName, Summary: summary, Command: shellJoin(t.mutationArgv(p)),
 		Target: approval.Target{Host: t.host}, Changes: changes, Reversibility: rev, Undo: undo,
 		Effects: composeEffects(a.Action, p.project, names)}
+	if a.Action == "restart" {
+		card.ReversibilityNote = "Restart — the previous process state is not restored"
+	}
 	card.SalientTarget = approval.SalientTarget(card)
 	card.Tier = approval.EffectiveTier(card)
 	if a.Action != "plan" {

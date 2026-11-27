@@ -582,7 +582,7 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 		"APPROVAL REQUIRED  [Tier 1 · Single-use]",
 		"------------------------------------------------------------------------",
 		"Target:        web-01.internal · unknown env (unverified)",
-		"Reversibility: Reversible (can be undone directly)",
+		"Reversibility: Reversible (Restart — the previous process state is not restored)",
 		"Undo:          Running state only: a restart cannot restore in-memory state or",
 		"               dropped connections",
 		"Action:        service_manage — Restart nginx.service (system scope)",

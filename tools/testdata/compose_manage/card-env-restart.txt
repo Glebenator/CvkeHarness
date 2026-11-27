@@ -1,0 +1,28 @@
+------------------------------------------------------------------------
+APPROVAL REQUIRED  [Tier 1 · Single-use]
+------------------------------------------------------------------------
+Target:        lab1 · unknown env (unverified)
+Reversibility: Reversible (Restart — the previous process state is not restored)
+Undo:          Running state only: a restart cannot restore in-memory state or dropped connections.
+Targets:       shop/db, shop/web
+Action:        compose_manage — Restart shop/db, shop/web. Uses environment file .env (2 variables:
+               TAG, POSTGRES_PASSWORD); values are not shown.
+Plan SHA-256:  <reviewed digest>
+
+Command:
+  /usr/bin/docker compose --project-directory /srv/shop --env-file /dev/null -f - restart -- db web
+
+Changes:
+  1. [container] restart shop/db
+     running on postgres@sha256:3333333333333333333333333333333333333333333333333333333333333333 ->
+       restarted on postgres@sha256:3333333333333333333333333333333333333333333333333333333333333333
+  2. [container] restart shop/web
+     running on nginx@sha256:1111111111111111111111111111111111111111111111111111111111111111 ->
+       restarted on nginx@sha256:1111111111111111111111111111111111111111111111111111111111111111
+
+Effects:
+  1. remote.container_changes: restart service (see change 1)
+  2. remote.container_changes: restart service (see change 2)
+
+Scope:         Single-use approval.
+------------------------------------------------------------------------

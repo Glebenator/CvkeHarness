@@ -12,13 +12,13 @@ Action:        package_manage — Remove 1 package with apt (0 install, 0 upgrad
                and sleep are not blocked during the transaction.
 Plan SHA-256:  269caafdc07dbabad4b180a1356cc9c0fcf6700d9e53c0169cbeaec9e662ff38
 
-Command:
-  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
-  ↳ DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false remove nginx
-
 Changes:
   1. [package] remove apt/nginx
      1.26.2 -> absent
+
+Command:
+  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
+  ↳ DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false remove nginx
 
 Effects:
   1. system.package_changes: remove with apt (see change 1)

@@ -8,14 +8,14 @@ Undo:          On failure the prior images are restored from the journal, new co
 Action:        compose_manage — Update shop/web to the reviewed image digest.
 Plan SHA-256:  <reviewed digest>
 
-Command:
-  /usr/bin/docker compose --project-directory /srv/shop --env-file /dev/null -f - up -d --wait
-  ↳ --wait-timeout 30 --no-deps -- web
-
 Changes:
   1. [container] update shop/web
      running on nginx@sha256:1111111111111111111111111111111111111111111111111111111111111111 ->
        running on nginx@sha256:2222222222222222222222222222222222222222222222222222222222222222
+
+Command:
+  /usr/bin/docker compose --project-directory /srv/shop --env-file /dev/null -f - up -d --wait
+  ↳ --wait-timeout 30 --no-deps -- web
 
 Effects:
   1. remote.container_changes: up service (see change 1)

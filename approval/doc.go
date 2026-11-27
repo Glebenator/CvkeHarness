@@ -53,6 +53,16 @@
 // recovery manifest readers attach this evidence. Generic argument previews
 // and shell analysis cannot supply it.
 //
+// Card layout (FormatCard): the header rows (target, reversibility, undo,
+// tier reasons, targets, action, digests, reason), then the Command block
+// and the Changes, then Effects, advice and scope. A command that does not
+// fit on one physical line follows the Changes instead of preceding them,
+// so the operator reads what changes before a long argv. A tool may
+// qualify the reversibility level with EffectCard.ReversibilityNote (a
+// fixed, honest qualifier such as "Restart — the previous process state is
+// not restored"); it replaces the level's generic description and never
+// changes the level, its colour or the tier.
+//
 // Ownership: S1-07 implements the CLI Broker and the broker-side tier floor
 // (plan 2.7 rules); S3-08 the TUI Broker; S3-01/S3-04 the headless queue;
 // S2-09 the per-tool Reviewer cards.

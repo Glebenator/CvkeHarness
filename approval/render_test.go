@@ -208,3 +208,58 @@ func TestFormatCardListsTargetsOfAMultiTargetTier1Action(t *testing.T) {
 		t.Errorf("multi-target Tier 1 card:\n%s", out)
 	}
 }
+
+// A tool may qualify the reversibility level with a short honest note (a
+// restart is "reversible" only in that the unit runs again); the level word
+// and its colour stay the renderer's, and the note is untrusted display
+// text like any other field (U15).
+func TestFormatCardReversibilityNote(t *testing.T) {
+	req := sampleTier1Request()
+	req.Card.ReversibilityNote = "Restart — the previous process state is not restored"
+	out := FormatCard(req, FormatOptions{Now: fixedNow, Width: 100})
+	if !strings.Contains(out, "Reversibility: Reversible (Restart — the previous process state is not restored)\n") ||
+		strings.Contains(out, "can be undone directly") {
+		t.Fatalf("qualified reversibility:\n%s", out)
+	}
+	if got := ReversibilityText(req.Card); got != "Reversible (Restart — the previous process state is not restored)" {
+		t.Fatalf("ReversibilityText = %q", got)
+	}
+	req.Card.Reversibility = Irreversible
+	req.Card.ReversibilityNote = "line\nbreak\x1b[31m " + strings.Repeat("x", 400)
+	out = FormatCard(req, FormatOptions{Now: fixedNow, Width: 100, Color: true})
+	line := ""
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Reversibility:") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, ansiRedBold+"Irreversible (line") || strings.Contains(out, "\x1b[31m") || strings.Count(out, "x") > maxReversibilityNote {
+		t.Fatalf("hostile note:\n%q", out)
+	}
+	req.Card.ReversibilityNote = "  "
+	if got := ReversibilityText(req.Card); got != ReversibilityDescription(Irreversible) {
+		t.Fatalf("blank note = %q", got)
+	}
+}
+
+// A long command would push the changes below the fold: they come first
+// then; a short command keeps its place above them (U15).
+func TestFormatCardPutsChangesBeforeALongCommand(t *testing.T) {
+	order := func(cmd string) (int, int) {
+		req := sampleTier1Request()
+		req.Card.Command = cmd
+		out := FormatCard(req, FormatOptions{Now: fixedNow, Width: 80})
+		return strings.Index(out, "\nCommand:\n"), strings.Index(out, "\nChanges:\n")
+	}
+	if cmdAt, chAt := order("systemctl restart nginx.service"); cmdAt < 0 || chAt < 0 || cmdAt > chAt {
+		t.Fatalf("short command: Command at %d, Changes at %d", cmdAt, chAt)
+	}
+	long := "docker compose --project-directory /srv/shop --env-file /dev/null -f - up -d --wait --wait-timeout 120 --no-deps -- " +
+		strings.Repeat("service-name ", 30)
+	if cmdAt, chAt := order(long); cmdAt < 0 || chAt < 0 || chAt > cmdAt {
+		t.Fatalf("long command: Command at %d, Changes at %d", cmdAt, chAt)
+	}
+	if cmdAt, chAt := order("printf 'a'\nprintf 'b'\nprintf 'c'\nprintf 'd'\n"); chAt > cmdAt {
+		t.Fatalf("multi-line command: Command at %d, Changes at %d", cmdAt, chAt)
+	}
+}

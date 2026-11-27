@@ -474,6 +474,9 @@ func (t *serviceManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 		Changes: []approval.Change{{Kind: approval.ChangeService, Subject: target, Via: via, Action: a.Action, Before: before, After: after}},
 		Effects: t.effects(a), Reversibility: meta.rev, SalientTarget: target,
 	}
+	if a.Action == "restart" {
+		card.ReversibilityNote = "Restart — the previous process state is not restored"
+	}
 	if s := approval.SalientTarget(card); s != "" {
 		card.SalientTarget = s
 	}

@@ -12,14 +12,14 @@ Action:        package_manage — Upgrade 1 package with apt (0 install, 1 upgra
                and sleep are not blocked during the transaction.
 Plan SHA-256:  c7ce43cf30feef373e54d4170748b9cd002df5f0aaf08adbe753d642066547d3
 
+Changes:
+  1. [package] upgrade apt/nginx
+     1.26.2 -> 1.26.3
+
 Command:
   /usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
   ↳ DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false --only-upgrade install
   ↳ nginx=1.26.3
-
-Changes:
-  1. [package] upgrade apt/nginx
-     1.26.2 -> 1.26.3
 
 Effects:
   1. system.package_changes: upgrade with apt (see change 1)

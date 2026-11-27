@@ -129,6 +129,16 @@ type EffectCard struct {
 	Effects       []securitypolicy.Effect `json:"effects,omitempty"`
 	Undo          string                  `json:"undo,omitempty"`
 	Reversibility Reversibility           `json:"reversibility"`
+	// ReversibilityNote optionally qualifies Reversibility in a few words
+	// the tool chooses, such as "Restart — the previous process state is
+	// not restored", so a level that holds only in its own sense (a
+	// restarted unit runs again, but its process state is gone) is not
+	// read as more than it is. Renderers show it in place of the level's
+	// generic description (ReversibilityText); it never changes the level,
+	// its colour, the tier or the policy decision. Tools set a fixed
+	// string, never model text; renderers still sanitise and cap it like
+	// every other card field. Empty means the generic description.
+	ReversibilityNote string `json:"reversibility_note,omitempty"`
 	// Tier is the tier proposed by the card's producer; the broker applies
 	// the plan 2.7 floor and may only raise it.
 	Tier Tier `json:"tier"`
