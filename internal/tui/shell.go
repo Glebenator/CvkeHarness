@@ -187,7 +187,7 @@ func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
 		s.opts.Runner = nil
 		s.sessionBlocked = SafeLine(err.Error())
 		s.status.Profile, s.status.PolicyHash, s.status.Blocked = "", "", true
-		s.chat.AppendError("Chat is blocked: the session could not be rebuilt for the new configuration (" + s.sessionBlocked + "). Fix config.yaml, then choose the profile again (Config, p), run the setup wizard (Config, w), or restart cvkeharness tui.")
+		s.chat.AppendError("Chat is blocked: " + s.sessionBlocked + ". " + sessionBlockedFix)
 		return nil
 	}
 	s.opts.Runner, s.status, s.sessionBlocked = runner, st, ""
@@ -201,6 +201,9 @@ func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
 	// new session from this message.
 	return func() tea.Msg { return SessionChangedMsg{} }
 }
+
+// sessionBlockedFix follows the cause when Chat is blocked.
+const sessionBlockedFix = "After fixing it, run the setup wizard (Config, w) or restart cvkeharness tui."
 
 // SessionChangedMsg is broadcast to views after the agent session was
 // rebuilt for a new configuration.
@@ -447,7 +450,8 @@ func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
 	}
 	s.chat.AppendUser(prompt)
 	if s.sessionBlocked != "" {
-		s.chat.AppendError("Chat is blocked until the session can be rebuilt: " + s.sessionBlocked)
+		// The cause was shown once when the session failed to rebuild.
+		s.chat.AppendError("Chat is blocked (see above). " + sessionBlockedFix)
 		return s, nil
 	}
 	if s.opts.Runner == nil {

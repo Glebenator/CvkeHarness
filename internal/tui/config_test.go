@@ -369,8 +369,14 @@ func TestConfigReloadRebuildFailureBlocksChat(t *testing.T) {
 		t.Fatalf("status after a failed rebuild:\n%s", frame)
 	}
 	s.Update(tui.SubmitPromptMsg{Prompt: "delete things"})
-	if ran.Load() != 0 || !strings.Contains(s.View(), "Chat is blocked") {
-		t.Fatalf("turn ran on the old session after a failed rebuild (runs %d):\n%s", ran.Load(), s.View())
+	frame = s.View()
+	if ran.Load() != 0 || !strings.Contains(frame, "Chat is blocked") {
+		t.Fatalf("turn ran on the old session after a failed rebuild (runs %d):\n%s", ran.Load(), frame)
+	}
+	// n7: the cause is shown once; later messages get a one-line pointer.
+	s.Update(tui.SubmitPromptMsg{Prompt: "again"})
+	if frame := s.View(); strings.Count(frame, "database is locked") != 1 || strings.Count(frame, "Chat is blocked (see above).") != 2 {
+		t.Fatalf("blocked chat repeated its cause:\n%s", frame)
 	}
 }
 

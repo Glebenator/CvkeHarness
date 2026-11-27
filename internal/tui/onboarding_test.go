@@ -94,6 +94,8 @@ func TestOnboardingHappyPathEndToEnd(t *testing.T) {
 	clk := newFakeClock()
 	th := plainTheme()
 	const envSecret = "sk-or-v1-must-never-appear-in-config-998877665544332211"
+	// The doctor resolves env:// against the process environment.
+	t.Setenv("OPENROUTER_API_KEY", envSecret)
 	lookup := func(name string) (string, bool) {
 		if name == "OPENROUTER_API_KEY" {
 			return envSecret, true
@@ -192,8 +194,35 @@ func TestOnboardingHappyPathEndToEnd(t *testing.T) {
 	if err := loaded.CheckReady(); err != nil {
 		t.Fatalf("CheckReady failed: %v", err)
 	}
-	if s.ActiveView() != tui.ViewChat || strings.Contains(s.View(), "Setup · Step") {
+	if s.ActiveView() != tui.ViewChat || strings.Contains(s.View(), "Setup · Step") || strings.Contains(s.View(), "doctor found") {
 		t.Fatalf("expected to land in Chat view after clean doctor; got:\n%s", s.View())
+	}
+}
+
+// n7: the onboarding doctor resolves an env:// key, so an unset variable is
+// reported with its fix instead of passing and then blocking Chat.
+func TestOnboardingDoctorReportsUnsetEnvKey(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	th := plainTheme()
+	ov := tui.NewOnboardingView(tui.OnboardingOptions{
+		Theme: th, ConfigDir: cfgDir, HomeDir: home, OS: "darwin",
+		LookupEnv:     func(string) (string, bool) { return "", false },
+		SandboxStatus: func() sandbox.Status { return sandbox.Status{Available: true, Mechanism: "seatbelt"} },
+		RunDoctor:     stubDoctorOK(home, cfgDir),
+	})
+	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewChat: ov}, Theme: &th, Width: 100, Height: 30})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // OpenAI
+	sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
+	sendRunes(s, "CVKE_ONBOARDING_TEST_UNSET_KEY")
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	sendRunes(s, "gpt-test")
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // profile
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // write
+	frame := s.View()
+	if !strings.Contains(frame, "doctor found 1 problem") || !strings.Contains(frame, "CVKE_ONBOARDING_TEST_UNSET_KEY is not set") ||
+		!strings.Contains(frame, "Next: Export CVKE_ONBOARDING_TEST_UNSET_KEY") {
+		t.Fatalf("doctor result does not report the unset key:\n%s", frame)
 	}
 }
 

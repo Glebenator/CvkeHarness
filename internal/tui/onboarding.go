@@ -440,14 +440,18 @@ func (v *OnboardingView) BuildConfig() (*config.Config, error) {
 	return cfg, cfg.Validate()
 }
 
+// evalDoctor checks the written config. env:// and file:// keys are
+// resolved, so an unset variable shows here instead of blocking Chat; a
+// keychain:// key is not, since reading it may prompt.
 func (v *OnboardingView) evalDoctor(dir, home string) doctor.Report {
+	noResolve := v.refKind != refEnv && v.refKind != refFile
 	if v.opts.RunDoctor != nil {
-		return v.opts.RunDoctor(v.ctx, true)
+		return v.opts.RunDoctor(v.ctx, noResolve)
 	}
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	return doctor.Run(v.ctx, doctor.Options{ConfigDir: dir, HomeDir: home, NoResolve: true})
+	return doctor.Run(v.ctx, doctor.Options{ConfigDir: dir, HomeDir: home, NoResolve: noResolve})
 }
 
 // reviewedConfig builds the config and the exact YAML SaveToDir writes. It
