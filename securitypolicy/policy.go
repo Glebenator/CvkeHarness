@@ -392,9 +392,10 @@ type EffectivePolicy struct {
 	// independent of classifier code and catalogue order; see policyHash.
 	Hash string
 
-	values  map[string]string
-	origins map[string]Origin
-	lists   map[string][]string
+	values         map[string]string
+	origins        map[string]Origin
+	lists          map[string][]string
+	untrustedRoots []string
 }
 
 // Resolve normalizes and validates a selection and returns the effective

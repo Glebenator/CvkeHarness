@@ -143,8 +143,11 @@ func (t *fileReadTool) run(ctx context.Context, raw json.RawMessage) (Result, er
 	if err != nil {
 		return Result{}, fmt.Errorf("file_read %s: %w", f.RealPath(), err)
 	}
+	taint := taintLabel(t.env.pathTainter(), t.Name(), f.RealPath(), p)
 	if body.binary {
-		return t.env.notice(fmt.Sprintf("%s: binary file (%d bytes); not shown", f.RealPath(), info.Size())), nil
+		res := t.env.notice(fmt.Sprintf("%s: binary file (%d bytes); not shown", f.RealPath(), info.Size()))
+		res.Taint = taint
+		return res, nil
 	}
 	header := fmt.Sprintf("%s (%d bytes, %s)\n", f.RealPath(), info.Size(), body.span)
 	// max_bytes bounds the file content; OutputBytes bounds the whole Output.
@@ -153,7 +156,7 @@ func (t *fileReadTool) run(ctx context.Context, raw json.RawMessage) (Result, er
 		limit = min(limit, len(header)+len(truncationNote)+a.MaxBytes)
 	}
 	res := finish(header, body.text, body.truncated, a.TailLines > 0, limit)
-	res.Taint = t.env.taintFor(t.Name(), f.RealPath())
+	res.Taint = taint
 	return res, nil
 }
 

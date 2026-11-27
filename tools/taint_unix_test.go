@@ -5,6 +5,7 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -72,4 +73,16 @@ func TestTaintRuleIsConsistent(t *testing.T) {
 	if res := run(t, searchPlain, `{"root":"`+filepath.Dir(fixture)+`","pattern":"Reading"}`); res.Taint != "" {
 		t.Errorf("file_search of ordinary files tainted: %q", res.Taint)
 	}
+	plain.UntrustedRoots = []string{filepath.Dir(fixture)}
+	readUntrusted := newTool(t, NewFileRead, plain)
+	searchUntrusted := newTool(t, NewFileSearch, plain)
+	for _, res := range []Result{
+		run(t, readUntrusted, `{"path":"`+fixture+`"}`),
+		run(t, searchUntrusted, `{"root":"`+filepath.Dir(fixture)+`","pattern":"Reading"}`),
+	} {
+		if !strings.Contains(res.Taint, ":untrusted:") {
+			t.Errorf("untrusted root result = %+v", res)
+		}
+	}
+
 }

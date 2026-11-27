@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -243,5 +244,32 @@ func TestLoadRejectsUnsupportedVersionAndExtraDocuments(t *testing.T) {
 				t.Fatalf("LoadFromDir = %v, want error containing %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestUntrustedRootsConfig(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "third-party")
+	base, err := DecodeStrict([]byte("version: 2\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := DecodeStrict([]byte("version: 2\ntaint:\n  untrusted_roots: []\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DecodeStrict([]byte(fmt.Sprintf("version: 2\ntaint:\n  untrusted_roots: [%q]\n", root)), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := base.EffectiveSecurity()
+	e, _ := empty.EffectiveSecurity()
+	c, _ := cfg.EffectiveSecurity()
+	if e.Hash != p.Hash || c.Hash == p.Hash {
+		t.Fatal("policy hash did not distinguish the configured root")
+	}
+	for _, yaml := range []string{"untrusted_roots: [relative]", "unknown: []", "untrusted_roots: relative"} {
+		if _, err := DecodeStrict([]byte("version: 2\ntaint:\n  "+yaml+"\n"), ""); err == nil {
+			t.Errorf("accepted %q", yaml)
+		}
 	}
 }

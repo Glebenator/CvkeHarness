@@ -56,6 +56,8 @@ type ReadConfig struct {
 	// LogDir is the only directory log_inspect source=file may read under.
 	// Default /var/log.
 	LogDir string
+	// UntrustedRoots marks reads from operator-designated third-party directories.
+	UntrustedRoots []string
 	// CommandTimeout bounds each diagnostic command (its whole process
 	// group is killed when it elapses) and the wall-clock time of each
 	// file_search walk. Default 10s.
@@ -104,13 +106,14 @@ type readEnv struct {
 	scrub                       []string
 	// defaultPath is set when trustedPath is the built-in system list:
 	// binaries found there must then be system-owned (proc.Resolve).
-	defaultPath bool
+	defaultPath    bool
+	untrustedRoots []string
 }
 
 func newReadEnv(cfg ReadConfig) (*readEnv, error) {
 	e := &readEnv{home: cfg.Home, workDir: cfg.WorkDir, logDir: cfg.LogDir, goos: cfg.GOOS,
 		outputBytes: cfg.OutputBytes, trustedPath: cfg.TrustedPath, timeout: cfg.CommandTimeout, sandbox: cfg.Sandbox,
-		mode: cfg.Mode, scrub: slices.Clone(cfg.Scrub)}
+		mode: cfg.Mode, untrustedRoots: slices.Clone(cfg.UntrustedRoots), scrub: slices.Clone(cfg.Scrub)}
 	if e.home == "" {
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {
@@ -331,16 +334,17 @@ func (e *readEnv) absPath(p string) (string, error) {
 
 // TaintForPath applies the shared taint rule (documented once, in
 // internal/shell/taint.go) to a resolved file path: it returns "log" for a
-// log file (under a log directory or named *.log / *.log.*), "temp" for a
-// file under a shared temp location, and "" for an ordinary file.
+// log file, "temp" for a file under a shared temp location, "shared"
+// for other third-party-writable paths, and "" for an ordinary file.
 // file_read, file_search, log_inspect and the shell all use it.
 func TaintForPath(realPath string) string { return shell.PathTaint(realPath) }
 
-// taintFor is TaintForPath with this configuration's log_inspect root as
-// an additional log directory; it returns the Result.Taint label
-// "<tool>:<kind>:<path>" or "".
-func (e *readEnv) taintFor(tool, realPath string) string {
-	if kind := shell.PathTaint(realPath, e.logDir); kind != "" {
+func (e *readEnv) pathTainter() *shell.PathTainter {
+	return shell.NewPathTainter(e.goos, e.home, e.untrustedRoots, e.logDir)
+}
+
+func taintLabel(t *shell.PathTainter, tool, realPath, original string) string {
+	if kind := t.Kind(realPath, original); kind != "" {
 		return tool + ":" + kind + ":" + realPath
 	}
 	return ""

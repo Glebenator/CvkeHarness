@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func ownedByCurrentUser(info os.FileInfo) bool {
+func foreignOwner(info os.FileInfo) (foreign, known bool) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == os.Geteuid()
+	return ok && stat.Uid != 0 && int(stat.Uid) != os.Geteuid(), ok
 }

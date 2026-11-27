@@ -12,8 +12,8 @@ import (
 )
 
 // The taint rule. A tool result is tainted (Result.Taint is set, the
-// session's later approvals become Tier 2) exactly when its output carries
-// content a third party can write. It is the one rule for every read path:
+// session's later approvals become Tier 2) when its output carries
+// content a third party can write or the operator has marked untrusted. It is the one rule for every read path:
 // file_read, file_search, log_inspect, service_inspect and the shell all
 // apply it, through PathTaint for files.
 //
@@ -22,7 +22,7 @@ import (
 //	the systemd journal or service status          yes       journal
 //	a file under a log directory (/var/log,         yes       log
 //	  /private/var/log, /Library/Logs, the
-//	  configured log_inspect root)
+//	  ~/Library/Logs, the configured log_inspect root)
 //	a file named *.log or *.log.* anywhere          yes       log
 //	a path in /tmp, /var/tmp, /dev/shm or their      yes       temp
 //	  /private aliases, in a world-writable or
@@ -30,6 +30,9 @@ import (
 //	  OS temp directory
 //	a path in a private per-user temp directory   no        (unless another
 //	                                                          row applies)
+//	other-owned or group/other-writable files     yes       shared
+//	  and their directory trees
+//	operator-configured untrusted roots           yes       untrusted
 //	remote output (ssh)                            yes       ssh
 //	an approved shell command with a network,      yes       approved
 //	  remote, unknown-command, or script effect
@@ -48,32 +51,75 @@ import (
 
 // Taint kinds returned by PathTaint.
 const (
-	TaintLog  = "log"
-	TaintTemp = "temp"
+	TaintLog       = "log"
+	TaintTemp      = "temp"
+	TaintShared    = "shared"
+	TaintUntrusted = "untrusted"
 )
 
-// logRoots and tempRoots are the fixed rows of the taint rule.
 var (
 	logRoots  = []string{"/var/log", "/private/var/log", "/Library/Logs"}
 	tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp", "/private/dev/shm"}
 )
 
-// PathTaint applies the taint rule to one resolved (symlink-free) path and
-// returns its kind (TaintLog, TaintTemp) or "" for an ordinary file.
-// extraLogDirs are further log directories (log_inspect's configured root).
+// PathTaint applies the taint rule to a resolved (symlink-free) path.
 func PathTaint(real string, extraLogDirs ...string) string {
-	return pathTaint(real, make(map[string]bool), extraLogDirs...)
+	home, _ := os.UserHomeDir()
+	return NewPathTainter(runtime.GOOS, home, nil, extraLogDirs...).Kind(real)
 }
 
-// pathTaint shares a directory cache across operands of one result. A new
-// result checks current permissions again, including chmods or replacements.
-func pathTaint(real string, sharedDirs map[string]bool, extraLogDirs ...string) string {
-	if real == "" || !filepath.IsAbs(real) {
+// PathTainter caches ancestor checks for a single read result. Use a fresh
+// instance for each result so chmods and replacements are observed.
+type PathTainter struct {
+	logs, untrusted []string
+	temp            string
+	checked         map[string]string
+	lstat           func(string) (os.FileInfo, error)
+}
+
+func NewPathTainter(goos, home string, untrusted []string, extraLogDirs ...string) *PathTainter {
+	logs := append(slices.Clone(logRoots), extraLogDirs...)
+	if goos == "darwin" && filepath.IsAbs(home) {
+		logs = append(logs, filepath.Join(home, "Library", "Logs"))
+	}
+	return &PathTainter{
+		logs: rootKeys(logs), untrusted: rootKeys(untrusted), temp: resolvedKey(os.TempDir()),
+		checked: make(map[string]string), lstat: os.Lstat,
+	}
+}
+
+func resolvedKey(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	return pathKey(filepath.Clean(path))
+}
+
+func rootKeys(paths []string) []string {
+	keys := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if !filepath.IsAbs(path) {
+			continue
+		}
+		key := pathKey(filepath.Clean(path))
+		keys = append(keys, key)
+		if resolved := resolvedKey(path); resolved != key {
+			keys = append(keys, resolved)
+		}
+	}
+	return keys
+}
+
+// Kind returns the taint classification for the resolved path, or "".
+// Original spellings can also match the configured untrusted roots.
+func (t *PathTainter) Kind(real string, original ...string) string {
+	if !filepath.IsAbs(real) {
 		return ""
 	}
 	clean := filepath.Clean(real)
-	for _, root := range append(append([]string(nil), logRoots...), extraLogDirs...) {
-		if root != "" && keyUnder(clean, filepath.Clean(root)) {
+	key := pathKey(clean)
+	for _, root := range t.logs {
+		if under(key, root) {
 			return TaintLog
 		}
 	}
@@ -82,46 +128,51 @@ func pathTaint(real string, sharedDirs map[string]bool, extraLogDirs ...string) 
 		return TaintLog
 	}
 	for _, root := range tempRoots {
-		if keyUnder(clean, root) {
+		if under(key, root) {
 			return TaintTemp
 		}
 	}
+	for _, root := range t.untrusted {
+		if under(key, root) {
+			return TaintUntrusted
+		}
+		for _, path := range original {
+			if filepath.IsAbs(path) && under(pathKey(filepath.Clean(path)), root) {
+				return TaintUntrusted
+			}
+		}
+	}
 	// Windows file mode bits do not describe ACLs.
-	if runtime.GOOS != "windows" && sharedDirectoryTree(clean, sharedDirs) {
-		return TaintTemp
+	if runtime.GOOS == "windows" {
+		return ""
 	}
-	return ""
+	return t.writableTree(clean)
 }
 
-func sharedDirectoryTree(path string, cache map[string]bool) bool {
-	if shared, ok := cache[path]; ok {
-		return shared
+func (t *PathTainter) writableTree(path string) string {
+	if kind, ok := t.checked[path]; ok {
+		return kind
 	}
-	info, err := os.Stat(path)
-	shared := err == nil && info.IsDir() && sharedDirectory(path, info)
-	if parent := filepath.Dir(path); !shared && parent != path {
-		shared = sharedDirectoryTree(parent, cache)
+	var kind string
+	if info, err := t.lstat(path); err == nil {
+		mode := info.Mode()
+		foreign, known := foreignOwner(info)
+		switch {
+		case info.IsDir() && mode&(os.ModeSticky|0o002) != 0:
+			kind = TaintTemp
+		case known && info.IsDir() && mode.Perm()&0o020 != 0 && pathKey(path) == t.temp:
+			kind = TaintTemp
+		// Directory service membership can include other users' primary
+		// groups. Without proving exclusivity, treat group write as shared.
+		case known && (foreign || (mode&os.ModeSymlink == 0 && mode.Perm()&0o022 != 0)):
+			kind = TaintShared
+		}
 	}
-	cache[path] = shared
-	return shared
-}
-
-func sharedDirectory(path string, info os.FileInfo) bool {
-	mode := info.Mode()
-	if mode&(os.ModeSticky|0o002) != 0 {
-		return true
+	if parent := filepath.Dir(path); kind == "" && parent != path {
+		kind = t.writableTree(parent)
 	}
-	if ownedByCurrentUser(info) && mode.Perm()&0o022 == 0 {
-		return false
-	}
-	if mode.Perm()&0o020 == 0 {
-		return false
-	}
-	temp := os.TempDir()
-	if real, err := filepath.EvalSymlinks(temp); err == nil {
-		temp = real
-	}
-	return pathKey(path) == pathKey(temp)
+	t.checked[path] = kind
+	return kind
 }
 
 // outputTaint labels shell output using the shared rule above.
@@ -132,12 +183,18 @@ func (x *Execution) outputTaint() string {
 		return "shell:ssh:" + secrets.Mask(x.assessment.Host)
 	}
 
-	sharedDirs := make(map[string]bool)
-	for _, operand := range x.assessment.paths {
-		target := cleanTarget(x.engine.Options.Dir, operand, false)
-		real := x.reals[secrets.Mask(target)]
-		if kind := pathTaint(real, sharedDirs); kind != "" {
-			return "shell:" + kind + ":" + secrets.Mask(real)
+	if len(x.assessment.paths) > 0 {
+		goos, home := x.engine.Options.GOOS, x.engine.Options.Home
+		if goos == "" {
+			goos = runtime.GOOS
+		}
+		taint := NewPathTainter(goos, home, x.engine.Policy.UntrustedRoots())
+		for _, operand := range x.assessment.paths {
+			target := cleanTarget(x.engine.Options.Dir, operand, false)
+			real := x.reals[secrets.Mask(target)]
+			if kind := taint.Kind(real, target); kind != "" {
+				return "shell:" + kind + ":" + secrets.Mask(real)
+			}
 		}
 	}
 

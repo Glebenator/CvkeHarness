@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/safefs"
+	"github.com/glebenator/cvkeharness/internal/shell"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -184,9 +186,10 @@ type searchRun struct {
 	stopped string
 	skipped map[string]int
 	// taint is the label of the first file whose matched lines are shown
-	// and that the shared taint rule marks (a log or temp file).
-	taint string
-	env   *readEnv
+	// and that the shared taint rule marks.
+	taint   string
+	tainter *shell.PathTainter
+	env     *readEnv
 }
 
 func (t *fileSearchTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
@@ -209,7 +212,7 @@ func (t *fileSearchTool) run(ctx context.Context, raw json.RawMessage) (Result, 
 	ctx, cancel := context.WithTimeout(ctx, t.env.timeout)
 	defer cancel()
 	s := &searchRun{ctx: ctx, plan: plan, set: &t.env.set, root: dir.RealPath(), keep: t.env.outputBytes + maskSlack,
-		budget: t.env.timeout, skipped: map[string]int{}, env: t.env}
+		budget: t.env.timeout, skipped: map[string]int{}, tainter: t.env.pathTainter(), env: t.env}
 	s.walk(dir, "", 0)
 	dir.Close()
 	header := fmt.Sprintf("search %s for %q\n", s.root, plan.re.String())
@@ -394,7 +397,7 @@ func (s *searchRun) searchFile(dir *safefs.Dir, name, rel string) {
 		}
 		fmt.Fprintf(&s.out, "%s:%d: %s\n", rel, n+1, text)
 		if s.taint == "" {
-			s.taint = s.env.taintFor("file_search", f.RealPath())
+			s.taint = taintLabel(s.tainter, "file_search", f.RealPath(), filepath.Join(s.plan.root, filepath.FromSlash(rel)))
 		}
 		s.matches++
 		if s.matches >= s.plan.maxMatches {

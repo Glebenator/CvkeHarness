@@ -4,4 +4,4 @@ package shell
 
 import "os"
 
-func ownedByCurrentUser(os.FileInfo) bool { return false }
+func foreignOwner(os.FileInfo) (bool, bool) { return false, false }

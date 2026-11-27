@@ -105,7 +105,7 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 
 	read := ReadConfig{
 		Home: cfg.Home, WorkDir: cfg.WorkDir, Protected: &set, OutputBytes: outputBytes, LogDir: cfg.LogDir,
-		Sandbox: runner, Mode: mode, Scrub: slices.Clone(scrub),
+		Sandbox: runner, Mode: mode, Scrub: slices.Clone(scrub), UntrustedRoots: policy.UntrustedRoots(),
 	}
 	reg := NewRegistry()
 	register := func(t Tool, err error) error {

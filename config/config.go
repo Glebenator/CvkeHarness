@@ -104,8 +104,12 @@ func (c *TargetConfig) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// Config is the v2 operator configuration loaded strictly from
-// ~/.cvkeharness/config.yaml.
+// TaintConfig identifies content that mode bits alone cannot classify.
+type TaintConfig struct {
+	UntrustedRoots []string `yaml:"untrusted_roots,omitempty"`
+}
+
+// Config is the v2 operator configuration loaded strictly from config.yaml.
 type Config struct {
 	Version        int                       `yaml:"version"`
 	Connections    map[string]Connection     `yaml:"connections,omitempty"`
@@ -121,6 +125,7 @@ type Config struct {
 	// when the recovery engine opens, so a mistake there never blocks run.
 	Recovery *recovery.Config `yaml:"recovery,omitempty"`
 	Target   *TargetConfig    `yaml:"target,omitempty"`
+	Taint    TaintConfig      `yaml:"taint,omitempty"`
 
 	sourcePath string
 }
@@ -443,6 +448,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("%s: security: %w", loc, err)
 	}
 
+	if _, err := c.untrustedRoots(); err != nil {
+		return err
+	}
+
 	if c.Target != nil {
 		if !targetid.ValidID(c.Target.ID) || secrets.Mask(c.Target.ID) != c.Target.ID {
 			return fmt.Errorf("%s: target.id must be a non-secret identifier of up to 64 characters", loc)
@@ -540,7 +549,26 @@ func (c *Config) EffectiveSecurity() (securitypolicy.EffectivePolicy, error) {
 	if c == nil {
 		return securitypolicy.EffectivePolicy{}, errors.New("configuration is required")
 	}
-	return securitypolicy.Resolve(c.Security)
+	policy, err := securitypolicy.Resolve(c.Security)
+	if err != nil {
+		return policy, err
+	}
+	roots, err := c.untrustedRoots()
+	if err != nil {
+		return securitypolicy.EffectivePolicy{}, err
+	}
+	return policy.WithUntrustedRoots(roots), nil
+}
+
+func (c *Config) untrustedRoots() ([]string, error) {
+	roots := make([]string, 0, len(c.Taint.UntrustedRoots))
+	for _, root := range c.Taint.UntrustedRoots {
+		if !filepath.IsAbs(root) || strings.ContainsAny(root, "\x00\r\n") {
+			return nil, fmt.Errorf("%s: taint.untrusted_roots must contain absolute filesystem paths", c.errorLoc())
+		}
+		roots = append(roots, filepath.Clean(root))
+	}
+	return roots, nil
 }
 
 // CheckReady validates the model bindings and credentials needed to start an

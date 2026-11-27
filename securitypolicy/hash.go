@@ -68,3 +68,24 @@ func sortedKeys[V any](m map[string]V) []string {
 	slices.Sort(keys)
 	return keys
 }
+
+// WithUntrustedRoots returns a policy snapshot with operator-configured taint
+// roots. Call it once on a freshly resolved policy with validated, clean paths.
+func (p EffectivePolicy) WithUntrustedRoots(roots []string) EffectivePolicy {
+	if len(roots) == 0 {
+		return p
+	}
+	roots = slices.Clone(roots)
+	slices.Sort(roots)
+	p.untrustedRoots = slices.Compact(roots)
+	h := sha256.New()
+	for _, value := range append([]string{"cvkeharness/taint.untrusted_roots/v1", p.Hash}, p.untrustedRoots...) {
+		writeLen(h, len(value))
+		h.Write([]byte(value))
+	}
+	p.Hash = hex.EncodeToString(h.Sum(nil))
+	return p
+}
+
+// UntrustedRoots returns a copy of the additional filesystem taint roots.
+func (p EffectivePolicy) UntrustedRoots() []string { return slices.Clone(p.untrustedRoots) }
