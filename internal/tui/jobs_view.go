@@ -424,14 +424,15 @@ func (v *JobsView) View(width, height int) string {
 		rows = append(rows, " "+v.theme.Muted.Render("Loading scheduler state…"))
 	}
 	if v.loadErr != "" {
-		rows = append(rows, " "+v.theme.Err.Render(clipDisplay("Load error: "+v.loadErr, w)))
+		rows = append(rows, wrapRows(" ", v.theme.Err, "Load error: "+v.loadErr, w)...)
 	}
 	if v.notice != "" {
 		st := v.theme.Accent
 		if strings.HasPrefix(v.notice, "Error:") {
 			st = v.theme.Err
 		}
-		rows = append(rows, " "+st.Render(clipDisplay(v.notice, w)))
+		// Notices carry the fix (a refusal names the command to run).
+		rows = append(rows, wrapRows(" ", st, v.notice, w)...)
 	}
 
 	secHead := func(sec jobsSection, title, hint string) string {
@@ -469,7 +470,7 @@ func (v *JobsView) View(width, height int) string {
 	// Blocked work.
 	rows = append(rows, secHead(sectionBlocked, fmt.Sprintf("Blocked work (%d)", len(v.snap.Blocked)), "Enter opens Effect Card"))
 	if len(v.snap.Blocked) == 0 {
-		rows = append(rows, "   "+v.theme.Muted.Render(clipDisplay("No blocked approvals. When an unattended job needs confirmation, it appears here.", w-2)))
+		rows = append(rows, wrapRows("   ", v.theme.Muted, "No blocked approvals. When an unattended job needs confirmation, it appears here.", w)...)
 	} else {
 		n := min(len(v.snap.Blocked), max(2, height/5))
 		start := windowStart(v.sel[1], n, len(v.snap.Blocked))
@@ -497,7 +498,7 @@ func (v *JobsView) View(width, height int) string {
 	rows = append(rows, secHead(sectionRecovery, fmt.Sprintf("Recovery (%d)", len(v.snap.Recovery)), "i inspect · R recover"))
 	switch {
 	case v.loaded && !v.snap.RecoveryConfigured:
-		rows = append(rows, "   "+v.theme.Muted.Render(clipDisplay(fallback(SafeLine(v.snap.RecoveryNote), "Recovery is not configured. Add a recovery: section with authorized roots in config.yaml to enable it."), w-2)))
+		rows = append(rows, wrapRows("   ", v.theme.Muted, fallback(SafeLine(v.snap.RecoveryNote), "Recovery is not configured. Add a recovery: section with authorized roots in config.yaml to enable it."), w)...)
 	case len(v.snap.Recovery) == 0:
 		rows = append(rows, "   "+v.theme.Muted.Render(clipDisplay("No recovery operations recorded yet.", w-2)))
 	default:

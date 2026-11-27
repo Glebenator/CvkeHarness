@@ -132,6 +132,26 @@ func TestJobsEmptyStatesAndDaemonNotRunning(t *testing.T) {
 	}
 }
 
+// n10: at 80 columns the Jobs view wraps its help text instead of clipping.
+func TestJobsHelpTextWrapsAt80Columns(t *testing.T) {
+	clk := newFakeClock()
+	b := &fakeJobsBackend{snap: tui.JobsSnapshot{DaemonRunning: false, RecoveryConfigured: false}}
+	s, _ := newJobsTestShell(clk, b, 80, 30)
+	frame := s.View()
+	if strings.Contains(frame, "…") {
+		t.Fatalf("Jobs view clipped text at 80 columns:\n%s", frame)
+	}
+	joined := strings.Join(strings.Fields(frame), " ")
+	for _, want := range []string{
+		"When an unattended job needs confirmation, it appears here.",
+		"Add a recovery: section with authorized roots in config.yaml to enable it.",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("help text %q not shown in full:\n%s", want, frame)
+		}
+	}
+}
+
 func TestJobsPauseResumeAndRunNowConfirmation(t *testing.T) {
 	clk := newFakeClock()
 	next := clk.Now().Add(15 * time.Minute)
