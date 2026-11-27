@@ -9,15 +9,15 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"gopkg.in/yaml.v3"
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/doctor"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
-	"github.com/glebenator/cvkeharness/internal/secrets"
-	"github.com/glebenator/cvkeharness/internal/termui"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -239,8 +239,8 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 			}
 		case "enter":
 			if u := strings.TrimSpace(v.baseURL); u != "" {
-				if secrets.PolicyTrigger(u) {
-					v.baseURL, v.stepErr = "", "That looks like a secret key, not a URL. Cleared the field."
+				if secretLike(u) {
+					v.refuseSecret(&v.baseURL, fieldURL)
 					return v, nil
 				}
 				tmp := config.DefaultConfig()
@@ -256,9 +256,8 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 			}
 			v.stepErr, v.step = "", stepSecretRef
 		default:
-			if v.provFocus == len(providerPresets) && editTextField(&v.baseURL, k, 256) {
+			if v.provFocus == len(providerPresets) && v.editField(&v.baseURL, k, 256, fieldURL) {
 				v.baseEdited = true
-				v.guardSecretInput(&v.baseURL, "a URL")
 			}
 		}
 	case stepSecretRef:
@@ -283,11 +282,9 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 			v.stepErr, v.step = "", stepModels
 		default:
 			ptr := map[refChoice]*string{refEnv: &v.envVar, refFile: &v.filePath, refKeychain: &v.keychainIn}[v.refKind]
-			if ptr != nil && editTextField(ptr, k, 256) {
-				if v.refKind == refEnv {
-					v.envEdited = true
-				}
-				v.guardSecretInput(ptr, "a variable name or 0600 file path")
+			kind := map[refChoice]onboardField{refEnv: fieldEnv, refFile: fieldFile, refKeychain: fieldKeychain}[v.refKind]
+			if ptr != nil && v.editField(ptr, k, 256, kind) && v.refKind == refEnv {
+				v.envEdited = true
 			}
 		}
 	case stepModels:
@@ -297,16 +294,19 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 		case "down":
 			v.modelField = 1
 		case "enter":
+			for _, f := range []*string{&v.primaryModel, &v.fastModel} {
+				if secretLike(*f) {
+					v.refuseSecret(f, fieldModel)
+					return v, nil
+				}
+			}
 			if strings.TrimSpace(v.primaryModel) == "" {
 				v.stepErr = "Enter a Primary model ID to continue (for example: " + v.preset().HintModel + ")."
 				return v, nil
 			}
 			v.stepErr, v.step = "", stepSecurity
 		default:
-			ptr := map[int]*string{0: &v.primaryModel, 1: &v.fastModel}[v.modelField]
-			if editTextField(ptr, k, 128) {
-				v.guardSecretInput(ptr, "a model ID")
-			}
+			v.editField(map[int]*string{0: &v.primaryModel, 1: &v.fastModel}[v.modelField], k, 128, fieldModel)
 		}
 	case stepSecurity:
 		switch ks {
@@ -338,15 +338,6 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 	return v, nil
 }
 
-func (v *OnboardingView) guardSecretInput(ptr *string, want string) {
-	if secrets.PolicyTrigger(strings.TrimSpace(*ptr)) {
-		*ptr = ""
-		v.stepErr = "That looks like an API key. CvkeHarness never stores raw keys — enter " + want + " instead."
-		return
-	}
-	v.stepErr = ""
-}
-
 func (v *OnboardingView) preset() providerPreset { return providerPresets[v.provIdx] }
 func (v *OnboardingView) refChoices() []refChoice {
 	out := []refChoice{refEnv, refFile}
@@ -371,32 +362,41 @@ func (v *OnboardingView) buildSecretRef() (config.SecretRef, error) {
 		if name == "" {
 			return "", errors.New("enter an environment variable name such as " + v.preset().DefaultEnv)
 		}
-		if secrets.PolicyTrigger(name) {
+		if secretLike(name) {
 			v.envVar = ""
 			return "", errors.New("that looks like an API key — enter only the environment variable name")
+		}
+		if !envNameRe.MatchString(name) {
+			return "", errors.New("environment variable names start with a capital letter and use capitals, digits and _ (2–64 characters), for example " + v.preset().DefaultEnv)
 		}
 		return config.SecretRef("env://" + name), nil
 	case refFile:
 		p := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v.filePath), "file://"))
-		if p == "" || (!filepath.IsAbs(p) && !strings.HasPrefix(p, "/")) {
-			return "", errors.New("file:// path must be an absolute path to a mode 0600 secret file")
-		}
-		if secrets.PolicyTrigger(p) {
+		if secretLike(p) {
 			v.filePath = ""
 			return "", errors.New("that looks like an API key — enter the path to a 0600 file holding the key")
 		}
 		if v.goos == "windows" {
 			return "", errors.New("Windows refuses file:// secret references — use env:// instead")
 		}
+		if p == "" || strings.ContainsFunc(p, unicode.IsControl) || (!filepath.IsAbs(p) && !strings.HasPrefix(p, "/")) {
+			return "", errors.New("file:// path must be an absolute path to a mode 0600 secret file")
+		}
+		// A plausible path: its directory exists (the key file itself may
+		// be created later).
+		if fi, err := os.Stat(filepath.Dir(p)); err != nil || !fi.IsDir() {
+			return "", errors.New("file:// path must be an absolute path in an existing directory; create the directory for the 0600 key file first")
+		}
 		return config.SecretRef("file://" + p), nil
 	case refKeychain:
 		item := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v.keychainIn), "keychain://"))
-		if item == "" || !strings.Contains(item, "/") {
-			return "", errors.New("enter service/account for keychain://service/account")
-		}
-		if secrets.PolicyTrigger(item) {
+		if secretLike(item) {
 			v.keychainIn = ""
 			return "", errors.New("that looks like an API key — enter service/account instead")
+		}
+		service, account, ok := strings.Cut(item, "/")
+		if !ok || !keychainPartRe.MatchString(service) || !keychainPartRe.MatchString(account) {
+			return "", errors.New("enter service/account for keychain://service/account (each 1–64 of A–Z a–z 0–9 . _ @ -)")
 		}
 		return config.SecretRef("keychain://" + item), nil
 	}
@@ -433,8 +433,37 @@ func (v *OnboardingView) evalDoctor(dir, home string) doctor.Report {
 	return doctor.Run(v.ctx, doctor.Options{ConfigDir: dir, HomeDir: home, NoResolve: true})
 }
 
-func (v *OnboardingView) saveCmd() tea.Cmd {
+// reviewedConfig builds the config and the exact YAML SaveToDir writes. It
+// refuses when the YAML would render differently on screen (secret
+// masking or terminal sanitising would change it), so the review screen
+// always shows exactly what is written.
+func (v *OnboardingView) reviewedConfig() (*config.Config, string, error) {
 	cfg, err := v.BuildConfig()
+	if err != nil {
+		return nil, "", err
+	}
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return nil, "", err
+	}
+	raw := string(data)
+	for _, line := range strings.Split(strings.TrimRight(raw, "\n"), "\n") {
+		// Masking treats "api_key: <anything>" as an assignment; the value
+		// there is a reference already checked field by field, so the
+		// value alone is masked and compared.
+		shown := SafeLine(line)
+		if key, val, ok := strings.Cut(line, "api_key: "); ok && strings.TrimSpace(key) == "" {
+			shown = key + "api_key: " + SafeLine(val)
+		}
+		if shown != line {
+			return nil, "", errors.New("a field contains text that looks like a secret or a control sequence; go back and correct it")
+		}
+	}
+	return cfg, raw, nil
+}
+
+func (v *OnboardingView) saveCmd() tea.Cmd {
+	cfg, _, err := v.reviewedConfig()
 	if err != nil {
 		v.stepErr = SafeLine(err.Error())
 		return nil
@@ -599,12 +628,10 @@ func (v *OnboardingView) View(width, height int) string {
 			explain += " A timestamped backup of the existing file will be saved first."
 		}
 		rows = head(5, "Review and save", explain)
-		if cfg, err := v.BuildConfig(); err != nil {
-			rows = append(rows, " "+v.theme.ErrBold.Render(clipDisplay("Validation error: "+SafeLine(err.Error()), w)))
-		} else if raw, merr := cfg.MaskedYAML(); merr != nil {
-			rows = append(rows, " "+v.theme.ErrBold.Render(clipDisplay("Marshal error: "+SafeLine(merr.Error()), w)))
+		if _, raw, err := v.reviewedConfig(); err != nil {
+			rows = append(rows, " "+v.theme.ErrBold.Render(clipDisplay("Cannot save: "+SafeLine(err.Error()), w)))
 		} else {
-			yl := strings.Split(strings.TrimRight(termui.Sanitize(string(raw)), "\n"), "\n")
+			yl := strings.Split(strings.TrimRight(raw, "\n"), "\n")
 			avail := max(3, height-len(rows)-4)
 			v.scr = min(max(0, v.scr), max(0, len(yl)-avail))
 			for _, l := range yl[v.scr:min(len(yl), v.scr+avail)] {

@@ -230,7 +230,7 @@ func TestOnboardingRefusesPastedKeyAndValidatesFileRef(t *testing.T) {
 		t.Fatalf("expected absolute path error and chmod 600 guidance:\n%s", s.View())
 	}
 	sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
-	sendRunes(s, "/Users/op/.cvkeharness/secrets/openai.key")
+	sendRunes(s, filepath.Join(home, "openai.key"))
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	if !strings.Contains(s.View(), "Setup · Step 3 of 5") {
 		t.Fatalf("valid file:// ref should advance to step 3:\n%s", s.View())
@@ -437,3 +437,108 @@ func TestOnboardingGoldenSnapshots(t *testing.T) {
 
 // Keep unused time import out if needed.
 var _ = time.Second
+
+// onboardingAtSecretStep opens the wizard at step 2 (env:// selected, the
+// field pre-filled with OPENAI_API_KEY).
+func onboardingAtSecretStep(t *testing.T) (*tui.Shell, string, string) {
+	t.Helper()
+	home, cfgDir := privateTempHome(t)
+	th := plainTheme()
+	ov := tui.NewOnboardingView(tui.OnboardingOptions{
+		Theme: th, ConfigDir: cfgDir, HomeDir: home, OS: "darwin",
+		LookupEnv: func(string) (string, bool) { return "", false },
+	})
+	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewChat: ov}, Theme: &th, Width: 100, Height: 30})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(s.View(), "env://OPENAI_API_KEY") {
+		t.Fatalf("expected pre-filled env name:\n%s", s.View())
+	}
+	return s, home, cfgDir
+}
+
+func pasteKey(s *tui.Shell, text string) {
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text), Paste: true})
+}
+
+// TestOnboardingPasteBypassesRefused covers the reviewer's three I1 probes.
+func TestOnboardingPasteBypassesRefused(t *testing.T) {
+	const key = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
+	groq := "gsk_" + strings.Repeat("Ab3dE6gH9jK2mN5pQ8sT", 3)
+
+	t.Run("paste onto pre-filled env name", func(t *testing.T) {
+		s, _, _ := onboardingAtSecretStep(t)
+		pasteKey(s, key)
+		frame := s.View()
+		if strings.Contains(frame, "abcdefghij") || !strings.Contains(frame, "never stores raw keys") {
+			t.Fatalf("pasted key kept in the env field:\n%s", frame)
+		}
+		// A name-shaped paste replaces the field instead of appending.
+		pasteKey(s, "MY_PROVIDER_KEY")
+		if frame := s.View(); !strings.Contains(frame, "env://MY_PROVIDER_KEY_") || strings.Contains(frame, "OPENAI_API_KEYMY") {
+			t.Fatalf("paste did not replace the env name:\n%s", frame)
+		}
+		// A non-name paste is refused even without a known key shape.
+		pasteKey(s, "my provider key")
+		if frame := s.View(); strings.Contains(frame, "my provider key") || !strings.Contains(frame, "Paste only the variable name") {
+			t.Fatalf("non-name paste accepted:\n%s", frame)
+		}
+		// Typed input obeys the same pattern at validation.
+		sendRunes(s, "lower_case")
+		sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+		if frame := s.View(); strings.Contains(frame, "Step 3 of 5") || !strings.Contains(frame, "start with a capital letter") {
+			t.Fatalf("typed invalid env name accepted:\n%s", frame)
+		}
+	})
+
+	t.Run("unlisted key shapes", func(t *testing.T) {
+		for _, tok := range []string{groq, "9f86d081884c7d659a2feaa0c55ad015", "AKIAZ7Q3XK2M4N5P6R8T"} {
+			s, _, _ := onboardingAtSecretStep(t)
+			sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
+			pasteKey(s, tok)
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+			if frame := s.View(); strings.Contains(frame, tok[:12]) || strings.Contains(frame, "Step 3 of 5") {
+				t.Fatalf("token %q accepted as an env name:\n%s", tok[:8], frame)
+			}
+			// Typed one character at a time it is refused too.
+			sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
+			sendRunes(s, tok)
+			if frame := s.View(); strings.Contains(frame, tok[:16]) {
+				t.Fatalf("typed token %q kept:\n%s", tok[:8], frame)
+			}
+		}
+	})
+
+	t.Run("file and keychain fields, newline and length tricks", func(t *testing.T) {
+		s, home, _ := onboardingAtSecretStep(t)
+		sendKey(s, tea.KeyMsg{Type: tea.KeyDown}) // file://
+		// A key after a newline (stripped later) or past the 256-byte cap.
+		for _, raw := range []string{home + "\n" + key, strings.Repeat("a", 300) + key, "/wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY+abc9"} {
+			sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
+			pasteKey(s, raw)
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+			if frame := s.View(); strings.Contains(frame, "abcdefghij") || strings.Contains(frame, "K7MDENG") || strings.Contains(frame, "Step 3 of 5") {
+				t.Fatalf("file field accepted %q:\n%s", raw[:10], frame)
+			}
+		}
+		sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
+		pasteKey(s, home+"/keys\n")
+		if frame := s.View(); !strings.Contains(frame, "Paste a single line") {
+			t.Fatalf("multi-line path paste accepted:\n%s", frame)
+		}
+		sendKey(s, tea.KeyMsg{Type: tea.KeyDown}) // keychain://
+		for _, raw := range []string{"svc/" + groq, "dGhpcyBpcyBub3QgYSByZWFs/IGtleSAxMjM0NQ==", "my service/acct"} {
+			sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
+			pasteKey(s, raw)
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+			if frame := s.View(); strings.Contains(frame, "Step 3 of 5") {
+				t.Fatalf("keychain field accepted %q:\n%s", raw, frame)
+			}
+		}
+		sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
+		sendRunes(s, "cvkeharness/openai")
+		sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+		if frame := s.View(); !strings.Contains(frame, "Step 3 of 5") {
+			t.Fatalf("valid keychain ref refused:\n%s", frame)
+		}
+	})
+}
