@@ -245,6 +245,16 @@ type Resolver struct {
 	extraEnv  []string
 }
 
+// WithExecTimeout returns a copy of r whose exec:// and keychain:// helpers
+// may run for d instead of DefaultExecTimeout (d <= 0 keeps the default).
+// Tests use it so a loaded machine cannot turn a slow helper start into a
+// timeout.
+func (r *Resolver) WithExecTimeout(d time.Duration) *Resolver {
+	c := *r
+	c.timeout = d
+	return &c
+}
+
 // SecretResolver returns a Resolver whose helpers never receive the
 // variables named by c's env:// references.
 func (c *Config) SecretResolver() *Resolver {

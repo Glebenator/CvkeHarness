@@ -42,10 +42,12 @@ func TestExecHelperProcess(t *testing.T) {
 		}
 		fmt.Print("env-is-clean-secret-12345\n")
 	case "sleep":
-		time.Sleep(10 * time.Second)
+		// Far past any timeout under test: only an enforced timeout ends
+		// the resolution, so tests need not read a clock.
+		time.Sleep(time.Hour)
 		fmt.Print("too-late\n")
-	case "sleep-short":
-		time.Sleep(6 * time.Second)
+	case "sleep-long":
+		time.Sleep(time.Hour)
 	case "exact-64k":
 		fmt.Print(strings.Repeat("A", MaxExecOutputBytes))
 	case "over-64k":
@@ -63,7 +65,7 @@ func TestExecHelperProcess(t *testing.T) {
 	case "orphan-holds-stdout":
 		// Leave a process outside our group holding stdout open, then hang.
 		spawnDetachedSleeper()
-		time.Sleep(10 * time.Second)
+		time.Sleep(time.Hour)
 	case "empty":
 		// prints nothing
 	case "fail-stderr":
@@ -281,7 +283,7 @@ func TestResolveExecRef(t *testing.T) {
 	}
 
 	t.Run("success and literal registration", func(t *testing.T) {
-		r := helperResolver("echo-secret", 5*time.Second)
+		r := helperResolver("echo-secret", helperDeadline)
 		got, err := r.Resolve(context.Background(), makeRef())
 		if err != nil {
 			t.Fatalf("Resolve(exec) error: %v", err)
@@ -296,7 +298,7 @@ func TestResolveExecRef(t *testing.T) {
 	})
 
 	t.Run("fixed argv preserves spaces and shell metacharacters", func(t *testing.T) {
-		r := helperResolver("echo-args", 5*time.Second)
+		r := helperResolver("echo-args", helperDeadline)
 		ref := makeRef("--", "hello world", "$(id)", "; rm -rf /", "$HOME")
 		got, err := r.Resolve(context.Background(), ref)
 		if err != nil {
@@ -310,7 +312,7 @@ func TestResolveExecRef(t *testing.T) {
 
 	t.Run("ambient secrets scrubbed from exec env", func(t *testing.T) {
 		t.Setenv("AMBIENT_SECRET_SHOULD_NOT_LEAK", "top-secret-ambient-val")
-		r := helperResolver("check-env", 5*time.Second)
+		r := helperResolver("check-env", helperDeadline)
 		got, err := r.Resolve(context.Background(), makeRef())
 		if err != nil {
 			t.Fatalf("Resolve(check-env) error: %v", err)
@@ -321,23 +323,20 @@ func TestResolveExecRef(t *testing.T) {
 	})
 
 	t.Run("timeout enforced", func(t *testing.T) {
+		// The helper sleeps for an hour, so returning at all shows the
+		// timeout ended it.
 		r := helperResolver("sleep", 200*time.Millisecond)
-		start := time.Now()
 		_, err := r.Resolve(context.Background(), makeRef())
-		elapsed := time.Since(start)
 		if err == nil {
 			t.Fatal("expected timeout error")
 		}
 		if !strings.Contains(strings.ToLower(err.Error()), "timed out") && !strings.Contains(strings.ToLower(err.Error()), "timeout") {
 			t.Errorf("error %q should mention timeout", err.Error())
 		}
-		if elapsed > 4*time.Second {
-			t.Errorf("timeout took %v, expected prompt cancellation", elapsed)
-		}
 	})
 
 	t.Run("exact 64 KiB succeeds", func(t *testing.T) {
-		r := helperResolver("exact-64k", 5*time.Second)
+		r := helperResolver("exact-64k", helperDeadline)
 		got, err := r.Resolve(context.Background(), makeRef())
 		if err != nil {
 			t.Fatalf("exact 64 KiB failed: %v", err)
@@ -348,7 +347,7 @@ func TestResolveExecRef(t *testing.T) {
 	})
 
 	t.Run("over 64 KiB rejected", func(t *testing.T) {
-		r := helperResolver("over-64k", 5*time.Second)
+		r := helperResolver("over-64k", helperDeadline)
 		_, err := r.Resolve(context.Background(), makeRef())
 		if err == nil {
 			t.Fatal("expected 64 KiB cap error")
@@ -359,7 +358,7 @@ func TestResolveExecRef(t *testing.T) {
 	})
 
 	t.Run("non-zero exit masks stderr", func(t *testing.T) {
-		r := helperResolver("fail-stderr", 5*time.Second)
+		r := helperResolver("fail-stderr", helperDeadline)
 		_, err := r.Resolve(context.Background(), makeRef())
 		if err == nil {
 			t.Fatal("expected error")

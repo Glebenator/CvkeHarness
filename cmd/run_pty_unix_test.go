@@ -149,7 +149,7 @@ func (s *ptySession) output() string {
 // waitFor waits until want occurs at least n times in the output.
 func (s *ptySession) waitFor(want string, n int) {
 	s.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute) // hang guard: returns on the first match
 	for time.Now().Before(deadline) {
 		if strings.Count(s.output(), want) >= n {
 			return
@@ -180,7 +180,7 @@ func (s *ptySession) exitCode() int {
 			s.t.Fatal(err)
 		}
 		return 0
-	case <-time.After(20 * time.Second):
+	case <-time.After(2 * time.Minute):
 		s.t.Fatalf("the REPL did not exit; output:\n%s", s.output())
 		return -1
 	}

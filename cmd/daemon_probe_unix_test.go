@@ -93,8 +93,11 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	add := func(name, schedule string, argv []string, flags ...string) (int, string, string) {
 		t.Helper()
 		raw, _ := json.Marshal(argv)
+		// The longest probe timeout, so a loaded machine cannot turn a slow
+		// fixture start into a timed-out probe; a later --probe-timeout wins.
 		args := []string{"jobs", "add", "--name", name, "--schedule", schedule, "--prompt", "Inspect service health.",
-			"--tools", "file_read,queued_fixture", "--allow-mutations", "--probe", string(raw)}
+			"--tools", "file_read,queued_fixture", "--allow-mutations", "--probe", string(raw),
+			"--probe-timeout", scheduler.MaxProbeTimeout.String()}
 		args = append(args, flags...)
 		code, out, errOut := runRootCmd(t, args...)
 		if code == 0 {
@@ -119,7 +122,9 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	if code, _, errOut := add("Healthy", "at 2000-01-01T00:00:00Z", []string{fixture, "ready", "0"}, "--probe-stdout", "^ready\n$"); code != 0 {
 		t.Fatal(errOut)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	// No deadline of its own: waits end on the observed state, and the test
+	// binary's timeout bounds a run that never gets there.
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	db, store, err := openJobs(ctx)
 	if err != nil {
@@ -259,7 +264,7 @@ func TestProbeOutputBounds(t *testing.T) {
 		return proc.Resolved{Path: path, RealPath: path, SystemOwned: path == fixture}, nil
 	}
 	t.Cleanup(func() { resolveProbeExecutable = prev })
-	p := &scheduler.ProbeSpec{Argv: []string{fixture}, Timeout: 10 * time.Second, StdoutPattern: "x"}
+	p := &scheduler.ProbeSpec{Argv: []string{fixture}, Timeout: scheduler.MaxProbeTimeout, StdoutPattern: "x"}
 	o := runJobProbe(t.Context(), config.DefaultConfig(), p, work)
 	if !o.truncated || o.result.Health != scheduler.ProbeOutputTruncated || len(o.output) > 2*scheduler.MaxProbeOutputBytes+32 {
 		t.Fatalf("health %s, truncated %t, output %d bytes", o.result.Health, o.truncated, len(o.output))

@@ -27,6 +27,11 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// testDeadline bounds helper runs a test waits to finish: far longer than
+// any takes, so machine load cannot turn a slow start into a timeout. Tests
+// of the timeout itself use growing deadlines or helpers that never finish.
+const testDeadline = 10 * time.Minute
+
 func helperCmd(ctx context.Context, t testing.TB, mode string, args ...string) *exec.Cmd {
 	t.Helper()
 	self, err := os.Executable()

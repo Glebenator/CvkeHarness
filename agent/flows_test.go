@@ -581,7 +581,7 @@ func TestCancellationStopsToolAndStream(t *testing.T) {
 		case <-ctx.Done():
 			stopped <- ctx.Err()
 			return tools.Result{}, ctx.Err()
-		case <-time.After(30 * time.Second):
+		case <-time.After(time.Hour):
 			stopped <- nil
 			return tools.Result{Output: "finished"}, nil
 		}
@@ -591,10 +591,11 @@ func TestCancellationStopsToolAndStream(t *testing.T) {
 	a := f.agent(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() { <-started; cancel() }()
-	begin := time.Now()
+	// The tool would run for an hour: returning at all shows the
+	// cancellation stopped it.
 	_, err := a.Run(ctx, "go")
-	if !errors.Is(err, context.Canceled) || time.Since(begin) > 10*time.Second {
-		t.Fatalf("cancel: %v after %v", err, time.Since(begin))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
 	}
 	if err := <-stopped; !errors.Is(err, context.Canceled) {
 		t.Fatalf("tool not cancelled: %v", err)

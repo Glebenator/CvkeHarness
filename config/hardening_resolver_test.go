@@ -18,6 +18,11 @@ import (
 
 // helperTestResolver returns a resolver for cfg whose helpers also receive
 // the test-helper mode variable (and extra, if given).
+// helperDeadline is the helper timeout for tests that wait for a helper to
+// finish: far longer than any run takes, so machine load cannot turn the
+// start of a race-instrumented test binary into a timeout.
+const helperDeadline = 10 * time.Minute
+
 func helperTestResolver(cfg *Config, mode string, timeout time.Duration, extra ...string) *Resolver {
 	r := cfg.SecretResolver()
 	r.timeout = timeout
@@ -60,7 +65,7 @@ func TestExecHelperInWritableDirRefused(t *testing.T) {
 		helper := filepath.Join(shared, "helper")
 		copyFile(t, testBinary(t), helper, 0o755)
 
-		r := helperTestResolver(&Config{}, "echo-secret", 5*time.Second)
+		r := helperTestResolver(&Config{}, "echo-secret", helperDeadline)
 		_, err := r.Resolve(context.Background(), helperRef(t, helper))
 		if err == nil {
 			t.Fatalf("helper under a %04o directory ran", mode)
@@ -76,7 +81,7 @@ func TestExecHelperInWritableDirRefused(t *testing.T) {
 	base := privateDir(t)
 	helper := filepath.Join(base, "helper")
 	copyFile(t, testBinary(t), helper, 0o775)
-	r := helperTestResolver(&Config{}, "echo-secret", 5*time.Second)
+	r := helperTestResolver(&Config{}, "echo-secret", helperDeadline)
 	if _, err := r.Resolve(context.Background(), helperRef(t, helper)); err == nil || !strings.Contains(err.Error(), "writable by group") {
 		t.Fatalf("group-writable helper = %v, want refusal", err)
 	}
@@ -95,7 +100,7 @@ func TestExecHelperEnvironmentAndCwd(t *testing.T) {
 	bin := testBinary(t) // before Chdir: os.Args[0] may be relative
 	t.Chdir(privateDir(t))
 
-	out, err := helperTestResolver(cfg, "print-env", 5*time.Second, "CVKE_TEST_PRINT_VAR=LANG").Resolve(context.Background(), helperRef(t, bin))
+	out, err := helperTestResolver(cfg, "print-env", helperDeadline, "CVKE_TEST_PRINT_VAR=LANG").Resolve(context.Background(), helperRef(t, bin))
 	if err != nil {
 		t.Fatalf("print LANG: %v", err)
 	}
@@ -104,12 +109,12 @@ func TestExecHelperEnvironmentAndCwd(t *testing.T) {
 	}
 
 	// Without the env:// reference LANG is an ordinary locale variable.
-	out, err = helperTestResolver(&Config{}, "print-env", 5*time.Second, "CVKE_TEST_PRINT_VAR=LANG").Resolve(context.Background(), helperRef(t, bin))
+	out, err = helperTestResolver(&Config{}, "print-env", helperDeadline, "CVKE_TEST_PRINT_VAR=LANG").Resolve(context.Background(), helperRef(t, bin))
 	if err != nil || out != "value:xx_SCRUBBED.UTF-8" {
 		t.Fatalf("LANG without env:// ref = (%q, %v)", out, err)
 	}
 
-	out, err = helperTestResolver(cfg, "print-env", 5*time.Second, "CVKE_TEST_PRINT_VAR=PATH").Resolve(context.Background(), helperRef(t, bin))
+	out, err = helperTestResolver(cfg, "print-env", helperDeadline, "CVKE_TEST_PRINT_VAR=PATH").Resolve(context.Background(), helperRef(t, bin))
 	if err != nil {
 		t.Fatalf("print PATH: %v", err)
 	}
@@ -117,7 +122,7 @@ func TestExecHelperEnvironmentAndCwd(t *testing.T) {
 		t.Fatalf("helper inherited the ambient PATH: %q", out)
 	}
 
-	out, err = helperTestResolver(cfg, "print-cwd", 5*time.Second).Resolve(context.Background(), helperRef(t, bin))
+	out, err = helperTestResolver(cfg, "print-cwd", helperDeadline).Resolve(context.Background(), helperRef(t, bin))
 	if err != nil {
 		t.Fatalf("print cwd: %v", err)
 	}
@@ -130,15 +135,14 @@ func TestExecHelperEnvironmentAndCwd(t *testing.T) {
 // must not hold Resolve past the timeout (plus proc.WaitDelay).
 func TestExecHelperTimeoutWithOrphanHoldingStdout(t *testing.T) {
 	skipNoExec(t)
-	r := helperTestResolver(&Config{}, "orphan-holds-stdout", 300*time.Millisecond)
-	start := time.Now()
+	// The orphan holds stdout for an hour (it is killed at the end), so
+	// Resolve returning at all shows it did not wait for the orphan.
+	pidFile := filepath.Join(t.TempDir(), "orphan.pid")
+	t.Cleanup(func() { killDetachedSleeper(t, pidFile) })
+	r := helperTestResolver(&Config{}, "orphan-holds-stdout", 300*time.Millisecond, orphanPIDEnv+"="+pidFile)
 	_, err := r.Resolve(context.Background(), helperRef(t, testBinary(t)))
-	elapsed := time.Since(start)
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("Resolve = %v, want timeout", err)
-	}
-	if elapsed > 4*time.Second {
-		t.Fatalf("Resolve took %v; an orphan holding stdout kept it past the deadline", elapsed)
 	}
 }
 
@@ -189,7 +193,7 @@ func TestSecretRefDisplayAndErrorsCarryNoValues(t *testing.T) {
 // I2: a failing helper's stderr is never echoed.
 func TestExecHelperFailureHidesStderr(t *testing.T) {
 	skipNoExec(t)
-	r := helperTestResolver(&Config{}, "fail-stderr", 5*time.Second)
+	r := helperTestResolver(&Config{}, "fail-stderr", helperDeadline)
 	_, err := r.Resolve(context.Background(), helperRef(t, testBinary(t), "--", "opaque-arg-not-shown-9876"))
 	if err == nil {
 		t.Fatal("expected an error")

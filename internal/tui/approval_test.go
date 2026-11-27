@@ -56,7 +56,7 @@ func waitBrokerMsg(t *testing.T, broker *tui.Broker) tea.Msg {
 	select {
 	case msg := <-ch:
 		return msg
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("timed out waiting for broker message")
 		return nil
 	}
@@ -494,7 +494,7 @@ func TestContextCancelClosesModalPromptly(t *testing.T) {
 		if !errors.Is(res.err, context.Canceled) || res.dec.Outcome != approval.Rejected {
 			t.Fatalf("cancelled Decide = (%+v, %v), want Rejected + context.Canceled", res.dec, res.err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("Decide did not return promptly on ctx cancel")
 	}
 

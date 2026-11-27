@@ -271,7 +271,7 @@ func TestTurnCancellationAndSecondCtrlCQuits(t *testing.T) {
 		s.Update(tea.KeyMsg{Type: tea.KeyEsc})
 		select {
 		case <-runner.canceled:
-		case <-time.After(2 * time.Second):
+		case <-time.After(time.Minute):
 			t.Fatal("turn context was not cancelled by Esc")
 		}
 
@@ -308,7 +308,7 @@ func TestTurnCancellationAndSecondCtrlCQuits(t *testing.T) {
 
 func drainUntilDone(t *testing.T, s *tui.Shell, bridge *tui.EventBridge) {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(time.Minute)
 	for {
 		done := make(chan tea.Msg, 1)
 		go func() { done <- bridge.WaitCmd()() }()

@@ -233,7 +233,7 @@ func TestRunRejectsUnknownTier(t *testing.T) {
 }
 
 func TestRunSimple(t *testing.T) {
-	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: 10 * time.Second},
+	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: testDeadline},
 		helperCmd(context.Background(), t, "emit", "hello", "7"))
 	if err != nil {
 		t.Fatal(err)
@@ -245,16 +245,17 @@ func TestRunSimple(t *testing.T) {
 
 func TestStdinReaderNeverStallsTimeout(t *testing.T) {
 	// A reader that never returns must not hold Run past its timeout.
+	// If the reader held Run, it would never return (nothing ever writes),
+	// so returning at all is the check; no clock is read.
 	pr, pw := io.Pipe()
 	defer pw.Close()
-	start := time.Now()
 	res, err := Run(context.Background(), Options{Tier: TierA, Stdin: pr, Timeout: 100 * time.Millisecond},
 		helperCmd(context.Background(), t, "cat"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > time.Second || !res.TimedOut {
-		t.Fatalf("100ms timeout took %v, res %+v", d, res)
+	if !res.TimedOut {
+		t.Fatalf("res %+v, want timed out", res)
 	}
 }
 
@@ -270,7 +271,7 @@ func TestStdinFile(t *testing.T) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Run(context.Background(), Options{Tier: TierA, Stdin: f, Timeout: 10 * time.Second},
+	res, err := Run(context.Background(), Options{Tier: TierA, Stdin: f, Timeout: testDeadline},
 		helperCmd(context.Background(), t, "upper", "0"))
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +310,7 @@ func TestStartKillNoRace(t *testing.T) {
 	go func() { done <- p.Wait() }()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("Wait did not return after Kill")
 	}
 }

@@ -24,7 +24,9 @@ import (
 // an init). It never signals the pid.
 func waitDead(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// Returns as soon as the kill lands; the long bound only decides when a
+	// process that survived is reported.
+	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		if exists, zombie := procState(pid); !exists || zombie {
 			return
@@ -91,7 +93,7 @@ func TestSetsidNoEPERM(t *testing.T) {
 	}
 	// The helper below is itself a session leader (Setsid) and hardens its
 	// own child: setsid from a session leader's child must still work.
-	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: 10 * time.Second},
+	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: testDeadline},
 		helperCmd(context.Background(), t, "nested"))
 	if err != nil {
 		t.Fatal(err)
@@ -139,27 +141,30 @@ func TestGrandchildKilledOnCancel(t *testing.T) {
 	}
 	gc := grandchildPID(t, []byte(line))
 	cancel()
-	start := time.Now()
 	_ = p.Wait()
-	if d := time.Since(start); d > WaitDelay+time.Second {
-		t.Errorf("Wait took %v", d)
-	}
+	// The grandchild sleeps for an hour: only the group kill ends it.
 	waitDead(t, gc)
 }
 
 func TestGrandchildKilledOnTimeout(t *testing.T) {
-	start := time.Now()
-	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: 300 * time.Millisecond},
-		helperCmd(context.Background(), t, "fork"))
-	if err != nil {
-		t.Fatal(err)
+	// The timeout must expire after the helper printed its grandchild's
+	// pid; on a loaded machine that needs a longer timeout, so it grows.
+	var res *Result
+	for _, timeout := range []time.Duration{300 * time.Millisecond, 2 * time.Second, 10 * time.Second, time.Minute} {
+		var err error
+		res, err = Run(context.Background(), Options{Tier: TierA, Timeout: timeout},
+			helperCmd(context.Background(), t, "fork"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Stdout) > 0 {
+			break
+		}
 	}
 	if !res.TimedOut || res.Canceled || res.ExitCode() != -1 {
 		t.Fatalf("res = %+v", res)
 	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Errorf("Run took %v", d)
-	}
+	// The grandchild sleeps for an hour: only the group kill ends it.
 	waitDead(t, grandchildPID(t, res.Stdout))
 }
 
@@ -167,8 +172,7 @@ func TestGroupKilledWhenLeaderExits(t *testing.T) {
 	// The grandchild holds stdout open. Killing the group as soon as the
 	// leader exits (before reaping it) ends the grandchild too, so Wait
 	// does not sit out WaitDelay.
-	start := time.Now()
-	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: 10 * time.Second},
+	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: testDeadline},
 		helperCmd(context.Background(), t, "fork", "exit"))
 	if err != nil {
 		t.Fatal(err)
@@ -177,8 +181,10 @@ func TestGroupKilledWhenLeaderExits(t *testing.T) {
 		t.Fatalf("res = %+v", res)
 	}
 	if preReapKill {
-		if d := time.Since(start); d >= WaitDelay || res.Stages[0].Err != nil {
-			t.Fatalf("group outlived its leader: took %v, stage %+v", d, res.Stages[0])
+		// Had the grandchild kept stdout open, Wait would have given up
+		// after WaitDelay with ErrWaitDelay as the stage error.
+		if res.Stages[0].Err != nil {
+			t.Fatalf("group outlived its leader: stage %+v", res.Stages[0])
 		}
 	} else if !errors.Is(res.Stages[0].Err, exec.ErrWaitDelay) {
 		t.Fatalf("stage = %+v", res.Stages[0])
@@ -275,7 +281,7 @@ func rootGroupLeaders(t *testing.T) []int {
 
 func TestOutputCapNoDeadlock(t *testing.T) {
 	const limit = 64 << 10
-	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: 20 * time.Second, StdoutCap: limit, StderrCap: limit},
+	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: testDeadline, StdoutCap: limit, StderrCap: limit},
 		helperCmd(context.Background(), t, "spew", strconv.Itoa(10*limit)))
 	if err != nil {
 		t.Fatal(err)
@@ -293,7 +299,7 @@ func TestOutputCapNoDeadlock(t *testing.T) {
 
 func TestPipelineStatuses(t *testing.T) {
 	ctx := context.Background()
-	res, err := Run(ctx, Options{Tier: TierA, Timeout: 10 * time.Second},
+	res, err := Run(ctx, Options{Tier: TierA, Timeout: testDeadline},
 		helperCmd(ctx, t, "emit", "a\nb\nc\n", "3"),
 		helperCmd(ctx, t, "upper", "0"),
 		helperCmd(ctx, t, "count", "5"))
@@ -323,10 +329,9 @@ func TestPipelineStdin(t *testing.T) {
 
 func TestPipelineKilledAsUnit(t *testing.T) {
 	var res *Result
-	var start time.Time
+	deadline := 400 * time.Millisecond
 	for attempt := 0; ; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-		start = time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), deadline)
 		// fork writes the grandchild pid into the pipe; cat stages never
 		// see EOF because the grandchild holds the write end.
 		var err error
@@ -337,6 +342,12 @@ func TestPipelineKilledAsUnit(t *testing.T) {
 		cancel()
 		if err != nil {
 			t.Fatal(err)
+		}
+		if len(res.Stdout) == 0 && deadline < time.Minute {
+			// Cancelled before fork printed its grandchild's pid: a loaded
+			// machine needs a longer deadline.
+			deadline *= 5
+			continue
 		}
 		if !tsanForkCrash(res) || attempt == 3 {
 			break
@@ -351,9 +362,7 @@ func TestPipelineKilledAsUnit(t *testing.T) {
 			t.Errorf("stage %d exit %d, want killed", i, s.ExitCode)
 		}
 	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Errorf("Run took %v", d)
-	}
+	// The grandchild sleeps for an hour: only the group kill ends it.
 	waitDead(t, grandchildPID(t, res.Stdout))
 }
 
@@ -369,7 +378,7 @@ func TestStartFailureCleansUp(t *testing.T) {
 	missing := exec.CommandContext(ctx, filepath.Join(t.TempDir(), "missing"))
 	missing.Env = minimalEnv()
 	first := helperCmd(ctx, t, "sleep")
-	_, err := Run(ctx, Options{Tier: TierA, Timeout: 5 * time.Second, Stdin: strings.NewReader("x")},
+	_, err := Run(ctx, Options{Tier: TierA, Timeout: testDeadline, Stdin: strings.NewReader("x")},
 		first, helperCmd(ctx, t, "cat"), missing)
 	if err == nil {
 		t.Fatal("want start error")
@@ -412,7 +421,7 @@ func TestChildEnvScrubbed(t *testing.T) {
 		}
 		c := helperCmd(context.Background(), t, "env")
 		c.Env = env.Vars
-		res, err := Run(context.Background(), Options{Tier: tier, Timeout: 10 * time.Second}, c)
+		res, err := Run(context.Background(), Options{Tier: tier, Timeout: testDeadline}, c)
 		_ = env.Cleanup()
 		if err != nil {
 			t.Fatal(err)

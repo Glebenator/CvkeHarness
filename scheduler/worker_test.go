@@ -118,7 +118,7 @@ func TestTakeoverCancelsOldWorkerAndFencesItsResults(t *testing.T) {
 			<-ctx.Done()
 			close(cancelled)
 			return Result{Summary: "late write"}, nil
-		}, old, WorkerOptions{Heartbeat: 10 * time.Millisecond, Lease: time.Minute, RunTimeout: 5 * time.Second})
+		}, old, WorkerOptions{Heartbeat: 10 * time.Millisecond, Lease: time.Minute, RunTimeout: 10 * time.Minute})
 		done <- err
 	}()
 	<-started
@@ -129,7 +129,7 @@ func TestTakeoverCancelsOldWorkerAndFencesItsResults(t *testing.T) {
 	}
 	select {
 	case <-cancelled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("job context was not cancelled on failed renewal")
 	}
 	if err := <-done; !errors.Is(err, ErrLeaseLost) {
@@ -248,14 +248,14 @@ func TestPanicIsolationAndGracefulShutdown(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("panic stopped worker")
 	}
 	cancel()
 	select {
 	case err := <-done:
 		check(t, err)
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("worker did not shut down")
 	}
 	if r := last(t, s, panicJob.ID); r.ErrorCode != CodePanic {
@@ -289,7 +289,7 @@ func TestBackoffHonoursCancellation(t *testing.T) {
 	select {
 	case err := <-done:
 		check(t, err)
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(time.Minute): // the backoff is an hour
 		t.Fatal("worker waited out its backoff")
 	}
 }

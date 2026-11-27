@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
@@ -693,6 +694,9 @@ models:
 `, 0o700, 0o600)
 
 	opts := doctorTestOptions(home, cfgDir)
+	// The helper starts a shell; on a loaded machine that can take longer
+	// than the product's five-second helper limit.
+	opts.Resolver = config.NewResolver().WithExecTimeout(10 * time.Minute)
 	opts.NoResolve = true
 	report := RunDoctor(context.Background(), opts)
 	got := FormatDoctorText(report, false)
