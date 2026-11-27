@@ -117,6 +117,7 @@ sandbox: preferred
 		"  [OK]   Sandbox mode                    interactive: preferred (config), unattended: required (always)",
 		"  [OK]   Privileges & sockets            not root, not in docker group, no reachable container sockets",
 		"  [OK]   Tier A caveat                   ps, top and lsof cannot run in Tier A (setuid binaries and other processes' task information are blocked); run them as approved Tier B commands",
+		"  [OK]   Scheduled service checks        launchctl cannot run under the macOS sandbox, so service_inspect is refused in scheduled jobs (unattended runs require the sandbox); interactive runs ask before running it unconfined",
 		"  [OK]   Container TCP API               nothing listening on localhost ports 2375 or 2376",
 		"",
 		"Configuration & State",
@@ -133,7 +134,7 @@ sandbox: preferred
 		"Trusted PATH",
 		"  [OK]   Core binaries                   sh=/usr/bin/sh, cat=/usr/bin/cat, ls=/usr/bin/ls, grep=/usr/bin/grep, find=/usr/bin/find, git=/usr/bin/git",
 		"",
-		"Summary: 11 ok, 0 warnings, 0 problems",
+		"Summary: 12 ok, 0 warnings, 0 problems",
 		"",
 	}, "\n")
 	if runtime.GOOS == "windows" {
@@ -158,11 +159,11 @@ sandbox: preferred
 	if decoded.Platform != "darwin/arm64" {
 		t.Fatalf("JSON platform = %q, want darwin/arm64", decoded.Platform)
 	}
-	if decoded.Summary != (DoctorSummary{OK: 11, Warnings: 0, Problems: 0}) {
-		t.Fatalf("JSON summary = %+v, want 11/0/0", decoded.Summary)
+	if decoded.Summary != (DoctorSummary{OK: 12, Warnings: 0, Problems: 0}) {
+		t.Fatalf("JSON summary = %+v, want 12/0/0", decoded.Summary)
 	}
-	if len(decoded.Checks) != 11 {
-		t.Fatalf("JSON checks len = %d, want 11", len(decoded.Checks))
+	if len(decoded.Checks) != 12 {
+		t.Fatalf("JSON checks len = %d, want 12", len(decoded.Checks))
 	}
 	var shape map[string]json.RawMessage
 	if err := json.Unmarshal(rawJSON, &shape); err != nil {
@@ -765,6 +766,12 @@ func TestDoctorSurfacesDarwinSandboxWarnings(t *testing.T) {
 	caveat := findDoctorCheck(t, report, "sandbox.tier_a_caveat")
 	if caveat.Name != "Tier A caveat" || !strings.HasPrefix(caveat.Message, "ps, top and lsof cannot run in Tier A") {
 		t.Fatalf("caveat = %+v", caveat)
+	}
+	// launchctl cannot run under Seatbelt, so scheduled jobs cannot inspect
+	// services on macOS; doctor says so and how to check services instead.
+	svc := findDoctorCheck(t, report, "sandbox.unattended_services")
+	if svc.Group != "Sandbox" || svc.Status != DoctorOK || !strings.Contains(svc.Message, "service_inspect is refused in scheduled jobs") || svc.NextStep == "" {
+		t.Fatalf("unattended service_inspect check = %+v", svc)
 	}
 	text := FormatDoctorText(report, false)
 	for _, forbidden := range []string{"no_new_privs", "NO_NEW_PRIVS", "ping"} {

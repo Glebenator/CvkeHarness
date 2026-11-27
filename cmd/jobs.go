@@ -27,7 +27,11 @@ func init() {
 	add.Long = `Schedule an unattended prompt. By default a job pins only tools that
 declare every action a local read. Tools that can change state, contact the
 network (including web tools), or lack a declaration require --allow-mutations.
-Use --tools to select specific tools. Policy still applies to each tool call.`
+Use --tools to select specific tools. Policy still applies to each tool call.
+
+Scheduled runs always require the read sandbox. On macOS, launchctl cannot
+run inside it, so service_inspect is refused in jobs there; check services
+from an interactive run, or read service logs with log_inspect.`
 	add.Flags().String("name", "", "job name")
 	add.Flags().String("schedule", "", "every <duration> or at <RFC3339 time>")
 	add.Flags().String("prompt", "", "prompt for each run")

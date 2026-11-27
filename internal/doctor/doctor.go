@@ -388,6 +388,18 @@ func checkSandbox(
 		caveat.Message = fmt.Sprintf("Linux Tier A sets PR_SET_NO_NEW_PRIVS (disabling setuid helpers like ping); not applicable on %s", goos)
 	}
 	add(caveat)
+	if goos == "darwin" {
+		// launchd refuses a sandboxed client and macOS offers no public
+		// in-process service-status API, so this is a standing limit.
+		add(Check{
+			Group:    group,
+			ID:       "sandbox.unattended_services",
+			Name:     "Scheduled service checks",
+			Status:   StatusOK,
+			Message:  "launchctl cannot run under the macOS sandbox, so service_inspect is refused in scheduled jobs (unattended runs require the sandbox); interactive runs ask before running it unconfined",
+			NextStep: "Check services from an interactive run, or have scheduled jobs read service logs with log_inspect",
+		})
+	}
 }
 
 // darwinProcToolsWarning starts the macOS runner's Status().Warnings entry

@@ -8,13 +8,14 @@
    Sandbox: interactive: preferred (asks before unconfined reads), unattended: required (blocks u…
    Target: web-01 (staging)
 
- Doctor (darwin/arm64) — 11 ok, 0 warning(s), 0 problem(s)
+ Doctor (darwin/arm64) — 12 ok, 0 warning(s), 0 problem(s)
    Secret helpers skipped (--no-resolve). Press v to also verify exec:// and keychain:// helpers.
    Sandbox
      [OK]   Mechanism: seatbelt (darwin 25.5.0) — Tier A confinement active
      [OK]   Sandbox mode: interactive: preferred (config), unattended: required (always)
      [OK]   Privileges & sockets: not root, not in docker group, no reachable container sockets
      [OK]   Tier A caveat: ps, top and lsof cannot run in Tier A (setuid binaries and other proce…
+     [OK]   Scheduled service checks: launchctl cannot run under the macOS sandbox, so service_in…
      [OK]   Container TCP API: nothing listening on localhost ports 2375 or 2376
    Configuration & State
      [OK]   Config directory: ~/.cvkeharness (owner-only 0700)
@@ -26,5 +27,4 @@
      [OK]   connections.openrouter.api_key: env://OPENROUTER_API_KEY not checked (--no-resolve)
    Trusted PATH
      [OK]   Core binaries: sh=/usr/bin/sh, cat=/usr/bin/cat, ls=/usr/bin/ls, grep=/usr/bin/grep, …
-
 r refresh · v verify secret helpers · p profile · w setup wizard · ↑↓ scroll · ? help
