@@ -2,9 +2,18 @@ package scheduler
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/glebenator/cvkeharness/state"
+)
+
+const (
+	// DefaultTokensPerRun caps the reservation for each model attempt.
+	DefaultTokensPerRun = 8_000
+	// MinModelBudget is the smallest useful model allowance.
+	MinModelBudget = 256
 )
 
 // BreakerLimits apply per job within a UTC clock hour. A zero job override
@@ -12,6 +21,7 @@ import (
 type BreakerLimits struct {
 	RunsPerHour   int `json:"runs_per_hour,omitempty"`
 	TokensPerHour int `json:"tokens_per_hour,omitempty"`
+	TokensPerRun  int `json:"tokens_per_run,omitempty"`
 }
 
 func (g BreakerLimits) effective(p *ProbeSpec) BreakerLimits {
@@ -22,6 +32,11 @@ func (g BreakerLimits) effective(p *ProbeSpec) BreakerLimits {
 		if n := p.Limits.TokensPerHour; n > 0 {
 			g.TokensPerHour = min(g.TokensPerHour, n)
 		}
+	} else {
+		g.RunsPerHour = 0
+	}
+	if g.TokensPerRun == 0 {
+		g.TokensPerRun = DefaultTokensPerRun
 	}
 	return g
 }
@@ -37,9 +52,10 @@ func probeHour(now time.Time) time.Time { return now.UTC().Truncate(time.Hour) }
 
 func readBreaker(ctx context.Context, db rowReader, id string, since time.Time, limits BreakerLimits) (BreakerState, error) {
 	b := BreakerState{Limits: limits}
-	err := db.QueryRow(ctx, `SELECT coalesce(sum(llm_runs),0),coalesce(sum(llm_tokens),0)
-		FROM scheduler_runs WHERE job_id=? AND llm_window=?`, id, since.Unix()).Scan(&b.LLMRuns, &b.Tokens)
-	if err == nil && (b.LLMRuns >= limits.RunsPerHour || b.Tokens >= limits.TokensPerHour) {
+	err := db.QueryRow(ctx, `SELECT count(*),coalesce(sum(a.tokens),0) FROM scheduler_model_attempts a
+		JOIN scheduler_runs r ON r.id=a.run_id WHERE r.job_id=? AND a.window=?`, id, since.Unix()).Scan(&b.LLMRuns, &b.Tokens)
+	if err == nil && ((limits.RunsPerHour > 0 && b.LLMRuns >= limits.RunsPerHour) ||
+		limits.TokensPerHour-b.Tokens < MinModelBudget) {
 		until := since.Add(time.Hour)
 		b.OpenUntil = &until
 	}
@@ -72,52 +88,89 @@ func (c Claim) notifyBreaker(now time.Time) {
 	}
 }
 
-// RecordProbe records the observed result and reserves an LLM attempt for
-// drift under the live lease. A durable reservation survives worker crashes.
-func (s *Store) RecordProbe(ctx context.Context, c Claim, result ProbeResult, global BreakerLimits) error {
-	var blocked, opened bool
+// RecordProbe persists an observation under the claim's lease.
+func (s *Store) RecordProbe(ctx context.Context, c Claim, result ProbeResult) error {
+	return s.db.InTx(ctx, func(tx *state.Tx) error {
+		now := s.now().UnixNano()
+		return leaseResult(tx.Exec(ctx, `UPDATE scheduler_runs SET probe_health=?,probe_at=?,probe_exit_code=?
+			WHERE id=? AND status='running' AND EXISTS(SELECT 1 FROM scheduler_jobs WHERE id=?
+			AND claimed_by=? AND lease_until>?)`, result.Health, now, result.ExitCode,
+			c.RunID, c.Job.ID, c.owner, now))
+	})
+}
+
+// ReserveModelBudget charges an attempt before the first model request.
+// An unreconciled reservation survives a crash or lease loss.
+func (s *Store) ReserveModelBudget(ctx context.Context, c Claim, global BreakerLimits) (int, error) {
+	var opened bool
 	var at time.Time
+	var budget int
 	err := s.db.InTx(ctx, func(tx *state.Tx) error {
 		at = s.now()
-		if err := leaseResult(tx.Exec(ctx, `UPDATE scheduler_runs SET probe_health=?,probe_at=?,probe_exit_code=?
-			WHERE id=? AND status='running' AND EXISTS(SELECT 1 FROM scheduler_jobs WHERE id=?
-			AND claimed_by=? AND lease_until>?)`, result.Health, at.UnixNano(), result.ExitCode,
-			c.RunID, c.Job.ID, c.owner, at.UnixNano())); err != nil {
-			return err
-		}
-		if result.Health == ProbeHealthy {
-			return nil
-		}
 		hour := probeHour(at)
 		limits := global.effective(c.Job.Probe)
 		b, err := readBreaker(ctx, tx, c.Job.ID, hour, limits)
 		if err != nil {
 			return err
 		}
-		blocked = b.OpenUntil != nil
-		if !blocked {
-			h := hour.Unix()
-			if err := one(tx.Exec(ctx, `UPDATE scheduler_runs SET llm_runs=CASE WHEN llm_window=? THEN llm_runs+1 ELSE 1 END,
-				llm_tokens=CASE WHEN llm_window=? THEN llm_tokens ELSE 0 END,llm_window=? WHERE id=?`,
-				h, h, h, c.RunID)); err != nil {
+		if b.OpenUntil == nil {
+			budget = min(limits.TokensPerRun, limits.TokensPerHour-b.Tokens)
+			if err := leaseResult(tx.Exec(ctx, `INSERT INTO scheduler_model_attempts(claim_owner,run_id,window,tokens)
+				SELECT ?,r.id,?,? FROM scheduler_runs r JOIN scheduler_jobs j ON j.id=r.job_id
+				WHERE r.id=? AND r.status='running' AND j.id=? AND j.claimed_by=? AND j.lease_until>?`,
+				c.owner, hour.Unix(), budget, c.RunID, c.Job.ID, c.owner, at.UnixNano())); err != nil {
 				return err
 			}
-			b, err = readBreaker(ctx, tx, c.Job.ID, hour, limits)
-			if err != nil {
-				return err
+			if limits.RunsPerHour > 0 && b.LLMRuns+1 >= limits.RunsPerHour {
+				until := hour.Add(time.Hour)
+				b.OpenUntil = &until
 			}
 		}
 		opened, err = openBreaker(ctx, tx, c, at, b)
 		return err
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if opened {
 		c.notifyBreaker(at)
 	}
-	if blocked {
-		return runRefusal{CodeBreakerOpen, "probe drift; LLM circuit breaker is open until " + probeHour(at).Add(time.Hour).Format(time.RFC3339)}
+	if budget == 0 {
+		return 0, runRefusal{CodeBreakerOpen, "LLM circuit breaker is open until " + probeHour(at).Add(time.Hour).Format(time.RFC3339)}
 	}
-	return nil
+	return budget, nil
 }
+
+func reconcileModelBudget(ctx context.Context, tx *state.Tx, c Claim, r execution) (bool, error) {
+	var hour int64
+	var reserved int
+	err := tx.QueryRow(ctx, `SELECT window,tokens FROM scheduler_model_attempts WHERE claim_owner=? AND run_id=?`,
+		c.owner, c.RunID).Scan(&hour, &reserved)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	used := max(0, r.Usage.InputTokens) + max(0, r.Usage.OutputTokens)
+	if used == 0 || r.UsageUnreported {
+		used = max(reserved, used)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE scheduler_model_attempts SET tokens=? WHERE run_id=? AND claim_owner=?`, used, c.RunID, c.owner); err != nil {
+		return false, err
+	}
+	if r.ModelLimits.TokensPerHour == 0 {
+		return false, nil
+	}
+	at := time.Unix(hour, 0)
+	b, err := readBreaker(ctx, tx, c.Job.ID, at, r.ModelLimits.effective(c.Job.Probe))
+	if err != nil {
+		return false, err
+	}
+	return openBreaker(ctx, tx, c, at, b)
+}
+
+var (
+	ErrProbeSandboxUnavailable error = runRefusal{CodeSandbox, "Probe requires the Tier A sandbox. No probe was run."}
+	ErrModelTokenBudget        error = runRefusal{CodeTokenBudget, "Run reached its model token budget."}
+)

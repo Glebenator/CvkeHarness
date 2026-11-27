@@ -22,7 +22,7 @@ const (
 // tier or the card. Any failure or timeout yields "".
 func (a *Agent) advise(ctx context.Context, card approval.EffectCard, reason string) string {
 	m := a.opts.Advisor
-	if m.Provider == nil || !a.opts.Authority.Policy().Advisor() {
+	if a.opts.TokenBudget > 0 || m.Provider == nil || !a.opts.Authority.Policy().Advisor() {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.opts.AdvisorTimeout)

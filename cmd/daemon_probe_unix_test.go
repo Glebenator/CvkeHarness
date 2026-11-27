@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/provider"
 	"github.com/glebenator/cvkeharness/scheduler"
 	"github.com/glebenator/cvkeharness/tools"
@@ -194,9 +196,9 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	if code, _, errOut := add("Blocked", "at 2000-01-01T00:00:00Z", []string{fixture, "drift", "7"}); code != 0 {
 		t.Fatal(errOut)
 	}
-	blocked := wait("Blocked", scheduler.Failed)
+	blocked := wait("Blocked", scheduler.CompletedWithRefusals)
 	if blocked.LastRun.Usage.Steps != 1 || blocked.LastRun.Usage.ToolCalls != 1 || executions.Load() != 0 ||
-		blocked.LastRun.ErrorCode != scheduler.CodeExecution || constructed.Load() != 2 {
+		blocked.LastRun.ErrorCode != scheduler.CodeRefused || constructed.Load() != 2 {
 		t.Fatalf("blocked result %+v, provider constructions %d, executions %d", blocked.LastRun, constructed.Load(), executions.Load())
 	}
 	pending, err := store.Pending(ctx)
@@ -206,7 +208,7 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	for _, expected := range []struct{ jobID, status, reason string }{
 		{drift.ID, "breaker_open", "breaker_open"},
 		{blocked.ID, "breaker_open", "breaker_open"},
-		{blocked.ID, "failed", "execution"},
+		{blocked.ID, "completed_with_refusals", "action_refused"},
 	} {
 		select {
 		case body := <-events:
@@ -251,6 +253,15 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	}
 }
 
+type probeSandbox struct {
+	availableRunner
+	prepare func(context.Context, sandbox.Spec) (*sandbox.Prepared, error)
+}
+
+func (r probeSandbox) Prepare(ctx context.Context, spec sandbox.Spec) (*sandbox.Prepared, error) {
+	return r.prepare(ctx, spec)
+}
+
 func TestProbeOutputBounds(t *testing.T) {
 	work := t.TempDir()
 	fixture := filepath.Join(work, "probe-large-output")
@@ -265,8 +276,45 @@ func TestProbeOutputBounds(t *testing.T) {
 	}
 	t.Cleanup(func() { resolveProbeExecutable = prev })
 	p := &scheduler.ProbeSpec{Argv: []string{fixture}, Timeout: scheduler.MaxProbeTimeout, StdoutPattern: "x"}
+	prevSandbox := newSandboxRunner
+	t.Cleanup(func() { newSandboxRunner = prevSandbox })
+	wrappers := 0
+	newSandboxRunner = func() sandbox.Runner {
+		return probeSandbox{prepare: func(ctx context.Context, spec sandbox.Spec) (*sandbox.Prepared, error) {
+			wrappers++
+			if spec.Tier != sandbox.TierA || !spec.Local || len(spec.Argv) != 1 || spec.Argv[0] != fixture ||
+				len(spec.ReadRoots) != 1 || spec.ReadRoots[0] != work {
+				t.Fatalf("unexpected probe sandbox spec: %+v", spec)
+			}
+			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `exec "$1"`, "probe-wrapper", spec.Argv[0])
+			cmd.Dir, cmd.Env = spec.Dir, spec.Env
+			return &sandbox.Prepared{Cmd: cmd}, nil
+		}}
+	}
 	o := runJobProbe(t.Context(), config.DefaultConfig(), p, work)
+	if wrappers != 1 {
+		t.Fatalf("probe used the sandbox %d times", wrappers)
+	}
 	if !o.truncated || o.result.Health != scheduler.ProbeOutputTruncated || len(o.output) > 2*scheduler.MaxProbeOutputBytes+32 {
 		t.Fatalf("health %s, truncated %t, output %d bytes", o.result.Health, o.truncated, len(o.output))
+	}
+}
+
+func TestProbeSandboxPrepareFailurePreventsExecution(t *testing.T) {
+	prev := newSandboxRunner
+	t.Cleanup(func() { newSandboxRunner = prev })
+	newSandboxRunner = func() sandbox.Runner {
+		return probeSandbox{prepare: func(context.Context, sandbox.Spec) (*sandbox.Prepared, error) {
+			return nil, sandbox.ErrUnavailable
+		}}
+	}
+	exe, err := trustedProbePath("/usr/bin/true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &scheduler.ProbeSpec{Argv: []string{exe}, Timeout: time.Second}
+	o := runJobProbe(t.Context(), config.DefaultConfig(), p, t.TempDir())
+	if !o.sandboxUnavailable || o.result.ExitCode != nil {
+		t.Fatalf("probe observation = %+v", o)
 	}
 }

@@ -16,7 +16,7 @@ func TestProbeBreakerDurableRunAndTokenCaps(t *testing.T) {
 		limits BreakerLimits
 	}{
 		{"runs", BreakerLimits{RunsPerHour: 1, TokensPerHour: 10000}},
-		{"tokens", BreakerLimits{RunsPerHour: 10, TokensPerHour: 12}},
+		{"tokens", BreakerLimits{RunsPerHour: 10, TokensPerHour: 512}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, clock := setup(t)
@@ -46,15 +46,20 @@ func TestProbeBreakerDurableRunAndTokenCaps(t *testing.T) {
 			observe := ProbeResult{Health: ProbeRegexMismatch}
 			admit := func() {
 				c := advanceAndClaim()
-				check(t, s.RecordProbe(ctx, c, observe, global))
+				check(t, s.RecordProbe(ctx, c, observe))
+				reserved, err := s.ReserveModelBudget(ctx, c, global)
+				check(t, err)
+				if reserved != min(tc.limits.TokensPerHour, DefaultTokensPerRun) {
+					t.Fatalf("reserved %d", reserved)
+				}
 				check(t, s.complete(ctx, c, execution{status: Succeeded, Result: Result{
-					ProbeLimits: global, Usage: Usage{InputTokens: 8, OutputTokens: 4, CachedInputTokens: 3},
+					ModelLimits: global, Usage: Usage{InputTokens: 256, OutputTokens: 1, CachedInputTokens: 3},
 				}}))
 			}
 			admit()
 			b, err := s.ProbeBreaker(ctx, job, global)
 			check(t, err)
-			if b.OpenUntil == nil || b.LLMRuns != 1 || b.Tokens != 12 || opened != 1 {
+			if b.OpenUntil == nil || b.LLMRuns != 1 || b.Tokens != 257 || opened != 1 {
 				t.Fatalf("breaker %+v, events %d", b, opened)
 			}
 			// Open the same file through a new store and scheduler.
@@ -65,7 +70,8 @@ func TestProbeBreakerDurableRunAndTokenCaps(t *testing.T) {
 			check(t, err)
 			for range 2 {
 				c := advanceAndClaim()
-				err := s.RecordProbe(ctx, c, observe, global)
+				check(t, s.RecordProbe(ctx, c, observe))
+				_, err := s.ReserveModelBudget(ctx, c, global)
 				refusal, ok := err.(runRefusal)
 				if !ok || refusal.code != CodeBreakerOpen {
 					t.Fatalf("expected breaker refusal, got %v", err)
@@ -88,5 +94,39 @@ func TestProbeBreakerDurableRunAndTokenCaps(t *testing.T) {
 				t.Fatalf("got %d openings", opened)
 			}
 		})
+	}
+}
+
+func TestModelBudgetReservesRemainingAllowanceAndChargesMissingUsage(t *testing.T) {
+	s, clock := setup(t)
+	ctx := t.Context()
+	job := add(t, s, "budget", "every 1m")
+	limits := BreakerLimits{TokensPerHour: 3 * MinModelBudget, TokensPerRun: 2 * MinModelBudget}
+	clock.advance(time.Minute)
+	c := take(t, s, "first")
+	budget, err := s.ReserveModelBudget(ctx, c, limits)
+	check(t, err)
+	if budget != 2*MinModelBudget {
+		t.Fatalf("initial budget = %d", budget)
+	}
+	check(t, s.complete(ctx, c, execution{status: Succeeded}))
+	clock.advance(time.Minute)
+	c = take(t, s, "second")
+	budget, err = s.ReserveModelBudget(ctx, c, limits)
+	check(t, err)
+	if budget != MinModelBudget {
+		t.Fatalf("remaining budget = %d", budget)
+	}
+	check(t, s.complete(ctx, c, execution{status: Succeeded}))
+	clock.advance(time.Minute)
+	c = take(t, s, "third")
+	budget, err = s.ReserveModelBudget(ctx, c, limits)
+	if budget != 0 || !IsRunRefusal(err) {
+		t.Fatalf("spent budget = %d, %v", budget, err)
+	}
+	b, err := s.ProbeBreaker(ctx, job, limits)
+	check(t, err)
+	if b.Tokens != limits.TokensPerHour || b.OpenUntil == nil {
+		t.Fatalf("breaker = %+v", b)
 	}
 }

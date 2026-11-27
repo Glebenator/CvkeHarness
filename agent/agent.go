@@ -61,6 +61,9 @@ var ErrApprovalDeferred = errors.New("scheduled action is waiting for approval")
 // denies an action.
 var ErrProbeActionDenied = errors.New("unattended probe action denied by the taint lock")
 
+// ErrTokenBudget indicates that the scheduled turn spent its model allowance.
+var ErrTokenBudget = errors.New("scheduled turn reached its model token budget")
+
 // Options configures an Agent. Registry, Authority, Broker and Model are
 // required.
 type Options struct {
@@ -121,6 +124,9 @@ type Options struct {
 	MaxContextBytes int
 	// MaxTokens caps each completion (0: provider default).
 	MaxTokens int
+	// TokenBudget meters all primary requests in a turn. For providers that
+	// omit usage, each request draws down its allocated completion allowance.
+	TokenBudget int
 	// ToolTimeout bounds each tool run; ModelTimeout each model call;
 	// AdvisorTimeout each advisor call.
 	ToolTimeout, ModelTimeout, AdvisorTimeout time.Duration
@@ -149,6 +155,7 @@ type TurnResult struct {
 	// Steps is the number of model calls; ToolCalls the tool calls made.
 	Steps, ToolCalls int
 	Usage            provider.Usage
+	UsageUnreported  bool
 	// FinishReason is the last response's normalized stop reason.
 	FinishReason string
 }
@@ -339,6 +346,7 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 	a.refreshReference(ctx)
 	a.messages = append(a.messages, provider.Message{Role: provider.RoleUser, Content: content})
 	userIdx := len(a.messages) - 1
+	remaining := a.opts.TokenBudget
 	for {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -354,7 +362,17 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 			a.messages, userIdx = trimmed.messages, trimmed.userIdx
 			a.emit(Event{Kind: EventNotice, Text: fmt.Sprintf("context trimmed: %d tool results elided, %d older messages dropped", trimmed.elided, trimmed.dropped)})
 		}
-		resp, err := a.chat(ctx)
+		maxTokens := a.opts.MaxTokens
+		if a.opts.TokenBudget > 0 {
+			if remaining <= 0 {
+				return res, ErrTokenBudget
+			}
+			allowance := max(1, remaining/(a.opts.MaxSteps-res.Steps))
+			if maxTokens == 0 || maxTokens > allowance {
+				maxTokens = allowance
+			}
+		}
+		resp, err := a.chat(ctx, maxTokens)
 		res.Steps++
 		if err != nil {
 			return res, err
@@ -362,6 +380,17 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 		res.Usage.InputTokens += resp.Usage.InputTokens
 		res.Usage.OutputTokens += resp.Usage.OutputTokens
 		res.Usage.CachedInputTokens += resp.Usage.CachedInputTokens
+		if a.opts.TokenBudget > 0 {
+			charged := max(0, resp.Usage.InputTokens) + max(0, resp.Usage.OutputTokens)
+			if charged == 0 {
+				res.UsageUnreported = true
+				charged = maxTokens
+			}
+			remaining -= charged
+			if remaining < 0 || (remaining == 0 && len(resp.Message.ToolCalls) > 0) {
+				return res, ErrTokenBudget
+			}
+		}
 		res.FinishReason = resp.FinishReason
 		usage := resp.Usage
 		a.emit(Event{Kind: EventUsage, Usage: &usage})
@@ -439,12 +468,12 @@ func (a *Agent) answer(call provider.ToolCall, content string) {
 }
 
 // chat runs one model call with streaming text events and the prompt dump.
-func (a *Agent) chat(ctx context.Context) (provider.Response, error) {
+func (a *Agent) chat(ctx context.Context, maxTokens int) (provider.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.opts.ModelTimeout)
 	defer cancel()
 	req := provider.Request{
 		Model: a.opts.Model.ID, Messages: append([]provider.Message(nil), a.messages...),
-		Tools: a.specs, MaxTokens: a.opts.MaxTokens,
+		Tools: a.specs, MaxTokens: maxTokens,
 	}
 	stream := &textStream{emit: func(s string) { a.emit(Event{Kind: EventText, Text: s}) }}
 	resp, err := a.opts.Model.Provider.Chat(ctx, req, func(e provider.Event) {

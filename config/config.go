@@ -476,6 +476,9 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.Scheduler.TokensPerRun != 0 && c.Scheduler.TokensPerRun < 256 {
+		return errors.New("scheduler.tokens_per_run must be at least 256 when set")
+	}
 	if c.Scheduler.ApprovalsPerRun < 0 {
 		return errors.New("scheduler.approvals_per_run must be non-negative")
 	}

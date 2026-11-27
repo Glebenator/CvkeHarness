@@ -122,8 +122,22 @@ func TestScheduledSessionOffersConfiguredMemoryTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claim := scheduler.Claim{RunID: "fixture", Job: job}
-	result, err := run(ctx, claim)
+	if _, err := store.RunNow(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var result scheduler.Result
+	var runErr error
+	err = store.Serve(ctx, func(ctx context.Context, claim scheduler.Claim) (scheduler.Result, error) {
+		defer cancel()
+		result, runErr = run(ctx, claim)
+		return result, runErr
+	}, scheduler.WorkerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runErr
 	if err != nil || result.Summary != "Finished." {
 		t.Fatalf("scheduled result = %+v, %v", result, err)
 	}

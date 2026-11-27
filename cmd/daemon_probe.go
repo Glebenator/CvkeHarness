@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/scheduler"
 	"github.com/spf13/cobra"
 )
@@ -31,7 +31,7 @@ func addProbeFlags(c *cobra.Command) {
 
 func schedulerLimits(cfg *config.Config) scheduler.BreakerLimits {
 	runs, tokens := cfg.Scheduler.EffectiveProbeLimits()
-	return scheduler.BreakerLimits{RunsPerHour: runs, TokensPerHour: tokens}
+	return scheduler.BreakerLimits{RunsPerHour: runs, TokensPerHour: tokens, TokensPerRun: cfg.Scheduler.TokensPerRun}
 }
 
 func readProbeFlags(c *cobra.Command, global scheduler.BreakerLimits, repin bool) (*scheduler.ProbeSpec, bool, error) {
@@ -90,25 +90,38 @@ func trustedProbePath(path string) (string, error) {
 }
 
 type probeObservation struct {
-	result    scheduler.ProbeResult
-	output    string
-	truncated bool
+	result             scheduler.ProbeResult
+	output             string
+	truncated          bool
+	sandboxUnavailable bool
 }
 
 func runJobProbe(ctx context.Context, cfg *config.Config, p *scheduler.ProbeSpec, workDir string) probeObservation {
+	runner := newSandboxRunner()
+	if !runner.Status().Available {
+		return probeObservation{sandboxUnavailable: true}
+	}
 	exe, err := trustedProbePath(p.Argv[0])
 	if err != nil || exe != p.Argv[0] {
 		return probeObservation{result: scheduler.ProbeResult{Health: scheduler.ProbeStartFailed}}
 	}
-	env, err := proc.Env(proc.TierB, proc.EnvOptions{Scrub: cfg.ReferencedEnvVars()})
+	env, err := proc.Env(proc.TierA, proc.EnvOptions{Scrub: cfg.ReferencedEnvVars()})
 	if err != nil {
 		return probeObservation{result: scheduler.ProbeResult{Health: scheduler.ProbeStartFailed}}
 	}
 	defer env.Cleanup()
-	cmd := exec.CommandContext(ctx, exe, p.Argv[1:]...)
-	cmd.Dir, cmd.Env = workDir, env.Vars
-	res, err := proc.Run(ctx, proc.Options{Tier: proc.TierB, Timeout: p.Timeout,
-		StdoutCap: scheduler.MaxProbeOutputBytes, StderrCap: scheduler.MaxProbeOutputBytes}, cmd)
+	prepared, err := runner.Prepare(ctx, sandbox.Spec{
+		Tier: sandbox.TierA, Argv: slices.Clone(p.Argv), Dir: workDir, Env: env.Vars,
+		ReadRoots: []string{workDir}, Local: true,
+	})
+	if prepared != nil && prepared.Cleanup != nil {
+		defer prepared.Cleanup()
+	}
+	if err != nil || prepared == nil || prepared.Cmd == nil {
+		return probeObservation{sandboxUnavailable: true}
+	}
+	res, err := proc.Run(ctx, proc.Options{Tier: proc.TierA, Timeout: p.Timeout,
+		StdoutCap: scheduler.MaxProbeOutputBytes, StderrCap: scheduler.MaxProbeOutputBytes}, prepared.Cmd)
 	if err != nil {
 		return probeObservation{result: scheduler.ProbeResult{Health: scheduler.ProbeStartFailed}}
 	}
@@ -154,8 +167,16 @@ func printJobProbe(c *cobra.Command, j scheduler.Job) {
 		fmt.Fprintln(out, "Probe:", pinValue(j.ProbeSpec))
 		return
 	}
-	fmt.Fprintln(out, "Probe:", pinValue(j.ProbeSpec))
-	fmt.Fprintln(out, "Probe timeout:", j.Probe.Timeout)
+	argv := make([]string, len(j.Probe.Argv))
+	for i, arg := range j.Probe.Argv {
+		safe := safeLine(arg)
+		if safe == "" || strings.ContainsAny(safe, " \t") {
+			safe = fmt.Sprintf("%q", safe)
+		}
+		argv[i] = safe
+	}
+	fmt.Fprintf(out, "Probe command %s · timeout %s · expected exit %d.\n",
+		strings.Join(argv, " "), j.Probe.Timeout, j.Probe.ExitCode)
 	if j.LastProbe != nil {
 		fmt.Fprintf(out, "Last probe: %s at %s\n", j.LastProbe.Health.Summary(), jobTime(&j.LastProbe.At))
 	}

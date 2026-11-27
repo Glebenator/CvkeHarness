@@ -58,22 +58,29 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 			if err := ctx.Err(); err != nil {
 				return scheduler.Result{}, err
 			}
-			limits := schedulerLimits(cfg)
-			if err := store.RecordProbe(ctx, claim, probe.result, limits); err != nil {
+			if probe.sandboxUnavailable {
+				return scheduler.Result{}, scheduler.ErrProbeSandboxUnavailable
+			}
+			if err := store.RecordProbe(ctx, claim, probe.result); err != nil {
 				return scheduler.Result{}, err
 			}
 			if probe.result.Health == scheduler.ProbeHealthy {
 				return scheduler.Result{Summary: probe.result.Health.Summary()}, nil
 			}
 			observation = &probe
-			defer func() { out.ProbeLimits = limits }()
 		}
 		names, err := claim.Job.PinnedTools()
 		if err != nil {
 			return scheduler.Result{}, err
 		}
+		limits := schedulerLimits(cfg)
+		budget, err := store.ReserveModelBudget(ctx, claim, limits)
+		if err != nil {
+			return scheduler.Result{}, err
+		}
+		defer func() { out.ModelLimits = limits }()
 		s, err := openAgentSession(ctx, cfg, sessionOptions{
-			store: db, workDir: workDir, unattended: true, pinnedTools: names,
+			store: db, workDir: workDir, unattended: true, pinnedTools: names, tokenBudget: budget,
 			observer: agent.ObserverFunc(func(event agent.Event) {
 				if event.Kind == agent.EventToolFinished {
 					switch event.Tool.Status {
@@ -107,7 +114,7 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 				notice(msg)
 			}
 		}
-		out = scheduler.Result{Summary: result.Text, Refused: refused, Usage: scheduler.Usage{
+		out = scheduler.Result{Summary: result.Text, Refused: refused, UsageUnreported: result.UsageUnreported, Usage: scheduler.Usage{
 			InputTokens: result.Usage.InputTokens, OutputTokens: result.Usage.OutputTokens,
 			CachedInputTokens: result.Usage.CachedInputTokens, Steps: result.Steps, ToolCalls: result.ToolCalls,
 		}}
@@ -117,7 +124,11 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 			return out, errors.Join(scheduler.ErrApprovalQueue, err)
 		}
 		if errors.Is(err, agent.ErrProbeActionDenied) {
-			return out, errors.New("Denied an action in an unattended run carrying untrusted probe output. Use cvkeharness run in a terminal to request the action interactively.")
+			out.Summary = "Denied an action in an unattended run carrying untrusted probe output. Use cvkeharness run in a terminal to request the action interactively."
+			return out, nil
+		}
+		if errors.Is(err, agent.ErrTokenBudget) {
+			return out, scheduler.ErrModelTokenBudget
 		}
 		if err != nil {
 			// Preserve scheduler's closed reasons from the replay journal.

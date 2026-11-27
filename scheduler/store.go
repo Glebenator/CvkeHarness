@@ -173,12 +173,13 @@ var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.S
 		('healthy','start_failed','timed_out','exit_code_mismatch','stdout_regex_mismatch','stdout_truncated'))`,
 	`ALTER TABLE scheduler_runs ADD COLUMN probe_at INTEGER`,
 	`ALTER TABLE scheduler_runs ADD COLUMN probe_exit_code INTEGER`,
-	`ALTER TABLE scheduler_runs ADD COLUMN llm_window INTEGER`,
-	`ALTER TABLE scheduler_runs ADD COLUMN llm_runs INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE scheduler_runs ADD COLUMN llm_tokens INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE scheduler_runs ADD COLUMN breaker_notified_window INTEGER`,
 	`ALTER TABLE scheduler_runs ADD COLUMN breaker_skipped INTEGER NOT NULL DEFAULT 0 CHECK(breaker_skipped IN (0,1))`,
-	`CREATE INDEX scheduler_probe_budget ON scheduler_runs(job_id,llm_window) WHERE llm_window IS NOT NULL`,
+	`CREATE TABLE scheduler_model_attempts (
+		claim_owner TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES scheduler_runs(id) ON DELETE CASCADE,
+		window INTEGER NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(run_id,claim_owner)
+	) STRICT`,
+	`CREATE INDEX scheduler_model_window ON scheduler_model_attempts(run_id,window)`,
 	`CREATE INDEX scheduler_probe_history ON scheduler_runs(job_id,probe_at DESC) WHERE probe_at IS NOT NULL`,
 ), state.SQL(
 	`CREATE TABLE scheduler_actions (

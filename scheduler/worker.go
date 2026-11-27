@@ -161,10 +161,11 @@ func (s *Store) renew(ctx context.Context, c Claim, lease time.Duration) error {
 
 // Result contains bounded-history inputs from a runner.
 type Result struct {
-	Summary     string
-	Refused     bool
-	Usage       Usage
-	ProbeLimits BreakerLimits
+	Summary         string
+	Refused         bool
+	Usage           Usage
+	ModelLimits     BreakerLimits
+	UsageUnreported bool
 }
 
 // Runner executes one prompt and must stop when ctx is cancelled.
@@ -246,21 +247,12 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 		}
 		if err := one(tx.Exec(ctx, `UPDATE scheduler_runs SET status=?,ended_at=?,summary=?,error_code=?,refusal_code=?,breaker_skipped=?,
 			input_tokens=input_tokens+?,output_tokens=output_tokens+?,cached_input_tokens=cached_input_tokens+?,
-			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id),had_refusal=max(had_refusal,?),
-			llm_tokens=llm_tokens+CASE WHEN llm_window IS NULL THEN 0 ELSE ? END
+			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id),had_refusal=max(had_refusal,?)
 			WHERE id=? AND status='running'`, string(r.status), now, boundSummary(r.Summary), string(code), refusal, skipped,
-			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, r.Refused, max(0, u.InputTokens)+max(0, u.OutputTokens), c.RunID)); err != nil {
+			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, r.Refused, c.RunID)); err != nil {
 			return err
 		}
-		if r.ProbeLimits.RunsPerHour == 0 || u.InputTokens+u.OutputTokens <= 0 {
-			return nil
-		}
-		at := time.Unix(0, now)
-		b, err := readBreaker(ctx, tx, c.Job.ID, probeHour(at), r.ProbeLimits.effective(c.Job.Probe))
-		if err != nil {
-			return err
-		}
-		opened, err = openBreaker(ctx, tx, c, at, b)
+		opened, err = reconcileModelBudget(ctx, tx, c, r)
 		return err
 	})
 	if err == nil && c.notify != nil {

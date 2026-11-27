@@ -112,7 +112,7 @@ func (s *session) collectAuditFailures() []string {
 
 type sessionOptions struct {
 	workDir, host, promptDump string
-	maxSteps                  int
+	maxSteps, tokenBudget     int
 	unattended                bool
 	observer                  agent.Observer
 	broker                    approval.Broker
@@ -199,7 +199,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 		Model: bindings.Primary, Advisor: bindings.Fast, Registry: reg, Authority: auth, Broker: broker,
 		ResumeApproval: resume, Observer: o.observer, Host: host, Environment: env, TargetVerified: s.targetVerified, Reference: reference, WorkDir: workDir, Unattended: o.unattended, MaxSteps: o.maxSteps,
 		MaxOutputBytes: policy.Int(sp.SettingMaxOutputBytes), PromptDumpPath: o.promptDump, Protected: &set,
-		ToolTimeout: sessionToolTimeout,
+		ToolTimeout: sessionToolTimeout, TokenBudget: o.tokenBudget,
 	})
 	if err != nil {
 		return nil, err
