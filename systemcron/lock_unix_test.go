@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests that concurrent crontab writers serialize the state check and install.
+
 package systemcron
 
 import (

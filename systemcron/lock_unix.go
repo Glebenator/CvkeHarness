@@ -1,5 +1,7 @@
 //go:build unix
 
+// Locks crontab writes on Unix while the current state is checked and replaced.
+
 package systemcron
 
 import (

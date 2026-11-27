@@ -1,19 +1,4 @@
-// Package systemcron manages the invoking user's OS crontab via fixed-argv
-// crontab -l / crontab - under internal/proc (never a shell, never crontab -e,
-// never another user). Managed entries use paired v2 markers:
-//
-//	# cvkeharness:v2 begin id=<12-hex> name=<name>
-//	<schedule> <command>
-//	# cvkeharness:v2 end id=<12-hex>
-//
-// Content outside valid managed blocks is preserved byte-for-byte. Every write
-// uses SHA-256 CAS against crontab -l before install and verifies afterward.
-//
-// A Plan is a pure function of the crontab it was prepared against and the
-// request: the id of a new entry is derived from the base digest, name,
-// schedule and command, so preparing the same request against the same
-// crontab always yields the same plan (and Plan.Digest), and a plan prepared
-// against any other crontab differs.
+// Package systemcron plans and applies changes to managed entries in the operator's crontab.
 package systemcron
 
 import (
