@@ -190,6 +190,18 @@ var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.S
 		token TEXT PRIMARY KEY, host TEXT NOT NULL, pid INTEGER NOT NULL, started_at INTEGER NOT NULL,
 		heartbeat_at INTEGER NOT NULL, alive_until INTEGER NOT NULL
 	) STRICT`,
+), state.SQL(
+	`UPDATE scheduler_runs SET status='cancelled',ended_at=coalesce(started_at,queued_at),error_code='action_replay',
+		summary='Cancelled by an upgrade of the approved-action journal. Inspect the target before using jobs run-now.'
+		WHERE status IN ('queued','running','waiting_approval') AND id IN (SELECT run_id FROM scheduler_actions)`,
+	`DROP TABLE scheduler_actions`,
+	`CREATE TABLE scheduler_actions (
+		run_id TEXT NOT NULL REFERENCES scheduler_runs(id) ON DELETE CASCADE,
+		seq INTEGER NOT NULL CHECK(seq >= 0), action_key TEXT NOT NULL,
+		grant_id TEXT UNIQUE REFERENCES scheduler_approvals(grant_id) ON DELETE CASCADE,
+		policy_hash TEXT NOT NULL, result BLOB, result_mac TEXT,
+		PRIMARY KEY(run_id,seq), UNIQUE(run_id,action_key)
+	) STRICT`,
 )}}
 
 func nextRun(schedule string, now time.Time) (time.Time, error) {

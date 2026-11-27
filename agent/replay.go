@@ -16,9 +16,10 @@ import (
 )
 
 type approvedActionJournal interface {
-	ReplayApprovedAction(context.Context, string) ([]byte, error)
-	BeginApprovedAction(context.Context, string, string) error
+	JournaledAction(context.Context, int) (string, []byte, error)
+	BeginApprovedAction(context.Context, int, string, string) error
 	FinishApprovedAction(context.Context, string, []byte) error
+	ReplayDiverged() error
 }
 
 type approvedActionResult struct {
@@ -28,12 +29,16 @@ type approvedActionResult struct {
 }
 
 type replayCursor struct {
-	seen    map[string]int
+	pos     int
+	prev    string
 	current string
+	behind  bool
 }
 
+const actionKeyDomain = "scheduler.action.key/v3"
+
 func (a *Agent) nextApprovedActionKey(ctx context.Context, tool string, args json.RawMessage) (string, error) {
-	a.replay.current = ""
+	a.replay.current, a.replay.behind = "", false
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.UseNumber()
 	var value any
@@ -44,14 +49,9 @@ func (a *Agent) nextApprovedActionKey(ctx context.Context, tool string, args jso
 	if err != nil {
 		return "", err
 	}
-	call := tool + "\x00" + string(canonical)
-	if a.replay.seen == nil {
-		a.replay.seen = map[string]int{}
-	}
-	n := a.replay.seen[call]
-	a.replay.seen[call] = n + 1
-	mac, err := a.opts.Authority.RecordMAC(ctx, "scheduler.action.key/v2",
-		[][]byte{[]byte(a.opts.Host), []byte(a.opts.Principal), []byte(a.opts.WorkDir), []byte(tool), canonical, []byte(strconv.Itoa(n))})
+	mac, err := a.opts.Authority.RecordMAC(ctx, actionKeyDomain,
+		[][]byte{[]byte(a.opts.Host), []byte(a.opts.Principal), []byte(a.opts.WorkDir), []byte(tool), canonical,
+			[]byte(strconv.Itoa(a.replay.pos)), []byte(a.replay.prev)})
 	if err != nil {
 		return "", err
 	}
@@ -60,20 +60,40 @@ func (a *Agent) nextApprovedActionKey(ctx context.Context, tool string, args jso
 }
 
 func (a *Agent) replayApprovedAction(ctx context.Context, journal approvedActionJournal, key string, ev *ToolEvent) (string, bool, error) {
-	raw, err := journal.ReplayApprovedAction(ctx, key)
-	if err != nil || raw == nil {
+	journaled, raw, err := journal.JournaledAction(ctx, a.replay.pos)
+	switch {
+	case err != nil:
 		return "", false, err
+	case journaled == "":
+		return "", false, nil
+	case journaled != key:
+		a.replay.behind = true
+		return "", false, nil
+	case raw == nil:
+		return "", false, journal.ReplayDiverged()
 	}
 	var saved approvedActionResult
 	if err := json.Unmarshal(raw, &saved); err != nil {
-		return "", false, err
+		return "", false, journal.ReplayDiverged()
 	}
+	a.advanceReplay(key)
 	replay := saved.Event
 	replay.CallID, replay.Name, replay.Summary = ev.CallID, ev.Name, ev.Summary
 	a.emitTool(EventToolStarted, &replay)
 	a.recordTaint(saved.Taint)
 	a.emitTool(EventToolFinished, &replay)
 	return saved.Content, true, nil
+}
+
+func (a *Agent) advanceReplay(key string) {
+	a.replay.pos, a.replay.prev, a.replay.current, a.replay.behind = a.replay.pos+1, key, "", false
+}
+
+func (a *Agent) replayGate() error {
+	if journal, ok := a.opts.Broker.(approvedActionJournal); ok && a.replay.behind {
+		return journal.ReplayDiverged()
+	}
+	return nil
 }
 
 func (a *Agent) runApprovedAction(ctx context.Context, tool tools.Tool, args json.RawMessage, ev *ToolEvent, grantID string) (string, error) {
@@ -83,12 +103,15 @@ func (a *Agent) runApprovedAction(ctx context.Context, tool tools.Tool, args jso
 	}
 	key := a.replay.current
 	err := errors.New("approved action has no replay key")
-	if key != "" {
-		err = journal.BeginApprovedAction(ctx, key, grantID)
+	if key != "" && !a.replay.behind {
+		err = journal.BeginApprovedAction(ctx, a.replay.pos, key, grantID)
+	} else if key != "" {
+		err = journal.ReplayDiverged()
 	}
 	if err != nil {
 		return a.finish(ev, ToolError, "could not journal the approved action"), err
 	}
+	a.advanceReplay(key)
 	res, toolErr := a.execute(ctx, tool, args)
 	content, stop := a.finishRun(ctx, ev, tool.Name(), res, toolErr)
 	if stop != nil {

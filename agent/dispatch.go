@@ -40,6 +40,8 @@ const (
 
 var ErrToolCrashed = errors.New("agent: a tool crashed; its outcome is unknown")
 
+const replayDivergedDetail = "not run: this resumed run did not repeat the actions it already ran in the same order; it was stopped so nothing runs twice"
+
 type shellContract interface {
 	Preflight(args json.RawMessage) (tools.ShellReview, error)
 }
@@ -112,18 +114,28 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		reviewed = &card
 	}
 	card := a.genericCard(tool, display, reviewed, effects)
-	var unapproved error
+	var unapproved, diverged error
+	silent := false
 	if decision == sp.DecisionAllow && !verifiedRead(tool, args, effects, card) {
 		if ok, floor := a.allowedChange(tool.Name(), effects, card); ok {
-			unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display)
+			silent = true
+			if diverged = a.replayGate(); diverged == nil {
+				unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display)
+			}
 		} else if floor != "" {
 			decision, reason = sp.DecisionAsk, floor
 		} else {
 			decision, reason = sp.DecisionAsk, "the policy allows "+tool.Name()+", but only confined reads and dry runs run without approval"
 		}
 	}
+	if decision == sp.DecisionAsk && diverged == nil {
+		diverged = a.replayGate()
+	}
 	ev.Decision = string(decision)
 	a.emitTool(EventToolStarted, ev)
+	if diverged != nil {
+		return a.finish(ev, ToolError, replayDivergedDetail), diverged
+	}
 	if unapproved != nil {
 		return a.finish(ev, ToolError, unapproved.Error()), nil
 	}
@@ -134,6 +146,9 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		return tools.WithReviewedPlan(ctx, args, card.PlanDigest, a.opts.Now, a.opts.GrantTTL+reviewedPlanMargin)
 	}
 	if decision == sp.DecisionAllow {
+		if _, queued := a.opts.Broker.(approvedActionJournal); queued && silent {
+			return a.runApprovedAction(runCtx(), tool, args, ev, "")
+		}
 		return a.runTool(runCtx(), tool, args, ev)
 	}
 
@@ -200,12 +215,16 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 		decision, reason, stop := a.decide(ctx, tool.Name(), args, review.Assessment.Effects)
 		runCtx := ctx
 		ev.Unapproved = ""
-		var unapproved error
+		var unapproved, diverged error
+		silent := false
 		if review.NeedsApproval && decision == sp.DecisionAllow {
 			card := review.Card
 			card.Operation = nil
 			if ok, floor := a.allowedChange(tool.Name(), review.Assessment.Effects, a.finalizeCard(card)); ok {
-				unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display)
+				silent = true
+				if diverged = a.replayGate(); diverged == nil {
+					unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display)
+				}
 				runCtx = tools.WithAllowedChange(ctx, review.ExecutionDigest)
 			} else if floor != "" {
 				decision, reason = sp.DecisionAsk, floor
@@ -213,13 +232,22 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 				decision, reason = sp.DecisionAsk, "the command needs approval to run ("+review.Card.Summary+")"
 			}
 		}
+		if decision == sp.DecisionAsk && diverged == nil {
+			diverged = a.replayGate()
+		}
 		ev.Decision = string(decision)
 		start()
+		if diverged != nil {
+			return a.finish(ev, ToolError, replayDivergedDetail), diverged
+		}
 		if unapproved != nil {
 			return a.finish(ev, ToolError, unapproved.Error()), nil
 		}
 		switch decision {
 		case sp.DecisionAllow:
+			if _, queued := a.opts.Broker.(approvedActionJournal); queued && silent {
+				return a.runApprovedAction(runCtx, tool, args, ev, "")
+			}
 			res, err := a.execute(runCtx, tool, args)
 			if errors.Is(err, shell.ErrApprovalRequired) && drifted(attempt) {
 				continue
