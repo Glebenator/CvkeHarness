@@ -1,3 +1,5 @@
+// Tests system_cron_manage prechecks, masking, TOCTOU checks, policy reloads, and audit warnings.
+
 package tools
 
 import (

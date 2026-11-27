@@ -1,3 +1,5 @@
+// Tests system_cron_manage approval floors, recursion refusals, review binding, and card goldens.
+
 package tools
 
 import (

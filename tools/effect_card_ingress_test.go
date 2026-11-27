@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests effect card rendering against hostile command output across mutating DevOps tools.
+
 package tools
 
 import (

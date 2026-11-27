@@ -1,3 +1,5 @@
+// Tests Docker Compose .env parsing, masking, project root checks, and snapshot rebasing.
+
 package tools
 
 import (

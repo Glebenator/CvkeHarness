@@ -1,3 +1,5 @@
+// Implements the memory_recall and memory_remember tools backed by the target-scoped memory store.
+
 package tools
 
 import (

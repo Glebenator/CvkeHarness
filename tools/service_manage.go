@@ -1,3 +1,5 @@
+// Implements the service_manage tool for systemctl and launchctl actions with state verification.
+
 package tools
 
 import (

@@ -1,3 +1,5 @@
+// Tests shell tool argument decoding, grant handoff, digest drift, cards, refusals, and tainting.
+
 package tools
 
 import (

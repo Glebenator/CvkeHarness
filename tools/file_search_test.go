@@ -1,3 +1,5 @@
+// Tests file_search matching, symlink skipping, protected path omission, and traversal caps.
+
 package tools
 
 import (

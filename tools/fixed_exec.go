@@ -1,3 +1,5 @@
+// Runs fixed-argv subprocesses with scrubbed environments, custom PATH, stdin, and output caps.
+
 package tools
 
 import (

@@ -1,5 +1,7 @@
 //go:build darwin
 
+// Checks whether a process PID is alive and non-zombie on macOS for diagnostic tests.
+
 package tools
 
 import (

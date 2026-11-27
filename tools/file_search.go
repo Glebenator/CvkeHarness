@@ -1,3 +1,5 @@
+// Implements the file_search tool for bounded literal and regex search over directory trees.
+
 package tools
 
 import (

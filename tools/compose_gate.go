@@ -1,3 +1,5 @@
+// Loads compose sources and validates service fields, mounts, capabilities, and namespaces.
+
 package tools
 
 import (

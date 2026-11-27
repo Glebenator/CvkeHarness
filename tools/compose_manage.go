@@ -1,3 +1,5 @@
+// Implements the compose_manage tool for planning, applying, restarting, and stopping stacks.
+
 package tools
 
 import (

@@ -1,5 +1,7 @@
 //go:build unix
 
+// Opens Docker Compose environment files on Unix with no-follow and regular-file checks.
+
 package tools
 
 import (

@@ -1,5 +1,7 @@
 //go:build e2e
 
+// Exercises compose_manage end to end against a real Docker Compose v2 daemon.
+
 package tools
 
 import (

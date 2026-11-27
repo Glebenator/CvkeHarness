@@ -1,3 +1,5 @@
+// Implements the service_inspect tool for read-only systemd and launchd service inspection.
+
 package tools
 
 import (

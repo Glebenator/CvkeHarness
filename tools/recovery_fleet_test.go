@@ -1,3 +1,5 @@
+// Tests recovery_fleet policy checks, argument decoding, rollout budgets, and effect cards.
+
 package tools
 
 import (

@@ -1,3 +1,5 @@
+// Provides shared configuration, path guards, output capping, and command helpers for read tools.
+
 package tools
 
 import (

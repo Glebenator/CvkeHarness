@@ -1,3 +1,5 @@
+// Implements the log_inspect tool for reading bounded journalctl entries and /var/log text files.
+
 package tools
 
 import (

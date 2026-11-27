@@ -1,3 +1,5 @@
+// Builds the default tool registry with read, shell, DevOps, recovery, memory, and web tools.
+
 package tools
 
 import (

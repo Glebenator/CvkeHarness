@@ -1,3 +1,5 @@
+// Tests compose source inspection, referenced file swaps, project naming, and capability lists.
+
 package tools
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests that shell runs allowed changes only when the execution digest matches the reviewed plan.
+
 package tools
 
 import (

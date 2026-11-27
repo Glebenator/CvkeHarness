@@ -1,3 +1,5 @@
+// Tracks time-bounded reviewed plan digests and context bindings between Review and Run calls.
+
 package tools
 
 import (

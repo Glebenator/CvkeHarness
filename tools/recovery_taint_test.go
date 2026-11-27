@@ -1,3 +1,5 @@
+// Tests taint tagging of recovery_manage results with NGINX glob includes or include errors.
+
 package tools
 
 import (

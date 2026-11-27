@@ -1,3 +1,5 @@
+// Tests that file_read and file_search skip or refuse Linux /proc and /sys pseudo-files.
+
 package tools
 
 import (

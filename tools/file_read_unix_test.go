@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests that file_read refuses Unix FIFOs without blocking on open.
+
 package tools
 
 import (

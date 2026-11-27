@@ -1,3 +1,5 @@
+// Tests default tool registry construction, output cap propagation, and recovery timeout wiring.
+
 package tools
 
 import (

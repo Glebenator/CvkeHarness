@@ -1,3 +1,5 @@
+// Tests reviewed plan TTL handling, clock injection, and single-use table consumption.
+
 package tools
 
 import (

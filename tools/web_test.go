@@ -1,3 +1,5 @@
+// Tests web_search and web_fetch URL/query validation, execution, truncation, redaction, and cards.
+
 package tools
 
 import (

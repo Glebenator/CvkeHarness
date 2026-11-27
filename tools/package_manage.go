@@ -1,3 +1,5 @@
+// Implements the package_manage tool for planning and applying apt, dnf, and Homebrew changes.
+
 package tools
 
 import (

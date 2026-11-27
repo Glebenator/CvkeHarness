@@ -1,3 +1,5 @@
+// Implements the shell tool bridging command preflight, effect cards, grants, and execution.
+
 package tools
 
 import (

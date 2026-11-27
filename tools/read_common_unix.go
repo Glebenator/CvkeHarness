@@ -1,5 +1,7 @@
 //go:build unix
 
+// Extracts file owner UIDs from Unix stat metadata for read tools.
+
 package tools
 
 import (

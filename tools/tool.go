@@ -1,3 +1,5 @@
+// Defines the Tool, Reviewer, and read-only interfaces, tool Result type, and audit warning helper.
+
 package tools
 
 import (

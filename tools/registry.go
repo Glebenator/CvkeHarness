@@ -1,3 +1,5 @@
+// Implements the thread-safe Registry for registering, looking up, and listing named tools.
+
 package tools
 
 import (

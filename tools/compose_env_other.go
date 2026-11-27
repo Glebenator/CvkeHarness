@@ -1,5 +1,7 @@
 //go:build !unix
 
+// Stubs Unix-specific compose environment file opening on non-Unix platforms.
+
 package tools
 
 import (

@@ -1,3 +1,5 @@
+// Tests tool registration, sorted lookup, and rejection of invalid names, schemas, or duplicates.
+
 package tools
 
 import (

@@ -1,3 +1,5 @@
+// Tests recovery_manage through a simulated precheck, policy evaluation, approval, and run flow.
+
 package tools
 
 import (

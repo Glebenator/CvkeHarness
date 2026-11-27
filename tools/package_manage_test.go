@@ -1,3 +1,5 @@
+// Tests package_manage parsers, argv generation, review binding, snapshots, and apply checks.
+
 package tools
 
 import (

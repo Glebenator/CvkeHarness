@@ -1,3 +1,5 @@
+// Implements the recovery_fleet tool for batched remote recovery operations and host diagnostics.
+
 package tools
 
 import (

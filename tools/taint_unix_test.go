@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests consistent taint labeling across log, temp, ordinary, and untrusted root paths on Unix.
+
 package tools
 
 import (

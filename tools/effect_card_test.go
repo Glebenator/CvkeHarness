@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests secret masking and terminal control sanitization across typed tool effect cards.
+
 package tools
 
 import (

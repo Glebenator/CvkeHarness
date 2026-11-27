@@ -1,5 +1,7 @@
 //go:build !unix
 
+// Stubs file owner UID lookup on non-Unix platforms.
+
 package tools
 
 import "os"

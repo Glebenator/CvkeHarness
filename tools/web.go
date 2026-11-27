@@ -1,3 +1,5 @@
+// Implements the Tavily-backed web_search and web_fetch tools with URL and query checks.
+
 package tools
 
 import (

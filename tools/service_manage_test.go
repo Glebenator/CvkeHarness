@@ -1,3 +1,5 @@
+// Tests service_manage argv construction, allow/deny lists, sudo handling, and state verification.
+
 package tools
 
 import (

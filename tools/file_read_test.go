@@ -1,3 +1,5 @@
+// Tests file_read argument parsing, line and tail modes, binary handling, masking, and refusals.
+
 package tools
 
 import (

@@ -1,3 +1,5 @@
+// Reads, parses, summarizes, and masks Docker Compose project .env and env_file files.
+
 package tools
 
 import (

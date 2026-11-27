@@ -1,5 +1,7 @@
 //go:build e2e && linux
 
+// Exercises service_manage end to end against a live systemd daemon in a container.
+
 package tools
 
 import (

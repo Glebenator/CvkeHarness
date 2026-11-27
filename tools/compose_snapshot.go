@@ -1,3 +1,5 @@
+// Stages compose source snapshots and rewrites resolved config paths back to project roots.
+
 package tools
 
 import (

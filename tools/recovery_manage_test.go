@@ -1,3 +1,5 @@
+// Tests recovery_manage review, execution, effect scoping, strict decoding, masking, and auditing.
+
 package tools
 
 import (

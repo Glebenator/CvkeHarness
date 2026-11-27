@@ -1,3 +1,5 @@
+// Implements the file_read tool for bounded line-range and tail reading of regular text files.
+
 package tools
 
 import (

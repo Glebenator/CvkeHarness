@@ -1,3 +1,5 @@
+// Tests compose_manage validation, effect cards, digest pinning, journaling, and rollbacks.
+
 package tools
 
 import (

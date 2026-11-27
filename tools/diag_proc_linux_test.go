@@ -1,5 +1,7 @@
 //go:build linux
 
+// Checks whether a process PID is alive and non-zombie via /proc on Linux for diagnostic tests.
+
 package tools
 
 import (

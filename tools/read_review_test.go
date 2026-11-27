@@ -1,3 +1,5 @@
+// Tests read tool guard initialization, context cancellation, masking, caps, and prechecks.
+
 package tools
 
 import (

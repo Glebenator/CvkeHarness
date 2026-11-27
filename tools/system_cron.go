@@ -1,3 +1,5 @@
+// Implements the system_cron_manage tool for listing and updating user crontab entries.
+
 package tools
 
 import (

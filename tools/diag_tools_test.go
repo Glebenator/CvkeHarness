@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests log_inspect and service_inspect argument building, timeouts, output caps, and framing.
+
 package tools
 
 import (

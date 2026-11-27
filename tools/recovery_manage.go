@@ -1,3 +1,5 @@
+// Implements the recovery_manage tool for local file, NGINX, Btrfs snapshot, and SSH recovery.
+
 package tools
 
 import (
