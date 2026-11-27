@@ -73,6 +73,52 @@ func TestComposeManageDockerE2E(t *testing.T) {
 			t.Fatalf("a failed create left a container: %q, %v", out, err)
 		}
 	})
+	t.Run("project .env and env_file reach the container, never the output", func(t *testing.T) {
+		p := newEmptyE2EProject(t, docker, "")
+		tag := make([]byte, 6)
+		_, _ = rand.Read(tag)
+		secret, fromFile := "e2e-s3cr3t-"+hex.EncodeToString(tag), "e2e-file-"+hex.EncodeToString(tag)
+		files := map[string]string{
+			".env":     "# interpolation\nAPP_IMAGE=" + e2eGoodImage + "\nAPP_SECRET=" + secret + "\n",
+			".env.app": "FROM_FILE=" + fromFile + "\n",
+			"compose.yaml": fmt.Sprintf("name: %s\nservices:\n  app:\n    image: ${APP_IMAGE}\n    command: [\"sleep\", \"3600\"]\n"+
+				"    environment:\n      APP_SECRET: ${APP_SECRET}\n    env_file: .env.app\n"+
+				"    healthcheck:\n      test: [\"CMD-SHELL\", \"grep -q '^3\\\\.20' /etc/alpine-release\"]\n"+
+				"      interval: 1s\n      timeout: 2s\n      retries: 2\n      start_period: 1s\n", p.name),
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(p.dir, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		raw := p.args("")
+		card, err := p.tool.Review(context.Background(), raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := approval.FormatCard(approval.Request{Card: card}, approval.FormatOptions{Width: 100})
+		t.Logf("card:\n%s", text)
+		if !strings.Contains(card.Summary, "Uses environment files .env (2 variables: APP_IMAGE, APP_SECRET), .env.app (1 variable: FROM_FILE)") ||
+			len(card.Changes) != 1 || card.Changes[0].Action != "create" {
+			t.Fatalf("card = %+v", card)
+		}
+		res, err := p.tool.Run(context.Background(), raw)
+		if err != nil || res.Failed {
+			t.Fatalf("up: %+v, %v", res, err)
+		}
+		for _, v := range []string{secret, fromFile} {
+			if strings.Contains(text+res.Output+res.FailDetail, v) {
+				t.Fatalf("value %s leaked:\n%s\n%s", v, text, res.Output)
+			}
+		}
+		out, err := exec.Command(docker, "compose", "-p", p.name, "exec", "-T", "app", "sh", "-c", "echo \"$APP_SECRET $FROM_FILE\"").Output()
+		if err != nil || strings.TrimSpace(string(out)) != secret+" "+fromFile {
+			t.Fatalf("the container did not get the environment: %q, %v", out, err)
+		}
+		if got := p.running(t); !strings.HasSuffix(got, " healthy") {
+			t.Fatalf("app runs %q", got)
+		}
+	})
 	t.Run("stateful service halts and notifies", func(t *testing.T) {
 		p := newE2EProject(t, docker, "    volumes:\n      - data:/data\nvolumes:\n  data: {}\n")
 		res := p.up(t, true)
