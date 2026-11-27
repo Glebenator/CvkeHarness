@@ -293,3 +293,52 @@ func TestBackoffHonoursCancellation(t *testing.T) {
 		t.Fatal("worker waited out its backoff")
 	}
 }
+
+// TestIdleDaemonReportsRunning: a daemon with no job to lease is still
+// running; its own heartbeat says so until it stops or the heartbeat lapses.
+func TestIdleDaemonReportsRunning(t *testing.T) {
+	s, clock := setup(t)
+	status, err := s.Status(t.Context())
+	check(t, err)
+	if status.DaemonRunning() {
+		t.Fatalf("no daemon yet: %+v", status.Daemons)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.Serve(ctx, func(context.Context, Claim) (Result, error) {
+			return Result{}, errors.New("no job should run")
+		}, WorkerOptions{Poll: time.Millisecond, Lease: time.Minute})
+	}()
+	for {
+		status, err = s.Status(t.Context())
+		check(t, err)
+		if status.DaemonRunning() {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	d := status.Daemons[0]
+	if len(status.Daemons) != 1 || len(status.Owners) != 0 || d.Host == "" || d.PID == 0 ||
+		!d.AliveUntil.Equal(d.Heartbeat.Add(time.Minute)) {
+		t.Fatalf("idle daemon status: %+v", status)
+	}
+
+	// A heartbeat that is not renewed in time no longer counts.
+	clock.advance(2 * time.Minute)
+	status, err = s.Status(t.Context())
+	check(t, err)
+	if status.DaemonRunning() {
+		t.Fatalf("lapsed heartbeat counted as running: %+v", status.Daemons)
+	}
+	clock.advance(-2 * time.Minute)
+
+	cancel()
+	check(t, <-done)
+	status, err = s.Status(t.Context())
+	check(t, err)
+	if status.DaemonRunning() {
+		t.Fatalf("stopped daemon still reported: %+v", status.Daemons)
+	}
+}

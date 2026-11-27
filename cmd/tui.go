@@ -177,7 +177,10 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		} else {
 			db = jobsDB
 		}
-		backend = tui.NewStoreJobsBackend(db, sched, recEng, recConf, recNote, loadAuth)
+		backend = tui.NewStoreJobsBackend(tui.StoreJobsOptions{
+			DB: db, Scheduler: sched, Recovery: recEng, RecoveryConfigured: recConf, RecoveryNote: recNote,
+			LoadPolicyAuth: loadAuth, BreakerLimits: tuiBreakerLimits(cfg),
+		})
 	}
 	jobsView := tui.NewJobsView(tui.JobsOptions{
 		Backend: backend, Theme: theme, Context: ctx, Target: status.Target,
@@ -255,7 +258,10 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 				if nextSched, serr := scheduler.New(ctx, nextSess.store, nil); serr == nil {
 					sched = nextSched
 					recEng, recConf, recNote = openTUIRecovery(ctx, newCfg, nextSess.store, nextSess.policy.Hash)
-					jobsView.SetBackend(tui.NewStoreJobsBackend(nextSess.store, sched, recEng, recConf, recNote, loadAuth), nextStatus.Target)
+					jobsView.SetBackend(tui.NewStoreJobsBackend(tui.StoreJobsOptions{
+						DB: nextSess.store, Scheduler: sched, Recovery: recEng, RecoveryConfigured: recConf, RecoveryNote: recNote,
+						LoadPolicyAuth: loadAuth, BreakerLimits: tuiBreakerLimits(newCfg),
+					}), nextStatus.Target)
 				}
 			}
 			mu.Unlock()
@@ -267,6 +273,15 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	})
 	defer shell.Close()
 	return runTUIProgram(shell, in, out)
+}
+
+// tuiBreakerLimits is the configured probe-breaker cap, or the defaults
+// before a configuration loads.
+func tuiBreakerLimits(cfg *config.Config) scheduler.BreakerLimits {
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	return schedulerLimits(cfg)
 }
 
 func openTUIRecovery(ctx context.Context, cfg *config.Config, db *state.Store, policyHash string) (*recovery.Engine, bool, string) {

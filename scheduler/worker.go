@@ -322,6 +322,15 @@ func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) er
 	if err != nil || host == "" {
 		host = "localhost"
 	}
+	daemon := host + ":" + strconv.Itoa(os.Getpid()) + ":" + rand.Text()
+	startCtx, endStart := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	err = s.beatDaemon(startCtx, daemon, host, opts.Lease, true)
+	endStart()
+	if err != nil {
+		return fmt.Errorf("record scheduler daemon heartbeat: %w", err)
+	}
+	stopBeat := s.keepDaemonAlive(daemon, host, opts)
+	defer stopBeat()
 	workers.Add(opts.Slots)
 	for range opts.Slots {
 		owner := host + ":" + strconv.Itoa(os.Getpid()) + ":" + rand.Text()
@@ -345,6 +354,58 @@ func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) er
 		return context.Cause(claimCtx)
 	}
 	return nil
+}
+
+// beatDaemon records that this daemon is alive for lease from now and
+// prunes heartbeats of daemons that stopped without removing theirs.
+func (s *Store) beatDaemon(ctx context.Context, token, host string, lease time.Duration, start bool) error {
+	return s.db.InTx(ctx, func(tx *state.Tx) error {
+		now := s.now().UnixNano()
+		if _, err := tx.Exec(ctx, `DELETE FROM scheduler_daemons WHERE alive_until<=?`, now); err != nil {
+			return err
+		}
+		if start {
+			_, err := tx.Exec(ctx, `INSERT INTO scheduler_daemons(token,host,pid,started_at,heartbeat_at,alive_until)
+				VALUES(?,?,?,?,?,?)`, token, host, os.Getpid(), now, now, now+int64(lease))
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE scheduler_daemons SET heartbeat_at=?,alive_until=? WHERE token=?`,
+			now, now+int64(lease), token)
+		return err
+	})
+}
+
+// keepDaemonAlive renews the daemon heartbeat every opts.Heartbeat until the
+// returned stop function runs, which then removes the heartbeat so status
+// reports the daemon stopped at once.
+func (s *Store) keepDaemonAlive(token, host string, opts WorkerOptions) func() {
+	beat, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(opts.Heartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-beat.Done():
+				return
+			case <-ticker.C:
+				ctx, end := context.WithTimeout(beat, opts.Heartbeat)
+				err := s.beatDaemon(ctx, token, host, opts.Lease, false)
+				end()
+				if err != nil && beat.Err() == nil && opts.OnError != nil {
+					opts.OnError(fmt.Errorf("renew scheduler daemon heartbeat: %w", err))
+				}
+			}
+		}
+	}()
+	return func() {
+		stop()
+		<-done
+		ctx, end := context.WithTimeout(context.Background(), 5*time.Second)
+		defer end()
+		_, _ = s.db.Exec(ctx, `DELETE FROM scheduler_daemons WHERE token=?`, token)
+	}
 }
 
 func (s *Store) work(claimCtx, active context.Context, runner Runner, owner string, opts WorkerOptions, claimNext func(string) (*Claim, error)) {

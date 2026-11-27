@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,10 +25,10 @@ import (
 // DefaultJobsPollInterval is the background polling cadence for JobsView.
 const DefaultJobsPollInterval = 5 * time.Second
 
-// JobItem extends scheduler.Job with optional fields omitted when empty.
+// JobItem is one scheduled job as the view renders it: the scheduler's job
+// with PinStatus and Breaker filled in by the backend.
 type JobItem struct {
 	scheduler.Job
-	LastProbeHealth, BreakerState string
 }
 
 // BlockedItem pairs a pending scheduler approval with display metadata.
@@ -399,11 +400,12 @@ func (v *JobsView) View(width, height int) string {
 		start := windowStart(v.sel[0], n, len(v.snap.Jobs))
 		for i := start; i < min(len(v.snap.Jobs), start+n); i++ {
 			j, sel := v.snap.Jobs[i], v.section == sectionJobs && i == v.sel[0]
-			line := fmt.Sprintf("%s%s [%s] · %s · next %s · last %s", selPtr(sel), fallback(SafeLine(j.Name), shortID(j.ID)), formatJobStatus(j.State), formatSchedulePlain(j.Schedule), formatNextRun(j.NextRunAt, now), formatLastRun(j.LastRun))
+			state := displayJobState(j.Job)
+			line := fmt.Sprintf("%s%s [%s] · %s · next %s · last %s", selPtr(sel), fallback(SafeLine(j.Name), shortID(j.ID)), formatJobStatus(state), formatSchedulePlain(j.Schedule), formatNextRun(j.NextRunAt, now), formatLastRun(j.LastRun))
 			st := v.theme.Body
 			if sel {
 				st = v.theme.Selected
-			} else if j.State == string(scheduler.WaitingApproval) || j.State == "needs_repin" {
+			} else if state == string(scheduler.WaitingApproval) || state == "needs_repin" {
 				st = v.theme.Warn
 			} else if j.State == string(scheduler.Failed) {
 				st = v.theme.Err
@@ -478,21 +480,32 @@ func (v *JobsView) renderJobDetail(j JobItem, w int) []string {
 		}
 		add("Pinned policy", pin)
 	}
+	if j.PinStatus != "" {
+		add("Pins", SafeLine(string(j.PinStatus)))
+	}
 	if j.ToolAllowlist != nil {
 		add("Pinned tools", SafeLine(strings.TrimSpace(*j.ToolAllowlist)))
 	}
-	probe := ""
-	if j.ProbeSpec != nil {
-		probe = SafeLine(strings.TrimSpace(*j.ProbeSpec))
+	switch {
+	case j.Probe != nil:
+		add("Probe", formatProbe(*j.Probe))
+	case j.ProbeSpec != nil:
+		add("Probe", "unreadable probe pin — repin the job")
 	}
-	if h := SafeLine(strings.TrimSpace(j.LastProbeHealth)); h != "" {
-		if probe != "" {
-			probe += " · "
+	if p := j.LastProbe; p != nil {
+		last := SafeLine(p.Health.Summary())
+		if p.ExitCode != nil {
+			last += fmt.Sprintf(" (exit %d)", *p.ExitCode)
 		}
-		probe += "health: " + h
+		add("Last probe", last+" · "+formatRelativeAge(p.At, v.nowFn()))
 	}
-	add("Probe", probe)
-	add("Breaker", SafeLine(strings.TrimSpace(j.BreakerState)))
+	if b := j.Breaker; b != nil {
+		breaker := fmt.Sprintf("%d/%d runs · %d/%d tokens this UTC hour", b.LLMRuns, b.Limits.RunsPerHour, b.Tokens, b.Limits.TokensPerHour)
+		if b.OpenUntil != nil {
+			breaker += " · OPEN until " + b.OpenUntil.UTC().Format("15:04 UTC")
+		}
+		add("Breaker", breaker)
+	}
 	if j.LastRun != nil {
 		add("Last summary", cardLine(j.LastRun.Summary, 140))
 	}
@@ -559,6 +572,20 @@ func (m *RecoveryInspectModal) View(maxWidth, maxHeight int) string {
 	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, w+4)).Render(strings.Join(rows[m.scroll:min(len(rows), m.scroll+vis)], "\n")), maxWidth)
 }
 
+// StoreJobsOptions configures a StoreJobsBackend.
+type StoreJobsOptions struct {
+	DB                 *state.Store
+	Scheduler          *scheduler.Store
+	Recovery           *recovery.Engine
+	RecoveryConfigured bool
+	RecoveryNote       string
+	// LoadPolicyAuth loads the current policy and authority; it is used to
+	// verify job pins and to decide approvals.
+	LoadPolicyAuth func(context.Context) (authority.Authority, sp.EffectivePolicy, error)
+	// BreakerLimits are the configured global probe-breaker caps.
+	BreakerLimits scheduler.BreakerLimits
+}
+
 // StoreJobsBackend adapts scheduler.Store and optional recovery.Engine to JobsBackend.
 type StoreJobsBackend struct {
 	db             *state.Store
@@ -567,17 +594,19 @@ type StoreJobsBackend struct {
 	recConfigured  bool
 	recNote        string
 	loadPolicyAuth func(context.Context) (authority.Authority, sp.EffectivePolicy, error)
+	limits         scheduler.BreakerLimits
 }
 
-func NewStoreJobsBackend(db *state.Store, sched *scheduler.Store, rec *recovery.Engine, recConfigured bool, recNote string, loadPolicyAuth func(context.Context) (authority.Authority, sp.EffectivePolicy, error)) *StoreJobsBackend {
-	return &StoreJobsBackend{db, sched, rec, recConfigured, recNote, loadPolicyAuth}
+func NewStoreJobsBackend(o StoreJobsOptions) *StoreJobsBackend {
+	return &StoreJobsBackend{o.DB, o.Scheduler, o.Recovery, o.RecoveryConfigured, o.RecoveryNote, o.LoadPolicyAuth, o.BreakerLimits}
 }
 
 func (b *StoreJobsBackend) Poll(ctx context.Context) (JobsSnapshot, error) {
 	snap := JobsSnapshot{RecoveryConfigured: b.recConfigured, RecoveryNote: b.recNote}
+	var auth authority.Authority
 	if b.loadPolicyAuth != nil {
-		if _, pol, err := b.loadPolicyAuth(ctx); err == nil {
-			snap.CurrentPolicyHash = pol.Hash
+		if a, pol, err := b.loadPolicyAuth(ctx); err == nil {
+			auth, snap.CurrentPolicyHash = a, pol.Hash
 		}
 	}
 	if b.sched != nil {
@@ -585,12 +614,19 @@ func (b *StoreJobsBackend) Poll(ctx context.Context) (JobsSnapshot, error) {
 		if err != nil {
 			return snap, err
 		}
-		snap.ActiveLeases, snap.DaemonRunning, snap.QueueDepth = len(st.Owners), len(st.Owners) > 0, st.QueueDepth
-		names, pins := map[string]string{}, map[string]string{}
+		snap.ActiveLeases, snap.DaemonRunning, snap.QueueDepth = len(st.Owners), st.DaemonRunning(), st.QueueDepth
+		names := map[string]string{}
 		for _, j := range st.Jobs {
 			names[j.ID] = j.Name
-			if j.PinnedPolicyHash != nil {
-				pins[j.ID] = *j.PinnedPolicyHash
+			if auth != nil {
+				if pins, err := j.CheckPins(ctx, auth); err == nil {
+					j.PinStatus = pins
+				}
+			}
+			if j.Probe != nil {
+				if br, err := b.sched.ProbeBreaker(ctx, j, b.limits); err == nil {
+					j.Breaker = &br
+				}
 			}
 			snap.Jobs = append(snap.Jobs, JobItem{Job: j})
 		}
@@ -603,8 +639,9 @@ func (b *StoreJobsBackend) Poll(ctx context.Context) (JobsSnapshot, error) {
 			if !a.Request.ExpiresAt.IsZero() {
 				item.CreatedAt = a.Request.ExpiresAt.Add(-15 * time.Minute)
 			}
-			if pin := pins[a.JobID]; pin != "" && snap.CurrentPolicyHash != "" && pin != snap.CurrentPolicyHash {
-				item.PolicyChanged, item.PolicyReason = true, "security policy changed since job was pinned"
+			// Decide refuses an approval reviewed under another policy.
+			if snap.CurrentPolicyHash != "" && a.PolicyHash() != snap.CurrentPolicyHash {
+				item.PolicyChanged, item.PolicyReason = true, "security policy changed since this card was reviewed"
 			}
 			snap.Blocked = append(snap.Blocked, item)
 		}
@@ -718,6 +755,36 @@ func recoveryToolAction(base string, op recovery.Operation) string {
 		return base + "_service"
 	}
 	return base
+}
+
+// displayJobState shows a job whose pins no longer verify as needing a
+// repin unless a run is in flight or waiting for the operator.
+func displayJobState(j scheduler.Job) string {
+	switch j.State {
+	case string(scheduler.WaitingApproval), string(scheduler.Running), string(scheduler.Queued):
+		return j.State
+	}
+	if j.PinStatus != "" && j.PinStatus != scheduler.PinsCurrent {
+		return "needs_repin"
+	}
+	return j.State
+}
+
+// formatProbe renders the pinned probe: a fixed argv run with no shell.
+func formatProbe(p scheduler.ProbeSpec) string {
+	args := make([]string, len(p.Argv))
+	for i, a := range p.Argv {
+		a = SafeLine(a)
+		if a == "" || strings.ContainsAny(a, " \t'\"\\") {
+			a = strconv.Quote(a)
+		}
+		args[i] = a
+	}
+	out := strings.Join(args, " ") + fmt.Sprintf(" · expect exit %d", p.ExitCode)
+	if p.StdoutPattern != "" {
+		out += " · stdout ~ /" + SafeLine(p.StdoutPattern) + "/"
+	}
+	return out + " · timeout " + p.Timeout.String()
 }
 
 func selPtr(sel bool) string { return map[bool]string{true: "▸ ", false: "  "}[sel] }

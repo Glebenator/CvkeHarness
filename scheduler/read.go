@@ -138,7 +138,19 @@ type Owner struct {
 	LeaseUntil time.Time `json:"lease_until"`
 }
 
+// Daemon is a live "daemon run" process, from its own heartbeat: a daemon
+// with no job leased is still running.
+type Daemon struct {
+	Token      string    `json:"token"`
+	Host       string    `json:"host"`
+	PID        int       `json:"pid"`
+	StartedAt  time.Time `json:"started_at"`
+	Heartbeat  time.Time `json:"heartbeat"`
+	AliveUntil time.Time `json:"alive_until"`
+}
+
 type Snapshot struct {
+	Daemons          []Daemon        `json:"daemons"`
 	Owners           []Owner         `json:"owners"`
 	QueueDepth       int             `json:"queue_depth"`
 	PendingApprovals int             `json:"pending_approvals"`
@@ -160,7 +172,19 @@ func (s *Store) Status(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	status := Snapshot{Owners: owners}
+	rows, err = s.db.Query(ctx, `SELECT token,host,pid,started_at,heartbeat_at,alive_until FROM scheduler_daemons
+		WHERE alive_until>? ORDER BY started_at,token`, now)
+	daemons, err := collect(rows, err, func(row scanner) (Daemon, error) {
+		var d Daemon
+		var started, beat, alive int64
+		err := row.Scan(&d.Token, &d.Host, &d.PID, &started, &beat, &alive)
+		d.StartedAt, d.Heartbeat, d.AliveUntil = time.Unix(0, started).UTC(), time.Unix(0, beat).UTC(), time.Unix(0, alive).UTC()
+		return d, err
+	})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	status := Snapshot{Daemons: daemons, Owners: owners}
 	err = s.db.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM scheduler_jobs j LEFT JOIN scheduler_runs r ON r.job_id=j.id
 			AND r.status IN ('queued','running','waiting_approval') WHERE j.enabled=1 AND
@@ -187,6 +211,9 @@ func (s *Store) Status(ctx context.Context) (Snapshot, error) {
 	}
 	return status, err
 }
+
+// DaemonRunning reports whether any daemon heartbeat is live.
+func (s Snapshot) DaemonRunning() bool { return len(s.Daemons) > 0 }
 
 type WebhookFailure struct {
 	Count  int       `json:"count"`

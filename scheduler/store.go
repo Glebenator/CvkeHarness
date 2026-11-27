@@ -168,6 +168,11 @@ var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.S
 	`ALTER TABLE scheduler_runs ADD COLUMN breaker_skipped INTEGER NOT NULL DEFAULT 0 CHECK(breaker_skipped IN (0,1))`,
 	`CREATE INDEX scheduler_probe_budget ON scheduler_runs(job_id,llm_window) WHERE llm_window IS NOT NULL`,
 	`CREATE INDEX scheduler_probe_history ON scheduler_runs(job_id,probe_at DESC) WHERE probe_at IS NOT NULL`,
+), state.SQL(
+	`CREATE TABLE scheduler_daemons (
+		token TEXT PRIMARY KEY, host TEXT NOT NULL, pid INTEGER NOT NULL, started_at INTEGER NOT NULL,
+		heartbeat_at INTEGER NOT NULL, alive_until INTEGER NOT NULL
+	) STRICT`,
 )}}
 
 func nextRun(schedule string, now time.Time) (time.Time, error) {

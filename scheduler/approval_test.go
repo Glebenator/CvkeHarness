@@ -162,10 +162,17 @@ func TestExpiredAndChangedPolicyInvalidateWaitingRuns(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := onlyPending(t, s, auth)
+			if a.PolicyHash() != auth.Policy().Hash {
+				t.Fatalf("pending card policy %q, reviewed under %q", a.PolicyHash(), auth.Policy().Hash)
+			}
 			if tc.name == "expired" {
 				clock.advance(authority.MaxGrantTTL)
 			} else {
 				auth = testAuthority(t, s, sp.ProfileExtraStrict)
+				// The drift a caller can flag before Decide refuses it.
+				if a.PolicyHash() == auth.Policy().Hash {
+					t.Fatal("policy change not visible on the pending card")
+				}
 			}
 			if err := s.Decide(t.Context(), a, yes, auth); !errors.Is(err, tc.err) {
 				t.Fatalf("decision error = %v", err)

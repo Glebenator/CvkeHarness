@@ -137,6 +137,14 @@ func daemonStatus(c *cobra.Command, _ *state.Store, s *scheduler.Store, _ []stri
 		return writeJobJSON(c, status)
 	}
 	out := c.OutOrStdout()
+	if status.DaemonRunning() {
+		for _, d := range status.Daemons {
+			fmt.Fprintf(out, "Daemon: running on %s (pid %d) since %s   Last heartbeat: %s\n",
+				safeLine(d.Host), d.PID, jobTime(&d.StartedAt), jobTime(&d.Heartbeat))
+		}
+	} else {
+		fmt.Fprintln(out, "Daemon: not running. Start it with cvkeharness daemon run.")
+	}
 	fmt.Fprintf(out, "Active leases: %d   Ready to run: %d   Pending approval: %d\n",
 		len(status.Owners), status.QueueDepth, status.PendingApprovals)
 	if failure := status.WebhookFailure; failure != nil {

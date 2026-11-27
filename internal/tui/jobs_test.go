@@ -136,7 +136,8 @@ func TestJobsPauseResumeAndRunNowConfirmation(t *testing.T) {
 	next := clk.Now().Add(15 * time.Minute)
 	pin := "abcdef0123456789"
 	toolsPin := "shell,file_read"
-	probe := "http://localhost:8080/health"
+	probe := &scheduler.ProbeSpec{Argv: []string{"/usr/bin/systemctl", "is-active", "--quiet", "nginx"}, Timeout: 5 * time.Second}
+	exit0 := 0
 	b := &fakeJobsBackend{snap: tui.JobsSnapshot{
 		DaemonRunning:     true,
 		ActiveLeases:      1,
@@ -145,15 +146,16 @@ func TestJobsPauseResumeAndRunNowConfirmation(t *testing.T) {
 			Job: scheduler.Job{
 				ID: "job-1", Definitions: scheduler.Definitions{Name: "nightly-disk-check", Schedule: "every 15m", Prompt: "Check /var/log disk usage"},
 				Enabled: true, State: "scheduled", NextRunAt: &next,
-				PinnedPolicyHash: &pin, ToolAllowlist: &toolsPin, ProbeSpec: &probe,
+				PinnedPolicyHash: &pin, ToolAllowlist: &toolsPin, Probe: probe, PinStatus: scheduler.PinsCurrent,
+				LastProbe: &scheduler.ProbeResult{Health: scheduler.ProbeHealthy, At: clk.Now().Add(-time.Minute), ExitCode: &exit0},
+				Breaker:   &scheduler.BreakerState{Limits: scheduler.BreakerLimits{RunsPerHour: 3, TokensPerHour: 50000}, LLMRuns: 1, Tokens: 1200},
 			},
-			LastProbeHealth: "healthy",
-			BreakerState:    "closed",
 		}},
 	}}
 	s, _ := newJobsTestShell(clk, b, 100, 30)
 	frame := s.View()
-	for _, want := range []string{"nightly-disk-check", "Every 15m", "in 15m", "abcdef012345 (current)", "shell,file_read", "healthy", "closed"} {
+	for _, want := range []string{"nightly-disk-check", "Every 15m", "in 15m", "abcdef012345 (current)", "Pins: current", "shell,file_read",
+		"/usr/bin/systemctl is-active --quiet nginx · expect exit 0 · timeout 5s", "probe healthy (exit 0) · 1m ago", "1/3 runs · 1200/50000 tokens"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("Jobs view missing %q:\n%s", want, frame)
 		}
@@ -337,18 +339,34 @@ func TestJobsStoreBackendSchedulerApprovalEndToEnd(t *testing.T) {
 	}()
 	<-runCtx.Done()
 	_ = runErr
-	// Wait briefly for the worker to persist waiting_approval.
-	deadline := time.Now().Add(2 * time.Second)
+	// Wait for the worker to persist waiting_approval (the test deadline
+	// bounds a worker that never does).
 	for {
-		if pend, _ := sched.Pending(ctx); len(pend) == 1 || time.Now().After(deadline) {
+		if pend, _ := sched.Pending(ctx); len(pend) == 1 {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 
-	backend := tui.NewStoreJobsBackend(db, sched, nil, false, "", func(context.Context) (authority.Authority, sp.EffectivePolicy, error) {
+	// A card reviewed under another policy is flagged before Decide would
+	// refuse it.
+	strictPol, err := sp.Resolve(&sp.Selection{Version: sp.SchemaVersion, Profile: sp.ProfileExtraStrict})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drift, err := tui.NewStoreJobsBackend(tui.StoreJobsOptions{DB: db, Scheduler: sched, LoadPolicyAuth: func(context.Context) (authority.Authority, sp.EffectivePolicy, error) {
+		return auth, strictPol, nil
+	}}).Poll(ctx)
+	if err != nil || len(drift.Blocked) != 1 || !drift.Blocked[0].PolicyChanged {
+		t.Fatalf("approval policy drift not flagged: %+v, %v", drift.Blocked, err)
+	}
+
+	backend := tui.NewStoreJobsBackend(tui.StoreJobsOptions{DB: db, Scheduler: sched, LoadPolicyAuth: func(context.Context) (authority.Authority, sp.EffectivePolicy, error) {
 		return auth, pol, nil
-	})
+	}})
+	if snap, err := backend.Poll(ctx); err != nil || len(snap.Blocked) != 1 || snap.Blocked[0].PolicyChanged {
+		t.Fatalf("current-policy card flagged as drifted: %+v, %v", snap.Blocked, err)
+	}
 	s, _ := newJobsTestShell(clk, backend, 100, 30)
 	if s.Approvals().Badge() != "1" {
 		t.Fatalf("expected 1 real scheduled pending approval, got badge %q", s.Approvals().Badge())
@@ -466,8 +484,9 @@ func TestJobsGoldenSnapshots(t *testing.T) {
 	clk := newFakeClock()
 	next := clk.Now().Add(15 * time.Minute)
 	pin := "f4e3d2c1b0a987654321"
-	toolsPin := "shell,file_read"
-	probe := "http://127.0.0.1:8080/healthz"
+	toolsPin := "file_read,service_inspect"
+	exit3 := 3
+	probe := &scheduler.ProbeSpec{Argv: []string{"/usr/bin/systemctl", "is-active", "nginx"}, Timeout: 5 * time.Second, StdoutPattern: "^active$"}
 	snap := tui.JobsSnapshot{
 		DaemonRunning:      false,
 		CurrentPolicyHash:  pin,
@@ -476,10 +495,11 @@ func TestJobsGoldenSnapshots(t *testing.T) {
 			Job: scheduler.Job{
 				ID: "job-001", Definitions: scheduler.Definitions{Name: "check-nginx-health", Schedule: "every 15m", Prompt: "Verify nginx workers and TLS expiry"},
 				Enabled: true, State: string(scheduler.WaitingApproval), NextRunAt: &next,
-				PinnedPolicyHash: &pin, ToolAllowlist: &toolsPin, ProbeSpec: &probe,
-				LastRun: &scheduler.Run{ID: "run-01", Status: scheduler.WaitingApproval, Summary: "Operator approval required."},
+				PinnedPolicyHash: &pin, ToolAllowlist: &toolsPin, Probe: probe, PinStatus: scheduler.PinsCurrent,
+				LastProbe: &scheduler.ProbeResult{Health: scheduler.ProbeExitMismatch, At: clk.Now().Add(-2 * time.Minute), ExitCode: &exit3},
+				Breaker:   &scheduler.BreakerState{Limits: scheduler.BreakerLimits{RunsPerHour: 3, TokensPerHour: 50000}, LLMRuns: 1, Tokens: 4200},
+				LastRun:   &scheduler.Run{ID: "run-01", Status: scheduler.WaitingApproval, Summary: "Operator approval required."},
 			},
-			LastProbeHealth: "ok (200)",
 		}},
 		Blocked: []tui.BlockedItem{{
 			Approval:  scheduler.Approval{JobID: "job-001", RunID: "run-01", Request: sampleTier1Req(clk.Now())},
@@ -506,7 +526,8 @@ func TestHostileStringsInJobsAndRecoveryNeverLeak(t *testing.T) {
 		return lbl + "\x1b[31mRED\x1b[0m\x1b]8;;https://evil.invalid\x07LINK\x1b]8;;\x07\u202Ebidi\u2066\U000E0041 " + rawSecret + " " + strings.Repeat("Z", 5000)
 	}
 	clk := newFakeClock()
-	pin, toolsPin, probe := hostile("pin"), hostile("tools"), hostile("probe")
+	pin, toolsPin, probeSpec := hostile("pin"), hostile("tools"), hostile("probe")
+	probe := &scheduler.ProbeSpec{Argv: []string{"/bin/" + hostile("argv0"), hostile("arg")}, StdoutPattern: hostile("pattern"), Timeout: time.Second}
 	req := sampleTier1Req(clk.Now())
 	req.Card.Summary = hostile("card-sum")
 	op := recovery.Operation{
@@ -519,10 +540,11 @@ func TestHostileStringsInJobsAndRecoveryNeverLeak(t *testing.T) {
 			Jobs: []tui.JobItem{{
 				Job: scheduler.Job{
 					ID: "j1", Definitions: scheduler.Definitions{Name: hostile("job"), Schedule: "every 5m", Prompt: hostile("prompt")},
-					Enabled: true, State: "scheduled", PinnedPolicyHash: &pin, ToolAllowlist: &toolsPin, ProbeSpec: &probe,
-					LastRun: &scheduler.Run{Status: scheduler.Failed, Summary: hostile("runsum")},
+					Enabled: true, State: "scheduled", PinnedPolicyHash: &pin, ToolAllowlist: &toolsPin, ProbeSpec: &probeSpec, Probe: probe,
+					PinStatus: scheduler.PinStatus(hostile("pins")),
+					LastProbe: &scheduler.ProbeResult{Health: scheduler.ProbeHealth(hostile("health")), At: clk.Now()},
+					LastRun:   &scheduler.Run{Status: scheduler.Failed, Summary: hostile("runsum")},
 				},
-				LastProbeHealth: hostile("health"), BreakerState: hostile("breaker"),
 			}},
 			Blocked:  []tui.BlockedItem{{Approval: scheduler.Approval{JobID: "j1", Request: req}, JobName: hostile("bjob"), CreatedAt: clk.Now()}},
 			Recovery: []tui.RecoveryItem{{Record: op.OperationRecord, PathCount: 1}},
@@ -551,3 +573,84 @@ func TestHostileStringsInJobsAndRecoveryNeverLeak(t *testing.T) {
 }
 
 var _ = errors.New
+
+// TestJobsStoreBackendReportsIdleDaemonPinsProbeAndDrift reads a real store:
+// an idle daemon is running, pins are verified against the current policy,
+// the probe breaker is filled in, and a policy change shows as a repin.
+func TestJobsStoreBackendReportsIdleDaemonPinsProbeAndDrift(t *testing.T) {
+	ctx := t.Context()
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sched, err := scheduler.New(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(p sp.Profile) (authority.Authority, sp.EffectivePolicy) {
+		pol, err := sp.Resolve(&sp.Selection{Version: sp.SchemaVersion, Profile: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		auth, err := authority.New(ctx, db, authority.Options{Policy: pol})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return auth, pol
+	}
+	auth, pol := resolve(sp.ProfileReasonable)
+	probe := &scheduler.ProbeSpec{Argv: []string{"/usr/bin/true"}, Timeout: time.Second}
+	if _, err := sched.CreatePinnedProbe(ctx, scheduler.Definitions{Name: "probe-job", Schedule: "every 1h", Prompt: "check"}, []string{"file_read"}, probe, auth); err != nil {
+		t.Fatal(err)
+	}
+	limits := scheduler.BreakerLimits{RunsPerHour: 3, TokensPerHour: 50000}
+	backend := func(a authority.Authority, p sp.EffectivePolicy) *tui.StoreJobsBackend {
+		return tui.NewStoreJobsBackend(tui.StoreJobsOptions{DB: db, Scheduler: sched, BreakerLimits: limits,
+			LoadPolicyAuth: func(context.Context) (authority.Authority, sp.EffectivePolicy, error) { return a, p, nil }})
+	}
+
+	snap, err := backend(auth, pol).Poll(ctx)
+	if err != nil || snap.DaemonRunning {
+		t.Fatalf("no daemon yet: %+v, %v", snap, err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	served := make(chan error, 1)
+	go func() {
+		served <- sched.Serve(runCtx, func(context.Context, scheduler.Claim) (scheduler.Result, error) {
+			return scheduler.Result{}, errors.New("nothing is due")
+		}, scheduler.WorkerOptions{Lease: time.Hour})
+	}()
+	for !snap.DaemonRunning {
+		if snap, err = backend(auth, pol).Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if snap.ActiveLeases != 0 || len(snap.Jobs) != 1 {
+		t.Fatalf("idle daemon snapshot: %+v", snap)
+	}
+	j := snap.Jobs[0]
+	if j.PinStatus != scheduler.PinsCurrent || j.Probe == nil || j.Breaker == nil || j.Breaker.Limits != limits {
+		t.Fatalf("job decoration: pins=%q probe=%+v breaker=%+v", j.PinStatus, j.Probe, j.Breaker)
+	}
+
+	strict, strictPol := resolve(sp.ProfileExtraStrict)
+	drift, err := backend(strict, strictPol).Poll(ctx)
+	if err != nil || drift.Jobs[0].PinStatus != scheduler.PinsPolicyChanged {
+		t.Fatalf("policy drift not reported: %+v, %v", drift.Jobs, err)
+	}
+	clk := newFakeClock()
+	s, _ := newJobsTestShell(clk, backend(strict, strictPol), 100, 30)
+	frame := s.View()
+	for _, want := range []string{"Scheduler daemon active", "[needs repin]", "Pins: needs repin (policy hash mismatch)", "/usr/bin/true · expect exit 0", "0/3 runs"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("Jobs view missing %q:\n%s", want, frame)
+		}
+	}
+	cancel()
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+}

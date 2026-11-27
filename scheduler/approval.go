@@ -35,6 +35,11 @@ type Approval struct {
 	grantUntil                        int64
 }
 
+// PolicyHash is the security policy hash the card was reviewed under. Decide
+// refuses an approval when the current policy hash differs, so a caller can
+// flag the drift before asking the operator.
+func (a Approval) PolicyHash() string { return a.policy }
+
 const approvalColumns = `j.id,r.id,a.id,a.request,a.expires_at,a.policy_hash,a.card_mac,a.request_mac,
 	coalesce(a.grant_id,''),coalesce(a.grant_until,0),coalesce(a.grant_mac,'')`
 const approvalJoin = ` FROM scheduler_approvals a JOIN scheduler_runs r ON r.id=a.run_id AND r.approval_id=a.id

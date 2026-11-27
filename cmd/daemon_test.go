@@ -1,12 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/scheduler"
 	"github.com/glebenator/cvkeharness/tools"
@@ -180,5 +182,56 @@ func TestDaemonUnitDirectives(t *testing.T) {
 	var parsed struct{ XMLName xml.Name }
 	if err := xml.Unmarshal([]byte(plist), &parsed); err != nil || parsed.XMLName.Local != "plist" {
 		t.Fatalf("invalid plist: %v", err)
+	}
+}
+
+// TestDaemonStatusReportsIdleDaemon: a running daemon with nothing to lease
+// is reported as running by its heartbeat, and as stopped once it exits.
+func TestDaemonStatusReportsIdleDaemon(t *testing.T) {
+	setupCmdHome(t)
+	if code, _, errOut := runRootCmd(t, "config", "init"); code != 0 {
+		t.Fatal(errOut)
+	}
+	if code, out, errOut := runRootCmd(t, "daemon", "status"); code != 0 || !strings.Contains(out, "Daemon: not running") {
+		t.Fatalf("daemon status before start exited %d: %s %s", code, out, errOut)
+	}
+	db, store, err := openJobs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- store.Serve(ctx, func(context.Context, scheduler.Claim) (scheduler.Result, error) {
+			return scheduler.Result{}, nil
+		}, scheduler.WorkerOptions{Lease: time.Hour})
+	}()
+	for {
+		status, err := store.Status(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.DaemonRunning() {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	code, out, errOut := runRootCmd(t, "daemon", "status")
+	if code != 0 || !strings.Contains(out, "Daemon: running on ") || !strings.Contains(out, "Active leases: 0") {
+		t.Fatalf("idle daemon status exited %d: %s %s", code, out, errOut)
+	}
+	code, out, errOut = runRootCmd(t, "daemon", "status", "--json")
+	var snap scheduler.Snapshot
+	if code != 0 || json.Unmarshal([]byte(out), &snap) != nil || len(snap.Daemons) != 1 {
+		t.Fatalf("daemon status --json exited %d: %s %s", code, out, errOut)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := runRootCmd(t, "daemon", "status"); code != 0 || !strings.Contains(out, "Daemon: not running") {
+		t.Fatalf("stopped daemon still reported: %s", out)
 	}
 }
