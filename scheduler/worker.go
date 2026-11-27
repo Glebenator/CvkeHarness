@@ -205,7 +205,10 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if pending.Valid && (r.status == Succeeded || (r.status == Failed && (r.code == CodeApproval || r.code == CodeNone))) {
+		// A Runner may return the agent's deferred error directly.
+		// The staged card is authoritative for generic execution errors.
+		canWait := r.code == CodeNone || r.code == CodeApproval || r.code == CodeExecution
+		if pending.Valid && canWait && (r.status == Succeeded || r.status == Failed) {
 			r.status, r.code, r.Summary = WaitingApproval, CodeNone, "Operator approval required. See jobs approvals."
 		} else if pending.Valid {
 			if _, err := tx.Exec(ctx, `UPDATE scheduler_approvals SET state='invalid' WHERE id=?`, pending.String); err != nil {
