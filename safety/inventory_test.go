@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/glebenator/cvkeharness/internal/sandbox"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/tools"
 )
@@ -77,8 +78,12 @@ func TestDefaultRegistryLocalReadOnlyActions(t *testing.T) {
 					if len(effects) == 0 {
 						// Some recovery actions require a saved operation.
 						// Package management and crontab are unsupported on Windows.
+						// crontab never runs confined, so with the sandbox
+						// required (unattended) its reads are refused.
 						unavailable := errors.Is(err, sql.ErrNoRows) ||
-							(runtime.GOOS == "windows" && (tool.Name() == tools.SystemCronManageName || tool.Name() == "package_manage"))
+							(runtime.GOOS == "windows" && (tool.Name() == tools.SystemCronManageName || tool.Name() == "package_manage")) ||
+							(tool.Name() == tools.SystemCronManageName && (action == "list" || action == "show") &&
+								errors.Is(err, tools.ErrNotApprovable) && errors.Is(err, sandbox.ErrUnavailable))
 						if err == nil || !unavailable || tools.IsLocalReadOnly(tool) {
 							t.Errorf("%s returned no effects: %v", action, err)
 						} else {

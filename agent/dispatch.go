@@ -60,7 +60,8 @@ type shellContract interface {
 //   - Precheck (when implemented) refused nothing, Effects succeeded, the
 //     policy verdict (made stricter by the TaintLock) is allow, and a
 //     tools.Reviewer reviewed the call (its card is not shown); or
-//   - the verdict is ask, the broker approved at the card's tier, the
+//   - the verdict is ask (or an allow the tool's tools.ApprovalFloor
+//     raised to ask), the broker approved at the card's tier, the
 //     action was re-derived unchanged, and the Authority minted a
 //     single-use grant for exactly that scope, which is consumed before the
 //     run (generic tools here, the shell tool inside its Run, which the
@@ -103,6 +104,11 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		return a.refuse(ctx, ev, display, err), nil
 	}
 	decision, reason, stop := a.decide(ctx, tool.Name(), args, effects)
+	if floor, ok := tool.(tools.ApprovalFloor); ok && decision == sp.DecisionAllow {
+		if need, why := floor.RequiresApproval(args); need {
+			decision, reason = sp.DecisionAsk, why
+		}
+	}
 	ev.Decision = string(decision)
 	a.emitTool(EventToolStarted, ev)
 	switch decision {

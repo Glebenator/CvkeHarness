@@ -93,6 +93,13 @@ type Assessment struct {
 	localMutationFloor bool
 }
 
+// Executables returns the local commands the command would invoke, as
+// spelled in their argv[0], including those reached through wrappers (env,
+// nohup, exec, timeout, ...) and shells (sh -c). A command whose name is
+// only known at run time is not listed; it adds an unknown-command effect
+// instead.
+func (a Assessment) Executables() []string { return slices.Clone(a.executables) }
+
 // AssessShellCommand computes the effects of exact command bytes under policy.
 // Even when a rule permits an effect, a command outside the read subset still
 // needs explicit approval.

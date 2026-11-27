@@ -31,6 +31,18 @@ type Reviewer interface {
 	Review(ctx context.Context, args json.RawMessage) (approval.EffectCard, error)
 }
 
+// ApprovalFloor is implemented by a tool some of whose calls must never run
+// without a human approval, whatever the policy decides: the generic
+// dispatcher turns an allow into an ask for them, the way it does for a
+// shell command that needs approval (ShellReview.NeedsApproval). The tool's
+// Run must enforce the same floor itself by refusing such a call unless
+// its context is marked WithGrantRequired.
+type ApprovalFloor interface {
+	// RequiresApproval reports whether this call needs an approval and, if
+	// so, why (shown as the approval reason).
+	RequiresApproval(args json.RawMessage) (bool, string)
+}
+
 // LocalReadOnly declares a tool safe to include in the default job allowlist.
 // Return true only if every action is a local read, with no state changes
 // or network egress. Policy still evaluates each individual call.

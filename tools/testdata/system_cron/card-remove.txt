@@ -1,0 +1,30 @@
+========================================================================
+!! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!
+========================================================================
+Target:        ops-box · unknown env (unverified)
+Reversibility: Reversible (can be undone directly)
+Undo:          Add the Before line (also returned in the result) again to restore future runs. Runs
+               missed while it was absent do not happen.
+Why Tier 2:    destructive delete
+Targets:       nightly-backup (re-type), ffffffffffff
+Action:        system_cron_manage — Remove scheduled command nightly-backup from your crontab (it
+               ran daily at 03:00). The crontab sets PATH (non-default).
+Plan SHA-256:  60314dd38eae0d6bbfabcea7ffe295baacce8ca231ba9c81f991467919fbaa36
+
+Command:
+  0 3 * * * /usr/local/bin/backup --dir /srv/app
+  # crontab environment in effect for this entry (set above it):
+  #   MAILTO=ops@example.com
+  #   PATH=/usr/local/bin:/usr/bin:/bin   <- non-default: changes what the command runs
+
+Changes:
+  1. [schedule] remove nightly-backup
+     before: 0 3 * * * /usr/local/bin/backup --dir /srv/app
+
+Effects:
+  1. autonomy.scheduled_changes: remove entry in your crontab (runs unattended after this session)
+     (ffffffffffff)
+  2. filesystem.delete: removes an entry from your crontab (ffffffffffff)
+
+Scope:         Single-use approval.
+========================================================================

@@ -142,7 +142,7 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 	}
 	if err := register(NewSystemCronManage(SystemCronConfig{
 		Authority: cfg.Authority, Home: cfg.Home, WorkDir: cfg.WorkDir, Protected: &set, Host: cfg.Host,
-		OutputBytes: outputBytes, Env: proc.EnvOptions{Scrub: slices.Clone(scrub)},
+		OutputBytes: outputBytes, Env: proc.EnvOptions{Scrub: slices.Clone(scrub)}, Mode: mode,
 	})); err != nil {
 		return nil, err
 	}

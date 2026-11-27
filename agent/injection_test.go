@@ -122,7 +122,11 @@ func newInjEnv(t *testing.T) *injEnv {
 	compose, err := tools.NewComposeManage(tools.ComposeManageConfig{Host: f.opts.Host, Home: f.home, TrustedPath: trusted, Authority: f.auth})
 	must(t, err)
 	f.register(t, compose)
-	cron, err := tools.NewSystemCronManage(tools.SystemCronConfig{Authority: f.auth, Home: f.home, WorkDir: f.work, Host: f.opts.Host, TrustedPath: trusted, Timeout: fakeDeadline})
+	// The fake crontab is a shell script: under -race -p N it can take far
+	// longer than the production 10s to start, so the bound here only
+	// catches a hung fake, never a slow one.
+	cron, err := tools.NewSystemCronManage(tools.SystemCronConfig{Authority: f.auth, Home: f.home, WorkDir: f.work, Host: f.opts.Host,
+		TrustedPath: trusted, Mode: config.SandboxPreferred, Timeout: fakeDeadline})
 	must(t, err)
 	f.register(t, cron)
 

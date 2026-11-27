@@ -17,6 +17,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/systemcron"
 )
@@ -94,6 +95,14 @@ type fakeCronHarness struct {
 	tool      Tool
 }
 
+// fakeCrontabTimeout bounds each fake crontab process. The fake is a shell
+// script that can start slowly under -race -p N; the bound only catches a
+// hung fake (M3).
+const fakeCrontabTimeout = 3 * time.Minute
+
+// newFakeCronHarness builds the tool over a fake crontab on an injected
+// trusted PATH, in the sandbox mode the attended default uses (preferred);
+// mutateCfg may change that.
 func newFakeCronHarness(t *testing.T, initial string, exists bool, profile sp.Profile, mutateCfg func(*SystemCronConfig)) *fakeCronHarness {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -152,7 +161,9 @@ esac
 		WorkDir:     work,
 		Host:        "ops-box",
 		TrustedPath: []string{binDir},
+		Mode:        config.SandboxPreferred,
 		Timeout:     testDeadline,
+		Self:        []string{"/opt/harness-dev/bin/ch-agent"},
 		geteuid:     func() int { return 1000 },
 	}
 	if mutateCfg != nil {
@@ -196,8 +207,28 @@ func (h *fakeCronHarness) store(t *testing.T) string {
 	return string(b)
 }
 
-// dispatchCron drives tool through the exact agent dispatcher flow:
-// Precheck -> Effects -> policy -> Review -> Broker -> Run.
+func (h *fakeCronHarness) setStore(t *testing.T, content string) {
+	t.Helper()
+	if err := os.WriteFile(h.storePath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// approvedRun runs args the way the dispatcher runs an approved call bound
+// to card's plan.
+func (h *fakeCronHarness) approvedRun(t *testing.T, card approval.EffectCard, args json.RawMessage) (Result, error) {
+	t.Helper()
+	ctx := WithGrantRequired(context.Background())
+	if card.PlanDigest != "" {
+		ctx = WithReviewedPlan(ctx, args, card.PlanDigest, time.Now, time.Hour)
+	}
+	return h.tool.Run(ctx, args)
+}
+
+// dispatchCron drives tool through the agent dispatcher's flow:
+// Precheck -> Effects -> policy -> ApprovalFloor -> Review -> Broker ->
+// Run, marked WithGrantRequired on the approval path and bound to the
+// reviewed plan with WithReviewedPlan.
 func dispatchCron(t *testing.T, auth authority.Authority, broker approval.Broker, tool Tool, args json.RawMessage) (status string, card approval.EffectCard, res Result, err error) {
 	t.Helper()
 	ctx := context.Background()
@@ -217,12 +248,22 @@ func dispatchCron(t *testing.T, auth authority.Authority, broker approval.Broker
 	if verdict.Decision == sp.DecisionDeny {
 		return "denied", card, res, errors.New(strings.Join(verdict.Reasons, "; "))
 	}
+	decision, reason := verdict.Decision, strings.Join(verdict.Reasons, "; ")
+	if floor, ok := tool.(ApprovalFloor); ok && decision == sp.DecisionAllow {
+		if need, why := floor.RequiresApproval(args); need {
+			decision, reason = sp.DecisionAsk, why
+		}
+	}
 	card, err = tool.(Reviewer).Review(ctx, args)
 	if err != nil {
 		return "error", card, res, err
 	}
-	if verdict.Decision == sp.DecisionAllow {
-		res, err = tool.Run(ctx, args)
+	runCtx := ctx
+	if card.PlanDigest != "" {
+		runCtx = WithReviewedPlan(ctx, args, card.PlanDigest, time.Now, time.Hour)
+	}
+	if decision == sp.DecisionAllow {
+		res, err = tool.Run(runCtx, args)
 		return "ok", card, res, err
 	}
 	card.Action = tool.Name()
@@ -231,7 +272,7 @@ func dispatchCron(t *testing.T, auth authority.Authority, broker approval.Broker
 	dec, derr := broker.Decide(ctx, approval.Request{
 		ID:        "req-cron",
 		Card:      card,
-		Reason:    strings.Join(verdict.Reasons, "; "),
+		Reason:    reason,
 		ExpiresAt: time.Now().Add(5 * time.Minute),
 	})
 	if derr != nil {
@@ -244,7 +285,10 @@ func dispatchCron(t *testing.T, auth authority.Authority, broker approval.Broker
 	default:
 		return "rejected", card, res, nil
 	}
-	res, err = tool.Run(ctx, args)
+	if dec.Tier < approval.EffectiveTier(card) {
+		return "error", card, res, fmt.Errorf("approved at %v, card requires %v", dec.Tier, approval.EffectiveTier(card))
+	}
+	res, err = tool.Run(WithGrantRequired(runCtx), args)
 	if err != nil {
 		return "error", card, res, err
 	}
@@ -309,8 +353,9 @@ func TestSystemCronEffectsAndCardGoldenAndRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Review failed: %v", err)
 	}
-	if card.Reversibility != approval.Reversible {
-		t.Fatalf("Reversibility = %q, want reversible", card.Reversibility)
+	// Once cron has run the command, removing the entry undoes nothing.
+	if card.Reversibility != approval.ReversibilityUnknown || approval.EffectiveTier(card) != approval.Tier2 {
+		t.Fatalf("Reversibility = %q, tier %v; want unknown at Tier 2", card.Reversibility, approval.EffectiveTier(card))
 	}
 	if card.SalientTarget != "nightly-backup" {
 		t.Fatalf("SalientTarget = %q, want nightly-backup", card.SalientTarget)
@@ -334,11 +379,12 @@ func TestSystemCronEffectsAndCardGoldenAndRoot(t *testing.T) {
 	for _, want := range []string{
 		"ops-box",
 		"daily at 03:00",
-		"unattended after this session",
+		"UNATTENDED and UNCONFINED",
+		"does not undo runs that already happened",
 		"0 3 * * * /usr/local/bin/backup --dir /srv/app",
 		"[schedule] add nightly-backup",
 		"autonomy.scheduled_changes",
-		"Reversible",
+		"Tier 2",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("rendered card missing %q:\n%s", want, rendered)
@@ -369,7 +415,7 @@ func TestSystemCronMaskingInListShowCardAndAudit(t *testing.T) {
 
 	// Default list hides unmanaged line contents and only reports their count.
 	listRaw := json.RawMessage(`{"action":"list"}`)
-	res, err := h.tool.Run(context.Background(), listRaw)
+	res, err := h.approvedRun(t, approval.EffectCard{}, listRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +427,7 @@ func TestSystemCronMaskingInListShowCardAndAudit(t *testing.T) {
 	}
 
 	// list with include_unmanaged: true masks secrets.
-	resInc, err := h.tool.Run(context.Background(), json.RawMessage(`{"action":"list","include_unmanaged":true}`))
+	resInc, err := h.approvedRun(t, approval.EffectCard{}, json.RawMessage(`{"action":"list","include_unmanaged":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +470,7 @@ func TestSystemCronMaskingInListShowCardAndAudit(t *testing.T) {
 	if err := json.Unmarshal([]byte(addRes.Output), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	showRes, err := h.tool.Run(context.Background(), json.RawMessage(fmt.Sprintf(`{"action":"show","id":%q}`, parsed.Entry.ID)))
+	showRes, err := h.approvedRun(t, approval.EffectCard{}, json.RawMessage(fmt.Sprintf(`{"action":"show","id":%q}`, parsed.Entry.ID)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,16 +502,18 @@ func TestSystemCronApprovalPathsAndTOCTOUAndVerifyFailure(t *testing.T) {
 		t.Fatal("deferred add modified crontab")
 	}
 
-	// 3. TOCTOU between Review and Run: concurrent edit aborts with ErrCrontabChanged.
-	if _, err := h.tool.(Reviewer).Review(context.Background(), addRaw); err != nil {
+	// 3. TOCTOU between Review and Run: a concurrent edit makes Run's fresh
+	// plan differ from the reviewed one; nothing is installed.
+	reviewed, err := h.tool.(Reviewer).Review(context.Background(), addRaw)
+	if err != nil {
 		t.Fatal(err)
 	}
 	concurrent := "0 1 * * * echo changed-after-review\n"
 	if err := os.WriteFile(h.storePath, []byte(concurrent), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.tool.Run(context.Background(), addRaw); !errors.Is(err, systemcron.ErrCrontabChanged) {
-		t.Fatalf("expected ErrCrontabChanged after Review->Run race, got %v", err)
+	if _, err := h.approvedRun(t, reviewed, addRaw); !errors.Is(err, errCronChanged) {
+		t.Fatalf("expected errCronChanged after Review->Run race, got %v", err)
 	}
 	if got := h.store(t); got != concurrent {
 		t.Fatalf("crontab overwritten on TOCTOU: %q", got)
