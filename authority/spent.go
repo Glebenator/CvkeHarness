@@ -1,3 +1,5 @@
+// Tracks consumed grant identifiers until their expiry.
+
 package authority
 
 import (

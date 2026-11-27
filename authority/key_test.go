@@ -1,3 +1,5 @@
+// Tests concurrent signing key creation, file validation, and temporary file cleanup.
+
 package authority
 
 import (

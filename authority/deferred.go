@@ -1,3 +1,5 @@
+// Prepares and consumes grants for approvals that resume from the queue.
+
 package authority
 
 import (

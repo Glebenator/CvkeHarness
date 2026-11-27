@@ -1,3 +1,5 @@
+// Signs and verifies record fields with domain-specific message authentication codes.
+
 package authority
 
 import (

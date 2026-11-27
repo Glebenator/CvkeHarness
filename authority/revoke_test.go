@@ -1,3 +1,5 @@
+// Tests that revoked grants can no longer be consumed.
+
 package authority
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux
 
+// Tests Linux process hardening and journald delivery, field limits, and fallback.
+
 package authority
 
 import (

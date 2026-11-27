@@ -1,5 +1,7 @@
 //go:build darwin
 
+// Tests rejection of a signing key with a macOS access control list.
+
 package authority
 
 import (

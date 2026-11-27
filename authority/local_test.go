@@ -1,3 +1,5 @@
+// Tests secret resolution through the local authority.
+
 package authority
 
 import (

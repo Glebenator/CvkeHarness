@@ -1,3 +1,5 @@
+// Tests audit file fallback and best-effort auditing for grants.
+
 package authority
 
 import (

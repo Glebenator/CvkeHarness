@@ -1,5 +1,7 @@
 //go:build darwin
 
+// Checks signing key files for macOS access control lists.
+
 package authority
 
 import (

@@ -1,3 +1,5 @@
+// Loads or creates the signing key and cleans up temporary key files.
+
 package authority
 
 import (

@@ -1,3 +1,5 @@
+// Signs, issues, consumes, and revokes grants bound to a tool scope and policy.
+
 package authority
 
 import (

@@ -1,3 +1,5 @@
+// Constructs the local authority and connects it to policy and secret resolution.
+
 package authority
 
 import (

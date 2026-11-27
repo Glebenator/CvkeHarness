@@ -1,3 +1,5 @@
+// Defines the authority interface and the data for grant scopes and audit events.
+
 package authority
 
 import (

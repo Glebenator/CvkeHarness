@@ -1,5 +1,7 @@
 //go:build unix
 
+// Opens private signing key files and checks Unix ownership and permissions.
+
 package authority
 
 import (

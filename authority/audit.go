@@ -1,3 +1,5 @@
+// Writes audit events and records failures to persist automatic audit entries.
+
 package authority
 
 import (

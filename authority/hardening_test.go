@@ -1,3 +1,5 @@
+// Tests spent-grant tracking, policy checks, and automatic audit behavior.
+
 package authority
 
 import (

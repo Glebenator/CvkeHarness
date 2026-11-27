@@ -1,5 +1,7 @@
 //go:build windows
 
+// Tests rejection of a signing key with a world-readable Windows access control list.
+
 package authority
 
 import (

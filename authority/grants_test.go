@@ -1,3 +1,5 @@
+// Tests grant scope, expiry, policy binding, tamper detection, and concurrent consumption.
+
 package authority
 
 import (

@@ -1,5 +1,7 @@
 //go:build windows
 
+// Opens private signing key files and checks Windows access permissions.
+
 package authority
 
 import (

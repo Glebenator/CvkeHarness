@@ -1,5 +1,7 @@
 //go:build linux
 
+// Applies Linux process hardening and sends audit datagrams to journald.
+
 package authority
 
 import (
