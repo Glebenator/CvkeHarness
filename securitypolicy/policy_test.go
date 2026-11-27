@@ -1,3 +1,5 @@
+// Tests profile defaults, override resolution, policy validation, and summaries.
+
 package securitypolicy
 
 import (

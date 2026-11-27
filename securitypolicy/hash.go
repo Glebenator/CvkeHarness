@@ -1,3 +1,5 @@
+// Hashes the resolved security policy and tracks untrusted roots.
+
 package securitypolicy
 
 import (

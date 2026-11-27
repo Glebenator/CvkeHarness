@@ -1,3 +1,5 @@
+// Combines policy decisions for classified effects and explains the result.
+
 package securitypolicy
 
 import (

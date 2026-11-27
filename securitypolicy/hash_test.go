@@ -1,3 +1,5 @@
+// Tests which policy changes affect the digest and which formats normalize identically.
+
 package securitypolicy
 
 import (

@@ -1,8 +1,4 @@
-// Package securitypolicy resolves a named security profile plus operator
-// overrides and allow/deny lists into one immutable EffectivePolicy, and
-// evaluates classified effects against it with the lattice deny > ask > allow.
-//
-// The package is pure: it performs no I/O and never prints.
+// Package securitypolicy resolves profiles and overrides and evaluates classified tool effects.
 package securitypolicy
 
 import (

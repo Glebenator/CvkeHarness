@@ -1,3 +1,5 @@
+// Defines the classified effect passed to policy evaluation.
+
 package securitypolicy
 
 type Effect struct {

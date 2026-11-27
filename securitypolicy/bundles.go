@@ -1,3 +1,5 @@
+// Defines the default settings for each security profile.
+
 package securitypolicy
 
 import "strconv"
