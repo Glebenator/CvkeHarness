@@ -297,3 +297,27 @@ func TestApprovalModalNarrowFooterKeepsCancel(t *testing.T) {
 		t.Fatalf("a hint was clipped mid-word:\n%s", frame)
 	}
 }
+
+// TestApprovalModalNeverClipsItsPromptWhileReviewing: the help line changes
+// as the card is reviewed (and wraps differently by width); the modal must
+// keep its prompt and bottom border on screen in every state.
+func TestApprovalModalNeverClipsItsPromptWhileReviewing(t *testing.T) {
+	clk := newFakeClock()
+	for w := 44; w <= 100; w += 4 {
+		for _, h := range []int{22, 26, 30} {
+			s, _ := openCard(t, clk, heavyTaintTier2(clk), w, h)
+			_ = s.View()
+			clk.Advance(tui.DefaultInputGuard)
+			for _, k := range []tea.KeyType{tea.KeyEnd, tea.KeyHome, tea.KeyPgDown, tea.KeyPgDown, tea.KeyEnd} {
+				s.Update(tea.KeyMsg{Type: k})
+				frame := s.View()
+				if strings.Contains(frame, "Terminal too small") {
+					continue
+				}
+				if !strings.Contains(frame, "╚") || !strings.Contains(frame, "> _") {
+					t.Fatalf("%dx%d after %v: prompt or border clipped:\n%s", w, h, k, frame)
+				}
+			}
+		}
+	}
+}

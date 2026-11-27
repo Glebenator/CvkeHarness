@@ -718,13 +718,24 @@ func (m *ApprovalModal) renderBottom(w int) []string {
 		cleanIn = "…" + string(rs)
 	}
 	rows = append(rows, clampFrame(m.theme.Bold.Render("> "+cleanIn+"_")+"  "+fbStyle.Render(fbText), w))
+	// The help line changes as the card is reviewed; it is padded to its
+	// tallest variant so the prompt's height (which View reserves before
+	// knowing the review state) never grows.
+	ready, unseenHelp, scrollHelp := "Enter confirms · Ctrl+R rejects · Esc cancels turn",
+		fmt.Sprintf("%d line(s) not shown yet — scroll over them to confirm · Ctrl+R rejects", max(m.unseen, len(m.seenLines), 100)),
+		"Scroll to the end to enable confirmation · Ctrl+R rejects"
+	height := max(len(wrapPlain(ready, w)), len(wrapPlain(unseenHelp, w)), len(wrapPlain(scrollHelp, w)))
+	start := len(rows)
 	switch {
 	case m.reviewed():
-		add(m.theme.Muted, "Enter confirms · Ctrl+R rejects · Esc cancels turn")
+		add(m.theme.Muted, ready)
 	case m.scroll+m.lastBodyH >= len(m.seenLines) && m.unseen > 0:
-		add(m.theme.WarnBold, fmt.Sprintf("%d line(s) not shown yet — scroll over them to enable confirmation · Ctrl+R rejects", m.unseen))
+		add(m.theme.WarnBold, fmt.Sprintf("%d line(s) not shown yet — scroll over them to confirm · Ctrl+R rejects", m.unseen))
 	default:
-		add(m.theme.WarnBold, "Scroll to the end to enable confirmation · Ctrl+R rejects")
+		add(m.theme.WarnBold, scrollHelp)
+	}
+	for len(rows)-start < height {
+		rows = append(rows, "")
 	}
 	return rows
 }
