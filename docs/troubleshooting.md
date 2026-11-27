@@ -61,6 +61,7 @@ Summary: 11 ok, 2 warnings, 1 problem
 | `service_inspect` refused on macOS in scheduled jobs / `sandbox: required` | `launchctl` cannot run under Seatbelt | Check macOS services in an interactive `preferred` session, or inspect service logs with `log_inspect` in scheduled jobs. |
 | `ps cannot run in the macOS sandbox; approve to run it unconfined` | macOS Seatbelt blocks `ps`, `top`, and `lsof` | Approve the Effect Card interactively in Tier B, or run on Linux where `ps` runs in Tier A. |
 | `crontab` read refused in `sandbox: required` / scheduled jobs | `crontab` is set-ID and cannot run in Tier A | Run `cvkeharness cron list` directly on a terminal, or use interactive `sandbox: preferred`. |
+| Reads return after cancellation while the process still has blocked goroutines | A kernel file read on a hung network filesystem or a subprocess stdin reader can stay blocked after cancellation. The reader goroutine remains until the read returns | Restore the filesystem or unblock or close the input source. Restart the harness if the source cannot be recovered. |
 
 ### Policy, approvals, and daemon
 
