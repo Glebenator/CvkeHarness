@@ -1,641 +1,190 @@
 # CvkeHarness
 
-CvkeHarness is a provider-agnostic Go operations agent with two deliberate modes: a bounded `run` command for one task and an interactive `console` for ongoing operator work.
+CvkeHarness is a Go agent harness that lets an LLM inspect and operate Linux and macOS hosts under an explicit security policy, with OS-level confinement for routine reads and human confirmation for mutations.
 
-The runtime is phase-routed, approval-aware, and uses a target-aware operational memory model. It distinguishes the machine running the harness from the system being operated on, keeps operational knowledge behind an explicit review lifecycle, and injects only a compact retrieval brief for the exact active target.
+**What it is:** a single-binary CLI and terminal UI (`cvkeharness`) that mediates every tool call through a strict security policy, renders structured **Effect Cards** for human approval, mints single-use cryptographic grants, confines local read-only commands at the OS level, and journals recoverable changes.
 
-> [!WARNING]
-> CvkeHarness lets a language model propose and run shell commands on your machine and on SSH targets you point it at. Start with the default `reasonable` security profile (or `extra_strict`), review every approval prompt, and try it on disposable hosts first. The permissive profiles (`less_strict`, `minimal`, `yolo`) remove safeguards on purpose. See [security controls](docs/security-controls.md).
+**What it is not:** an autonomous background root agent, a multi-tenant container runtime, or a secret vault. CvkeHarness runs under your user account and never approves mutations automatically unless your policy explicitly allows them.
 
-## What It Does
+> **Upgrading from v1?** v2.0 is a clean rewrite with no backward compatibility and no migration path. v1 config files, state databases, and markdown memory files are not read. Start fresh with `cvkeharness tui` onboarding or `cvkeharness config init`.
 
-- Runs a local agent loop with a compact layered system prompt and tool access
-- Separates one-shot execution from the stateful operations console
-- Supports multiple providers behind a shared provider interface
-- Tracks run history, tool outcomes, routing stats, approvals, and operational memory in SQLite
-- Maintains human-readable managed memory files under `~/.cvkeharness/`
-- Distinguishes the runtime host from remote SSH targets
-- Retrieves target-specific playbooks, cautions, and findings with strict prompt budget caps
-- Fails closed for operational-memory retrieval when the state DB is unavailable
-- Offers typed file recovery, standalone NGINX transactions, guarded SSH port changes, native Btrfs checkpoints, and checked resource arithmetic; see the [recovery operating guide](docs/recovery.md) for supported scope
+## Install and build
 
-## Runtime Model
+Requires **Go 1.26.2** or later (pure Go; no CGo required for SQLite or Linux Landlock/seccomp).
 
-The `run` flow supports these phases:
-
-1. `planning`: an optional model call when routing is enabled
-2. `execution`: the model/tool loop using the configured execution role or a routed selection
-3. `verification`: checks completion evidence for actionable tasks and can trigger a bounded repair
-4. Memory curation: the normal runtime deterministically records structured candidates. The `memory_curation` model phase is used only by an LLM-based curator, not by the default structured memory manager.
-
-The Chat workspace inside `console` uses the same runtime stack with a pinned `chat` phase selection and the same target-aware retrieval/call loop.
-
-For each run, the harness:
-
-1. Classifies the task into a coarse task class such as `inspection`, `debugging`, `shell_heavy`, or `policy_sensitive`
-2. Chooses a model for the active phase from the configured default or the approved learned shortlist
-3. Resolves the active target identity from the prompt and later from observed tool calls such as `ssh host ...`
-4. Loads:
-   - built-in runtime rules
-   - compact compiled guidance from `guidance.md`
-   - a tiny runtime-host summary from canonical state
-   - at most one target summary
-   - at most one primary playbook
-   - at most one caution
-   - at most one fallback finding when no strong playbook exists
-5. Executes the model/tool loop
-6. Records structured outcomes to SQLite
-7. Curates target-aware candidates from verifier-backed outcomes, failures, and typed host probes
-
-## Target-Aware Memory
-
-The current memory system is structured-first rather than semantic-first.
-
-### Identity Model
-
-CvkeHarness distinguishes:
-
-- `runtime_host_id`
-  The machine running CvkeHarness
-- `target_id`
-  The system the agent is acting on
-- `target_kind`
-  `runtime`, `ssh`, `local_container`, or `unknown`
-
-If no remote context is present, the target defaults to the runtime host. When SSH-style context is detected, the harness resolves or creates a provisional target record. Remote targets begin with `environment=unknown`; an operator must bind the environment and remote identity label before target-scoped memory can become active.
-
-### Managed Files
-
-These live under `~/.cvkeharness/`:
-
-- `guidance.md`
-  User-authored operating guidance, collaboration style, and durable runtime boundaries.
-- `targets.md`
-  Generated target inventory and fact view, including the runtime host.
-- `playbooks.md`
-  Generated target-specific procedure view with `Verify`, `Action`, and `Success Checks` sections.
-- `findings.md`
-  Generated findings and candidate view.
-- `cautions.md`
-  Generated target-specific caution and candidate view.
-
-
-### Retrieval Policy
-
-The runtime never injects whole memory files into the prompt.
-
-Structured retrieval always loads:
-
-1. built-in runtime rules
-2. compiled `guidance.md`
-3. one small runtime-host summary
-
-Structured retrieval may additionally load:
-
-1. one target summary
-2. one primary playbook
-3. one caution
-4. one fallback finding when no strong playbook exists
-
-Every retrieval gate requires a live target binding, exact target and environment match, active status, operator or verified trust, unexpired evidence, and a valid integrity hash. Playbooks additionally require a meaningful success check. Candidate, rejected, revoked, expired, untrusted, wrong-scope, and tampered records are excluded from every injection path, including target summaries.
-
-Every retrieved procedure is historical, verify-first context. Operational memory can shape a proposal, but it never creates policy, permission, or approval.
-
-### Persistence Model
-
-The memory content decision is narrow and deterministic.
-
-The runtime writes memory through a controlled pipeline:
-
-- target resolution creates a live runtime record or a provisional remote target
-- typed low-risk probes can create host-fact candidates
-- completion-verifier-backed operational sequences can create playbook candidates
-- concrete failures or policy denials can create short-lived caution candidates
-- narrow reusable notes can create finding candidates
-
-`memory_record_finding` is intentionally narrow:
-
-- it submits a concise, untrusted finding candidate
-- the candidate remains outside prompt retrieval until explicit promotion
-- it cannot create policy, permission, approval, playbooks, or cautions
-
-For a deeper walkthrough, see the [memory model](docs/memory-model.md).
-
-## Human-Readable Files vs Structured State
-
-SQLite at the configured `state_db_path` is canonical for target inventory and operational knowledge. Operational memory fails closed when SQLite is unavailable. `guidance.md` remains user-authored prompt context; the other managed Markdown files are generated views and explicit validated-import material.
-
-The state database in `~/.cvkeharness/state.db` stores:
-
-- run history
-- phase records
-- tool outcomes
-- per-model stats
-- routing candidates
-- model approvals
-- scoped one-time action grants and quarantined legacy command approvals
-- chat sessions, turns, and tool activity
-- user-declared endpoint labels
-- scheduled jobs, job runs, scheduler claims, and system crontab audit records
-- blocked work and redacted telemetry
-- recovery operations, batches, and supervision evidence
-- `targets`
-- `target_aliases`
-- `host_facts`
-- `playbooks`
-- `findings`
-- `cautions`
-- `snapshots`
-
-The runtime never silently reindexes generated Markdown into SQLite. Use `cvkeharness memory export` to regenerate views and `cvkeharness memory import` for an explicit validated replacement. The deprecated `memory reindex` command is only an alias for that explicit import boundary. On first upgrade, legacy Markdown records are quarantined as untrusted candidates rather than activated.
-
-## Quick Start
-
-### Requirements
-
-- Go `1.26.2` or newer
-- One configured provider:
-  - Codex via ChatGPT subscription
-  - OpenRouter
-  - OpenAI API
-  - LM Studio
-
-For ChatGPT subscription-backed Codex access, install the official Codex CLI and sign in first:
-
-```bash
-codex login
-```
-
-Choose `Sign in with ChatGPT`. CvkeHarness reuses the official `~/.codex/auth.json` login cache (or `auth.json` under `CODEX_HOME`, or a connection's explicit `auth_file`) and sends Codex model requests to the ChatGPT Codex backend, so usage follows your ChatGPT/Codex plan rather than a manually pasted OpenAI API key. If you previously used API-key mode in Codex CLI, run `codex logout` and then `codex login` to switch to subscription-backed access.
-
-The setup wizard also reads the Codex `~/.codex/models_cache.json` model cache (or the cache under `CODEX_HOME`). The primary and judge model pickers use that account-scoped catalog and distinguish recent from older cached choices. These are cached models, not a live availability check. If the cache is missing or empty, enter an exact model ID or run Codex to refresh the cache. Existing configured models remain selectable even when absent from the catalog.
-
-### Install
-
-```bash
-go install github.com/glebenator/cvkeharness@latest
-```
-
-This places `cvkeharness` in `$(go env GOPATH)/bin`. The examples below use `./cvkeharness` for a binary built from a clone; drop the `./` when using an installed binary.
-
-### Build
-
-```bash
+```sh
 git clone https://github.com/Glebenator/CvkeHarness.git
 cd CvkeHarness
 go build -o cvkeharness .
+./cvkeharness version
 ```
 
-On Windows, use Go 1.26.2 or newer and build from PowerShell:
+Move `cvkeharness` into a directory on your `PATH` (for example `/usr/local/bin` or `~/.local/bin`).
 
-```powershell
-go build -o cvkeharness.exe .
-.\cvkeharness.exe --help
-.\cvkeharness.exe setup
+## 5-minute quick start
+
+### 1. Configure a provider
+
+Launch the full-screen terminal UI on a clean install to run the 5-step onboarding wizard (provider, secret reference, primary/fast models, security profile, and `doctor` check):
+
+```sh
+cvkeharness tui
 ```
 
-The Windows build includes the CLI/Console and checked arithmetic. The native
-recovery executor currently requires Linux or macOS; Windows omits the
-`recovery_manage` and `recovery_fleet` agent tools and returns an explicit
-unsupported-platform error for executor commands. `recovery calculate` works
-without an executor. Use a Linux build inside WSL2 to test recovery, subject to
-each adapter's filesystem/service requirements. The shell tool currently uses
-POSIX `sh`, so native Windows shell execution also requires `sh` on `PATH`; it
-does not automatically translate commands into PowerShell.
+Or initialize `~/.cvkeharness/config.yaml` from the CLI:
 
-The [platform build workflow](.github/workflows/platform-build.yml) builds and
-runs focused platform checks on Windows, Linux and macOS, and cross-compiles
-Windows ARM64. These checks do not replace the recovery Docker/VM fault labs.
-
-### Initial setup
-
-```bash
-./cvkeharness setup
+```sh
+cvkeharness config init
 ```
 
-Fresh installations must complete setup before opening the console (including Chat and the `tui` alias), running tasks, or starting scheduled work. Missing, empty, incomplete, or unreadable configuration produces a setup-required error instead of creating runtime state. Existing usable configurations continue to work without a new completion flag. Help, Settings for configuration repair, model-independent recovery, and daemon stop/status/uninstall remain available. Codex login runs through the separate official Codex CLI.
+Edit `~/.cvkeharness/config.yaml` to add a connection and `models.primary` (plaintext API keys are refused; use `env://`, `file://`, `exec://`, or `keychain://`):
 
-The setup wizard configures:
-
-- provider
-- Codex CLI ChatGPT login, API key, or local base URL
-- default model
-- security profile (`extra_strict`, `reasonable`, `llm_advisor`, `llm_judge`, `less_strict`, `minimal`, or `yolo`)
-- optional per-control overrides for filesystem, commands, system, network, remote actions, autonomy, credential access, approvals, and limits
-- safety judge or advisor model, defaulting to the primary model with an independent connection/model available
-- optional host scan and dependency planning (daemon installation is Linux-only)
-- initial `guidance.md` profile
-- optional runtime-host machine notes for stable local quirks
-- optional Tavily-backed public web search tools
-- bootstrap of the structured memory files
-
-The basic path skips host probes, model-generated suggestions, and optional integrations. The review shows both models and offers external actions only when you selected them. Setup preserves existing recovery, routing, and security overrides; routing, token/iteration limits, and logging can be edited in Settings. Older non-OpenRouter configurations carrying the obsolete Grok judge default automatically use their primary model instead.
-
-`setup` creates the managed memory surfaces up front in `~/.cvkeharness/`. If generated views are missing or drift from canonical state, normal initialization repairs them from SQLite. A populated legacy Markdown-only installation is migrated once into quarantined candidates.
-
-### Run a task
-
-```bash
-./cvkeharness run "inspect the current process list"
+```yaml
+version: 2
+connections:
+  main:
+    provider: openai
+    api_key: env://OPENAI_API_KEY
+models:
+  primary:
+    connection: main
+    model: gpt-5
+security:
+  version: 2
+  profile: reasonable
 ```
 
-Show why routing chose a model:
+Verify your sandbox, permissions, policy hash, and secret references:
 
-```bash
-./cvkeharness run --explain-routing "debug why journalctl output is empty"
+```sh
+cvkeharness doctor
 ```
 
-### Open the operations console
+Use `cvkeharness doctor --no-resolve` if you want to inspect the configuration without invoking `exec://` or `keychain://` helpers.
 
-```bash
-./cvkeharness console
+### 2. Run a first confined read
+
+Ask a read-only question. Under the default `reasonable` profile, verified read-only tools execute in **Tier A** confinement (Landlock + seccomp on Linux; Seatbelt on macOS) with no approval prompt (**Tier 0**):
+
+```sh
+cvkeharness run "check disk usage and host uptime"
 ```
 
-Open directly on the Chat workspace:
+### 3. Approve a first mutation
 
-```bash
-./cvkeharness console --view chat
+Ask for a change that your profile gates with `ask` (for example restarting a service or editing a file):
+
+```sh
+cvkeharness run "restart nginx on staging"
 ```
 
-## CLI Commands
+CvkeHarness displays an **Effect Card** showing the exact command, affected targets, policy effects, reversibility, and action digest:
 
-### Core commands
+- **Tier 1** (reversible, non-PROD, untainted): press `a` once to approve; any other key rejects.
+- **Tier 2** (PROD target, tainted session, destructive/irreversible/stateful change): re-type the exact highlighted target name and press Enter.
 
-- `cvkeharness setup`
-  Interactive configuration wizard
-- `cvkeharness settings`
-  Open the same Settings workspace used by the console, including configuration repair
-- `cvkeharness run [task]`
-  Run one bounded task through the routed agent runtime, then exit
-- `cvkeharness console`
-  Open the interactive workspace for Chat, approvals, tool activity, verification, history, jobs, runs, and settings
-  - `--view overview|jobs|runs|chat|settings` selects the initial workspace
-  - `cvkeharness tui` remains a compatibility alias during the command transition
-- `cvkeharness redteam`
-  Run a live red-team evaluation harness
-- `cvkeharness scorecard`
-  Generate a deterministic safety scorecard
-- `cvkeharness fuzztool`
-  Run Go fuzz smoke checks for the shell parser and policy and write a report
-- `cvkeharness recovery`
-  Prepare, inspect, apply, and restore typed operations without a model; see the [recovery guide](docs/recovery.md)
-- `cvkeharness jobs`, `cvkeharness daemon`, and `cvkeharness cron`
-  Manage internal scheduled work, its daemon, and the current user's crontab; see the [scheduling guide](docs/scheduled-jobs-and-cron.md)
+Press `Ctrl-C` (or `Esc` in the TUI) to cancel the current turn.
 
-### Chat slash commands
+## Mental model
 
-Slash commands are handled locally and are never sent to the model. In the operations console, type `/` at the start of the Chat composer to open the filtered command palette; use the arrow keys to select and Enter to complete or run a command. Prefix a prompt with `//` to send a literal leading slash.
+Every tool invocation passes through the same pipeline before anything runs on your host:
 
-- `/new` (`/clear` remains an alias)
-  Close the current logical session and start a fresh conversation
-- `/memory`
-  Show bounded previews of the memory sections used by the latest model call
-- `/export`
-  Write the persisted conversation to a private, redacted Markdown file under `~/.cvkeharness/exports/` by default
-- `/tools`
-  List registered capabilities and the current safety mode without implying authorization
-- `/history`
-  Browse saved conversations in the operations console
-- `/help`
-  Show commands available in the Chat workspace
-
-Exports use private file permissions and mask obvious credential patterns. They may still contain private operational context, so review them before sharing.
-
-### Memory commands
-
-- `cvkeharness memory show`
-  Show `guidance.md`, `targets.md`, `playbooks.md`, `findings.md`, `cautions.md`, and snapshot summary
-- `cvkeharness memory inbox`
-  List candidate facts, playbooks, findings, and cautions with provenance and review metadata
-- `cvkeharness memory endpoints`
-  Show endpoint labels saved from direct user declarations in Chat
-- `cvkeharness memory forget-endpoint "<name>"`
-  Forget one saved endpoint label
-- `cvkeharness memory promote|reject|revoke|delete <kind> <id>`
-  Apply the one-way review lifecycle to one exact record
-- `cvkeharness memory export [directory]`
-  Generate Markdown views from canonical SQLite state
-- `cvkeharness memory import [directory]`
-  Validate Markdown and atomically replace canonical operational state
-- `cvkeharness memory rollback <snapshot>`
-  Restore a generated-view snapshot through the validated import boundary
-- `cvkeharness memory target set-environment <target-id> <environment> <remote-identity>`
-  Bind one provisional remote target to operator-confirmed labels
-- `cvkeharness memory reindex`
-  Deprecated alias for explicit `memory import`
-
-### Model commands
-
-- `cvkeharness models favorites`
-  Show saved favorite models
-- `cvkeharness models favorite <model-ref>`
-  Save a favorite model without changing routing approvals
-- `cvkeharness models unfavorite <model-ref>`
-  Remove a model from favorites
-- `cvkeharness models shortlist`
-  Show favorite models, approved models, and learned routing candidates
-- `cvkeharness models recent`
-  Show recently used requested/actual model pairs across runs and chat
-- `cvkeharness models aliases`
-  Show requested models that resolved to different actual models
-- `cvkeharness models approve <model-ref>`
-  Approve a model for future routing
-- `cvkeharness models stats`
-  Show normalized model performance data
-
-For a named connection, use `connection-id::provider/model-id`, such as
-`review-api::openrouter/anthropic/claude-sonnet-4.6`. A bare provider-native model
-ID uses the current Primary connection. The `provider/model-id` form also works
-for legacy configurations or a saved connection whose ID equals the provider.
-
-### Command commands
-
-- `cvkeharness commands list`
-  Show the static shell allowlist, scoped grants, and quarantined legacy approvals
-- `cvkeharness commands approve "<command>"`
-  Approve one exact shell action once for 15 minutes under the current policy/host/principal/directory
-- `cvkeharness commands approve-work <blocked-work-id>`
-  Approve the exact shell or non-shell action captured by blocked work once; the original executor scope remains binding
-
-## Configuration
-
-Config is stored in `~/.cvkeharness/config.yaml`.
-
-Important fields:
-
-- `connections`
-  Named provider access: provider type, endpoint, credential or login-file reference. Multiple connections can use the same provider.
-- `models`
-  Primary, safety judge, safety advisor, classifier, verifier, planning, execution and curation assignments. Each selects a connection/model or explicitly inherits another role. See the [model and Settings guide](docs/models-settings.md).
-- `provider` (legacy model configuration)
-  Use `codex` for ChatGPT subscription-backed Codex access, `openai` for usage-based OpenAI API access, `openrouter` for OpenRouter, or `lmstudio` for a local server.
-- `api_keys`
-  Stores API keys for usage-based providers; subscription-backed `codex` reads the official Codex CLI auth cache instead.
-- `base_url`
-- `default_model`
-- `planning_model`
-- `execution_model`
-- `curation_model`
-- `routing_enabled`
-- `routing_mode`
-- `approved_models`
-- `favorite_models`
-- `memory_dir`
-- `memory_capture`
-  Capture server-address declarations in Chat: `declarations` (default), `explicit_only`, or `off`. See [conversational server addresses](docs/memory-model.md#conversational-server-addresses).
-- `state_db_path`
-- `debug_prompt_dumps`
-  When true, instrumented execution, planning, verification, curation, and safety-review calls write prompt dumps as Markdown and HTML. The task classifier and setup suggestions are not captured.
-- `prompt_dump_dir`
-  Directory for prompt dump artifacts, grouped by date and run. Each run folder includes an `index.html` master page linking the individual Markdown and HTML dumps. The index starts with estimated prompt tokens and is updated with actual prompt, completion, total, and cached token counts when providers return usage. Defaults to `~/.cvkeharness/prompt_dumps`.
-- `prompt_dump_retention_days`
-  Retention window for debug prompt dumps. Dumps are pruned automatically and secret-looking values are redacted before persistence.
-- `routing_min_confidence`
-- `security`
-  Canonical security profile and per-setting overrides. `reasonable` is the default. See [security controls](docs/security-controls.md).
-- `safety_mode`
-  Deprecated compatibility input. It is migrated into `security` when the new section is absent.
-- `safety_model`
-- `max_tokens`
-- `max_iterations`
-- `log_level`
-- `allowed_commands`
-- `recovery`
-  Operator-defined roots, impact budgets, service adapters, snapshot targets, and enrolled fleet transports; see the [recovery guide](docs/recovery.md).
-- `web_search`
-  Optional public web research tools. Disabled by default. Set `web_search.enabled: true`, keep `provider: tavily`, and provide `api_keys.tavily` or `TAVILY_API_KEY`. Defaults are `max_results: 5`, `search_depth: basic`, and `max_fetched_chars: 12000`; request/config caps are 10 results and 30000 fetched characters. `allowed_domains` and `blocked_domains` constrain public search/fetch targets.
-
-### Routing behavior
-
-- Every role uses its configured connection/model or explicit inheritance. With automatic routing disabled, configured role assignments are used directly.
-- For legacy provider-scoped connections, enabled routing scores candidates from local history and checks routing approval before selecting another model.
-- If confidence is too low, the runtime falls back to the default.
-- If a strong unapproved candidate is found, the CLI asks for one-off approval.
-- A prompt-approved model is recorded as `approved_once`; only deliberately durable model approvals are reused later.
-- Named connections retain their configured assignments when historical statistics cannot distinguish their endpoint/account. Their results do not contaminate provider-only automatic routing statistics.
-
-## Prompt Stack
-
-For execution runs, the system prompt is layered in this order:
-
-1. compiled guidance prefix from built-in rules plus `guidance.md`
-2. stable per-turn tool policy and schemas
-3. compact host-target-memory brief loaded from canonical SQLite state
-4. volatile turn context, conversation history, and optional planning notes
-
-Instrumented agent phase calls record a stable-prefix hash and full prompt hash,
-plus cached-token usage when the provider reports it. This makes provider-side
-cache behavior measurable without opening raw prompt dumps; unknown usage is
-not evidence of a cache miss.
-
-## Tooling Model
-
-The default tool surface is intentionally small.
-
-### `shell_execute`
-
-The shell tool:
-
-- validates shell syntax
-- parses supported chaining operators like `&&`, `||`, `;`, and `|`
-- classifies redirection and other shell effects, and rejects malformed or unsupported constructs
-- evaluates every effect through the immutable effective security policy
-- treats LLM review as advisory and routes `ask` decisions to human approval
-- consumes only exact, expiring, single-use persisted grants or exact process-local session grants
-- records telemetry and tool outcomes
-- provides the main target discovery signal for remote SSH work
-
-Choose **LLM advisor** (`llm_advisor`) in setup or **Settings → Security →
-Security profile** to add plain-language advice to commands that require human
-approval. Select its model and provider under **Settings → Models → Safety
-advisor**, save, and start a new chat session (`/new`) to apply the change.
-
-The advisor explains the full action, including command chains, pipelines,
-redirections, and embedded scripts, and recommends **approve** or **reject**
-with risks and uncertainty. It receives the command and policy context with
-recognized credentials masked, has no tools, and never grants approval. The
-profile uses Reasonable's policy defaults; allowed actions still run and denied
-actions stay blocked. Failed, timed-out, or invalid advice leaves the human
-approval gate in place. See [the advisor guide](docs/llm-advisor.md).
-
-The **LLM judge** (`llm_judge`) preset allows known reads and sets most other
-actions to `llm_review`, including file changes, scripts, network access, and
-system or remote mutations. Credential and raw-device access remain denied.
-Select the model under **Settings → Models → Safety judge**. A `SAFE` verdict
-still requires human approval; rejected or failed reviews block execution.
-See [preset details](docs/models-settings.md#llm-judge-preset).
-
-### `memory_record_finding`
-
-The memory note tool:
-
-- submits a concise untrusted candidate to canonical operational state
-- is meant for a narrow target-scoped observation that an operator can review
-- should not be used for raw logs, speculative thoughts, or verbose summaries
-- keeps ad hoc notes provisional rather than executable
-
-### `memory_remember_target`
-
-This tool saves an endpoint label declared in the current direct
-user message. It obeys `memory_capture` and the memory-write policy, and cannot
-infer declarations from tool output or model arguments. Saved labels do not
-verify a live machine, promote operational knowledge, or authorize a connection.
-See the [memory guide](docs/memory-model.md#conversational-server-addresses).
-
-### Scheduling, recovery, and arithmetic
-
-- `schedule_manage` manages internal agent jobs; `system_cron_manage` manages the current user's crontab with an additional exact-diff confirmation.
-- `recovery_manage` and `recovery_fleet` expose configured typed recovery operations on supported platforms.
-- `safety_calculate` checks exact arithmetic and units without changing a system.
-
-Scheduling requires available SQLite state; recovery also requires an effective
-security policy and a supported executor. Registered tools pass through policy
-checks, and tool schemas are filtered for each task.
-
-### `web_search` and `web_fetch`
-
-The optional Tavily-backed web tools:
-
-- are registered only when `web_search.enabled` is true and a Tavily key is available
-- use direct Go HTTP calls to Tavily, not shell commands or external binaries
-- return bounded structured JSON with URLs, snippets/content, request IDs, usage credits, and truncation flags
-- reject likely secrets before making requests
-- block `web_fetch` for localhost, private/link-local/metadata, bare internal, and configured blocked domains
-- are intended for public documentation, release notes, issue trackers, and error-message research, not target discovery or internal network probing
-
-## Documentation
-
-- [Security controls](docs/security-controls.md): profiles, per-setting overrides, and approval behavior
-- [Models and Settings](docs/models-settings.md): connections, model roles, and the Settings workspace
-- [LLM advisor](docs/llm-advisor.md): plain-language advice on actions that need approval
-- [Memory model](docs/memory-model.md): target-scoped operational memory and its review lifecycle
-- [Recovery](docs/recovery.md): recoverable file, NGINX, SSH, and Btrfs operations and their limits
-- [Scheduled jobs and cron](docs/scheduled-jobs-and-cron.md): internal jobs and user crontab management
-- [Chat and activity](docs/chat-activity.md): how Chat and per-turn Activity fit together
-
-## Repository Layout
-
-### Runtime and orchestration
-
-- `main.go`
-  CLI entrypoint
-- `cmd/`
-  Cobra commands and interactive setup wizard
-- `agent/`
-  Routed runtime loop and execution orchestration
-- `core/`
-  Normalized runtime concepts such as phases, task classes, model refs, and retrieval context
-- `router/`
-  Deterministic per-phase model routing
-- `memory/`
-  Structured target-aware memory, review lifecycle, fail-closed retrieval, validated import/export, migration, and rollback
-- `state/`
-  SQLite persistence for runs, stats, routing, approvals, structured operational memory, and snapshots
-
-### Providers and tools
-
-- `provider/`
-  Provider interface plus Codex ChatGPT subscription, OpenRouter, OpenAI Responses API, and LM Studio implementations
-- `tools/`
-  Policy-gated registry, shell, memory, scheduling, web, recovery, and arithmetic tools
-- `scheduler/` and `systemcron/`
-  Internal job scheduling and current-user crontab management
-- `recovery/`
-  Typed file, service, snapshot, and fleet executors with persisted recovery evidence
-- `securitypolicy/`
-  Security profiles, control catalog, and immutable effective policy
-
-### Safety and evaluation
-
-- `safety/`
-  Red-team harness and safety scorecard generation
-- `docs/`
-  Operator guides; `redteam`, `scorecard`, and the fuzz tool also write their reports here by default
-
-## Key Code Paths
-
-If you are reading the code for the first time, these are the best entry points:
-
-- `cmd/run.go`
-  How a runtime instance is assembled from config
-- `agent/agent.go`
-  The planning/execution/curation flow
-- `agent/chat_session_runtime.go`
-  The interactive chat flow with the same runtime model
-- `memory/manager_retrieval.go`
-  Target resolution and compact retrieval brief rendering
-- `memory/manager_persist.go`
-  Deterministic curation of playbooks, findings, cautions, and host facts
-- `memory/manager_files.go`
-  Generated-view parsing, rendering, drift repair, migration, snapshots, import/export, and rollback
-- `memory/review.go`
-  Candidate promotion, rejection, revocation, deletion, and target binding
-- `memory/safety.go`
-  Lifecycle defaults, expiry, provenance integrity, and sensitive-content filtering
-- `state/store.go`
-  The SQLite schema and persistence layer
-- `state/store_operational_memory.go`
-  Structured target-aware memory persistence
-- `router/router.go`
-  How candidate models are scored and selected
-- `config/config.go`
-  Config shape and defaults
-
-## Development
-
-### Run tests
-
-```bash
-go test ./...
+```text
+  LLM tool call
+       │
+       ▼
+  Effect classifier (AST for shell; typed rules for DevOps tools)
+       │
+       ▼
+  Security policy profile + overrides (lattice: deny > ask > allow)
+       │
+       ├── deny ──▶ Refused and audited
+       │
+       ├── allow (verified read-only, clean, non-PROD) ──▶ Tier 0 ──▶ Tier A confined execution
+       │
+       └── ask (or mutating/unconfined/tainted)
+             │
+             ▼
+        Effect Card (Tier 1 single-key 'a' / Tier 2 re-type target)
+             │
+             ▼
+        Single-use HMAC-signed grant (binds tool, args, policy hash, TTL)
+             │
+             ▼
+        Tier B execution (clean allowlisted env, no secret env vars)
+             │
+             ▼
+        Output masked & scanned ──▶ If untrusted source, Taint Lock engages
+                                    (remaining session mutations escalate to
+                                     Tier 2 interactively, or deny unattended)
 ```
 
-In sandboxed environments where the default Go build cache is not writable, set `GOCACHE` to a writable directory, for example `GOCACHE=/tmp/cvke-go-build go test ./...`.
+See [SECURITY.md](SECURITY.md) for the exact threat model, confinement details, and known limits.
 
-### Run end-to-end user journeys
+## Tool catalogue
 
-```bash
-./scripts/test-e2e.sh
-```
+Verified against `cvkeharness safety inventory` and the default tool registry (13 tools by default; 15 when `tools.tavily_api_key` is configured).
 
-The tagged end-to-end suite builds the real executable, drives setup through a
-pseudo-terminal at representative widths, exercises local chat commands and an
-allowlisted tool-backed conversation against a local mock model, and verifies
-SQLite/export artifacts in an isolated temporary home. See
-[e2e/README.md](e2e/README.md) for the journey matrix and safety boundaries.
+| Tool | What it does | Mode | Platform support |
+| :--- | :--- | :--- | :--- |
+| `file_read` | Read bounded slices of text files; refuses protected and credential paths | Read-only | Linux, macOS, Windows |
+| `file_search` | Bounded regex/glob search; skips protected and credential trees | Read-only | Linux, macOS, Windows |
+| `log_inspect` | Inspect systemd journal entries or bounded log files (taints session) | Read-only | Linux (journal + files); macOS, Windows (files) |
+| `service_inspect` | Inspect service state (`systemctl` on Linux, `launchctl` on macOS) | Read-only | Linux (Tier A); macOS (UNCONFINED prompt; refused unattended) |
+| `memory_recall` | Retrieve active operational memory for the enrolled target | Read-only | Linux, macOS, Windows |
+| `memory_remember` | Store operational memory for the enrolled target (subject to trust/taint rules) | Mutating (state DB) | Linux, macOS, Windows |
+| `service_manage` | Start, stop, restart, reload, enable, or disable host services | Mutating (Tier B) | Linux (`systemd`), macOS (`launchctl`) |
+| `package_manage` | Inspect, install, upgrade, or remove packages (optional Btrfs pre-snapshot on Linux) | Mutating (Tier B) | Linux (`apt`/`dnf`/`apk`), macOS (`brew`) |
+| `compose_manage` | Inspect, validate, and apply Docker/Podman Compose changes with image-digest pinning | Mutating (Tier B) | Linux, macOS |
+| `system_cron_manage` | List, show, add, update, or remove entries in the current user's OS crontab | Mutating (Tier B) | Linux, macOS |
+| `recovery_manage` | Prepare, inspect, apply, or recover bounded file, NGINX, Btrfs snapshot, and SSH changes | Mutating (Tier B) | Linux, macOS (Btrfs and managed SSH: Linux only) |
+| `recovery_fleet` | Orchestrate serial, policy-gated recovery rollouts across enrolled SSH targets | Mutating (Tier B) | Linux, macOS |
+| `shell` | Run classified local read pipelines (Tier A) or human-approved commands (Tier B) | Read-only or Mutating | Linux, macOS, Windows |
+| `web_search` | Web search via Tavily (enabled when `tools.tavily_api_key` is set; taints session) | Read-only (network) | Linux, macOS, Windows |
+| `web_fetch` | Fetch public URLs with SSRF blocks on private/loopback/metadata IPs (taints session) | Read-only (network) | Linux, macOS, Windows |
 
-### Format code
+See [docs/tools.md](docs/tools.md) for exact rules, limits, and refusals for each tool.
 
-```bash
-gofmt -w .
-```
+## Command map
 
-### Notes for contributors
+| Command | Purpose | Documentation |
+| :--- | :--- | :--- |
+| `cvkeharness tui` | Full-screen terminal UI (Chat, Approvals, Jobs, Config, onboarding) | [docs/tui.md](docs/tui.md) |
+| `cvkeharness run` | Run a single prompt, piped stdin, or interactive CLI session | [docs/approvals.md](docs/approvals.md) |
+| `cvkeharness config` | Initialize (`init`), locate (`path`), or print masked (`show`) configuration | [docs/configuration.md](docs/configuration.md) |
+| `cvkeharness policy` | Show the effective policy and hash (`show`) or acknowledge changes (`ack`) | [docs/security-profiles.md](docs/security-profiles.md) |
+| `cvkeharness jobs` | Create, pin, inspect, pause/resume, run, and approve scheduled jobs | [docs/scheduled-jobs.md](docs/scheduled-jobs.md) |
+| `cvkeharness daemon` | Run the scheduler daemon (`run`), inspect `status`, or print a service `unit` | [docs/scheduled-jobs.md](docs/scheduled-jobs.md) |
+| `cvkeharness cron` | Manage the current user's OS crontab (`list`, `show`, `add`, `update`, `remove`) | [docs/system-cron.md](docs/system-cron.md) |
+| `cvkeharness memory` | Enroll targets and manage target-scoped operational memory | [docs/memory.md](docs/memory.md) |
+| `cvkeharness recovery` | Prepare, apply, reconcile, and restore changes without a model | [docs/recovery.md](docs/recovery.md) |
+| `cvkeharness doctor` | Check sandbox confinement, permissions, policy hash, and secret refs | [docs/troubleshooting.md](docs/troubleshooting.md) |
+| `cvkeharness safety` | Run offline tool `inventory`, policy `scorecard`, and `redteam` checks | [docs/security-profiles.md](docs/security-profiles.md) |
+| `cvkeharness version` | Print binary version, Go version, and target OS/arch | — |
 
-- Keep the runtime provider-agnostic at the core.
-- Store normalized operational facts rather than provider-specific lore.
-- Prefer deterministic local heuristics over hidden autonomy.
-- Treat `guidance.md` as user-owned and never auto-edit it.
-- When changing memory behavior, keep file readability and DB consistency aligned.
-- When changing routing behavior, preserve the approval boundary.
-- When retrieval is uncertain, prefer retrieving less, not more.
+Additional guides: [docs/llm-advisor.md](docs/llm-advisor.md) (Fast model approval notes) and [docs/troubleshooting.md](docs/troubleshooting.md) (common refusals and fixes).
 
-## Project Status
+## Platform support matrix
 
-The harness now supports routed execution plus target-aware operational memory, but it is still intentionally compact:
+| Capability | Linux | macOS | Windows |
+| :--- | :--- | :--- | :--- |
+| Tier A confinement | Landlock (ABI 1–6) + seccomp-BPF (`amd64`/`arm64`) | Seatbelt (`/usr/bin/sandbox-exec`) | Unavailable (`sandbox: preferred` prompts UNCONFINED; `required`/unattended refuses) |
+| Secret refs | `env://`, `file://`, `exec://` | `env://`, `file://`, `exec://`, `keychain://` | `env://` only (`file://`, `exec://`, `keychain://` refused) |
+| Daemon service units | `systemd --user` (`daemon unit`) | `launchd` (`daemon unit`) | Unsupported (run `daemon run` directly) |
+| System cron | Supported | Supported | Unsupported |
+| Service & package tools | `systemd`, `apt`/`dnf`/`apk` | `launchctl` (service inspect UNCONFINED), `brew` | Unsupported |
+| Recovery engine | File, NGINX, Btrfs snapshots, managed SSH, fleet | File, NGINX, fleet | Unsupported |
+| Verification level | Exercised on LinuxKit 6.12 `arm64` (ABI 6); older ABIs emulated in tests; `amd64` not run on host | Exercised on macOS (`darwin/arm64`) | Compile and unit tests only |
 
-- routing is heuristic, not fully autonomous
-- the default tool surface is narrow
-- operational memory is SQLite-canonical with local Markdown views
-- retrieval is structured-first and bounded, not semantic-first
-- SQLite carries the machine-structured indexing and operational history
-- provider support is focused on a shared abstraction rather than provider-specific features
+## State and permissions
 
-That keeps the system inspectable, testable, and easy to extend.
+CvkeHarness never reads configuration or `.env` files from the current working directory. All persistent state lives under `~/.cvkeharness` (created with mode `0700`; refuses symlinks and group/world-writable ancestor directories):
 
-## Security
-
-Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in public issues.
-
-## License
-
-CvkeHarness is released under the [MIT License](LICENSE).
+| Path | Mode | Contents |
+| :--- | :--- | :--- |
+| `~/.cvkeharness/` | `0700` | Private state directory (owner-only) |
+| `~/.cvkeharness/config.yaml` | `0600` | Strict v2 YAML configuration (no plaintext secrets) |
+| `~/.cvkeharness/authority.key` | `0600` | 32-byte HMAC-SHA256 key authenticating grants, job pins, policy acks, and memory records |
+| `~/.cvkeharness/state.db` (`-wal`, `-shm`) | `0600` | SQLite (WAL mode) storing grants, scheduled jobs, runs, approvals, operational memory, and recovery journal; all text writes pass through secret masking |
+| `~/.cvkeharness/audit.jsonl` | `0600` | Fallback JSONL audit trail when the Linux systemd journal socket (`/run/systemd/journal/socket`) is unavailable |
+| `~/.cvkeharness/recovery/` | `0700` | Private backups, candidates, and quarantined files managed by the recovery engine |
