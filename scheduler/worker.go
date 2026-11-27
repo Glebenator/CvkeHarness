@@ -324,7 +324,7 @@ func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) er
 	}
 	daemon := host + ":" + strconv.Itoa(os.Getpid()) + ":" + rand.Text()
 	startCtx, endStart := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	err = s.beatDaemon(startCtx, daemon, host, opts.Lease, true)
+	err = s.beatDaemon(startCtx, daemon, host, opts.Lease)
 	endStart()
 	if err != nil {
 		return fmt.Errorf("record scheduler daemon heartbeat: %w", err)
@@ -358,19 +358,17 @@ func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) er
 
 // beatDaemon records that this daemon is alive for lease from now and
 // prunes heartbeats of daemons that stopped without removing theirs.
-func (s *Store) beatDaemon(ctx context.Context, token, host string, lease time.Duration, start bool) error {
+func (s *Store) beatDaemon(ctx context.Context, token, host string, lease time.Duration) error {
 	return s.db.InTx(ctx, func(tx *state.Tx) error {
 		now := s.now().UnixNano()
 		if _, err := tx.Exec(ctx, `DELETE FROM scheduler_daemons WHERE alive_until<=?`, now); err != nil {
 			return err
 		}
-		if start {
-			_, err := tx.Exec(ctx, `INSERT INTO scheduler_daemons(token,host,pid,started_at,heartbeat_at,alive_until)
-				VALUES(?,?,?,?,?,?)`, token, host, os.Getpid(), now, now, now+int64(lease))
-			return err
-		}
-		_, err := tx.Exec(ctx, `UPDATE scheduler_daemons SET heartbeat_at=?,alive_until=? WHERE token=?`,
-			now, now+int64(lease), token)
+		// An upsert, so a daemon that stalled past its lease (and was
+		// pruned) reappears on its next beat.
+		_, err := tx.Exec(ctx, `INSERT INTO scheduler_daemons(token,host,pid,started_at,heartbeat_at,alive_until)
+			VALUES(?,?,?,?,?,?) ON CONFLICT(token) DO UPDATE SET heartbeat_at=excluded.heartbeat_at,alive_until=excluded.alive_until`,
+			token, host, os.Getpid(), now, now, now+int64(lease))
 		return err
 	})
 }
@@ -391,7 +389,7 @@ func (s *Store) keepDaemonAlive(token, host string, opts WorkerOptions) func() {
 				return
 			case <-ticker.C:
 				ctx, end := context.WithTimeout(beat, opts.Heartbeat)
-				err := s.beatDaemon(ctx, token, host, opts.Lease, false)
+				err := s.beatDaemon(ctx, token, host, opts.Lease)
 				end()
 				if err != nil && beat.Err() == nil && opts.OnError != nil {
 					opts.OnError(fmt.Errorf("renew scheduler daemon heartbeat: %w", err))

@@ -303,6 +303,25 @@ func TestIdleDaemonReportsRunning(t *testing.T) {
 	if status.DaemonRunning() {
 		t.Fatalf("no daemon yet: %+v", status.Daemons)
 	}
+	// A heartbeat that is not renewed in time no longer counts, and the
+	// next beat of any daemon prunes it.
+	check(t, s.beatDaemon(t.Context(), "stalled", "h", time.Minute))
+	clock.advance(2 * time.Minute)
+	status, err = s.Status(t.Context())
+	check(t, err)
+	if status.DaemonRunning() {
+		t.Fatalf("lapsed heartbeat counted as running: %+v", status.Daemons)
+	}
+	// The stalled daemon's next beat brings it back.
+	check(t, s.beatDaemon(t.Context(), "stalled", "h", time.Minute))
+	status, err = s.Status(t.Context())
+	check(t, err)
+	if len(status.Daemons) != 1 || status.Daemons[0].Token != "stalled" {
+		t.Fatalf("resumed heartbeat: %+v", status.Daemons)
+	}
+	_, err = s.db.Exec(t.Context(), `DELETE FROM scheduler_daemons`)
+	check(t, err)
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -324,16 +343,6 @@ func TestIdleDaemonReportsRunning(t *testing.T) {
 		!d.AliveUntil.Equal(d.Heartbeat.Add(time.Minute)) {
 		t.Fatalf("idle daemon status: %+v", status)
 	}
-
-	// A heartbeat that is not renewed in time no longer counts.
-	clock.advance(2 * time.Minute)
-	status, err = s.Status(t.Context())
-	check(t, err)
-	if status.DaemonRunning() {
-		t.Fatalf("lapsed heartbeat counted as running: %+v", status.Daemons)
-	}
-	clock.advance(-2 * time.Minute)
-
 	cancel()
 	check(t, <-done)
 	status, err = s.Status(t.Context())
