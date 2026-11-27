@@ -123,9 +123,10 @@ func TestTakeoverCancelsOldWorkerAndFencesItsResults(t *testing.T) {
 	}()
 	<-started
 	clock.advance(time.Minute)
-	fresh := take(t, s, "new:2:def")
-	if fresh.RunID == old.RunID {
-		t.Fatal("lease takeover reused old run")
+	fresh, err := s.claim(ctx, "new:2:def", time.Minute)
+	check(t, err)
+	if fresh != nil {
+		t.Fatal("lost one-shot was retried automatically")
 	}
 	select {
 	case <-cancelled:
@@ -138,7 +139,13 @@ func TestTakeoverCancelsOldWorkerAndFencesItsResults(t *testing.T) {
 	if err := s.complete(ctx, old, execution{status: Succeeded}); !errors.Is(err, ErrLeaseLost) {
 		t.Fatalf("late completion = %v", err)
 	}
-	check(t, s.complete(ctx, fresh, execution{status: Succeeded}))
+	retry, err := s.RunNow(ctx, j.ID)
+	check(t, err)
+	c := take(t, s, "retry")
+	if c.RunID != retry || c.RunID == old.RunID {
+		t.Fatalf("unexpected manual retry: %+v", c)
+	}
+	check(t, s.complete(ctx, c, execution{status: Succeeded}))
 	runs, err := s.Runs(ctx, j.ID, 5)
 	check(t, err)
 	if len(runs) != 2 || runs[0].Status != Succeeded || runs[1].Status != Lost {
@@ -354,4 +361,43 @@ func TestIdleDaemonReportsRunning(t *testing.T) {
 	if status.DaemonRunning() {
 		t.Fatalf("stopped daemon still reported: %+v", status.Daemons)
 	}
+}
+
+func TestExpiredClaimRetiresStagedApprovalAndLeavesPausedJobIdle(t *testing.T) {
+	s, clock := setup(t)
+	ctx := t.Context()
+	auth := testAuthority(t, s, "reasonable")
+	j, err := s.CreatePinned(ctx, Definitions{"paused", "every 1m", "Check."}, nil, auth)
+	check(t, err)
+	clock.advance(time.Minute)
+	c := take(t, s, "old")
+	_, err = s.db.Exec(ctx, `INSERT INTO scheduler_approvals(id,run_id,request,expires_at,policy_hash,card_mac,request_mac)
+		VALUES('staged',?,'{}',?,'','','')`, c.RunID, clock.now().Add(time.Hour).UnixNano())
+	check(t, err)
+	check(t, s.SetEnabled(ctx, j.ID, false, auth))
+	clock.advance(time.Minute)
+	next, err := s.claim(ctx, "new", time.Minute)
+	check(t, err)
+	if next != nil || last(t, s, j.ID).Status != Lost {
+		t.Fatalf("unexpected replacement: %+v", next)
+	}
+	var status string
+	check(t, s.db.QueryRow(ctx, `SELECT state FROM scheduler_approvals WHERE id='staged'`).Scan(&status))
+	if status != "invalid" {
+		t.Fatalf("staged approval still %s", status)
+	}
+	check(t, s.Remove(ctx, j.ID))
+}
+
+func TestLostOneShotCanBeRemoved(t *testing.T) {
+	s, clock := setup(t)
+	j := add(t, s, "one-shot", "at 2030-01-01T00:00:00Z")
+	take(t, s, "old")
+	clock.advance(time.Minute)
+	next, err := s.claim(t.Context(), "new", time.Minute)
+	check(t, err)
+	if next != nil {
+		t.Fatal("lost one-shot was retried automatically")
+	}
+	check(t, s.Remove(t.Context(), j.ID))
 }

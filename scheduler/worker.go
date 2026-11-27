@@ -57,10 +57,10 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 			return err
 		}
 		if status == string(Running) {
-			if err := retireClaim(ctx, tx, id, runID, now); err != nil {
+			if err := retireClaim(ctx, tx, job, runID, now); err != nil {
 				return err
 			}
-			runID, approvalID = "", ""
+			return nil
 		}
 		if !job.Enabled {
 			return nil
@@ -114,13 +114,31 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 	return claim, err
 }
 
-func retireClaim(ctx context.Context, tx *state.Tx, id, runID string, now time.Time) error {
-	if err := one(tx.Exec(ctx, `UPDATE scheduler_jobs SET claimed_by=NULL,lease_until=NULL,heartbeat_at=NULL
-		WHERE id=? AND lease_until<=?`, id, now.UnixNano())); err != nil {
+func retireClaim(ctx context.Context, tx *state.Tx, job Job, runID string, now time.Time) error {
+	var next any
+	summary := "Worker lease expired. The previous attempt may have performed actions."
+	if strings.HasPrefix(job.Schedule, "at ") {
+		summary = "Lost — may have partly run; retry with jobs run-now " + job.ID
+	} else if job.NextRunAt != nil {
+		at := *job.NextRunAt
+		if !at.After(now) {
+			if subsequent, err := nextRun(job.Schedule, now); err == nil {
+				interval := subsequent.Sub(now)
+				at = now.Add(interval - now.Sub(at)%interval)
+			}
+		}
+		next = at.UnixNano()
+	}
+	if err := one(tx.Exec(ctx, `UPDATE scheduler_jobs SET claimed_by=NULL,lease_until=NULL,heartbeat_at=NULL,next_run_at=?
+		WHERE id=? AND lease_until<=?`, next, job.ID, now.UnixNano())); err != nil {
 		return err
 	}
-	return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='lost',error_code='lease_lost',ended_at=?,
-		summary='Worker lease expired. The previous attempt may have performed actions.' WHERE id=? AND status='running'`, now.UnixNano(), runID))
+	if _, err := tx.Exec(ctx, `UPDATE scheduler_approvals SET state='invalid'
+		WHERE run_id=? AND state IN ('pending','approved')`, runID); err != nil {
+		return err
+	}
+	return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='lost',error_code='lease_lost',ended_at=?,summary=?
+		WHERE id=? AND status='running'`, now.UnixNano(), summary, runID))
 }
 
 func leaseResult(result sql.Result, err error) error {
