@@ -93,8 +93,8 @@ func WithReplaySafe(ctx context.Context, safe bool) context.Context {
 	return context.WithValue(ctx, replaySafeKey{}, safe)
 }
 
-// Client is an http.Client wrapper that retries explicit rejections (429,
-// 503) and failed connection attempts with context-aware backoff; failures
+// Client is an http.Client wrapper that retries 429 responses and failed
+// connection attempts with context-aware backoff; failures
 // after which the server may already have processed the request are only
 // retried for replay-safe requests (Options.ReplaySafe). It refuses
 // redirects by default and never logs requests, so credentials in headers

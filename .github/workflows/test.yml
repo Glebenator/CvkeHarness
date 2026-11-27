@@ -71,7 +71,7 @@ jobs:
             go test -race -count=1 ./...
           fi
       - name: Report macOS launch and AppleEvent denial checks
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         env:
           CGO_ENABLED: '1'
           CVKE_REQUIRE_SANDBOX: '1'
