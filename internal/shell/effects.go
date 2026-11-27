@@ -198,7 +198,7 @@ func (a *analyzer) inspectPath(value string, remote bool) {
 	if !remote && !dynamic {
 		a.result.paths = append(a.result.paths, value)
 		use := pathRead
-		if a.writing {
+		if a.writing || a.writeOnlyCall {
 			use = pathWrite
 		}
 		if a.result.pathUse == nil {
@@ -349,6 +349,8 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 		}
 		return true, false
 	}
+	a.writeOnlyCall = !remote && slices.Contains(pureWriteCommands, key)
+	defer func() { a.writeOnlyCall = false }()
 	for i, arg := range args {
 		if i+1 < len(expanded) && expanded[i+1] || pathLike(arg) {
 			a.inspectArg(arg, remote)

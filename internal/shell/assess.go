@@ -147,8 +147,10 @@ type analyzer struct {
 	work               int
 	stdin              stdinInfo
 	writing            bool
+	writeOnlyCall      bool
 	vars               map[string]string
 	stableTopLevelCall bool
+	topLevelCommand    string
 }
 
 type stdinInfo struct {
@@ -267,9 +269,9 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 	plan := &Plan{Mode: LocalRead}
 	if !collect(bash.Stmts[0], calls, sshStages, redirs, plan) {
 		a.result.localMutationFloor = depth == 0 && portable && plainRedirectedCall(bash.Stmts[0]) &&
-			a.segments == before+1 && a.stableTopLevelCall && slices.ContainsFunc(a.result.Effects, func(effect sp.Effect) bool {
-			return filesystemChange(effect.Setting)
-		})
+			a.segments == before+1 && a.stableTopLevelCall && slices.Contains(localWriteCommands, a.topLevelCommand) &&
+			slices.ContainsFunc(a.result.Effects, func(effect sp.Effect) bool { return filesystemChange(effect.Setting) }) &&
+			!slices.ContainsFunc(a.result.Effects, func(effect sp.Effect) bool { return !localWriteEffect(effect) })
 		a.unknown(nonDirectEffect)
 		return nil
 	}
@@ -463,6 +465,23 @@ func plainCall(stmt *syntax.Stmt) bool {
 	return ok && !hasStatementControl(stmt) && len(stmt.Redirs) == 0
 }
 
+var (
+	localWriteCommands = []string{"echo", "printf", "touch", "mkdir", "rm", "rmdir", "unlink", "truncate", "mv", "ln", "cp"}
+	pureWriteCommands  = []string{"touch", "mkdir", "rm", "rmdir", "unlink", "truncate"}
+)
+
+func localWriteEffect(effect sp.Effect) bool {
+	switch {
+	case filesystemChange(effect.Setting):
+		return true
+	case effect.Setting == sp.SettingUnknownCommands:
+		return effect.Detail == nonDirectEffect
+	case effect.Setting == sp.SettingReadCommands:
+		return effect.Detail == "echo read" || effect.Detail == "printf read" || effect.Detail == "copy source"
+	}
+	return false
+}
+
 func plainRedirectedCall(stmt *syntax.Stmt) bool {
 	if _, ok := stmt.Cmd.(*syntax.CallExpr); !ok || hasStatementControl(stmt) {
 		return false
@@ -532,6 +551,7 @@ func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinI
 	read, ssh := a.command(argv, expanded, remote, depth)
 	if depth == 0 && len(argv) != 0 {
 		a.stableTopLevelCall = safe && trustedSpelling(argv[0])
+		a.topLevelCommand = baseName(argv[0], false)
 	}
 	if read && !remote && !trustedSpelling(argv[0]) {
 		a.add(sp.SettingUnknownCommands, "executable path is outside the root-owned system directories", argv[0])

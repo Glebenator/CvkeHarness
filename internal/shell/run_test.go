@@ -512,7 +512,8 @@ func TestApprovedShellOutputTaint(t *testing.T) {
 		{"cat note.txt; printf done", "shell:approved"},
 		{"ls /tmp; printf done", "shell:temp:"},
 		{"cat shared/note.txt; printf done", "shell:temp:"},
-		{"touch app.log", "shell:log:"},
+		{"touch app.log", ""},
+		{"rm app.log", ""},
 		{"curl https://example.invalid", "shell:approved"},
 		{"ssh edge.test uname", "shell:ssh:edge.test"},
 		{"ssh edge.test 'uname; id'", "shell:ssh:edge.test"},
@@ -529,6 +530,35 @@ func TestApprovedShellOutputTaint(t *testing.T) {
 				t.Errorf("taint %q, want prefix %q; effects %+v", got, tc.taintPrefix, x.assessment.Effects)
 			}
 		})
+	}
+}
+
+func TestRedirectedReadersKeepTheirTaint(t *testing.T) {
+	e, _ := executionEngine(t, "cat")
+	for _, command := range []string{"journalctl -n 20 2>> ./err", "crontab -l 2>> ./err", "cat /etc/hosts 2>> ./err"} {
+		a := AssessShellCommand(command, e.Policy, e.Options)
+		if a.localMutationFloor {
+			t.Errorf("%q: a command that prints input got the local-write floor: %+v", command, a.Effects)
+		}
+		name, _, _ := strings.Cut(command, " ")
+		if _, err := proc.Resolve(name); err != nil {
+			continue
+		}
+		x, err := e.Preflight(command)
+		if err != nil || !x.NeedsApproval() {
+			t.Fatalf("%q: preflight %+v %v", command, x.Assessment(), err)
+		}
+		if got := x.OutputTaint(); got == "" {
+			t.Errorf("%q returns third-party text untainted; effects %+v", command, x.assessment.Effects)
+		}
+	}
+	for _, command := range []string{"touch app.log", "rm app.log", "mkdir -p logs/app.log", "truncate -s 0 app.log"} {
+		a := AssessShellCommand(command, e.Policy, e.Options)
+		for operand, use := range a.pathUse {
+			if use != pathWrite {
+				t.Errorf("%q: operand %s recorded as read (%d)", command, operand, use)
+			}
+		}
 	}
 }
 
