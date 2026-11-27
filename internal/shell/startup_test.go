@@ -71,3 +71,11 @@ func TestStartupPathIsTheCompleteList(t *testing.T) {
 		t.Fatal("StartupEntries returned the shared slice")
 	}
 }
+
+func TestTransferToolConfigsAreStartupSecrets(t *testing.T) {
+	for _, p := range []string{"/home/op/.curlrc", "/home/op/.wgetrc"} {
+		if !StartupPath(p) || !StartupSecretPath(p) {
+			t.Errorf("%s: startup=%t secret=%t", p, StartupPath(p), StartupSecretPath(p))
+		}
+	}
+}

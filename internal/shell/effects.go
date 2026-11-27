@@ -47,7 +47,7 @@ var startupEntries = []string{
 	".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout",
 	".kshrc", ".cshrc", ".tcshrc", ".login", ".pam_environment", ".inputrc",
 	".xprofile", ".xsessionrc", ".xsession", ".xinitrc",
-	".gitconfig", ".git-credentials", ".config/git",
+	".gitconfig", ".git-credentials", ".config/git", ".curlrc", ".wgetrc",
 	".config/fish", ".config/systemd", ".local/share/systemd", ".config/environment.d",
 	".config/autostart", ".config/autostart-scripts", ".config/plasma-workspace",
 	".local/bin", "Library/LaunchAgents",
@@ -59,7 +59,7 @@ var startupSecretEntries = []string{
 	".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout",
 	".kshrc", ".cshrc", ".tcshrc", ".login", ".pam_environment",
 	".xprofile", ".xsessionrc", ".xsession", ".xinitrc",
-	".gitconfig", ".git-credentials", ".config/git",
+	".gitconfig", ".git-credentials", ".config/git", ".curlrc", ".wgetrc",
 	".config/fish", ".config/environment.d", ".config/plasma-workspace/env",
 }
 

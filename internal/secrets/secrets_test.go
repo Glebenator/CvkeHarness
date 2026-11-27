@@ -138,6 +138,8 @@ func TestIsCredentialTarget(t *testing.T) {
 		{"user@host:.ssh/id_rsa", true}, {"host:.env", true}, {"[::1]:.env", true},
 		{"id_rsa", true}, {"keys/id_ed25519", true}, {"keys/id_ecdsa", true}, {"/etc/gshadow", true},
 		{".git-credentials", true}, {".vault-token", true}, {"~/.config/gcloud/credentials.db", true},
+		{"~/.config/gh/hosts.yml", true}, {"~/.pypirc", true}, {"~/.curlrc", true}, {"~/.wgetrc", true},
+		{"~/.netrc", true}, {"~/.npmrc", true}, {"~/.docker/config.json", true},
 		{"key.p12", true}, {"key.pfx", true}, {".bash_history", true}, {".zsh_history", true},
 		{"", false}, {"key.backup", false},
 		{"./id_r\u017fa", true}, {"./id_ecd\u017fa", true}, {"./.git-credential\u017f", true},

@@ -122,7 +122,7 @@ func IsCredentialTarget(target string) bool {
 	normalized = macAliases(path.Clean(normalized))
 	parts := strings.Split(strings.TrimPrefix(normalized, "/"), "/")
 	for i, part := range parts {
-		if part == "gcloud" && i > 0 && parts[i-1] == ".config" {
+		if (part == "gcloud" || part == "gh") && i > 0 && parts[i-1] == ".config" {
 			return true
 		}
 		switch part {
@@ -132,7 +132,7 @@ func IsCredentialTarget(target string) bool {
 	}
 	base := parts[len(parts)-1]
 	switch base {
-	case ".netrc", ".pgpass", ".npmrc", ".env", ".git-credentials", ".vault-token",
+	case ".netrc", ".pgpass", ".npmrc", ".pypirc", ".curlrc", ".wgetrc", ".env", ".git-credentials", ".vault-token",
 		"id_rsa", "id_ed25519", "id_ecdsa", ".bash_history", ".zsh_history":
 		return true
 	}

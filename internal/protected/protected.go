@@ -17,7 +17,7 @@ var homeEntries = []string{
 	".colima", ".orbstack",
 	".lima", ".local/share/containers/podman/machine",
 	"Library/Keychains",
-	".kube", ".azure", ".config/gcloud",
+	".kube", ".azure", ".config/gcloud", ".config/gh",
 }
 
 var systemEntries = []string{

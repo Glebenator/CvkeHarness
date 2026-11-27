@@ -375,8 +375,8 @@ const darwinUserTempPodman = `^(/private)?/var/folders/[^/]+/[^/]+/T/podman(/|$)
 
 var credentialReadDenyRegexes = []string{
 	sbplFold(`/\.(ssh|aws|azure|kube|gnupg|codex|cvkeharness|docker)(/|$)`),
-	sbplFold(`/\.config/gcloud(/|$)`),
-	sbplFold(`/(\.netrc|\.pgpass|\.npmrc|\.env|\.git-credentials|\.vault-token|id_rsa|id_ed25519|id_ecdsa|\.bash_history|\.zsh_history)$`),
+	sbplFold(`/\.config/(gcloud|gh)(/|$)`),
+	sbplFold(`/(\.netrc|\.pgpass|\.npmrc|\.pypirc|\.curlrc|\.wgetrc|\.env|\.git-credentials|\.vault-token|id_rsa|id_ed25519|id_ecdsa|\.bash_history|\.zsh_history)$`),
 	sbplFold(`/\.env\.[^/]*$`),
 	sbplFold(`\.(pem|key|p12|pfx)$`),
 }

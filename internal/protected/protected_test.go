@@ -32,6 +32,7 @@ func TestContains(t *testing.T) {
 		{"/home/op/.kube/config", true},
 		{"/home/op/.azure/accessTokens.json", true},
 		{"/home/op/.config/gcloud/credentials.db", true},
+		{"/home/op/.config/gh/hosts.yml", true},
 		{"/home/op/.config/app/settings", false},
 		{"/home/op/.config", false},
 		{"/home/op/.sshd/notes", false},
