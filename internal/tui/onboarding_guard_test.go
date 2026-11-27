@@ -70,11 +70,16 @@ func TestFieldSecretLikeURL(t *testing.T) {
 		}
 	}
 	for name, s := range map[string]string{
-		"query":     "https://gateway.example.com/v1?key=" + fakeToken(alnum, 32),
-		"userinfo":  "https://user:" + fakeToken(alnum, 24) + "@gateway.example.com/v1",
-		"bare key":  "gsk_" + fakeToken(alnum, 52),
-		"fragment":  "https://gateway.example.com/v1#" + fakeToken(alnum, 32),
-		"known key": "https://gateway.example.com/v1/ghp_" + fakeToken(alnum, 36),
+		"query":      "https://gateway.example.com/v1?key=" + fakeToken(alnum, 32),
+		"userinfo":   "https://user:" + fakeToken(alnum, 24) + "@gateway.example.com/v1",
+		"bare key":   "gsk_" + fakeToken(alnum, 52),
+		"fragment":   "https://gateway.example.com/v1#" + fakeToken(alnum, 32),
+		"known key":  "https://gateway.example.com/v1/ghp_" + fakeToken(alnum, 36),
+		"semicolon":  "https://gateway.example.com/v1?x=1;key=gsk_" + fakeToken(alnum, 52),
+		"malformed":  "https://gateway.example.com/v1?x=%zz&k=" + fakeToken(alnum, 32),
+		"host":       "https://gsk_" + fakeToken(alnum, 52),
+		"host label": "https://" + fakeToken(alnum, 40) + ".example.com/v1",
+		"path":       "https://gateway.example.com/v1/" + fakeToken(alnum, 40) + "/openai",
 	} {
 		if !fieldSecretLike(s, fieldURL) {
 			t.Errorf("%s: %q not refused", name, s)

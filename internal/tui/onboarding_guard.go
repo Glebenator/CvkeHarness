@@ -61,15 +61,43 @@ func fieldSecretLike(s string, kind onboardField) bool {
 			return true
 		}
 	}
-	for key, values := range u.Query() {
-		for _, v := range append(values, key) {
+	for _, label := range strings.Split(u.Hostname(), ".") {
+		if secretLike(label) {
+			return true
+		}
+	}
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		if plain, err := url.PathUnescape(seg); err == nil {
+			seg = plain
+		}
+		if seg != "" && !opaqueID(seg) && secretLike(seg) {
+			return true
+		}
+	}
+	values, err := url.ParseQuery(u.RawQuery)
+	for key, vals := range values {
+		for _, v := range append(vals, key) {
 			if secretLike(v) {
+				return true
+			}
+		}
+	}
+	if err != nil {
+		for _, part := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' || r == '=' }) {
+			if plain, err := url.QueryUnescape(part); err == nil {
+				part = plain
+			}
+			if secretLike(part) {
 				return true
 			}
 		}
 	}
 	return secretLike(u.Fragment)
 }
+
+var opaqueIDRe = regexp.MustCompile(`^(?:[0-9a-fA-F]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`)
+
+func opaqueID(seg string) bool { return opaqueIDRe.MatchString(seg) }
 
 func looksLikeToken(s string) bool {
 	s = strings.TrimSpace(s)
