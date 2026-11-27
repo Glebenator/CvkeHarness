@@ -79,6 +79,7 @@ Summary: 11 ok, 2 warnings, 1 problem
 | `operational memory is disabled` | `target:` not configured in `config.yaml` | Enroll with `cvkeharness memory targets add --id ... --environment ... --label ...` and set `target.id` / `target.environment` in `config.yaml`. |
 | Memory target verification `FAILED` | Row tampered, deleted, or partially rolled back | Export with `cvkeharness memory export --target <id>`, review remaining rows, then run `cvkeharness memory reseal <id>`. |
 | `local_approval_required` from a fleet target | Target host's `remote.mutations` is `ask` | Set `security.overrides.remote.mutations: allow` on the target host, or confirm locally on the target with `cvkeharness recovery apply <id> --confirm <digest>`. |
+| `fixed SSH fleet ... failed or disconnected` | Fleet reports a brief transport error and withholds remote stderr from the session. | Inspect the SSH and executor logs on the target for details. |
 | `The model provider returned HTTP 401` / `403` / `404` | Invalid API key, wrong `base_url`, or wrong model ID | Run `cvkeharness doctor` to test secret resolution and check `connections:` and `models:` in `config.yaml`. |
 | `The model provider did not answer in time` / `step limit` | Slow provider or complex multi-step task | Narrow the prompt or raise `--max-steps` on `cvkeharness run` / `cvkeharness tui`. |
 

@@ -188,7 +188,6 @@ Additional fleet commands: `cvkeharness recovery fleet list`, plus read-only rem
 
 ## Troubleshooting
 
-- **Fleet SSH failed or disconnected:** Fleet transport errors report the operation and failure without remote stderr. Inspect the SSH and executor logs on the target for details.
 - **`local_approval_required` from fleet target:** The target's `remote.mutations` is `ask`. Set `security.overrides.remote.mutations: allow` on the target to delegate to enrolled controllers, or run `cvkeharness recovery apply <id> --confirm <digest>` directly on the target.
 - **`policy_denied` from fleet target:** The target's own security policy denies one of the operation's effects (note that fleet targets evaluate with no working directory, so file edits emit `commands.unknown` and `filesystem.*`). Check `cvkeharness policy show` on the target.
 - **`executor identity does not match --expect-target` (`target_mismatch`):** Verify `expected_target` in the controller's `recovery.fleet.hosts` matches `cvkeharness recovery identity` on that host.
