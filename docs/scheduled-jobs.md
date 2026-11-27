@@ -92,7 +92,17 @@ When an untainted scheduled job with `--allow-mutations` requests an action that
 | `failed` | Failed due to provider error, sandbox/policy error, or breaker/pin error |
 | `waiting_approval` | Paused awaiting operator decision via `jobs approve` / `jobs reject` |
 | `cancelled` | Cancelled before completion |
-| `lost` | Worker lease expired before completion (e.g., daemon crash or power loss) |
+| `lost` | Worker lease expired before completion (e.g., daemon crash, power loss, sleep, or a clock jump). Summary: `Lost: the worker stopped mid-run and may have partly acted. Inspect the target, then run "cvkeharness jobs run-now <id>".` |
+
+### Leases use the wall clock
+
+A worker's lease is a deadline stored in `state.db` as wall-clock time (`lease_until`), because every daemon process on the machine must read the same value; a process's monotonic clock means nothing to another process. The daemon renews the 30 s lease every 10 s while a run is in progress. As a result:
+
+- **Clock jumps forward** (NTP step, manual change) or **sleep/suspend** longer than the lease make a live run's lease look expired. The next claim marks that run `lost`, invalidates its pending and approved cards, and the worker that held it stops at its next heartbeat (`ErrLeaseLost`); it may already have performed some actions.
+- **Clock jumps backward** extend leases and delay schedules by the size of the jump; a crashed worker's job is reclaimed that much later.
+- Schedules (`every <duration>`, `at <time>`) and the UTC-hour breaker windows use the same wall clock.
+
+Keep the clock NTP-synced with slewing rather than stepping, and avoid suspending a host while jobs run. After a `lost` run, inspect the target before `jobs run-now`.
 
 ## Running the daemon and service units
 

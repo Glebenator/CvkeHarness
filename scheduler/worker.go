@@ -115,10 +115,8 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 
 func retireClaim(ctx context.Context, tx *state.Tx, job Job, runID string, now time.Time) error {
 	var next any
-	summary := "Worker lease expired. The previous attempt may have performed actions."
-	if strings.HasPrefix(job.Schedule, "at ") {
-		summary = "Lost — may have partly run; retry with jobs run-now " + job.ID
-	} else if job.NextRunAt != nil {
+	summary := `Lost: the worker stopped mid-run and may have partly acted. Inspect the target, then run "cvkeharness jobs run-now ` + job.ID + `".`
+	if !strings.HasPrefix(job.Schedule, "at ") && job.NextRunAt != nil {
 		at := *job.NextRunAt
 		if !at.After(now) {
 			if subsequent, err := nextRun(job.Schedule, now); err == nil {
