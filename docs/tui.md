@@ -68,6 +68,8 @@ Aggregates pending approvals from both the active Chat session and scheduled job
 | `↑`/`↓` or `j`/`k` | Select a pending approval |
 | `Enter`, `Space`, or `o` | Open its Effect Card modal (see [approvals.md](approvals.md)) |
 
+In an Effect Card, `Ctrl+E` expands the effect list and `Ctrl+T` lists every taint source (the card shows the first three, then `+N more`).
+
 ### 3 Jobs (Scheduled jobs, Blocked work, and Recovery)
 
 Polls `state.db` every 5 seconds and organizes background work into three sections:

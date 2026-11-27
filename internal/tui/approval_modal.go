@@ -75,6 +75,8 @@ type ApprovalModal struct {
 	guard                                  time.Duration
 	onResolve                              func(approval.Decision, error) tea.Cmd
 	rendered, effectsExpanded, scrollToEnd bool
+	// taintExpanded shows every taint source instead of the first few.
+	taintExpanded bool
 	resolved                               bool
 	renderedAt                             time.Time
 	input                                  string
@@ -153,6 +155,10 @@ func (m *ApprovalModal) tickCmd() tea.Cmd {
 	seq, id := m.seq, m.pending.ID
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return approvalTickMsg{seq: seq, id: id} })
 }
+
+// collapsedTaintSources is how many taint sources a card lists before
+// "+N more"; the [TAINTED BY] badge above already names the first.
+const collapsedTaintSources = 3
 
 func (m *ApprovalModal) Hints() []KeyHint {
 	// "Esc cancel turn" comes right after the decision keys so a narrow
@@ -248,6 +254,9 @@ func (m *ApprovalModal) handleKey(k tea.KeyMsg) (Modal, bool, tea.Cmd) {
 	case "ctrl+e":
 		m.effectsExpanded = !m.effectsExpanded
 		return m, false, nil
+	case "ctrl+t":
+		m.taintExpanded = !m.taintExpanded
+		return m, false, nil
 	case "esc", "ctrl+c":
 		return m.finish(approval.Decision{Outcome: approval.Cancelled, Note: "operator cancelled"}, approval.ErrOperatorCancelled)
 	}
@@ -341,7 +350,7 @@ func (m *ApprovalModal) View(maxWidth, maxHeight int) string {
 	}
 	m.scroll, m.lastBodyH = min(max(0, m.scroll), maxScroll), bodyH
 	vis := body[m.scroll:min(len(body), m.scroll+bodyH)]
-	m.markSeen(fmt.Sprintf("%d/%t/%d", innerW, m.effectsExpanded, len(body)), len(body), m.scroll, len(vis))
+	m.markSeen(fmt.Sprintf("%d/%t/%t/%d", innerW, m.effectsExpanded, m.taintExpanded, len(body)), len(body), m.scroll, len(vis))
 
 	rows := append(append(append(top, m.renderDivider(innerW, m.scroll, len(vis), len(body))), vis...), m.renderBottom(innerW)...)
 	border := m.theme.Tier1ModalBorder
@@ -561,11 +570,20 @@ func (m *ApprovalModal) renderBody(w int) []string {
 	}
 	if card.Tainted() {
 		out = append(out, m.theme.BadgeTainted.Render(clipDisplay(fmt.Sprintf("Tainted by (%d):", len(card.Taint)), w)))
-		for i, src := range card.Taint {
+		shown := card.Taint
+		if !m.taintExpanded && len(shown) > collapsedTaintSources+1 {
+			shown = shown[:collapsedTaintSources]
+		}
+		for i, src := range shown {
 			label := fallback(cardIdent(src.Label, maxCardLine), "untrusted input")
 			for _, wl := range wrapGuttered(fmt.Sprintf("  %d. ", i+1), "     │ ", label, w) {
 				out = append(out, m.theme.Warn.Render(wl))
 			}
+		}
+		if more := len(card.Taint) - len(shown); more > 0 {
+			out = append(out, m.theme.Muted.Render(clipDisplay(fmt.Sprintf("  +%d more (press Ctrl+T to expand)", more), w)))
+		} else if len(card.Taint) > collapsedTaintSources+1 {
+			out = append(out, m.theme.Muted.Render(clipDisplay("  (press Ctrl+T to collapse)", w)))
 		}
 	}
 

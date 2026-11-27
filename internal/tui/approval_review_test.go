@@ -92,22 +92,39 @@ func TestApprovalModalHeavyTaintStaysReviewable(t *testing.T) {
 	}
 
 	// Scroll line by line from the top: every card line is reachable.
-	s.Update(tea.KeyMsg{Type: tea.KeyHome})
-	seen := map[string]bool{}
-	for range total + 2 {
-		for _, l := range strings.Split(s.View(), "\n") {
-			seen[strings.TrimSpace(strings.Trim(l, "║│ "))] = true
+	scrollAll := func() string {
+		s.Update(tea.KeyMsg{Type: tea.KeyHome})
+		seen := map[string]bool{}
+		for range total + 2 {
+			for _, l := range strings.Split(s.View(), "\n") {
+				seen[strings.TrimSpace(strings.Trim(l, "║│ "))] = true
+			}
+			s.Update(tea.KeyMsg{Type: tea.KeyDown})
 		}
-		s.Update(tea.KeyMsg{Type: tea.KeyDown})
+		return strings.Join(mapKeys(seen), "\n")
 	}
-	all := strings.Join(mapKeys(seen), "\n")
-	wants := []string{"Targets (2, highest risk first):", "Command:", "docker compose -f /srv/db/compose.yml", "Changes:", "recreate postgres-primary", "Binds: deadbeef0123", "Tainted by (8):"}
-	for i := range 8 {
+	all := scrollAll()
+	// n9: the taint list shows three sources, then "+N more".
+	wants := []string{"Targets (2, highest risk first):", "Command:", "docker compose -f /srv/db/compose.yml", "Changes:", "recreate postgres-primary", "Binds: deadbeef0123", "Tainted by (8):",
+		"+5 more (press Ctrl+T to expand)"}
+	for i := range 3 {
 		wants = append(wants, fmt.Sprintf("source-%d-", i))
 	}
 	for _, w := range wants {
 		if !strings.Contains(all, w) {
 			t.Errorf("never shown while scrolling: %q", w)
+		}
+	}
+	if strings.Contains(all, "source-3-") {
+		t.Error("collapsed taint list showed a fourth source")
+	}
+	// Ctrl+T lists every source.
+	s.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	_, _, total, _ = visibleBodyLines(s.View())
+	all = scrollAll()
+	for i := range 8 {
+		if w := fmt.Sprintf("source-%d-", i); !strings.Contains(all, w) {
+			t.Errorf("expanded list never showed %q", w)
 		}
 	}
 	if f := s.View(); strings.Contains(f, "to enable confirmation") {
