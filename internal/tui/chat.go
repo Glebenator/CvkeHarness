@@ -284,7 +284,7 @@ func (c *ChatView) Hints() []KeyHint {
 	if c.transcriptFocus {
 		return []KeyHint{{Key: "j/k", Label: "scroll"}, {Key: "[/]", Label: "tools"}, {Key: "Enter/e", Label: "expand"}, {Key: "G", Label: "bottom"}, {Key: "i/Esc", Label: "type"}}
 	}
-	return []KeyHint{{Key: "Enter", Label: "send"}, {Key: "Ctrl+J", Label: "newline"}, {Key: "PgUp/Dn", Label: "scroll"}, {Key: "Ctrl+P/N", Label: "tools"}, {Key: "Ctrl+E", Label: "expand"}, {Key: "?", Label: "help"}}
+	return []KeyHint{{Key: "Enter", Label: "send"}, {Key: "Ctrl+J", Label: "newline"}, {Key: "PgUp/Dn", Label: "scroll"}, {Key: "Ctrl+P/N", Label: "tools"}, {Key: "Ctrl+E", Label: "expand"}, {Key: "F1", Label: "help"}}
 }
 
 func (c *ChatView) Update(msg tea.Msg) (View, tea.Cmd) {

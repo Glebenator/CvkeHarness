@@ -445,3 +445,50 @@ func TestConfirmModalNeverHidesPrompt(t *testing.T) {
 		t.Fatal("Esc did not cancel the clipped dialog")
 	}
 }
+
+// TestConfigDoctorWrapsMessagesAndNextSteps is m3: long doctor messages and
+// their next steps wrap instead of being clipped.
+func TestConfigDoctorWrapsMessagesAndNextSteps(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
+	th := plainTheme()
+	long := "the scheduler cannot reach the state database because another process holds the write lock for longer than allowed"
+	next := "Stop the other cvkeharness process, then run cvkeharness doctor again and finally restart the scheduler daemon"
+	cv := tui.NewConfigView(tui.ConfigOptions{Theme: th, ConfigDir: cfgDir, HomeDir: home, RunDoctor: func(context.Context, bool) doctor.Report {
+		return doctor.Report{Platform: "darwin/arm64", Summary: doctor.Summary{Problems: 1}, Checks: []doctor.Check{{
+			Group: "State", ID: "x", Name: "State lock", Status: doctor.StatusProblem, Message: long, NextStep: next,
+		}}}
+	}})
+	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Width: 100, Height: 30})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	frame := s.View()
+	assertFrameBounds(t, frame, 100, 30)
+	flat := strings.Join(strings.Fields(frame), " ")
+	for _, want := range []string{long, "Next: " + next} {
+		if !strings.Contains(flat, want) {
+			t.Fatalf("doctor text clipped, missing %q:\n%s", want, frame)
+		}
+	}
+}
+
+// TestF1OpensHelpWhileDrafting is m3: "?" is a character in a draft, F1
+// opens help everywhere and the footer says so.
+func TestF1OpensHelpWhileDrafting(t *testing.T) {
+	th := plainTheme()
+	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 100, Height: 30})
+	sendRunes(s, "why?")
+	if s.HasModal() {
+		t.Fatal("? in a draft opened help")
+	}
+	if frame := s.View(); !strings.Contains(frame, "why?") || !strings.Contains(frame, "F1 help") {
+		t.Fatalf("draft or F1 hint missing:\n%s", frame)
+	}
+	s.Update(tea.KeyMsg{Type: tea.KeyF1})
+	if !s.HasModal() || !strings.Contains(s.View(), "Keyboard Shortcuts") {
+		t.Fatalf("F1 did not open help while drafting:\n%s", s.View())
+	}
+	s.Update(tea.KeyMsg{Type: tea.KeyF1})
+	if s.HasModal() {
+		t.Fatal("F1 did not close help")
+	}
+}

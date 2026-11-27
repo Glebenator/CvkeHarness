@@ -199,7 +199,7 @@ func (p *PlaceholderView) Init() tea.Cmd                  { return nil }
 func (p *PlaceholderView) CapturesInput() bool            { return false }
 func (p *PlaceholderView) Update(tea.Msg) (View, tea.Cmd) { return p, nil }
 func (p *PlaceholderView) Hints() []KeyHint {
-	return []KeyHint{{Key: "1-4/Tab", Label: "views"}, {Key: "?", Label: "help"}, {Key: "q", Label: "quit"}}
+	return []KeyHint{{Key: "1-4/Tab", Label: "views"}, {Key: "F1", Label: "help"}, {Key: "q", Label: "quit"}}
 }
 
 func (p *PlaceholderView) View(width, height int) string {
@@ -227,12 +227,12 @@ type HelpModal struct{ theme Theme }
 func NewHelpModal(theme Theme) *HelpModal { return &HelpModal{theme: theme} }
 
 func (h *HelpModal) Title() string    { return "Keyboard Shortcuts" }
-func (h *HelpModal) Hints() []KeyHint { return []KeyHint{{Key: "Esc / ?", Label: "close help"}} }
+func (h *HelpModal) Hints() []KeyHint { return []KeyHint{{Key: "Esc / F1", Label: "close help"}} }
 
 func (h *HelpModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
 	if k, ok := msg.(tea.KeyMsg); ok {
 		switch k.String() {
-		case "esc", "?", "q", "enter", "ctrl+c":
+		case "esc", "?", "f1", "q", "enter", "ctrl+c":
 			return h, true, nil
 		}
 	}
@@ -255,7 +255,7 @@ func (h *HelpModal) View(maxWidth, maxHeight int) string {
 		{"e / Ctrl+E", "Expand or collapse selected tool call"},
 		{"/clear", "Clear visible transcript"},
 		{"/exit or q", "Quit (q on empty input)"},
-		{"?", "Toggle this help"},
+		{"F1 (or ? outside a draft)", "Toggle this help"},
 	}
 	innerW := min(max(24, maxWidth-6), 60)
 	rows := []string{h.theme.Accent.Render(h.Title()), ""}

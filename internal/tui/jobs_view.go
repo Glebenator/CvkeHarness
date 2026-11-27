@@ -86,10 +86,13 @@ const (
 )
 
 type (
-	jobsPollTickMsg   struct{}
+	// jobsPollTickMsg and jobsPollResultMsg carry the backend generation
+	// they belong to; messages from a superseded backend are dropped.
+	jobsPollTickMsg   struct{ gen uint64 }
 	jobsPollResultMsg struct {
 		snap JobsSnapshot
 		err  error
+		gen  uint64
 	}
 	jobsActionResultMsg struct {
 		notice string
@@ -117,6 +120,14 @@ type JobsView struct {
 	notice       string
 	section      jobsSection
 	sel          [3]int
+	// One poll loop per backend: gen identifies the current backend,
+	// pollCtx cancels its reads when it is replaced, inFlight keeps one
+	// read outstanding (pollAgain re-reads once it returns), and
+	// needStart asks for the loop to start on the next message.
+	gen                            uint64
+	pollCtx                        context.Context
+	cancelPoll                     context.CancelFunc
+	inFlight, pollAgain, needStart bool
 }
 
 // NewJobsView creates a JobsView bound to opts.
@@ -131,7 +142,9 @@ func NewJobsView(opts JobsOptions) *JobsView {
 	if iv == 0 {
 		iv = DefaultJobsPollInterval
 	}
-	return &JobsView{backend: opts.Backend, theme: opts.Theme, nowFn: now, ctx: ctx, pollInterval: iv, target: opts.Target}
+	v := &JobsView{backend: opts.Backend, theme: opts.Theme, nowFn: now, ctx: ctx, pollInterval: iv, target: opts.Target}
+	v.pollCtx, v.cancelPoll = context.WithCancel(ctx)
+	return v
 }
 
 func (v *JobsView) ID() ViewID          { return ViewJobs }
@@ -139,34 +152,50 @@ func (v *JobsView) Title() string       { return "Jobs" }
 func (v *JobsView) Badge() string       { return "" }
 func (v *JobsView) CapturesInput() bool { return false }
 
-// SetBackend swaps the underlying backend (used after first-run onboarding).
+// SetBackend swaps the underlying backend (used after first-run onboarding
+// and session rebuilds). Reads of the old backend are cancelled and their
+// results dropped; the poll loop for the new one starts on the next
+// message the view receives (Shell sends SessionChangedMsg).
 func (v *JobsView) SetBackend(b JobsBackend, target approval.Target) {
+	v.cancelPoll()
 	v.backend, v.target = b, target
+	v.gen++
+	v.inFlight, v.pollAgain, v.needStart = false, false, b != nil
+	v.pollCtx, v.cancelPoll = context.WithCancel(v.ctx)
 }
 
-func (v *JobsView) Init() tea.Cmd {
+func (v *JobsView) Init() tea.Cmd { return v.startLoop() }
+
+// startLoop starts the poll loop for the current backend.
+func (v *JobsView) startLoop() tea.Cmd {
+	v.needStart = false
 	if v.backend == nil {
 		return nil
 	}
-	if v.pollInterval > 0 {
-		return tea.Batch(v.pollCmd(), v.tickCmd())
-	}
-	return v.pollCmd()
+	return tea.Batch(v.pollCmd(), v.tickCmd())
 }
 
 func (v *JobsView) tickCmd() tea.Cmd {
-	if v.pollInterval <= 0 {
+	if v.pollInterval <= 0 || v.backend == nil {
 		return nil
 	}
-	return tea.Tick(v.pollInterval, func(time.Time) tea.Msg { return jobsPollTickMsg{} })
+	gen := v.gen
+	return tea.Tick(v.pollInterval, func(time.Time) tea.Msg { return jobsPollTickMsg{gen} })
 }
 
+// pollCmd reads the backend unless a read is already outstanding, in which
+// case one more read follows it.
 func (v *JobsView) pollCmd() tea.Cmd {
 	if v.backend == nil {
 		return nil
 	}
-	b, ctx := v.backend, v.ctx
-	return func() tea.Msg { s, err := b.Poll(ctx); return jobsPollResultMsg{s, err} }
+	if v.inFlight {
+		v.pollAgain = true
+		return nil
+	}
+	v.inFlight = true
+	b, ctx, gen := v.backend, v.pollCtx, v.gen
+	return func() tea.Msg { s, err := b.Poll(ctx); return jobsPollResultMsg{s, err, gen} }
 }
 
 // PendingApprovals implements ApprovalSource from the latest polled snapshot.
@@ -216,23 +245,43 @@ func (v *JobsView) Hints() []KeyHint {
 	case sectionRecovery:
 		h = append(h, KeyHint{"i/Enter", "inspect"}, KeyHint{"R", "recover"})
 	}
-	return append(h, KeyHint{"r", "refresh"}, KeyHint{"?", "help"})
+	return append(h, KeyHint{"r", "refresh"}, KeyHint{"F1", "help"})
 }
 
 func (v *JobsView) Update(msg tea.Msg) (View, tea.Cmd) {
+	if v.needStart {
+		start := v.startLoop()
+		next, cmd := v.update(msg)
+		return next, tea.Batch(start, cmd)
+	}
+	return v.update(msg)
+}
+
+func (v *JobsView) update(msg tea.Msg) (View, tea.Cmd) {
 	switch m := msg.(type) {
 	case ViewFocusedMsg:
 		if m.ID == ViewJobs {
 			return v, v.pollCmd()
 		}
 	case jobsPollTickMsg:
+		if m.gen != v.gen {
+			return v, nil // the loop of a replaced backend ends here
+		}
 		return v, tea.Batch(v.pollCmd(), v.tickCmd())
 	case jobsPollResultMsg:
+		if m.gen != v.gen {
+			return v, nil // superseded backend
+		}
+		v.inFlight = false
 		if m.err != nil {
 			v.loadErr = SafeLine(m.err.Error())
 		} else {
 			v.snap, v.loaded, v.loadErr = m.snap, true, ""
 			v.clampSelection()
+		}
+		if v.pollAgain {
+			v.pollAgain = false
+			return v, v.pollCmd()
 		}
 	case jobsActionResultMsg:
 		if m.err != nil {
@@ -366,7 +415,7 @@ func (v *JobsView) View(width, height int) string {
 	var rows []string
 	switch {
 	case v.loaded && !v.snap.DaemonRunning:
-		rows = append(rows, " "+v.theme.WarnBold.Render(clipDisplay("The scheduler daemon is not running — start it with `cvkeharness daemon run`", w)))
+		rows = append(rows, wrapRows(" ", v.theme.WarnBold, "The scheduler daemon is not running — start it with `cvkeharness daemon run`", w)...)
 	case v.loaded:
 		rows = append(rows, " "+v.theme.OK.Render(clipDisplay(fmt.Sprintf("Scheduler daemon active · %d lease(s) · %d queued", v.snap.ActiveLeases, v.snap.QueueDepth), w)))
 	case v.backend == nil:
@@ -396,7 +445,7 @@ func (v *JobsView) View(width, height int) string {
 	// Scheduled jobs + detail pane.
 	rows = append(rows, secHead(sectionJobs, fmt.Sprintf("Scheduled jobs (%d)", len(v.snap.Jobs)), "add via cvkeharness jobs add"))
 	if len(v.snap.Jobs) == 0 {
-		rows = append(rows, "   "+v.theme.Muted.Render(clipDisplay("No scheduled jobs. Create one with `cvkeharness jobs add --name ... --schedule \"every 15m\" --prompt ...`", w-2)))
+		rows = append(rows, wrapRows("   ", v.theme.Muted, "No scheduled jobs. Create one with `cvkeharness jobs add --name ... --schedule \"every 15m\" --prompt ...`", w)...)
 	} else {
 		n := min(len(v.snap.Jobs), max(2, height/4))
 		start := windowStart(v.sel[0], n, len(v.snap.Jobs))

@@ -17,6 +17,7 @@ import (
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/tui"
 	"github.com/glebenator/cvkeharness/provider"
@@ -710,4 +711,27 @@ func TestRecoverAuditRecordsTierAndChannel(t *testing.T) {
 		}
 	}
 	t.Fatalf("no approval.decided audit event in %+v", rec.events)
+}
+
+// TestJobsPollsAfterOnboardingAttachesBackend is Q5 through the shell: a
+// Jobs view created without a backend starts polling once onboarding
+// attaches one and the session is rebuilt.
+func TestJobsPollsAfterOnboardingAttachesBackend(t *testing.T) {
+	th := plainTheme()
+	jv := tui.NewJobsView(tui.JobsOptions{Theme: th, PollInterval: -1})
+	b := &fakeJobsBackend{snap: tui.JobsSnapshot{DaemonRunning: true, ActiveLeases: 3}}
+	s := tui.New(tui.Options{
+		Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewJobs: jv}, Theme: &th, Width: 100, Height: 30,
+		OnConfigReady: func(*config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
+			jv.SetBackend(b, defaultStatus().Target)
+			return nil, defaultStatus(), nil, nil
+		},
+	})
+	driveCmd(s, s.Init())
+	_, cmd := s.Update(tui.OnboardingCompletedMsg{Config: &config.Config{}})
+	driveCmd(s, cmd)
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	if frame := s.View(); !strings.Contains(frame, "3 lease(s)") {
+		t.Fatalf("Jobs view never polled the attached backend:\n%s", frame)
+	}
 }

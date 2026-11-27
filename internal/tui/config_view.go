@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/doctor"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -112,7 +114,7 @@ func (v *ConfigView) Badge() string       { return "" }
 func (v *ConfigView) CapturesInput() bool { return false }
 func (v *ConfigView) Init() tea.Cmd       { return nil }
 func (v *ConfigView) Hints() []KeyHint {
-	return []KeyHint{{"r", "refresh"}, {"v", "verify secret helpers"}, {"p", "profile"}, {"w", "setup wizard"}, {"↑↓", "scroll"}, {"?", "help"}}
+	return []KeyHint{{"r", "refresh"}, {"v", "verify secret helpers"}, {"p", "profile"}, {"w", "setup wizard"}, {"↑↓", "scroll"}, {"F1", "help"}}
 }
 
 func (v *ConfigView) configDir() string {
@@ -337,16 +339,7 @@ func (v *ConfigView) View(width, height int) string {
 				curGroup = grp
 				rows = append(rows, "   "+v.theme.Bold.Render(clipDisplay(grp, w-2)))
 			}
-			badge, bst := "[OK]  ", v.theme.OK
-			if c.Status == doctor.StatusWarning {
-				badge, bst = "[WARN]", v.theme.WarnBold
-			} else if c.Status == doctor.StatusProblem {
-				badge, bst = "[FAIL]", v.theme.ErrBold
-			}
-			rows = append(rows, "     "+bst.Render(badge)+" "+v.theme.Body.Render(clipDisplay(SafeLine(c.Name)+": "+SafeLine(c.Message), max(8, w-12))))
-			if c.Status != doctor.StatusOK && strings.TrimSpace(c.NextStep) != "" {
-				rows = append(rows, "            "+v.theme.Muted.Render(clipDisplay("Next: "+SafeLine(c.NextStep), max(8, w-12))))
-			}
+			rows = append(rows, doctorCheckRows(v.theme, "     ", c, c.Status != doctor.StatusOK, w)...)
 		}
 	} else if v.loading {
 		rows = append(rows, " "+v.theme.Muted.Render("Running doctor diagnostics…"))
@@ -459,4 +452,32 @@ func (m *profilePickerModal) View(maxWidth, maxHeight int) string {
 		rows = rows[:maxHeight-4]
 	}
 	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, w+4)).Render(strings.Join(rows, "\n")), maxWidth)
+}
+
+// maxDoctorText caps one doctor message or next step, in runes.
+const maxDoctorText = 400
+
+// doctorCheckRows renders one doctor check with its badge; the message and
+// (when withNext) its next step wrap under the badge instead of clipping.
+func doctorCheckRows(th Theme, indent string, c doctor.Check, withNext bool, w int) []string {
+	badge, bst := "[OK]  ", th.OK
+	if c.Status == doctor.StatusWarning {
+		badge, bst = "[WARN]", th.WarnBold
+	} else if c.Status == doctor.StatusProblem {
+		badge, bst = "[FAIL]", th.ErrBold
+	}
+	cont := indent + strings.Repeat(" ", ansi.StringWidth(badge)+1)
+	text := approval.CapRunes(SafeLine(c.Name)+": "+SafeLine(c.Message), maxDoctorText)
+	var rows []string
+	for i, l := range wrapPlain(text, max(8, w-ansi.StringWidth(cont))) {
+		if i == 0 {
+			rows = append(rows, indent+bst.Render(badge)+" "+th.Body.Render(l))
+		} else {
+			rows = append(rows, cont+th.Body.Render(l))
+		}
+	}
+	if next := strings.TrimSpace(c.NextStep); withNext && next != "" {
+		rows = append(rows, wrapRows(cont, th.Muted, approval.CapRunes("Next: "+SafeLine(next), maxDoctorText), w)...)
+	}
+	return rows
 }

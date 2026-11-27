@@ -62,9 +62,9 @@ func (v *ApprovalsView) Badge() string {
 
 func (v *ApprovalsView) Hints() []KeyHint {
 	if len(v.Pending()) == 0 {
-		return []KeyHint{{Key: "1-4/Tab", Label: "views"}, {Key: "?", Label: "help"}, {Key: "q", Label: "quit"}}
+		return []KeyHint{{Key: "1-4/Tab", Label: "views"}, {Key: "F1", Label: "help"}, {Key: "q", Label: "quit"}}
 	}
-	return []KeyHint{{Key: "↑↓/jk", Label: "select"}, {Key: "Enter", Label: "review card"}, {Key: "1-4/Tab", Label: "views"}, {Key: "?", Label: "help"}}
+	return []KeyHint{{Key: "↑↓/jk", Label: "select"}, {Key: "Enter", Label: "review card"}, {Key: "1-4/Tab", Label: "views"}, {Key: "F1", Label: "help"}}
 }
 
 func (v *ApprovalsView) Update(msg tea.Msg) (View, tea.Cmd) {

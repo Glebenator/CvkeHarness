@@ -169,7 +169,7 @@ func (s *Shell) busyReason() string {
 // the policy enforced. Nothing from the old session continues: a running
 // turn is cancelled and open session cards are rejected first. If the
 // rebuild fails, Chat stays blocked rather than running the old policy.
-func (s *Shell) rebuildSession(cfg *config.Config, why string) {
+func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
 	if s.running {
 		s.cancelTurn()
 	}
@@ -188,7 +188,7 @@ func (s *Shell) rebuildSession(cfg *config.Config, why string) {
 		s.sessionBlocked = SafeLine(err.Error())
 		s.status.Profile, s.status.PolicyHash, s.status.Blocked = "", "", true
 		s.chat.AppendError("Chat is blocked: the session could not be rebuilt for the new configuration (" + s.sessionBlocked + "). Fix config.yaml, then choose the profile again (Config, p), run the setup wizard (Config, w), or restart cvkeharness tui.")
-		return
+		return nil
 	}
 	s.opts.Runner, s.status, s.sessionBlocked = runner, st, ""
 	for _, n := range notices {
@@ -197,7 +197,15 @@ func (s *Shell) rebuildSession(cfg *config.Config, why string) {
 	if why != "" {
 		s.chat.AppendNotice(fmt.Sprintf("%s: profile %s (policy %s) is now enforced.", why, SafeLine(string(st.Profile)), fallback(shortID(st.PolicyHash), "unknown")))
 	}
+	// Views holding session-bound state (the Jobs poll loop) pick up the
+	// new session from this message.
+	return func() tea.Msg { return SessionChangedMsg{} }
 }
+
+// SessionChangedMsg is broadcast to views after the agent session was
+// rebuilt for a new configuration.
+type SessionChangedMsg struct{}
+
 func (s *Shell) PopModal() {
 	if len(s.modals) > 0 {
 		s.modals = s.modals[:len(s.modals)-1]
@@ -277,8 +285,9 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.BackupPath != "" {
 			s.chat.AppendNotice("Backed up previous config to " + SafeLine(m.BackupPath))
 		}
+		var cmds []tea.Cmd
 		if s.opts.OnConfigReady != nil && m.Config != nil {
-			s.rebuildSession(m.Config, "")
+			cmds = append(cmds, s.rebuildSession(m.Config, ""))
 		} else if m.Config != nil {
 			if pol, err := m.Config.EffectiveSecurity(); err == nil {
 				s.status.Profile = pol.Profile
@@ -287,7 +296,6 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				s.status.Model = m.Config.Models.Primary.Model
 			}
 		}
-		var cmds []tea.Cmd
 		if cmd := s.switchView(ViewChat); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -305,12 +313,12 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return s, s.switchView(dest)
 	case ConfigReloadedMsg:
+		var cmds []tea.Cmd
 		if s.opts.OnConfigReady != nil && m.Config != nil {
-			s.rebuildSession(m.Config, "Security profile changed")
+			cmds = append(cmds, s.rebuildSession(m.Config, "Security profile changed"))
 		} else if m.Policy.Profile != "" {
 			s.status.Profile, s.status.PolicyHash = m.Policy.Profile, m.Policy.Hash
 		}
-		var cmds []tea.Cmd
 		for _, id := range s.viewOrder {
 			if v := s.views[id]; v != nil {
 				nv, cmd := v.Update(m)
@@ -409,6 +417,11 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 		return true, nil
 	case "alt+1", "alt+2", "alt+3", "alt+4":
 		return true, s.switchView(s.viewOrder[int(ks[len(ks)-1]-'1')])
+	case "f1":
+		// F1 opens help everywhere, even while typing a draft ("?" is a
+		// character there).
+		s.PushModal(NewHelpModal(s.theme))
+		return true, nil
 	}
 	if captures {
 		return false, nil

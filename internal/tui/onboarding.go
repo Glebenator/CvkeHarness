@@ -654,14 +654,7 @@ func (v *OnboardingView) View(width, height int) string {
 			if c.Status == doctor.StatusOK {
 				continue
 			}
-			badge, st := "[WARN]", v.theme.WarnBold
-			if c.Status == doctor.StatusProblem {
-				badge, st = "[FAIL]", v.theme.ErrBold
-			}
-			rows = append(rows, " "+st.Render(badge)+" "+v.theme.Body.Render(clipDisplay(SafeLine(c.Name)+": "+SafeLine(c.Message), max(8, w-8))))
-			if strings.TrimSpace(c.NextStep) != "" {
-				rows = append(rows, "        "+v.theme.Muted.Render(clipDisplay("Next: "+SafeLine(c.NextStep), max(8, w-8))))
-			}
+			rows = append(rows, doctorCheckRows(v.theme, " ", c, true, w)...)
 		}
 		rows = append(rows, "", " "+v.theme.Accent.Render(clipDisplay("Press r to re-run doctor · Enter to continue to Chat · 4 for Config & Doctor", w)))
 	}

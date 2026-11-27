@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/glebenator/cvkeharness/approval"
@@ -88,6 +89,17 @@ func cardBlock(s string, maxRunes int) string {
 		return ""
 	}
 	return approval.CapRunes(m, maxRunes)
+}
+
+// wrapRows wraps already-sanitised text to width w (prefix included) and
+// styles each row, so commands and next steps are never clipped.
+func wrapRows(prefix string, st lipgloss.Style, text string, w int) []string {
+	lines := wrapPlain(text, max(8, w-ansi.StringWidth(prefix)))
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = prefix + st.Render(l)
+	}
+	return out
 }
 
 func wrapGuttered(firstPrefix, contPrefix, text string, width int) []string {
