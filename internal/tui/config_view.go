@@ -84,6 +84,17 @@ type ConfigView struct {
 	verifiedSecrets, loading bool
 	report                   doctor.Report
 	scroll, lastHeight       int
+	// busy reports why the live session cannot be replaced (set by Shell).
+	busy func() string
+}
+
+func (v *ConfigView) setBusyCheck(f func() string) { v.busy = f }
+
+func (v *ConfigView) busyReason() string {
+	if v.busy == nil {
+		return ""
+	}
+	return v.busy()
 }
 
 // NewConfigView builds a ConfigView bound to opts.
@@ -180,6 +191,10 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 			v.notice = "No v2 config loaded yet — press w to run the setup wizard."
 			return v, nil
 		}
+		if reason := v.busyReason(); reason != "" {
+			v.notice = "Error: the security profile cannot change now: " + reason + "."
+			return v, nil
+		}
 		cur := sp.ProfileReasonable
 		if v.hasPolicy {
 			cur = v.policy.Profile
@@ -218,28 +233,52 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 	if oldProf == "" {
 		oldProf = sp.ProfileReasonable
 	}
-	if chosen == oldProf {
+	overrides := make([]string, 0, len(nextCfg.Security.Overrides))
+	for id, val := range nextCfg.Security.Overrides {
+		overrides = append(overrides, id+": "+val)
+	}
+	sort.Strings(overrides)
+	if chosen == oldProf && len(overrides) == 0 {
 		return nil
 	}
-	nextCfg.Security.Version, nextCfg.Security.Profile = sp.SchemaVersion, chosen
+	nextCfg.Security.Version = sp.SchemaVersion
+	if err := nextCfg.Security.ApplyProfile(chosen); err != nil {
+		return func() tea.Msg { return configProfileSavedMsg{err: err} }
+	}
 	newPol, err := nextCfg.EffectiveSecurity()
 	if err != nil {
 		return func() tea.Msg { return configProfileSavedMsg{err: err} }
 	}
-	pinMsg := "Scheduled jobs pinned to the old hash will need repinning."
+	pinMsg := "Scheduled jobs pinned to the old hash will need \"cvkeharness jobs repin\"."
 	if v.opts.PinnedJobsCount != nil && v.policy.Hash != "" {
 		if n := v.opts.PinnedJobsCount(v.ctx, v.policy.Hash); n > 0 {
-			pinMsg = fmt.Sprintf("%d scheduled job(s) are pinned to the old hash and will need repinning.", n)
+			pinMsg = fmt.Sprintf("%d scheduled job(s) are pinned to the old hash and will need \"cvkeharness jobs repin\".", n)
 		}
 	}
 	lines := []string{
 		fmt.Sprintf("Change security profile from %s to %s?", oldProf, chosen),
 		profileDescription(chosen), "",
-		fmt.Sprintf("Policy hash will change: %s → %s", fallback(shortID(v.policy.Hash), "(none)"), shortID(newPol.Hash)),
-		pinMsg,
 	}
+	if len(overrides) > 0 {
+		lines = append(lines, fmt.Sprintf("Custom overrides that will be cleared (%d):", len(overrides)))
+		for _, o := range overrides {
+			lines = append(lines, "  • "+o)
+		}
+		lines = append(lines, "")
+	}
+	lines = append(lines,
+		fmt.Sprintf("The policy hash changes: %s → %s", fallback(shortID(v.policy.Hash), "(none)"), shortID(newPol.Hash)),
+		pinMsg,
+		"A running scheduler daemon stops until you run \"cvkeharness policy ack\".",
+		"This session is rebuilt so the new policy applies from the next turn.",
+	)
 	dir := v.configDir()
 	modal := NewConfirmModal("Change security profile?", lines, "save profile", v.theme, func() tea.Cmd {
+		if reason := v.busyReason(); reason != "" {
+			return func() tea.Msg {
+				return configProfileSavedMsg{err: errors.New("the security profile cannot change now: " + reason)}
+			}
+		}
 		return func() tea.Msg {
 			if err := nextCfg.SaveToDir(dir); err != nil {
 				return configProfileSavedMsg{err: err}

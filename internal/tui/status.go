@@ -20,7 +20,11 @@ type StatusInfo struct {
 	SandboxMode config.SandboxMode
 	Taint       []approval.TaintSource
 	Profile     sp.Profile
-	Model       string
+	// PolicyHash is the live Authority's policy hash; shown when set.
+	PolicyHash string
+	// Blocked means no session enforces a policy (a rebuild failed).
+	Blocked bool
+	Model   string
 }
 
 type styledBadge struct {
@@ -43,7 +47,7 @@ func RenderStatusBar(info StatusInfo, theme Theme, width int) string {
 			targetBadge(info.Target, theme, compact, max(16, width/3)),
 			sandboxBadge(info.Sandbox, theme, compact),
 			taintBadge(info.Taint, theme, compact, max(18, width/3)),
-			profileBadge(info.Profile, theme, compact),
+			profileBadge(info, theme, compact),
 		}
 		total := max(0, len(badges)-1)
 		for _, b := range badges {
@@ -57,7 +61,7 @@ func RenderStatusBar(info StatusInfo, theme Theme, width int) string {
 			return clampFrame(strings.Join(parts, " "), width)
 		}
 	}
-	line1 := ansi.Truncate(targetBadge(info.Target, theme, true, max(12, width-18)).render()+" "+profileBadge(info.Profile, theme, true).render(), width, "")
+	line1 := ansi.Truncate(targetBadge(info.Target, theme, true, max(12, width-18)).render()+" "+profileBadge(info, theme, true).render(), width, "")
 	sbx := sandboxBadge(info.Sandbox, theme, true)
 	line2 := ansi.Truncate(sbx.render()+" "+taintBadge(info.Taint, theme, true, max(14, width-sbx.width()-1)).render(), width, "")
 	return clampFrame(line1+"\n"+line2, width)
@@ -67,23 +71,29 @@ func targetBadge(t approval.Target, theme Theme, compact bool, maxWidth int) sty
 	host := fallback(SafeLine(strings.TrimSpace(t.Host)), "localhost")
 	env := SafeLine(strings.TrimSpace(t.Environment))
 	style := theme.Bold
-	var label string
+	// The verification state is the part that matters: a long hostname is
+	// clipped before it is.
+	var suffix string
 	switch {
 	case t.Verified && env != "":
-		label = fmt.Sprintf("[%s · %s]", host, strings.ToUpper(env))
+		suffix = " · " + strings.ToUpper(env) + "]"
 		e := strings.ToLower(env)
 		if e == "prod" || e == "production" || strings.HasPrefix(e, "prod-") || strings.HasSuffix(e, "-prod") {
 			style = theme.BadgeAlert
 		}
 	case env != "" && compact:
-		label = fmt.Sprintf("[%s · %s?]", host, env)
+		suffix = " · " + env + "?]"
 	case env != "":
-		label = fmt.Sprintf("[%s · %s (unverified)]", host, env)
+		suffix = " · " + env + " (unverified)]"
 	case compact:
-		label = fmt.Sprintf("[%s · unverified]", host)
+		suffix = " · unverified]"
 	default:
-		label = fmt.Sprintf("[%s · env unverified]", host)
+		suffix = " · env unverified]"
 	}
+	if room := maxWidth - 1 - ansi.StringWidth(suffix); ansi.StringWidth(host) > room {
+		host = clipDisplay(host, max(4, room))
+	}
+	label := "[" + host + suffix
 	if ansi.StringWidth(label) > maxWidth && maxWidth >= 6 {
 		label = "[" + clipDisplay(label[1:len(label)-1], maxWidth-2) + "]"
 	}
@@ -116,10 +126,16 @@ func taintBadge(sources []approval.TaintSource, theme Theme, compact bool, maxWi
 	return styledBadge{text: prefix + "]", style: theme.BadgeTainted}
 }
 
-func profileBadge(profile sp.Profile, theme Theme, compact bool) styledBadge {
-	name := fallback(SafeLine(strings.TrimSpace(string(profile))), string(sp.ProfileReasonable))
+func profileBadge(info StatusInfo, theme Theme, compact bool) styledBadge {
+	if info.Blocked {
+		return styledBadge{text: "[SESSION BLOCKED]", style: theme.BadgeAlert}
+	}
+	name := fallback(SafeLine(strings.TrimSpace(string(info.Profile))), string(sp.ProfileReasonable))
 	if compact {
 		return styledBadge{text: "[" + name + "]", style: theme.Muted}
+	}
+	if h := shortID(info.PolicyHash); h != "" {
+		name += " · " + h[:min(8, len(h))]
 	}
 	return styledBadge{text: "[PROFILE: " + name + "]", style: theme.Muted}
 }

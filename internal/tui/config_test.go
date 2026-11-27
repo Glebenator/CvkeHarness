@@ -2,6 +2,7 @@ package tui_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -10,6 +11,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/doctor"
 	"github.com/glebenator/cvkeharness/internal/secrets"
@@ -122,6 +125,7 @@ func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, true)
+	clk := newFakeClock()
 	th := plainTheme()
 	cv := tui.NewConfigView(tui.ConfigOptions{
 		Theme:           th,
@@ -134,6 +138,7 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 		Status: defaultStatus(),
 		Views:  map[tui.ViewID]tui.View{tui.ViewConfig: cv},
 		Theme:  &th,
+		Now:    clk.Now,
 		Width:  100,
 		Height: 30,
 	})
@@ -149,13 +154,14 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 
 	// Explicit confirmation modal must state policy hash change & pinned jobs repinning.
 	confirmFrame := s.View()
-	for _, want := range []string{"Change security profile?", "Policy hash will change", "2 scheduled job(s) are pinned"} {
+	for _, want := range []string{"Change security profile?", "The policy hash changes", "2 scheduled job(s) are pinned", "jobs repin", "policy ack"} {
 		if !strings.Contains(confirmFrame, want) {
 			t.Fatalf("confirmation modal missing %q:\n%s", want, confirmFrame)
 		}
 	}
 
 	// Cancelling must leave config.yaml unchanged.
+	clk.Advance(tui.DefaultInputGuard)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
 	loaded, err := config.LoadFromDir(cfgDir)
 	if err != nil || loaded.Security.Profile != sp.ProfileReasonable {
@@ -166,6 +172,8 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyUp})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	_ = s.View()
+	clk.Advance(tui.DefaultInputGuard)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 
 	loaded, err = config.LoadFromDir(cfgDir)
@@ -233,5 +241,207 @@ func TestConfigDoctorGoldenSnapshots(t *testing.T) {
 		frame := s.View()
 		assertFrameBounds(t, frame, w, h)
 		assertGolden(t, fmt.Sprintf("config_doctor_%dx%d", w, h), frame)
+	}
+}
+
+// openProfileConfirm drives Config → p → extra_strict and returns the
+// confirmation frame.
+func openProfileConfirm(t *testing.T, s *tui.Shell) string {
+	t.Helper()
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	if !s.HasModal() {
+		t.Fatalf("profile picker did not open:\n%s", s.View())
+	}
+	for range len(sp.Profiles()) {
+		sendKey(s, tea.KeyMsg{Type: tea.KeyUp})
+	}
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	return s.View()
+}
+
+// TestConfigProfileChangeClearsOverrides is C4.2: switching profile goes
+// through ApplyProfile, so less_strict + filesystem.delete: allow →
+// extra_strict does not keep the override, and the dialog says so.
+func TestConfigProfileChangeClearsOverrides(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	cfg := writeSampleV2Config(t, cfgDir, sp.ProfileLessStrict, false)
+	if err := cfg.Security.SetOverride(sp.SettingFileDelete, "allow"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SaveToDir(cfgDir); err != nil {
+		t.Fatal(err)
+	}
+	clk := newFakeClock()
+	th := plainTheme()
+	cv := tui.NewConfigView(tui.ConfigOptions{Theme: th, ConfigDir: cfgDir, HomeDir: home, RunDoctor: stubDoctorOK(home, cfgDir)})
+	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Now: clk.Now, Width: 100, Height: 40})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	frame := openProfileConfirm(t, s)
+	for _, want := range []string{"Custom overrides that will be cleared (1):", sp.SettingFileDelete + ": allow", "repin", "policy ack"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("confirmation lacks %q:\n%s", want, frame)
+		}
+	}
+	clk.Advance(tui.DefaultInputGuard)
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	loaded, err := config.LoadFromDir(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Security.Profile != sp.ProfileExtraStrict || len(loaded.Security.Overrides) != 0 {
+		t.Fatalf("saved selection = %+v, want extra_strict without overrides", loaded.Security)
+	}
+	pol, err := loaded.EffectiveSecurity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pol.Decision(sp.SettingFileDelete); got != sp.DecisionDeny {
+		t.Fatalf("filesystem.delete under the new policy = %v, want deny", got)
+	}
+	if s.Status().Profile != sp.ProfileExtraStrict || s.Status().PolicyHash != pol.Hash {
+		t.Fatalf("status = %s/%s, want extra_strict/%s", s.Status().Profile, s.Status().PolicyHash, pol.Hash)
+	}
+}
+
+// heldRunner holds a turn open until release is closed.
+type heldRunner struct{ release chan struct{} }
+
+func (b heldRunner) Run(ctx context.Context, _ string) (agent.TurnResult, error) {
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+	}
+	return agent.TurnResult{}, ctx.Err()
+}
+func (heldRunner) Taint() []approval.TaintSource { return nil }
+
+// TestConfigProfileChangeRefusedWhileBusy is C4: the profile cannot change
+// while a turn is running, and the reason is shown.
+func TestConfigProfileChangeRefusedWhileBusy(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
+	th := plainTheme()
+	run := heldRunner{release: make(chan struct{})}
+	defer close(run.release)
+	var rebuilds atomic.Int32
+	cv := tui.NewConfigView(tui.ConfigOptions{Theme: th, ConfigDir: cfgDir, HomeDir: home, RunDoctor: stubDoctorOK(home, cfgDir)})
+	s := tui.New(tui.Options{
+		Runner: run, Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Width: 100, Height: 30,
+		OnConfigReady: func(*config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
+			rebuilds.Add(1)
+			return run, defaultStatus(), nil, nil
+		},
+	})
+	defer s.Close()
+	s.Update(tui.SubmitPromptMsg{Prompt: "long task"})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}, Alt: true})
+	if s.ActiveView() != tui.ViewConfig {
+		t.Fatalf("active view = %s", s.ActiveView())
+	}
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	frame := s.View()
+	if s.HasModal() || !strings.Contains(frame, "cannot change now: a turn is running") {
+		t.Fatalf("profile change was not refused while a turn runs:\n%s", frame)
+	}
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	if s.ActiveView() != tui.ViewConfig || rebuilds.Load() != 0 {
+		t.Fatalf("wizard opened or session rebuilt during a turn (view %s, rebuilds %d)", s.ActiveView(), rebuilds.Load())
+	}
+}
+
+// TestConfigReloadRebuildFailureBlocksChat is QC1: if the session cannot be
+// rebuilt for the new policy, Chat refuses turns instead of running the
+// old one, and the status bar does not claim a profile.
+func TestConfigReloadRebuildFailureBlocksChat(t *testing.T) {
+	th := plainTheme()
+	var ran atomic.Int32
+	old := countingRunner{n: &ran}
+	s := tui.New(tui.Options{
+		Runner: old, Status: defaultStatus(), Theme: &th, Width: 100, Height: 30,
+		OnConfigReady: func(*config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
+			return nil, tui.StatusInfo{}, nil, errors.New("authority: database is locked")
+		},
+	})
+	defer s.Close()
+	s.Update(tui.ConfigReloadedMsg{Config: &config.Config{}, Policy: sp.EffectivePolicy{Profile: sp.ProfileExtraStrict}})
+	frame := s.View()
+	if !strings.Contains(frame, "[SESSION BLOCKED]") || strings.Contains(frame, "extra_strict") {
+		t.Fatalf("status after a failed rebuild:\n%s", frame)
+	}
+	s.Update(tui.SubmitPromptMsg{Prompt: "delete things"})
+	if ran.Load() != 0 || !strings.Contains(s.View(), "Chat is blocked") {
+		t.Fatalf("turn ran on the old session after a failed rebuild (runs %d):\n%s", ran.Load(), s.View())
+	}
+}
+
+type countingRunner struct{ n *atomic.Int32 }
+
+func (c countingRunner) Run(context.Context, string) (agent.TurnResult, error) {
+	c.n.Add(1)
+	return agent.TurnResult{}, nil
+}
+func (countingRunner) Taint() []approval.TaintSource { return nil }
+
+// TestConfirmModalInputGuardAndPaste is I4: a double Enter (type-ahead) and
+// pasted text cannot answer a confirmation dialog.
+func TestConfirmModalInputGuardAndPaste(t *testing.T) {
+	clk := newFakeClock()
+	th := plainTheme()
+	var confirmed atomic.Int32
+	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Now: clk.Now, Width: 100, Height: 30})
+	open := func() {
+		s.Update(tui.OpenModalMsg{Modal: tui.NewConfirmModal("Run job now?", []string{"nightly"}, "run now", th, func() tea.Cmd {
+			confirmed.Add(1)
+			return nil
+		})})
+	}
+	open()
+	// Enter before the dialog was ever drawn, then right after it was.
+	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_ = s.View()
+	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	clk.Advance(tui.DefaultInputGuard / 2)
+	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if confirmed.Load() != 0 || !s.HasModal() {
+		t.Fatalf("type-ahead confirmed the dialog (confirmed %d)", confirmed.Load())
+	}
+	clk.Advance(tui.DefaultInputGuard)
+	for _, paste := range []string{"y", "\r", "yes"} {
+		s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(paste), Paste: true})
+	}
+	if confirmed.Load() != 0 || !s.HasModal() {
+		t.Fatalf("pasted text answered the dialog (confirmed %d)", confirmed.Load())
+	}
+	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if confirmed.Load() != 1 || s.HasModal() {
+		t.Fatalf("typed Enter after the guard: confirmed %d, open %v", confirmed.Load(), s.HasModal())
+	}
+}
+
+// TestConfirmModalNeverHidesPrompt: a dialog taller than the terminal keeps
+// its prompt, says how much is hidden and refuses to confirm.
+func TestConfirmModalNeverHidesPrompt(t *testing.T) {
+	clk := newFakeClock()
+	th := plainTheme()
+	lines := make([]string, 40)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("override line %d", i)
+	}
+	confirmed := false
+	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Now: clk.Now, Width: 80, Height: 20})
+	s.Update(tui.OpenModalMsg{Modal: tui.NewConfirmModal("Change?", lines, "save", th, func() tea.Cmd { confirmed = true; return nil })})
+	frame := s.View()
+	assertFrameBounds(t, frame, 80, 20)
+	if !strings.Contains(frame, "enlarge the terminal to confirm") || !strings.Contains(frame, "Esc to cancel") {
+		t.Fatalf("clipped dialog lacks its notice or cancel prompt:\n%s", frame)
+	}
+	clk.Advance(tui.DefaultInputGuard)
+	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if confirmed || !s.HasModal() {
+		t.Fatal("a clipped dialog was confirmed")
+	}
+	s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if s.HasModal() {
+		t.Fatal("Esc did not cancel the clipped dialog")
 	}
 }

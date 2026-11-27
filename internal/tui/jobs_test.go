@@ -86,7 +86,7 @@ func (f *fakeJobsBackend) InspectRecovery(_ context.Context, _ string) (recovery
 	defer f.mu.Unlock()
 	return f.inspectOp, nil
 }
-func (f *fakeJobsBackend) RecoverOperation(_ context.Context, op recovery.Operation) (recovery.Operation, error) {
+func (f *fakeJobsBackend) RecoverOperation(_ context.Context, op recovery.Operation, _ approval.Decision) (recovery.Operation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.recoverCalls++
@@ -177,6 +177,7 @@ func TestJobsPauseResumeAndRunNowConfirmation(t *testing.T) {
 	if !s.HasModal() || !strings.Contains(s.View(), "Run job now?") || !strings.Contains(s.View(), "nightly-disk-check") {
 		t.Fatalf("expected Run Now confirm modal:\n%s", s.View())
 	}
+	clk.Advance(tui.DefaultInputGuard)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
 	if s.HasModal() || b.runNowCalls != 0 {
 		t.Fatalf("cancelled run-now should not call RunNow (calls=%d)", b.runNowCalls)
@@ -184,6 +185,8 @@ func TestJobsPauseResumeAndRunNowConfirmation(t *testing.T) {
 
 	// Confirming calls RunNow once.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	_ = s.View()
+	clk.Advance(tui.DefaultInputGuard)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if s.HasModal() || b.runNowCalls != 1 {
 		t.Fatalf("confirmed run-now calls = %d, want 1", b.runNowCalls)
@@ -654,4 +657,57 @@ func TestJobsStoreBackendReportsIdleDaemonPinsProbeAndDrift(t *testing.T) {
 	if err := <-served; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// auditRecorder captures audit events on top of a real Authority.
+type auditRecorder struct {
+	authority.Authority
+	mu     sync.Mutex
+	events []authority.AuditEvent
+}
+
+func (a *auditRecorder) Audit(ctx context.Context, ev authority.AuditEvent) error {
+	a.mu.Lock()
+	a.events = append(a.events, ev)
+	a.mu.Unlock()
+	return a.Authority.Audit(ctx, ev)
+}
+
+// TestRecoverAuditRecordsTierAndChannel is M1: the TUI's recovery approval
+// audit event carries the confirmation tier and Channel "tui".
+func TestRecoverAuditRecordsTierAndChannel(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := state.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pol, err := sp.Resolve(sp.DefaultSelection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, err := authority.New(ctx, db, authority.Options{Policy: pol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &auditRecorder{Authority: real}
+	eng, err := recovery.New(ctx, db, recovery.Options{Roots: []string{dir}, Policy: pol.Hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := tui.NewStoreJobsBackend(tui.StoreJobsOptions{DB: db, Recovery: eng, RecoveryConfigured: true,
+		LoadPolicyAuth: func(context.Context) (authority.Authority, sp.EffectivePolicy, error) { return rec, pol, nil }})
+	_, _ = backend.RecoverOperation(ctx, recovery.Operation{OperationRecord: recovery.OperationRecord{ID: "missing-op", Digest: "abc"}}, approval.Decision{Outcome: approval.Approved, Tier: approval.Tier2, Channel: "tui"})
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	for _, ev := range rec.events {
+		if ev.Kind == authority.AuditApprovalDecided {
+			if ev.Tier != approval.Tier2.String() || ev.Channel != "tui" {
+				t.Fatalf("approval audit = %+v, want tier %s channel tui", ev, approval.Tier2)
+			}
+			return
+		}
+	}
+	t.Fatalf("no approval.decided audit event in %+v", rec.events)
 }

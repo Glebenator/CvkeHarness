@@ -26,8 +26,17 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// sessionHost is the default label for the local machine.
+// sessionHost labels the local machine when its hostname is unknown.
 const sessionHost = "localhost"
+
+// localHostName is the host label every local session uses (run, tui and
+// daemon alike): the OS hostname, or sessionHost when it is unavailable.
+func localHostName() string {
+	if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
+		return strings.TrimSpace(h)
+	}
+	return sessionHost
+}
 
 // closeWait bounds how long closing a session waits for a cancelled turn
 // to unwind before it leaves the state store to process exit (a variable
@@ -56,6 +65,9 @@ type session struct {
 	turns sync.WaitGroup
 	// auditLost is the automatic audit failure count already reported.
 	auditLost uint64
+	// targetVerified is set when the configured target is enrolled in
+	// memory and its record's MAC verifies.
+	targetVerified bool
 }
 
 // close releases the session. A turn abandoned by a second Ctrl-C may
@@ -164,7 +176,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	runner := newSandboxRunner()
 	host := o.host
 	if strings.TrimSpace(host) == "" {
-		host = sessionHost
+		host = localHostName()
 	}
 	reg, env, reference, err := s.buildRegistry(ctx, db, cfg, auth, runner, home, workDir, host, o.unattended)
 	if err != nil {
@@ -192,7 +204,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	if err != nil {
 		return nil, err
 	}
-	s.target = approval.Target{Host: host, Environment: env}
+	s.target = approval.Target{Host: host, Environment: env, Verified: s.targetVerified}
 	s.sandbox, s.mode = runner.Status(), cfg.EffectiveSandboxMode(o.unattended)
 	s.policy, s.model = policy, bindings.Primary.ID
 	return s, nil
@@ -231,6 +243,7 @@ func (s *session) buildRegistry(ctx context.Context, db *state.Store, cfg *confi
 		if err != nil {
 			return nil, "", nil, fmt.Errorf("operational memory: %w", err)
 		}
+		s.targetVerified = enrolledAndVerified(ctx, mem, target)
 		id := make([]byte, 16)
 		if _, err := rand.Read(id); err != nil {
 			return nil, "", nil, fmt.Errorf("generate memory session ID: %w", err)
@@ -247,6 +260,21 @@ func (s *session) buildRegistry(ctx context.Context, db *state.Store, cfg *confi
 	}
 	reg, err := newRegistry(ctx, defaults)
 	return reg, env, reference, err
+}
+
+// enrolledAndVerified reports whether target is enrolled in memory with
+// exactly this ID and environment and its stored record's MAC verifies.
+func enrolledAndVerified(ctx context.Context, mem *memory.Store, target memory.TargetRef) bool {
+	enrolled, err := mem.Targets(ctx)
+	if err != nil {
+		return false
+	}
+	for _, t := range enrolled {
+		if t.ID == target.ID && t.Environment == target.Environment {
+			return t.Usable
+		}
+	}
+	return false
 }
 
 func resolveWorkDir(dir string, set protected.Set) (string, error) {

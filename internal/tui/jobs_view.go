@@ -62,7 +62,9 @@ type JobsBackend interface {
 	RunNow(ctx context.Context, jobID string) (string, error)
 	DecideApproval(ctx context.Context, approvalID string, decision approval.Decision) error
 	InspectRecovery(ctx context.Context, opID string) (recovery.Operation, error)
-	RecoverOperation(ctx context.Context, op recovery.Operation) (recovery.Operation, error)
+	// RecoverOperation runs an approved recovery; dec is the operator's
+	// approval (its tier is recorded in the audit log).
+	RecoverOperation(ctx context.Context, op recovery.Operation, dec approval.Decision) (recovery.Operation, error)
 }
 
 // JobsOptions configures JobsView.
@@ -340,7 +342,7 @@ func (v *JobsView) pendingForRecovery(op recovery.Operation) PendingApproval {
 				return nil
 			}
 			return func() tea.Msg {
-				res, rerr := b.RecoverOperation(ctx, op)
+				res, rerr := b.RecoverOperation(ctx, op, dec)
 				if rerr != nil {
 					return jobsActionResultMsg{err: rerr, repoll: true}
 				}
@@ -707,14 +709,14 @@ func (b *StoreJobsBackend) InspectRecovery(ctx context.Context, id string) (reco
 	return b.rec.Inspect(ctx, id)
 }
 
-func (b *StoreJobsBackend) RecoverOperation(ctx context.Context, op recovery.Operation) (recovery.Operation, error) {
+func (b *StoreJobsBackend) RecoverOperation(ctx context.Context, op recovery.Operation, dec approval.Decision) (recovery.Operation, error) {
 	if b.rec == nil {
 		return recovery.Operation{}, errors.New("recovery engine is not configured")
 	}
 	kind := recoveryToolAction("recover", op)
 	auth, _, aerr := b.authority(ctx)
 	if aerr == nil {
-		_ = auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Time: time.Now(), Kind: authority.AuditApprovalDecided, ActionKind: tools.RecoveryManageName, Target: op.Digest, Decision: string(approval.Approved), Reason: "operator recovery TUI"})
+		_ = auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Time: time.Now(), Kind: authority.AuditApprovalDecided, ActionKind: tools.RecoveryManageName, Target: op.Digest, Decision: string(approval.Approved), Reason: "operator recovery TUI", Tier: dec.Tier.String(), Channel: "tui"})
 	}
 	fn := map[string]func(context.Context, string, string) (recovery.Operation, error){
 		"recover_ssh": b.rec.RecoverSSH, "recover_snapshot": b.rec.RecoverSnapshot, "recover_service": b.rec.RecoverService,

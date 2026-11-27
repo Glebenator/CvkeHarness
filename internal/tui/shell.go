@@ -59,6 +59,9 @@ type Shell struct {
 	width, height       int
 	running, cancelling bool
 	turnCancel          context.CancelFunc
+	// sessionBlocked, when set, is why Chat refuses turns: the session
+	// could not be rebuilt for the configuration now on disk.
+	sessionBlocked string
 }
 
 // New constructs a Shell ready for tea.NewProgram or direct test driving.
@@ -120,6 +123,9 @@ func (s *Shell) SetView(v View) {
 		return
 	}
 	s.views[v.ID()] = v
+	if b, ok := v.(interface{ setBusyCheck(func() string) }); ok {
+		b.setBusyCheck(s.busyReason)
+	}
 	if cv, ok := v.(*ChatView); ok && v.ID() == ViewChat {
 		s.chat = cv
 	}
@@ -133,7 +139,63 @@ func (s *Shell) SetStatus(st StatusInfo)   { s.status = st }
 func (s *Shell) HasModal() bool            { return len(s.modals) > 0 }
 func (s *Shell) PushModal(m Modal) {
 	if m != nil {
+		if g, ok := m.(interface {
+			armGuard(func() time.Time, time.Duration)
+		}); ok {
+			g.armGuard(s.nowFn, s.inputGuard)
+		}
 		s.modals = append(s.modals, m)
+	}
+}
+
+// busyReason says why the session cannot be replaced right now (a turn is
+// running or an approval is waiting), or "" when it can.
+func (s *Shell) busyReason() string {
+	if s.running {
+		return "a turn is running; wait for it to finish or press Esc to cancel it"
+	}
+	if s.broker != nil && len(s.broker.PendingApprovals()) > 0 {
+		return "an approval is pending; approve or reject it first"
+	}
+	for _, m := range s.modals {
+		if _, ok := m.(*ApprovalModal); ok {
+			return "an approval is pending; approve or reject it first"
+		}
+	}
+	return ""
+}
+
+// rebuildSession replaces the agent session for cfg so the policy shown is
+// the policy enforced. Nothing from the old session continues: a running
+// turn is cancelled and open session cards are rejected first. If the
+// rebuild fails, Chat stays blocked rather than running the old policy.
+func (s *Shell) rebuildSession(cfg *config.Config, why string) {
+	if s.running {
+		s.cancelTurn()
+	}
+	kept := s.modals[:0]
+	for _, m := range s.modals {
+		if am, ok := m.(*ApprovalModal); ok && am.pending.Source == "session" {
+			am.finish(approval.Decision{Outcome: approval.Rejected, Note: "security policy changed; ask again"}, nil)
+			continue
+		}
+		kept = append(kept, m)
+	}
+	s.modals = kept
+	runner, st, notices, err := s.opts.OnConfigReady(cfg)
+	if err != nil {
+		s.opts.Runner = nil
+		s.sessionBlocked = SafeLine(err.Error())
+		s.status.Profile, s.status.PolicyHash, s.status.Blocked = "", "", true
+		s.chat.AppendError("Chat is blocked: the session could not be rebuilt for the new configuration (" + s.sessionBlocked + "). Fix config.yaml, then choose the profile again (Config, p), run the setup wizard (Config, w), or restart cvkeharness tui.")
+		return
+	}
+	s.opts.Runner, s.status, s.sessionBlocked = runner, st, ""
+	for _, n := range notices {
+		s.chat.AppendNotice(n)
+	}
+	if why != "" {
+		s.chat.AppendNotice(fmt.Sprintf("%s: profile %s (policy %s) is now enforced.", why, SafeLine(string(st.Profile)), fallback(shortID(st.PolicyHash), "unknown")))
 	}
 }
 func (s *Shell) PopModal() {
@@ -196,6 +258,10 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case SwitchViewMsg:
 		return s, s.switchView(m.ID)
 	case OpenOnboardingMsg:
+		if reason := s.busyReason(); reason != "" {
+			s.chat.AppendNotice("The setup wizard cannot open now: " + reason + ".")
+			return s, nil
+		}
 		var ov *OnboardingView
 		if s.opts.NewOnboarding != nil {
 			ov = s.opts.NewOnboarding(s.theme)
@@ -212,14 +278,7 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.chat.AppendNotice("Backed up previous config to " + SafeLine(m.BackupPath))
 		}
 		if s.opts.OnConfigReady != nil && m.Config != nil {
-			if runner, st, notices, err := s.opts.OnConfigReady(m.Config); err != nil {
-				s.chat.AppendError(err.Error())
-			} else {
-				s.opts.Runner, s.status = runner, st
-				for _, n := range notices {
-					s.chat.AppendNotice(n)
-				}
-			}
+			s.rebuildSession(m.Config, "")
 		} else if m.Config != nil {
 			if pol, err := m.Config.EffectiveSecurity(); err == nil {
 				s.status.Profile = pol.Profile
@@ -246,8 +305,10 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return s, s.switchView(dest)
 	case ConfigReloadedMsg:
-		if m.Policy.Profile != "" {
-			s.status.Profile = m.Policy.Profile
+		if s.opts.OnConfigReady != nil && m.Config != nil {
+			s.rebuildSession(m.Config, "Security profile changed")
+		} else if m.Policy.Profile != "" {
+			s.status.Profile, s.status.PolicyHash = m.Policy.Profile, m.Policy.Hash
 		}
 		var cmds []tea.Cmd
 		for _, id := range s.viewOrder {
@@ -372,6 +433,10 @@ func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
 		return s, nil
 	}
 	s.chat.AppendUser(prompt)
+	if s.sessionBlocked != "" {
+		s.chat.AppendError("Chat is blocked until the session can be rebuilt: " + s.sessionBlocked)
+		return s, nil
+	}
 	if s.opts.Runner == nil {
 		s.chat.AppendNotice("No agent session connected.")
 		return s, nil

@@ -362,7 +362,6 @@ func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writ
 	if err != nil {
 		return nil, fmt.Errorf("%w\nCreate one with \"cvkeharness config init\", add a connection and models.primary, then check it with \"cvkeharness doctor\"", err)
 	}
-	host, _ := os.Hostname()
 	var broker approval.Broker
 	var notice string
 	if o.unattended {
@@ -375,7 +374,7 @@ func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writ
 		}
 	}
 	s, err := openAgentSession(ctx, cfg, sessionOptions{
-		workDir: o.workDir, host: host, promptDump: o.promptDump, maxSteps: o.maxSteps,
+		workDir: o.workDir, promptDump: o.promptDump, maxSteps: o.maxSteps,
 		unattended: o.unattended, observer: obs, broker: broker,
 	})
 	if err != nil {

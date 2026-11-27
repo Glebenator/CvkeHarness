@@ -117,7 +117,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	if cfgErr != nil || cfg.CheckReady() != nil {
 		onboard = true
 		status = tui.StatusInfo{
-			Target:  approval.Target{Host: sessionHost},
+			Target:  approval.Target{Host: localHostName()},
 			Sandbox: newSandboxRunner().Status(),
 			Profile: sp.ProfileReasonable,
 		}
@@ -221,7 +221,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 
 	var runner tui.TurnRunner
 	if sess != nil {
-		runner = sess.agent
+		runner = tuiTurns{sess}
 	}
 
 	shell := tui.New(tui.Options{
@@ -268,7 +268,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 			if old != nil {
 				old.close()
 			}
-			return nextSess.agent, nextStatus, nextSess.notices, nil
+			return tuiTurns{nextSess}, nextStatus, nextSess.notices, nil
 		},
 	})
 	defer shell.Close()
@@ -306,15 +306,30 @@ func openTUISessionForConfig(ctx context.Context, cfg *config.Config, o tuiOptio
 	if err != nil {
 		return nil, tui.StatusInfo{}, err
 	}
+	// The status bar shows the policy the live Authority enforces, never
+	// the config view's copy.
+	live := s.auth.Policy()
 	status := tui.StatusInfo{
 		Target: s.target, Sandbox: s.sandbox, SandboxMode: s.mode,
-		Taint: s.agent.Taint(), Profile: s.policy.Profile, Model: s.model,
+		Taint: s.agent.Taint(), Profile: live.Profile, PolicyHash: live.Hash, Model: s.model,
 	}
 	if !s.sandbox.Available {
 		s.notices = append(s.notices, sandboxUnavailableNotice(s.sandbox, s.mode))
 	}
 	return s, status, nil
 }
+
+// tuiTurns runs TUI turns on a session and tracks them, so closing a
+// replaced session waits for a cancelled turn to unwind first.
+type tuiTurns struct{ s *session }
+
+func (t tuiTurns) Run(ctx context.Context, prompt string) (agent.TurnResult, error) {
+	t.s.turns.Add(1)
+	defer t.s.turns.Done()
+	return t.s.agent.Run(ctx, prompt)
+}
+
+func (t tuiTurns) Taint() []approval.TaintSource { return t.s.agent.Taint() }
 
 func sandboxUnavailableNotice(st sandbox.Status, mode config.SandboxMode) string {
 	msg := "Sandbox unavailable (UNCONFINED)"

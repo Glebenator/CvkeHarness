@@ -80,13 +80,14 @@ func TestTUISessionWiringAndRender(t *testing.T) {
 	tuiIsTerminal = func(any) bool { return true }
 
 	var capturedFrame string
+	var capturedStatus tui.StatusInfo
 	runTUIProgram = func(m tea.Model, _ io.Reader, _ io.Writer) error {
 		shell, ok := m.(*tui.Shell)
 		if !ok {
 			t.Fatalf("model type = %T, want *tui.Shell", m)
 		}
 		shell.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-		capturedFrame = shell.View()
+		capturedFrame, capturedStatus = shell.View(), shell.Status()
 		return nil
 	}
 	t.Cleanup(func() {
@@ -95,14 +96,18 @@ func TestTUISessionWiringAndRender(t *testing.T) {
 	})
 
 	code, _, stderr := runWithStdin(t, "", "tui", "--workdir", work)
+	// M1: the TUI labels the machine exactly as "run" does.
+	if capturedStatus.Target.Host != localHostName() || capturedStatus.Target.Verified {
+		t.Errorf("status target = %+v, want host %q, unverified", capturedStatus.Target, localHostName())
+	}
 	if code != 0 {
 		t.Fatalf("tui exited %d, stderr: %s", code, stderr)
 	}
 	for _, want := range []string{
-		"[localhost · env unverified]",
+		"env unverified]",
 		"[SANDBOX: TESTBOX]",
 		"[TAINT: CLEAN]",
-		"[PROFILE: reasonable]",
+		"[PROFILE: reasonable · ",
 		"operational memory is disabled.",
 		"Enter to send, Ctrl+J for newline",
 	} {

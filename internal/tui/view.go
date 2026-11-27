@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -61,12 +63,49 @@ type ViewFocusedMsg struct{ ID ViewID }
 // OpenOnboardingMsg asks Shell to open the setup wizard (from Config view).
 type OpenOnboardingMsg struct{}
 
+// modalGuard ignores keys until a modal has been on screen for the input
+// guard interval, so type-ahead (a double Enter) cannot answer it. Shell
+// arms it with its clock and guard when the modal is pushed.
+type modalGuard struct {
+	now     func() time.Time
+	guard   time.Duration
+	shownAt time.Time
+	shown   bool
+}
+
+func (g *modalGuard) armGuard(now func() time.Time, d time.Duration) { g.now, g.guard = now, d }
+
+func (g *modalGuard) clock() time.Time {
+	if g.now == nil {
+		return time.Now()
+	}
+	return g.now()
+}
+
+func (g *modalGuard) markShown() {
+	if !g.shown {
+		g.shown, g.shownAt = true, g.clock()
+	}
+}
+
+func (g *modalGuard) ready() bool {
+	d := g.guard
+	if g.now == nil && d == 0 {
+		d = DefaultInputGuard
+	}
+	return g.shown && g.clock().Sub(g.shownAt) >= d
+}
+
 // ConfirmModal is a focused yes/no confirmation dialog rendered over the active view.
 type ConfirmModal struct {
+	modalGuard
 	title, confirmLabel string
 	lines               []string
 	theme               Theme
 	onConfirm           func() tea.Cmd
+	// clipped is set by View when the dialog's text did not fit; confirming
+	// is then refused until the terminal is enlarged.
+	clipped bool
 }
 
 // NewConfirmModal builds a yes/no confirmation modal.
@@ -84,11 +123,16 @@ func (m *ConfirmModal) Hints() []KeyHint {
 
 func (m *ConfirmModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
 	k, ok := msg.(tea.KeyMsg)
-	if !ok {
+	if !ok || k.Paste || !m.ready() {
+		// Pasted text and keys typed before the dialog was on screen for
+		// the guard interval never answer it.
 		return m, false, nil
 	}
 	switch k.String() {
 	case "y", "Y", "enter":
+		if m.clipped {
+			return m, false, nil
+		}
 		var cmd tea.Cmd
 		if m.onConfirm != nil {
 			cmd = m.onConfirm()
@@ -101,6 +145,7 @@ func (m *ConfirmModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
 }
 
 func (m *ConfirmModal) View(maxWidth, maxHeight int) string {
+	m.markShown()
 	if maxWidth <= 0 || maxHeight <= 0 {
 		return ""
 	}
@@ -115,9 +160,22 @@ func (m *ConfirmModal) View(maxWidth, maxHeight int) string {
 			rows = append(rows, m.theme.Body.Render(wl))
 		}
 	}
-	rows = append(rows, "", m.theme.Accent.Render(clipDisplay("Press [y] or Enter to "+SafeLine(m.confirmLabel)+" · [n] or Esc to cancel", innerW)))
-	if maxHeight > 6 && len(rows) > maxHeight-4 {
-		rows = rows[:maxHeight-4]
+	prompt := []string{""}
+	for _, l := range wrapPlain("Press [y] or Enter to "+SafeLine(m.confirmLabel)+" · [n] or Esc to cancel", innerW) {
+		prompt = append(prompt, m.theme.Accent.Render(l))
+	}
+	// The prompt is never clipped; text that does not fit is cut with a
+	// note, and confirming is refused until everything can be read.
+	m.clipped = false
+	if avail := maxHeight - 4; len(rows)+len(prompt) > avail {
+		m.clipped = true
+		keep := max(0, avail-len(prompt)-1)
+		rows = append(rows[:min(keep, len(rows))], m.theme.WarnBold.Render(clipDisplay(fmt.Sprintf("… %d more line(s) — enlarge the terminal to confirm", len(rows)-min(keep, len(rows))), innerW)))
+		prompt = []string{m.theme.Muted.Render(clipDisplay("[n] or Esc to cancel", innerW))}
+	}
+	rows = append(rows, prompt...)
+	if fit := max(1, maxHeight-4); len(rows) > fit {
+		rows = rows[len(rows)-fit:]
 	}
 	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, innerW+4)).Render(strings.Join(rows, "\n")), maxWidth)
 }
