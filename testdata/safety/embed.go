@@ -1,4 +1,4 @@
-// Package corpus embeds the shell policy fixtures alongside their source files.
+// Package corpus embeds the JSON fixtures used by shell policy checks.
 package corpus
 
 import "embed"
