@@ -854,7 +854,7 @@ models:
     model: fixture
 `, 0o700, 0o600)
 	code, out, errOut = runRootCmd(t, "doctor", "--no-resolve")
-	if code != 1 || !strings.Contains(out, "connections.main.provider: codex is not supported in v2") {
+	if code != 1 || !strings.Contains(out, `connections.main.provider: unsupported provider "codex"`) {
 		t.Fatalf("codex config returned %d\n%s\n%s", code, out, errOut)
 	}
 }

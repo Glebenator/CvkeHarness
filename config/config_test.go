@@ -214,6 +214,24 @@ func TestStrictUnknownFieldsRejected(t *testing.T) {
 			wantSubstrings: []string{"mystery_option"},
 		},
 		{
+			// F1: v2 has no codex connection kind and no auth_file field.
+			name: "codex auth_file",
+			yaml: `version: 2
+connections:
+  main:
+    provider: codex
+    auth_file: env://CODEX_AUTH_TOKEN
+models:
+  primary:
+    connection: main
+    model: fixture
+security:
+  version: 2
+  profile: reasonable
+`,
+			wantSubstrings: []string{"auth_file"},
+		},
+		{
 			name: "nested unknown model role",
 			yaml: `version: 2
 connections:
@@ -295,9 +313,6 @@ connections:
   openrouter:
     provider: openrouter
     api_key: env://OPENROUTER_API_KEY
-  codex:
-    provider: codex
-    auth_file: env://CODEX_AUTH_TOKEN
 models:
   primary:
     connection: openrouter
@@ -317,7 +332,7 @@ tools:
 		t.Fatalf("LoadFromDir error: %v", err)
 	}
 	got := cfg.ReferencedEnvVars()
-	want := []string{"CODEX_AUTH_TOKEN", "OPENROUTER_API_KEY", "TAVILY_API_KEY"}
+	want := []string{"OPENROUTER_API_KEY", "TAVILY_API_KEY"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("ReferencedEnvVars() = %v, want %v", got, want)
 	}
@@ -477,7 +492,7 @@ func TestCheckReady(t *testing.T) {
 		{"unknown connection", func(c *Config) { c.Models.Primary.Connection = "unknown" }, "models.primary.connection"},
 		{"missing key", func(c *Config) { c.Connections["main"] = Connection{Provider: "openai"} }, "connections.main.api_key"},
 		{"malformed key", func(c *Config) { c.Connections["main"] = Connection{Provider: "openai", APIKey: "env://"} }, "connections.main.api_key"},
-		{"codex", func(c *Config) { c.Connections["main"] = Connection{Provider: "codex"} }, "connections.main.provider: codex is not supported in v2"},
+		{"codex", func(c *Config) { c.Connections["main"] = Connection{Provider: "codex"} }, `connections.main.provider: unsupported provider "codex"`},
 		{"unknown kind", func(c *Config) { c.Connections["main"] = Connection{Provider: "other"} }, "connections.main.provider"},
 		{"fast missing model", func(c *Config) { c.Models.Fast = ModelBinding{Connection: "main"} }, "models.fast.model"},
 		{"fast missing key", func(c *Config) {

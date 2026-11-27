@@ -457,7 +457,7 @@ func TestProviderFactoryKinds(t *testing.T) {
 	if _, ok := p.(*provider.Anthropic); !ok {
 		t.Fatalf("anthropic connection built %T", p)
 	}
-	if _, err := factory(t.Context(), "c", config.Connection{Provider: "codex"}); err == nil || !strings.Contains(err.Error(), "not supported in v2") {
+	if _, err := factory(t.Context(), "c", config.Connection{Provider: "codex"}); err == nil || !strings.Contains(err.Error(), `provider "codex" is not supported`) {
 		t.Fatalf("codex: %v", err)
 	}
 }

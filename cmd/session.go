@@ -330,8 +330,6 @@ func providerFactory(auth authority.Authority) func(context.Context, string, con
 			return provider.NewOpenAI(provider.OpenAIConfig{Name: "lmstudio", BaseURL: base, APIKey: key, AllowMissingDone: true}), nil
 		case "anthropic":
 			return provider.NewAnthropic(provider.AnthropicConfig{BaseURL: base, APIKey: key}), nil
-		case "codex":
-			return nil, fmt.Errorf("connection %q: the codex provider is not supported in v2; use an anthropic, openai, openrouter or lmstudio connection", id)
 		default:
 			return nil, fmt.Errorf("connection %q: provider %q is not supported by \"cvkeharness run\"; use an anthropic, openai, openrouter or lmstudio connection", id, conn.Provider)
 		}

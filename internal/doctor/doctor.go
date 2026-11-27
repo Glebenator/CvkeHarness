@@ -679,12 +679,6 @@ func collectSecretRefs(cfg *config.Config) []namedSecretRef {
 				ref:   conn.APIKey,
 			})
 		}
-		if !conn.AuthFile.IsZero() {
-			refs = append(refs, namedSecretRef{
-				field: "connections." + id + ".auth_file",
-				ref:   conn.AuthFile,
-			})
-		}
 	}
 	if !cfg.Tools.TavilyAPIKey.IsZero() {
 		refs = append(refs, namedSecretRef{

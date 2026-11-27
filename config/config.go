@@ -48,7 +48,6 @@ type Connection struct {
 	Provider string    `yaml:"provider"`
 	BaseURL  string    `yaml:"base_url,omitempty"`
 	APIKey   SecretRef `yaml:"api_key,omitempty"`
-	AuthFile SecretRef `yaml:"auth_file,omitempty"`
 }
 
 // ModelBinding pairs a named Connection ID with a provider-native model ID.
@@ -398,7 +397,6 @@ func (c *Config) Normalize() {
 		conn.Provider = strings.ToLower(strings.TrimSpace(conn.Provider))
 		conn.BaseURL = strings.TrimSpace(conn.BaseURL)
 		conn.APIKey = SecretRef(strings.TrimSpace(string(conn.APIKey)))
-		conn.AuthFile = SecretRef(strings.TrimSpace(string(conn.AuthFile)))
 		c.Connections[id] = conn
 	}
 	c.Models.Primary.Connection = strings.TrimSpace(c.Models.Primary.Connection)
@@ -599,9 +597,6 @@ func (c *Config) checkReadyBinding(field string, binding ModelBinding) error {
 	}
 	conn := c.Connections[binding.Connection]
 	prefix := fmt.Sprintf("%s: connections.%s", loc, binding.Connection)
-	if conn.Provider == "codex" {
-		return fmt.Errorf("%s.provider: codex is not supported in v2", prefix)
-	}
 	if err := validateConnection(loc, binding.Connection, conn); err != nil {
 		return err
 	}
@@ -766,7 +761,6 @@ func (c *Config) MaskedYAML() ([]byte, error) {
 		conn.Name = secrets.Mask(conn.Name)
 		conn.BaseURL = secrets.Mask(conn.BaseURL)
 		conn.APIKey = SecretRef(secrets.Mask(conn.APIKey.SafeDisplay()))
-		conn.AuthFile = SecretRef(secrets.Mask(conn.AuthFile.SafeDisplay()))
 		view.Connections[id] = conn
 	}
 	view.Tools.TavilyAPIKey = SecretRef(secrets.Mask(view.Tools.TavilyAPIKey.SafeDisplay()))
@@ -781,9 +775,6 @@ func (c *Config) allSecretRefs() []SecretRef {
 	for _, conn := range c.Connections {
 		if !conn.APIKey.IsZero() {
 			refs = append(refs, conn.APIKey)
-		}
-		if !conn.AuthFile.IsZero() {
-			refs = append(refs, conn.AuthFile)
 		}
 	}
 	if w := c.Notifications.Webhook; w != nil && !w.SecretRef.IsZero() {
@@ -823,7 +814,7 @@ func (c *Config) validateModelBinding(loc, field string, b ModelBinding, require
 
 func supportedProvider(kind string) bool {
 	switch kind {
-	case "openrouter", "openai", "codex", "lmstudio", "anthropic":
+	case "openrouter", "openai", "lmstudio", "anthropic":
 		return true
 	default:
 		return false
@@ -833,25 +824,16 @@ func supportedProvider(kind string) bool {
 func validateConnection(loc, id string, conn Connection) error {
 	prefix := fmt.Sprintf("%s: connections.%s", loc, id)
 	if !supportedProvider(conn.Provider) {
-		return fmt.Errorf("%s.provider: unsupported provider %q (supported: openrouter, openai, codex, lmstudio, anthropic)", prefix, conn.Provider)
+		return fmt.Errorf("%s.provider: unsupported provider %q (supported: openrouter, openai, lmstudio, anthropic)", prefix, conn.Provider)
 	}
 	if conn.BaseURL != "" {
 		u, err := url.Parse(conn.BaseURL)
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 			return fmt.Errorf("%s.base_url: must be an http or https URL with a host and no embedded credentials", prefix)
 		}
-		if conn.Provider == "codex" {
-			return fmt.Errorf("%s.base_url: codex does not support a custom base_url", prefix)
-		}
 	}
 	if err := conn.APIKey.Validate(); err != nil {
 		return fmt.Errorf("%s.api_key: %w", prefix, err)
-	}
-	if err := conn.AuthFile.Validate(); err != nil {
-		return fmt.Errorf("%s.auth_file: %w", prefix, err)
-	}
-	if !conn.AuthFile.IsZero() && conn.Provider != "codex" {
-		return fmt.Errorf("%s.auth_file: only codex connections support auth_file", prefix)
 	}
 	return nil
 }

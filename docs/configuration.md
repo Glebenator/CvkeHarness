@@ -24,10 +24,9 @@ cvkeharness config show   # Validate and print config with secrets masked
 | :--- | :--- | :--- | :--- |
 | `version` | int | *(required: `2`)* | Configuration schema version. Must be `2`. |
 | `connections.<id>.name` | string | *(optional)* | Human-readable display label for the connection. |
-| `connections.<id>.provider` | string | *(required)* | Provider driver: `openai`, `openrouter`, `anthropic`, or `lmstudio`. (`codex` is not supported in v2.) |
+| `connections.<id>.provider` | string | *(required)* | Provider driver: `openai`, `openrouter`, `anthropic`, or `lmstudio`. Any other value (including v1's `codex`) is refused when the config loads. |
 | `connections.<id>.base_url` | string | Provider default | Optional API base URL override (`https://`, or `http://` for loopback hosts). Defaults: OpenRouter `https://openrouter.ai/api/v1`, LM Studio `http://localhost:1234/v1`. |
 | `connections.<id>.api_key` | SecretRef | `""` | Credential reference (`env://`, `file://`, `exec://`, `keychain://`). Required for `openai`, `openrouter`, `anthropic`; optional for `lmstudio`. |
-| `connections.<id>.auth_file` | SecretRef | `""` | Not used by supported v2 providers (accepted in schema only for legacy `codex` definitions, which are refused at runtime). |
 | `models.primary.connection` | string | *(required)* | Key under `connections:` used by the main agent loop. |
 | `models.primary.model` | string | *(required)* | Provider model identifier for the main agent loop. |
 | `models.fast.connection` | string | `models.primary.connection` | Optional connection for the Fast model (used by `llm_advisor` approval notes). Falls back to `models.primary` when omitted. |
@@ -146,5 +145,5 @@ recovery:
 - **`inline plaintext secret is not allowed`:** Move the key into an environment variable (`env://VAR`) or a `0600` file (`file:///abs/path`).
 - **`field ... not found in type`:** v2 rejects unknown YAML keys. Remove v1 keys (such as `llm_judge`, `reuse_this_session`, or old nested model blocks) and check the table above.
 - **Permission errors loading `config.yaml` or `file://` secrets:** Run `chmod 700 ~/.cvkeharness && chmod 600 ~/.cvkeharness/config.yaml` and ensure no parent directory is group- or world-writable.
-- **`codex is not supported in v2`:** Switch `connections.<id>.provider` to `openai`, `anthropic`, `openrouter`, or `lmstudio`.
+- **`unsupported provider "codex"` or `unknown YAML field auth_file`:** v2 has no `codex` connection kind and no `auth_file` field; switch `connections.<id>.provider` to `openai`, `anthropic`, `openrouter`, or `lmstudio` and remove `auth_file`.
 - **Inspecting without running helpers:** Run `cvkeharness doctor --no-resolve` to check config structure and file permissions without executing `exec://` or `keychain://` helpers.
