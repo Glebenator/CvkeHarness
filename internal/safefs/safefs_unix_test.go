@@ -297,8 +297,6 @@ func TestConcurrentSwapNeverLeaks(t *testing.T) {
 	t.Logf("benign opens during swap storm: %d", opened)
 }
 
-// The deny list is applied to the path the kernel reports for the open
-// descriptor as well as to the walked path.
 func TestHandlePathMatchesRealPath(t *testing.T) {
 	f := newFixture(t)
 	file, err := f.fsys.OpenFile(filepath.Join(f.work, "notes.txt"))
@@ -313,5 +311,41 @@ func TestHandlePathMatchesRealPath(t *testing.T) {
 	want, _ := filepath.EvalSymlinks(filepath.Join(f.work, "notes.txt"))
 	if got != want {
 		t.Errorf("handlePath = %q, want %q", got, want)
+	}
+}
+
+func TestHandlePathAppliesDenyListAfterWalk(t *testing.T) {
+	f := newFixture(t)
+	walked := filepath.Join(f.work, "notes.txt")
+	denied := filepath.Join(f.home, ".ssh", "handle-target")
+	file, err := os.Create(denied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	got, ok := handlePath(int(file.Fd()))
+	if !ok {
+		t.Skip("platform cannot report a descriptor path")
+	}
+	canonical, err := filepath.EvalSymlinks(denied)
+	if err != nil || got != canonical {
+		t.Fatalf("handle path %q, want %q: %v", got, canonical, err)
+	}
+	g, err := f.fsys.newGuard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = g.checkPath(walked); err != nil {
+		t.Fatalf("walked path denied: %v", err)
+	}
+	var st unix.Stat_t
+	if err = unix.Fstat(int(file.Fd()), &st); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.checkID(idOf(&st), walked); err != nil {
+		t.Fatalf("identity denied before handle check: %v", err)
+	}
+	if err = checkOpened(g, int(file.Fd()), walked, &st, regularOnly); !errors.Is(err, ErrProtected) {
+		t.Fatalf("opened descriptor with a denied path: %v", err)
 	}
 }

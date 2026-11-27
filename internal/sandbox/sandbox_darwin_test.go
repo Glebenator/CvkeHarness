@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -24,7 +25,7 @@ func runTierA(t *testing.T, dir string, env []string, timeout time.Duration, arg
 	r := Default()
 	st := r.Status()
 	if !st.Available {
-		t.Skipf("seatbelt sandbox unavailable: %s", st.Reason)
+		darwinControlFailed(t, "seatbelt sandbox unavailable: %s", st.Reason)
 	}
 	if timeout <= 0 {
 		timeout = 15 * time.Second
@@ -153,18 +154,36 @@ func TestSeatbeltProfileHostilePathsDoNotAlterSBPL(t *testing.T) {
 	}
 }
 
-// Each denial test pairs the confined attempt with an unconfined control
-// that succeeds, and checks an outcome only a denial produces, so a broken
-// binary, a missing GUI session or a typo cannot make it pass.
+func darwinControlFailed(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("CVKE_REQUIRE_SANDBOX") == "1" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
+func skipWithoutDarwinGUI(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	uid := strconv.Itoa(os.Geteuid())
+	out, err := exec.CommandContext(ctx, "/bin/launchctl", "print", "gui/"+uid).CombinedOutput()
+	var status *exec.ExitError
+	if errors.As(err, &status) && strings.Contains(string(out), "Could not find domain for") {
+		t.Skipf("no GUI domain for uid %s: %s", uid, strings.TrimSpace(string(out)))
+	}
+}
 
 func TestDarwinTierABlocksOpenLaunchServices(t *testing.T) {
+	skipWithoutDarwinGUI(t)
 	// -g -j: launch hidden in the background; Finder is already running,
 	// so the unconfined control has no visible effect.
 	argv := []string{"/usr/bin/open", "-g", "-j", "-b", "com.apple.finder"}
 	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
-		t.Skipf("unconfined control failed (no GUI session?): %v %s", err, out)
+		darwinControlFailed(t, "unconfined open failed: %v %s", err, out)
 	}
 	res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, argv...)
+	t.Log("ran confined open control")
 	if res.ExitCode() == 0 {
 		t.Fatalf("open unexpectedly succeeded under Tier A: stdout=%q stderr=%q", res.Stdout, res.Stderr)
 	}
@@ -175,26 +194,28 @@ func TestDarwinTierABlocksOpenLaunchServices(t *testing.T) {
 }
 
 func TestDarwinTierABlocksOsascriptFinder(t *testing.T) {
+	skipWithoutDarwinGUI(t)
 	// Never send an unconfined AppleEvent, which could prompt for TCC
 	// Automation permission. Establish the controls independently.
 	const timeout = 90 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	if err := exec.CommandContext(ctx, "/usr/bin/pgrep", "-x", "Finder").Run(); err != nil {
-		t.Skipf("could not establish that Finder is running: %v (context: %v)", err, ctx.Err())
+		darwinControlFailed(t, "could not establish that Finder is running: %v (context: %v)", err, ctx.Err())
 	}
 	control, _ := runTierA(t, "", tierAEnv(t, nil), timeout, "/usr/bin/osascript", "-e", "return 1")
 	if control.TimedOut || control.Canceled {
-		t.Skipf("confined osascript control did not complete (timeout=%v, canceled=%v)", control.TimedOut, control.Canceled)
+		darwinControlFailed(t, "confined osascript control did not complete (timeout=%v, canceled=%v)", control.TimedOut, control.Canceled)
 	}
 	if control.ExitCode() != 0 || strings.TrimSpace(string(control.Stdout)) != "1" {
-		t.Skipf("confined osascript control failed: exit=%d stdout=%q stderr=%q", control.ExitCode(), control.Stdout, control.Stderr)
+		darwinControlFailed(t, "confined osascript control failed: exit=%d stdout=%q stderr=%q", control.ExitCode(), control.Stdout, control.Stderr)
 	}
 
 	// Counting windows sends a real AppleEvent. The Tier A profile
 	// denies the send and hides Finder from the client.
 	res, _ := runTierA(t, "", tierAEnv(t, nil), timeout,
 		"/usr/bin/osascript", "-e", `tell application "Finder" to count windows`)
+	t.Log("ran confined Finder AppleEvent probe")
 	if err := finderProbeDenial(res); err != nil {
 		t.Fatalf("confined Finder probe failed (deadline %s): %v", timeout, err)
 	}
@@ -226,15 +247,18 @@ func TestDarwinTierABlocksLaunchctlSubmit(t *testing.T) {
 	control := "com.cvkeharness.test.control." + stamp
 	argv := submit(control)
 	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
-		t.Skipf("unconfined control failed: %v %s", err, out)
+		skipWithoutDarwinGUI(t)
+		darwinControlFailed(t, "unconfined control failed: %v %s", err, out)
 	}
 	t.Cleanup(func() { _ = exec.Command("/bin/launchctl", "remove", control).Run() })
 	if !listed(control) {
-		t.Skip("unconfined control job is not listed; cannot tell a denial from a no-op")
+		skipWithoutDarwinGUI(t)
+		darwinControlFailed(t, "unconfined control job is not listed; cannot tell a denial from a no-op")
 	}
 
 	label := "com.cvkeharness.test.seatbelt." + stamp
 	res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, submit(label)...)
+	t.Log("ran confined launchctl submission")
 	created := listed(label)
 	if created {
 		_ = exec.Command("/bin/launchctl", "remove", label).Run()

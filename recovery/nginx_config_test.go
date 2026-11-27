@@ -555,17 +555,85 @@ func TestNGINXFixedHealthBounds(t *testing.T) {
 	}
 }
 
-// The parser never panics, and an accepted config contains no blocked or
-// unknown directive anywhere in its tree (map/types bodies hold entries,
-// not directives).
-// nginxNeverAllowed is the fuzz oracle's own list of directives the adapter
-// must never accept, kept apart from the grammar's allowlist and denylist.
 var nginxNeverAllowed = []string{
 	"load_module", "env", "working_directory", "lock_file", "ssl_engine", "thread_pool", "worker_rlimit_core",
 	"stream", "mail", "proxy_store", "fastcgi_store", "dav_methods", "client_body_in_file_only",
 	"proxy_cache_path", "fastcgi_cache_path", "uwsgi_cache_path", "scgi_cache_path", "perl", "perl_modules", "perl_require",
 	"js_import", "js_content", "njs", "lua_code_cache", "content_by_lua_block", "access_by_lua_file", "set_by_lua", "mruby_content_handler",
 }
+
+const nginxAllowedFixture = `worker_processes
+pid
+user
+daemon master_process
+pcre_jit
+worker_shutdown_timeout
+error_log
+worker_connections
+multi_accept accept_mutex
+accept_mutex_delay
+use
+client_body_temp_path proxy_temp_path fastcgi_temp_path uwsgi_temp_path scgi_temp_path
+log_format
+server_names_hash_max_size server_names_hash_bucket_size variables_hash_max_size variables_hash_bucket_size map_hash_max_size map_hash_bucket_size
+limit_req_zone
+limit_conn_zone
+access_log
+sendfile gzip
+charset limit_rate limit_rate_after
+expires
+error_page
+add_header
+root
+alias
+tcp_nopush tcp_nodelay server_tokens reset_timedout_connection absolute_redirect port_in_redirect server_name_in_redirect log_not_found log_subrequest etag autoindex autoindex_exact_size autoindex_localtime real_ip_recursive gzip_vary limit_req_dry_run limit_conn_dry_run
+allow deny auth_basic
+disable_symlinks
+default_type send_timeout client_max_body_size client_body_buffer_size client_body_timeout types_hash_max_size types_hash_bucket_size resolver_timeout real_ip_header set_real_ip_from gzip_comp_level gzip_min_length gzip_http_version limit_req_status limit_req_log_level limit_conn_status limit_conn_log_level
+index gzip_types gzip_proxied gzip_disable
+gzip_buffers limit_conn
+limit_req
+keepalive_timeout
+keepalive_requests keepalive_time
+client_header_timeout client_header_buffer_size http2_max_concurrent_streams
+large_client_header_buffers
+underscores_in_headers ignore_invalid_headers merge_slashes http2
+resolver
+if_modified_since
+satisfy
+gzip_static
+auth_basic_user_file
+try_files
+internal
+return
+rewrite
+set
+break
+rewrite_log uninitialized_variable_warn
+listen
+server_name
+ssl_certificate ssl_certificate_key ssl_password_file ssl_trusted_certificate ssl_client_certificate ssl_crl ssl_dhparam ssl_stapling_file ssl_session_ticket_key
+ssl_protocols
+ssl_ciphers ssl_session_timeout ssl_ecdh_curve ssl_verify_depth ssl_stapling_responder ssl_buffer_size
+ssl_session_cache
+ssl_prefer_server_ciphers ssl_session_tickets ssl_stapling ssl_stapling_verify ssl_early_data ssl_reject_handshake
+ssl_verify_client
+proxy_pass fastcgi_pass uwsgi_pass scgi_pass
+proxy_set_header proxy_buffers fastcgi_buffers
+proxy_http_version
+proxy_connect_timeout proxy_read_timeout proxy_send_timeout proxy_buffer_size proxy_busy_buffers_size proxy_max_temp_file_size proxy_hide_header proxy_pass_header proxy_next_upstream_tries proxy_next_upstream_timeout proxy_set_body proxy_method proxy_headers_hash_max_size proxy_headers_hash_bucket_size proxy_ssl_name proxy_ssl_verify_depth proxy_ssl_ciphers fastcgi_index fastcgi_connect_timeout fastcgi_read_timeout fastcgi_send_timeout fastcgi_buffer_size uwsgi_read_timeout scgi_read_timeout
+proxy_buffering proxy_request_buffering proxy_intercept_errors proxy_pass_request_headers proxy_pass_request_body proxy_socket_keepalive proxy_ssl_server_name proxy_ssl_verify proxy_ssl_session_reuse fastcgi_intercept_errors
+proxy_redirect proxy_cookie_path proxy_cookie_domain
+proxy_ignore_headers proxy_next_upstream
+proxy_ssl_protocols
+proxy_ssl_trusted_certificate proxy_ssl_certificate proxy_ssl_certificate_key proxy_ssl_crl
+fastcgi_param uwsgi_param scgi_param
+fastcgi_split_path_info
+server
+keepalive
+least_conn ip_hash
+hash random zone
+`
 
 func FuzzNGINXConfigBoundary(f *testing.F) {
 	f.Add(testNGINXConfig())
@@ -584,10 +652,11 @@ func FuzzNGINXConfigBoundary(f *testing.F) {
 	f.Add(strings.Replace(testNGINXConfig(), `return 200 "original";`, `"lua_code_cache" off; return 200 "original";`, 1))
 	s := prodNGINXService()
 	include := fixtureIncluder()
+	allowed := make(map[string]bool)
+	for _, name := range strings.Fields(nginxAllowedFixture) {
+		allowed[name] = true
+	}
 	f.Fuzz(func(t *testing.T, candidate string) {
-		if len(candidate) > 64<<10 {
-			t.Skip()
-		}
 		got, err := parseNGINXConfig(s, []byte(candidate), include)
 		if err != nil {
 			return
@@ -603,7 +672,7 @@ func FuzzNGINXConfigBoundary(f *testing.F) {
 				if strings.Contains(d.Name, "_by_lua") || strings.HasPrefix(d.Name, "lua_") || strings.HasPrefix(d.Name, "js_") {
 					t.Fatalf("accepted embedded code directive %q", d.Name)
 				}
-				_, known := nginxRules[d.Name]
+				known := allowed[d.Name]
 				switch d.Name {
 				case "events", "http", "server", "location", "if", "upstream", "map", "types", "limit_except":
 					known = true
@@ -636,6 +705,36 @@ func FuzzNGINXConfigBoundary(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestNGINXTokenLimit(t *testing.T) {
+	const limit = 65536
+	for _, count := range []int{limit - 1, limit, limit + 1} {
+		input := strings.Repeat("x ", count)
+		tokens, err := nginxTokens("boundary.conf", []byte(input))
+		if count <= limit {
+			if err != nil || len(tokens) != count {
+				t.Fatalf("%d tokens: got %d, %v", count, len(tokens), err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "token limit") {
+			t.Fatalf("%d tokens: %v", count, err)
+		}
+	}
+}
+
+func TestNGINXBlockDepthLimit(t *testing.T) {
+	const limit = 16
+	for _, depth := range []int{limit - 1, limit, limit + 1} {
+		input := strings.Repeat("block {", depth) + strings.Repeat("}", depth)
+		_, err := parseNGINXFile("boundary.conf", []byte(input))
+		if depth <= limit {
+			if err != nil {
+				t.Fatalf("depth %d: %v", depth, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "block nesting limit") {
+			t.Fatalf("depth %d: %v", depth, err)
+		}
+	}
 }
 
 // U5: a preview that names files a glob include matched, or an error that

@@ -50,10 +50,6 @@ type WebConfig struct {
 	MaxOutputBytes int
 }
 
-// NewWebTools returns the Tavily-backed web_search and web_fetch tools, in
-// that order. Tavily resolves and fetches pages on its side, so the only
-// address this process dials is BaseURL; model-supplied URLs and queries are
-// still validated so internal names and addresses are never sent out.
 func NewWebTools(cfg WebConfig) ([]Tool, error) {
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, errors.New("web tools: Tavily API key is required")

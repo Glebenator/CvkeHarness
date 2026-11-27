@@ -64,7 +64,18 @@ jobs:
         env:
           CGO_ENABLED: '1'
           CVKE_REQUIRE_SANDBOX: '1'
-        run: go test -race -count=1 ./...
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            go test -race -count=1 -skip '^TestDarwinTierABlocks(OpenLaunchServices|OsascriptFinder|LaunchctlSubmit)$' ./...
+          else
+            go test -race -count=1 ./...
+          fi
+      - name: Report macOS launch and AppleEvent denial checks
+        if: runner.os == 'macOS'
+        env:
+          CGO_ENABLED: '1'
+          CVKE_REQUIRE_SANDBOX: '1'
+        run: go test -race -count=1 -v ./internal/sandbox -run '^TestDarwinTierABlocks(OpenLaunchServices|OsascriptFinder|LaunchctlSubmit)$'
       - name: Build all packages
         if: runner.os == 'Windows'
         run: go build ./...

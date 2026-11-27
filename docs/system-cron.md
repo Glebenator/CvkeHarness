@@ -1,7 +1,7 @@
 # System Cron (`cron` CLI and `system_cron_manage`)
 
 CvkeHarness can inspect and edit the current user's OS crontab on Linux and macOS via `cvkeharness cron` and the `system_cron_manage` agent tool.
-Every crontab mutation (`add`, `update`, `remove`) requires **Tier 2** re-type approval, forbids self-scheduling `cvkeharness`, and checks a compare-and-swap digest before installing.
+Every crontab mutation (`add`, `update`, `remove`) requires **Tier 2** re-type approval, forbids self-scheduling `cvkeharness`, and compares the reviewed digest with a fresh crontab read before installing.
 Because `crontab` is set-ID and cannot run inside Tier A confinement, even `list` and `show` require UNCONFINED approval when called by the agent and are refused in unattended mode.
 
 ## CLI commands (`cvkeharness cron`)
@@ -52,7 +52,7 @@ Safety rules enforced on both CLI and tool mutations:
 - **Percent signs:** Unescaped `%` characters (which `cron` turns into newlines/stdin) are refused; escape literal `%` as `\%`.
 - **Single-line commands:** Control characters, newlines, and non-displayable bytes are refused.
 - **No self-scheduling:** Commands that invoke `cvkeharness` or the resolved path of the running binary are refused (use `cvkeharness jobs` for harness-managed scheduled prompts instead). Note: a renamed copy or dynamically computed command name is not caught statically; always inspect the Tier 2 Effect Card.
-- **Serialized compare-and-swap install:** Harness writers acquire a lock under `~/.cvkeharness`, re-read the crontab immediately before installing, refuse without merging if an external edit changed its SHA-256 digest since review, and verify the installed crontab after `crontab -` returns.
+- **Serialized install:** Harness writers acquire a lock under `~/.cvkeharness`, check the current SHA-256 digest immediately before installing, and verify the result after `crontab -` returns. An external editor can write between the final read and the install. The install may overwrite that edit and the post-install digest may still verify the overwrite.
 - **Environment line visibility:** When preparing a card, CvkeHarness displays crontab `NAME=VALUE` lines active above the entry and flags risky non-default values (`SHELL` other than `/bin/sh`, `PATH` other than `/usr/bin:/bin`, `BASH_ENV`, `ENV`, `LD_*`, `DYLD_*`, or `MAILTO` containing `|`).
 
 ## Agent tool (`system_cron_manage`) behavior

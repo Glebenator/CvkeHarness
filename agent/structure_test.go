@@ -13,16 +13,6 @@ import (
 
 const modulePath = "github.com/glebenator/cvkeharness"
 
-// TestOnlyDispatcherRunsTools type-checks every production package of the
-// module with the real toolchain (for linux, darwin and windows; no type
-// error is tolerated) and fails if anything other than agent/dispatch.go
-// calls, or takes a method value of, a method named Run with the tool
-// signature (context.Context, json.RawMessage) (tools.Result, error),
-// whatever interface or concrete type declares it. That is how a tool
-// runs, so no code path can run one without the loop's authorization. It
-// also confines shell.Execution.Run, the shell engine's executor, to the
-// shell tool and the engine itself: the shell tool's own grant consumption
-// is the second lock.
 func TestOnlyDispatcherRunsTools(t *testing.T) {
 	if testing.Short() {
 		t.Skip("type-checks the whole module")

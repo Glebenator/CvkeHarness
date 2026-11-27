@@ -2,7 +2,10 @@ package config
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -131,19 +134,72 @@ func TestExecHelperEnvironmentAndCwd(t *testing.T) {
 	}
 }
 
-// I3: a descendant that leaves the process group and keeps stdout open
-// must not hold Resolve past the timeout (plus proc.WaitDelay).
+const helperWatchEnv = "CVKE_TEST_HELPER_WATCH"
+
+func watchHelper(t *testing.T) *net.TCPListener {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	return listener
+}
+
+func acceptHelper(t *testing.T, listener *net.TCPListener) (*net.TCPConn, int) {
+	t.Helper()
+	if err := listener.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatalf("helper never reported readiness: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var pid int
+	if _, err = fmt.Fscanln(conn, &pid); err != nil || pid <= 0 {
+		t.Fatalf("invalid readiness signal (%d): %v", pid, err)
+	}
+	return conn, pid
+}
+
+func expectHelperExit(t *testing.T, conn *net.TCPConn) {
+	t.Helper()
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("helper did not close its lifetime connection on exit: %v", err)
+	}
+}
+
 func TestExecHelperTimeoutWithOrphanHoldingStdout(t *testing.T) {
 	skipNoExec(t)
-	// The orphan holds stdout for an hour (it is killed at the end), so
-	// Resolve returning at all shows it did not wait for the orphan.
-	pidFile := filepath.Join(t.TempDir(), "orphan.pid")
-	t.Cleanup(func() { killDetachedSleeper(t, pidFile) })
-	r := helperTestResolver(&Config{}, "orphan-holds-stdout", 300*time.Millisecond, orphanPIDEnv+"="+pidFile)
-	_, err := r.Resolve(context.Background(), helperRef(t, testBinary(t)))
-	if err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("Resolve = %v, want timeout", err)
+	listener := watchHelper(t)
+	r := helperTestResolver(&Config{}, "orphan-holds-stdout", 2*time.Second, helperWatchEnv+"="+listener.Addr().String())
+	_, err := r.Resolve(t.Context(), helperRef(t, testBinary(t)))
+	conn, pid := acceptHelper(t, listener)
+	orphan, findErr := os.FindProcess(pid)
+	if findErr != nil {
+		t.Fatal(findErr)
 	}
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			orphan.Kill()
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("Resolve = %v, want timeout", err)
+	}
+	conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	if _, err = conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("detached helper did not hold the connection open after Resolve: %v", err)
+	}
+	if err = orphan.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	stopped = true
+	expectHelperExit(t, conn)
 }
 
 // I2: references are displayed as metadata only; errors never carry values.

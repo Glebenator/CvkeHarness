@@ -34,7 +34,7 @@ recovery:
 ```
 
 ### File operation rules
-- Roots must be clean absolute paths (never `/`). Protected system/credential paths, symlinks escaping roots, hardlinks, special mode bits, unsupported ACLs/xattrs, and non-regular files are refused rather than stripped.
+- Roots must be clean absolute paths (never `/`). Protected system/credential paths, symlinks escaping roots, hardlinks, special mode bits, unsupported ACLs or extended attributes, and non-regular files are refused. On macOS, recovery tolerates `com.apple.provenance` and may discard it when replacing or restoring a file.
 - `cvkeharness recovery prepare --request changes.json` accepts a strict JSON document (`changes: [{action: "replace"|"create"|"delete", path, content, expected_sha256, mode}]`, optional `service` or `ssh_service`).
 - In the local CLI, your current shell directory acts as the session working directory: mutating files outside it adds `commands.unknown` (which `extra_strict` denies unless you `cd` into the target directory or adjust policy).
 
@@ -188,6 +188,7 @@ Additional fleet commands: `cvkeharness recovery fleet list`, plus read-only rem
 
 ## Troubleshooting
 
+- **Fleet SSH failed or disconnected:** Fleet transport errors report the operation and failure without remote stderr. Inspect the SSH and executor logs on the target for details.
 - **`local_approval_required` from fleet target:** The target's `remote.mutations` is `ask`. Set `security.overrides.remote.mutations: allow` on the target to delegate to enrolled controllers, or run `cvkeharness recovery apply <id> --confirm <digest>` directly on the target.
 - **`policy_denied` from fleet target:** The target's own security policy denies one of the operation's effects (note that fleet targets evaluate with no working directory, so file edits emit `commands.unknown` and `filesystem.*`). Check `cvkeharness policy show` on the target.
 - **`executor identity does not match --expect-target` (`target_mismatch`):** Verify `expected_target` in the controller's `recovery.fleet.hosts` matches `cvkeharness recovery identity` on that host.

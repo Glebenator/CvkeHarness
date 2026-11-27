@@ -737,14 +737,14 @@ func TestPackageDebianContainer(t *testing.T) {
 	t.Run("inhibited-hello-install", func(t *testing.T) {
 		inhibit, err := tool.resolve("systemd-inhibit")
 		if err != nil {
-			t.Skipf("systemd-inhibit unavailable: %v", err)
+			t.Fatalf("systemd-inhibit unavailable: %v", err)
 		}
 		probe, err := tool.command(ctx, []string{inhibit, "--what=shutdown:sleep:idle", "--mode=block", "--", "/usr/bin/true"}, 10*time.Second, 4096)
 		if err != nil {
-			t.Skipf("systemd-inhibit probe failed: %v", err)
+			t.Fatalf("systemd-inhibit probe failed: %v", err)
 		}
 		if probe.ExitCode() != 0 {
-			t.Skipf("systemd-inhibit probe exited %d: %s", probe.ExitCode(), strings.TrimSpace(string(probe.Stderr)))
+			t.Fatalf("systemd-inhibit probe exited %d: %s", probe.ExitCode(), strings.TrimSpace(string(probe.Stderr)))
 		}
 		raw := json.RawMessage(`{"action":"install","packages":["hello"]}`)
 		card := packageReviewFor(t, tool, raw)

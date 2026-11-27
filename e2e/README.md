@@ -93,9 +93,7 @@ bash scripts/test-recovery-vm.sh       # TestRecoveryVM* (arm64 host)
 bash scripts/test-recovery-all.sh      # unit, race, vet, then every suite
 ```
 
-CI runs the host journey and the Docker suites from the manually triggered
-`Recovery e2e (Docker)` workflow on ubuntu-latest. The VM suite is local only
-(it boots an aarch64 guest under QEMU TCG).
+Run the **Release verification** workflow to check Docker recovery, Compose, systemd, and Debian package behavior. A skipped test fails the verification job. Ordinary PR checks do not run these suites. The **Recovery e2e (Docker)** workflow can also run the recovery subset on its own. The VM suite is local and boots an arm64 guest under QEMU TCG.
 
 The `recoveryfault` build tag compiles a fault hook that exits with status
 86 at a named journal stage (`CVKE_RECOVERY_FAULT`). It exists only in these

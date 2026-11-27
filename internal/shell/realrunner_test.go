@@ -138,7 +138,7 @@ func TestRealRunnerPipelineStress(t *testing.T) {
 		t.Fatal(err)
 	}
 	iterations := 200
-	if testing.Short() || raceEnabled && runtime.GOOS == "darwin" {
+	if raceEnabled && runtime.GOOS == "darwin" {
 		// The darwin race runtime occasionally crashes or hangs a forked
 		// child before it execs (ThreadSanitizer inside syscall.forkAndExecInChild); keep the exposure
 		// small there. The full count runs in every non-race build.
@@ -151,11 +151,9 @@ func TestRealRunnerPipelineStress(t *testing.T) {
 			t.Fatalf("preflight: %+v %v", x.Assessment(), err)
 		}
 		out, err := x.Run(t.Context(), nil)
-		// Go's race runtime can crash a freshly forked child on macOS
-		// before it execs (ThreadSanitizer TraceSwitchPart in
-		// syscall.forkAndExecInChild); that is a toolchain fault.
 		if raceEnabled && runtime.GOOS == "darwin" && retries < 10 &&
-			strings.Contains(out.Text, "killed by signal: segmentation fault") {
+			strings.Contains(out.Text, "killed by signal: segmentation fault") &&
+			strings.Contains(out.Text, "TraceSwitchPart") && strings.Contains(out.Text, "syscall.forkAndExecInChild") {
 			retries++
 			t.Logf("iteration %d: race runtime crashed a forked child; retrying", i)
 			i--

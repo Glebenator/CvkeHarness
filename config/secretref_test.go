@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,12 +43,15 @@ func TestExecHelperProcess(t *testing.T) {
 		}
 		fmt.Print("env-is-clean-secret-12345\n")
 	case "sleep":
-		// Far past any timeout under test: only an enforced timeout ends
-		// the resolution, so tests need not read a clock.
-		time.Sleep(time.Hour)
-		fmt.Print("too-late\n")
-	case "sleep-long":
-		time.Sleep(time.Hour)
+		watch, err := net.Dial("tcp", os.Getenv(helperWatchEnv))
+		if err != nil {
+			os.Exit(4)
+		}
+		if _, err = fmt.Fprintln(watch, os.Getpid()); err != nil {
+			os.Exit(4)
+		}
+		time.Sleep(30 * time.Second)
+		watch.Close()
 	case "exact-64k":
 		fmt.Print(strings.Repeat("A", MaxExecOutputBytes))
 	case "over-64k":
@@ -64,8 +68,10 @@ func TestExecHelperProcess(t *testing.T) {
 		fmt.Print("helper-cwd:" + wd + "\n")
 	case "orphan-holds-stdout":
 		// Leave a process outside our group holding stdout open, then hang.
-		spawnDetachedSleeper()
-		time.Sleep(time.Hour)
+		if err := spawnDetachedSleeper(); err != nil {
+			os.Exit(5)
+		}
+		time.Sleep(30 * time.Second)
 	case "empty":
 		// prints nothing
 	case "fail-stderr":
@@ -323,16 +329,17 @@ func TestResolveExecRef(t *testing.T) {
 	})
 
 	t.Run("timeout enforced", func(t *testing.T) {
-		// The helper sleeps for an hour, so returning at all shows the
-		// timeout ended it.
-		r := helperResolver("sleep", 200*time.Millisecond)
-		_, err := r.Resolve(context.Background(), makeRef())
+		listener := watchHelper(t)
+		r := helperTestResolver(&Config{}, "sleep", 2*time.Second, helperWatchEnv+"="+listener.Addr().String())
+		_, err := r.Resolve(t.Context(), makeRef())
+		conn, _ := acceptHelper(t, listener)
 		if err == nil {
 			t.Fatal("expected timeout error")
 		}
 		if !strings.Contains(strings.ToLower(err.Error()), "timed out") && !strings.Contains(strings.ToLower(err.Error()), "timeout") {
 			t.Errorf("error %q should mention timeout", err.Error())
 		}
+		expectHelperExit(t, conn)
 	})
 
 	t.Run("exact 64 KiB succeeds", func(t *testing.T) {

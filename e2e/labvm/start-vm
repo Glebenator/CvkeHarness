@@ -18,7 +18,7 @@ exec qemu-system-aarch64 \
   -machine virt -accel tcg -cpu cortex-a72 -smp 2 -m 1024 \
   -display none -serial stdio -monitor none \
   -kernel /vm/vmlinuz -initrd /vm/initramfs.gz \
-  -append 'console=ttyAMA0 rdinit=/init panic=1 cvke.lab=1' \
+  -append 'console=ttyAMA0 rdinit=/init panic=1 -- cvke.lab=1' \
   -drive file=/vm/state.raw,format=raw,if=none,id=state \
   -device virtio-blk-pci,drive=state \
   -drive file=/vm/data.raw,format=raw,if=none,id=data \

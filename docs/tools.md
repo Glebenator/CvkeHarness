@@ -71,7 +71,7 @@ Every call of these tools that is not a dry run (`package_manage plan`) needs an
 - **Platforms:** Linux, macOS, Windows (registered only when `tools.tavily_api_key` is set in `config.yaml`).
 - **What they do:** `web_search` queries Tavily; `web_fetch` downloads bounded text from public `http://`/`https://` URLs.
 - **Effects & policy:** Emits `network.outbound` (`ask` under `reasonable`). Not a verified read, so every call is approved once even where the policy allows network access; unattended runs queue it.
-- **What is refused and why:** `web_fetch` enforces strict SSRF checks on the initial URL and every redirect target — loopback (`127.0.0.0/8`, `::1`), RFC 1918 private networks, link-local, cloud metadata endpoints (`169.254.169.254`), and non-HTTP(S) schemes are refused.
+- **What is refused and why:** CvkeHarness checks the submitted URL and query for disallowed internal addresses and credentials. It refuses redirects on its own Tavily API requests. Tavily resolves and fetches the page, including any page redirects, on its side.
 - **Taint:** **Always taints the session** (`web`).
 
 ### `shell`

@@ -9,14 +9,15 @@ import (
 )
 
 func TestSnapshotRefusesUnavailableNativeFilesystem(t *testing.T) {
-	e, root := fixture(t)
+	e, parent := fixture(t)
+	root := filepath.Join(parent, "ordinary-directory")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	e.snapshots["work"] = SnapshotTarget{Name: "work", Path: root, Store: filepath.Join(filepath.Dir(root), ".cvkeharness-snapshots"), MaxEntries: 100, MaxLogicalBytes: 1 << 20}
 	put(t, filepath.Join(root, "settings"), "original")
 	_, err := e.PrepareSnapshot(context.Background(), "work")
-	if err == nil {
-		t.Skip("test temp directory happens to be an eligible Btrfs subvolume; real adapter success is tested by the VM lab")
-	}
-	if !strings.Contains(err.Error(), "Btrfs") {
+	if err == nil || !strings.Contains(err.Error(), "Btrfs") {
 		t.Fatalf("unexpected capability refusal: %v", err)
 	}
 	content(t, filepath.Join(root, "settings"), "original")

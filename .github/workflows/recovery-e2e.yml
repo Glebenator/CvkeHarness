@@ -8,9 +8,14 @@ name: Recovery e2e (Docker)
 # with the QEMU lab image and is run locally, see e2e/README.md.
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   docker:
@@ -32,9 +37,17 @@ jobs:
       - name: Build the recovery lab image (fleet SSH payload)
         run: bash scripts/build-recovery-vm.sh
       - name: Host CLI journey (no model configured)
-        run: go test -count=1 -tags=e2e ./e2e -run '^TestRecoveryCLIJourneyWithoutModel$' -v
+        run: |
+          go test -json -count=1 -tags=e2e ./e2e -run '^TestRecoveryCLIJourneyWithoutModel$' | tee recovery-cli.json
+          jq -se 'all(.[]; .Action != "skip") and any(.[]; .Action == "pass" and .Test == "TestRecoveryCLIJourneyWithoutModel")' recovery-cli.json
       - name: Docker fault, NGINX and fleet suites
-        run: bash scripts/test-recovery-docker.sh
+        run: |
+          bash scripts/test-recovery-docker.sh -json | tee recovery-docker.json
+          jq -se '
+            all(.[]; .Action != "skip") and
+            ([.[] | select(.Action == "pass" and (.Test == "TestRecoveryDockerFaultLab" or
+              .Test == "TestRecoveryDockerNGINX" or .Test == "TestRecoveryDockerFleet"))] | length == 3)
+          ' recovery-docker.json
       - name: Remove leftover lab containers and networks
         if: always()
         run: |

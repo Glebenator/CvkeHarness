@@ -24,7 +24,13 @@ func TestServiceManageSystemdE2E(t *testing.T) {
 		t.Skip("set CVKE_SYSTEMD_E2E=1 inside a systemd container to run")
 	}
 	if _, err := os.Stat("/run/systemd/system"); err != nil {
-		t.Skipf("systemd is not PID 1 in this environment: %v", err)
+		t.Fatalf("systemd is unavailable: %v", err)
+	}
+	if pid1, err := os.ReadFile("/proc/1/comm"); err != nil || strings.TrimSpace(string(pid1)) != "systemd" {
+		t.Fatalf("expected systemd as PID 1: %q, %v", pid1, err)
+	}
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		t.Fatalf("systemd suite requires a disposable Docker container: %v", err)
 	}
 
 	const unit = "cvkeharness-e2e-dummy.service"

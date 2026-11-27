@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [ "$$" != 1 ] || [ "$#" != 1 ] || [ "$1" != "cvke.lab=1" ]; then
+  echo "Refusing bootstrap outside the CvkeHarness VM lab" >&2
+  exit 1
+fi
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
@@ -8,13 +12,6 @@ mkdir -p /dev/pts /run /tmp
 mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
-
-# This bootstrap formats only the two virtual test disks, and only when
-# invoked by the dedicated guest's boot arguments. Never run it on a host.
-case " $(cat /proc/cmdline) " in
-  *" cvke.lab=1 "*) ;;
-  *) echo "Refusing bootstrap outside the CvkeHarness VM lab"; exec /bin/sh ;;
-esac
 hostname cvke-recovery-vm
 for module in virtio_pci virtio_blk virtio_net btrfs ext4; do
   modprobe "$module"

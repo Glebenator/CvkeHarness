@@ -39,7 +39,10 @@ func TestComposeManageDockerE2E(t *testing.T) {
 	}
 	docker, err := proc.LookPath("docker")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), docker, "compose", "version").CombinedOutput(); err != nil {
+		t.Fatalf("docker compose unavailable: %v\n%s", err, out)
 	}
 	for _, img := range []string{e2eGoodImage, e2eBadImage} {
 		if out, err := exec.Command(docker, "pull", "-q", img).CombinedOutput(); err != nil {

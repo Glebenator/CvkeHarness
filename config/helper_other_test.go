@@ -2,10 +2,6 @@
 
 package config
 
-import "testing"
+import "errors"
 
-const orphanPIDEnv = "CVKE_TEST_ORPHAN_PIDFILE"
-
-func spawnDetachedSleeper() {}
-
-func killDetachedSleeper(*testing.T, string) {}
+func spawnDetachedSleeper() error { return errors.New("detached sleeper unsupported") }

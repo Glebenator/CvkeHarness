@@ -373,6 +373,10 @@ func TestTierAOtherProcessEnvironHidden(t *testing.T) {
 		t.Skipf("control: unconfined same-UID read of /proc/%s/environ fails here (yama ptrace_scope or hidepid?): %v", pid, ctl)
 	}
 	wantDenied(t, "same-UID environ", runA(t, Spec{Argv: []string{"/bin/cat", "/proc/" + pid + "/environ"}, Dir: "/"}), "hunter2")
+}
+
+func TestTierAReadsOwnProcessStatusAndMeminfo(t *testing.T) {
+	requireLandlock(t)
 	wantOK(t, "own /proc/self", runA(t, Spec{Argv: []string{"/bin/cat", "/proc/self/status"}, Dir: "/"}), "NoNewPrivs:\t1")
 	wantOK(t, "proc meminfo", runA(t, Spec{Argv: []string{"/bin/cat", "/proc/meminfo"}, Dir: "/"}), "MemTotal")
 }
@@ -783,7 +787,17 @@ func TestTierABindMountWithGlobChars(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := unix.Mount(home, point, "", unix.MS_BIND, ""); err != nil {
-		t.Skipf("bind mount not permitted here (needs CAP_SYS_ADMIN): %v", err)
+		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+			header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+			var caps [2]unix.CapUserData
+			if capErr := unix.Capget(&header, &caps[0]); capErr != nil {
+				t.Fatalf("read effective capabilities after mount failed: %v", capErr)
+			}
+			if caps[unix.CAP_SYS_ADMIN/32].Effective&(1<<(unix.CAP_SYS_ADMIN%32)) == 0 {
+				t.Skipf("bind mount requires effective CAP_SYS_ADMIN: %v", err)
+			}
+		}
+		t.Fatalf("bind mount %s at %s: %v", home, point, err)
 	}
 	t.Cleanup(func() { _ = unix.Unmount(point, unix.MNT_DETACH) })
 	// Library/Keychains: protected, but unknown to the credential-name

@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"bytes"
 	"context"
 	"os/exec"
 	"runtime"
@@ -10,14 +11,9 @@ import (
 	"time"
 )
 
-// tsanForkCrash reports a stage that died of SIGSEGV under the race
-// detector on macOS. Go's race runtime can crash a freshly forked child
-// before it execs (ThreadSanitizer's TraceSwitchPart inside
-// syscall.forkAndExecInChild; the crash report names the test binary, not
-// the target), most often under CPU load. That is a toolchain fault, not a
-// proc one, so tests retry such a run.
 func tsanForkCrash(res *Result) bool {
-	if !raceEnabled || runtime.GOOS != "darwin" || res == nil {
+	if !raceEnabled || runtime.GOOS != "darwin" || res == nil ||
+		!bytes.Contains(res.Stderr, []byte("TraceSwitchPart")) || !bytes.Contains(res.Stderr, []byte("syscall.forkAndExecInChild")) {
 		return false
 	}
 	for _, st := range res.Stages {
@@ -34,7 +30,7 @@ func tsanForkCrash(res *Result) bool {
 // into an error (XNU's killpg reports EPERM for such a group).
 func TestPipelineStressNoSpuriousCleanupErrors(t *testing.T) {
 	iterations := 200
-	if testing.Short() || raceEnabled && runtime.GOOS == "darwin" {
+	if raceEnabled && runtime.GOOS == "darwin" {
 		// The darwin race runtime occasionally crashes or hangs a forked
 		// child before it execs (see tsanForkCrash); keep the exposure
 		// small there. The full count runs in every non-race build.

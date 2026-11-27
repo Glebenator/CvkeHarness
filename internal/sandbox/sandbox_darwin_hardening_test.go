@@ -587,8 +587,14 @@ int main(int argc, char **argv) {
 	if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if out, err := exec.Command("/usr/bin/xcode-select", "--print-path").CombinedOutput(); err != nil {
+		if strings.Contains(string(out), "Unable to get active developer directory") {
+			t.Skipf("no active C toolchain: %s", strings.TrimSpace(string(out)))
+		}
+		t.Fatalf("locate developer directory: %v\n%s", err, out)
+	}
 	if out, err := exec.Command("/usr/bin/cc", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Skipf("no C toolchain for the mach lookup helper: %v\n%s", err, out)
+		t.Fatalf("compile the mach lookup helper: %v\n%s", err, out)
 	}
 	return bin
 }

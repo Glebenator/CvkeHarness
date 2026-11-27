@@ -189,6 +189,8 @@ When `notifications.webhook.url` is configured (HTTPS, or loopback `http://`), t
 
 (For daemon-wide tripwires, `job_id` is `""`.)
 
+The daemon assigns a fresh `Idempotency-Key` header to each delivery and reuses it on retry. The receiver must deduplicate by that key before processing the event. A gateway can return HTTP 503 after the receiver has already processed the first attempt.
+
 When `notifications.webhook.secret_ref` is configured, each request includes:
 
 ```text

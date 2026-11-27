@@ -24,11 +24,13 @@ How each stage is enforced:
 
 1. **Configuration & secrets (`config/`):** Strict YAML decoding (`KnownFields(true)`, schema `version: 2`, max 1 MiB) from `~/.cvkeharness/config.yaml` only. Plaintext secrets are rejected. `env://` variables are scrubbed from every child process (including `exec://` secret helpers) and forbidden in `env_passthrough`. Resolved secrets (minimum 6 bytes) are registered with the output masker before use.
 2. **Effect classification (`internal/shell/`, `tools/`):** Every tool implements `Effects(rawArgs)` before execution. `shell` parses commands with both Bash and POSIX parsers (refusing parse differentials and hidden control/format bytes) and only admits a narrow direct-execution read subset without a shell interpreter.
-3. **Policy evaluation (`securitypolicy/`):** Every emitted effect is checked against the active profile plus overrides using the monotonic lattice `deny > ask > allow`. Empty effect sets and unknown settings fail closed. The active configuration compiles to a deterministic SHA-256 `policy_hash`.
+3. **Policy evaluation (`securitypolicy/`):** Every emitted effect is checked against the active profile plus overrides using the monotonic lattice `deny > ask > allow`. Empty effect sets and unknown settings fail closed. The active configuration compiles to a deterministic SHA-256 `policy_hash`. The hash excludes classifier code, so upgrading the binary can change how an action is classified while keeping the same hash.
 4. **Approval & single-use grants (`approval/`, `authority/`):** Actions requiring approval render an Effect Card on the terminal (with secret masking, terminal-escape sanitization, and invisible-character revelation such as `<U+200B>`). On approval, the local authority mints a single-use HMAC-SHA256 grant in `state.db` binding tool name, canonical arguments, `policy_hash`, and expiry, then consumes it atomically when the tool runs.
 5. **Confinement & hermetic execution (`internal/sandbox/`, `internal/proc/`):** Local read-only actions execute in **Tier A** confinement. Human-approved mutations execute in **Tier B** with a minimal allowlisted environment, private `0700` `TMPDIR`, process-group termination on timeout/cancel, and non-interactive `sudo -n` only.
 6. **Taint lock (`agent/taint.go`):** Once untrusted content enters the session, an append-only taint record engages for the remainder of the session.
-7. **Audit trail (`authority/audit.go`):** Policy denials, approval decisions, changes run without approval (`tool.ran_unapproved`), grant consumption/tamper events, recovery outcomes, and policy tripwires are written to the Linux systemd journal socket (`/run/systemd/journal/socket`) when available, or `~/.cvkeharness/audit.jsonl` (`0600`) otherwise. If a required approval audit write, or the audit write of a change about to run without approval, fails, the action does not run.
+7. **Audit trail (`authority/audit.go`):** Policy denials, approval decisions, changes run without approval (`tool.ran_unapproved`), grant consumption/tamper events, recovery outcomes, and policy tripwires are written to the Linux systemd journal socket (`/run/systemd/journal/socket`) when available, or `~/.cvkeharness/audit.jsonl` (`0600`) otherwise. If a required approval audit write, or the audit write of a change about to run without approval, fails, the action does not run. Explicit audit calls return delivery errors to their callers. The authority counts automatic grant audit delivery failures separately after the grant transaction.
+
+CLI Tier 1 single-key approval uses an interactive terminal with raw input. Paste framing requires a terminal that supports bracketed paste on the prompt's output. The broker rejects framed pastes and input with extra bytes already queued. A terminal that sends an unframed single-character paste can make it look like a keypress. When raw input is unavailable, the prompt asks for `a` followed by Enter.
 
 ## Confinement: Tier A vs Tier B
 
@@ -47,7 +49,7 @@ Tier A is used for verified read-only tool executions (`shell` direct-exec read 
 Tier B runs **UNCONFINED** (no Landlock or Seatbelt) because approved mutations legitimately modify files, services, packages, or containers. Tier B still enforces `internal/proc` hygiene:
 
 - Minimal allowlisted environment: fixed trusted `PATH`, private `0700` `TMPDIR`, `HOME`/`USER` from the OS user database, safe locale vars (`LANG`, `LC_*`, `TZ`, `NO_COLOR`, `TERM`), and optional `env_passthrough` (which rejects `LD_*`, `DYLD_*`, `GIT_*`, shell startup hooks, managed vars, and any `env://` secret variable).
-- Dedicated process group killed on timeout or operator cancel.
+- On Unix, timeout or operator cancellation sends termination to the dedicated process group. Descendants that leave the group or run under an identity the executor cannot signal can survive.
 - Privilege escalation uses `sudo -n` (non-interactive) only.
 
 ## Sandbox degradation matrix
@@ -118,6 +120,8 @@ Every session maintains an append-only taint list (up to 32 sources) that is **n
 - **Managed OS crontab blocks:** `# cvkeharness:v2 begin/end` markers in the user's crontab are not signed.
 
 ## Known limits and residual risks
+
+If cleanup fails while publishing `authority.key`, an owner-only key staging file can remain in the private state directory.
 
 1. **Same-user trust boundary:** `authority.key`, `state.db`, and `config.yaml` belong to the operator's OS user. Any approved UNCONFINED Tier B command — or any other process running as your user — can read `authority.key`, forge database records, or edit `config.yaml`. Cross-user broker isolation is planned for v2.1.
    *Mitigation:* Do not approve untrusted Tier B commands; keep `sandbox: required` if you want no accidental unconfined reads; run CvkeHarness under a dedicated OS user for high-value hosts.

@@ -7,7 +7,8 @@ Every unknown field or plaintext secret fails validation at load time.
 ## File location and permissions
 
 - **Path:** `~/.cvkeharness/config.yaml` (inspect with `cvkeharness config path`).
-- **Permissions:** directory `~/.cvkeharness` must be `0700` and `config.yaml` must be `0600`, owned by your user, a real non-symlink file with a single hard link, and no group- or world-writable ancestor directories.
+- **Linux and macOS permissions:** directory `~/.cvkeharness` must be `0700` and `config.yaml` must be `0600`, owned by your user, a real non-symlink file with a single hard link, and no group- or world-writable ancestor directories.
+- **Windows permissions:** CvkeHarness relies on the Windows profile ACL to protect config and secret files. It does not validate their owner or ACL. The `file://` secret resolver is unavailable on Windows.
 - **Size and schema:** maximum 1 MiB, strict decoder (`KnownFields(true)`), `version: 2`.
 
 ### CLI commands
@@ -48,6 +49,8 @@ cvkeharness config show   # Validate and print config with secrets masked
 | `target.environment` | string | `""` | Target environment label (e.g., `dev`, `staging`, `prod`). Must match the enrolled target to show as `(verified)`. |
 | `taint.untrusted_roots` | list of string | `[]` | Clean absolute paths treated as untrusted sources for session taint (for example, third-party code checkouts). Folded into `policy_hash`. |
 | `recovery` | object | `nil` (disabled) | Operator-configured recovery roots, impact budgets, NGINX `services`, Btrfs `snapshots`, `ssh_services`, and `fleet`. See [recovery.md](recovery.md). |
+
+LM Studio streaming responses may end after a complete chunk with a finish reason and omit the final `[DONE]` marker. CvkeHarness accepts that form only for the LM Studio provider.
 
 ## Secret references (`secret_ref`)
 
