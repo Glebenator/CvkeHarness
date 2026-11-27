@@ -1,3 +1,5 @@
+// Tracks taint sources and adjusts tool decisions for tainted sessions.
+
 package agent
 
 import (

@@ -1,3 +1,5 @@
+// Tests grant binding, argument validation, tool event reporting, and prompt dump handling.
+
 package agent
 
 import (

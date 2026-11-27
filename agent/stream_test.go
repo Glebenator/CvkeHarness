@@ -1,3 +1,5 @@
+// Tests secret masking when streamed text splits lines, key blocks, or escape sequences.
+
 package agent
 
 import (

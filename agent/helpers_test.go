@@ -1,3 +1,5 @@
+// Supplies test fixtures with scripted models, approval brokers, tools, and runners.
+
 package agent
 
 import (

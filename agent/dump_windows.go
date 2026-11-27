@@ -1,5 +1,7 @@
 //go:build windows
 
+// Opens prompt dumps for append on Windows.
+
 package agent
 
 import (

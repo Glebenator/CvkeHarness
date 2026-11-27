@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests that a denied Compose request leaves Docker unstarted.
+
 package agent
 
 import (

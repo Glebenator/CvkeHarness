@@ -1,3 +1,5 @@
+// Measures conversation size and trims earlier tool output to fit the context budget.
+
 package agent
 
 import "github.com/glebenator/cvkeharness/provider"

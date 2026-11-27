@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests which policy-allowed changes run without a prompt and which still require approval.
+
 package agent
 
 import (

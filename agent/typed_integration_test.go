@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests typed tool changes through review, approval, execution, and plan drift.
+
 package agent
 
 import (

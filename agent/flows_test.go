@@ -1,3 +1,5 @@
+// Tests the agent loop across tool decisions, cancellation, output limits, and context trimming.
+
 package agent
 
 import (

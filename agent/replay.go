@@ -1,3 +1,5 @@
+// Records approved action outcomes and replays them when a queued run resumes.
+
 package agent
 
 import (

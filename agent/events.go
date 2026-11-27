@@ -1,3 +1,5 @@
+// Defines the events observers receive during model turns, tool calls, and approval prompts.
+
 package agent
 
 import (

@@ -1,4 +1,5 @@
-// Silent runs of policy-allowed changes under approval.allowed_changes: run, and the floors that still ask.
+// Decides when policy-allowed changes can run without a prompt and audits those runs.
+
 package agent
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests that an approved action stays bound to the reviewed plan.
+
 package agent
 
 import (

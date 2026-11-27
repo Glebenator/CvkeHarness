@@ -1,3 +1,5 @@
+// Checks that tool execution is centralized in the agent dispatcher.
+
 package agent
 
 import (

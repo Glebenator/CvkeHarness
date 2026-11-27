@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests when tool dispatch requires approval and what the resulting cards display.
+
 package agent
 
 import (

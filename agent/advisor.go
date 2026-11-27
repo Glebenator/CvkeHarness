@@ -1,3 +1,5 @@
+// Requests a short note from the configured advisor model for an approval card.
+
 package agent
 
 import (

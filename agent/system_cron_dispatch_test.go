@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests approval requirements for dispatching system crontab changes.
+
 package agent
 
 import (

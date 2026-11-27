@@ -1,5 +1,7 @@
 //go:build unix
 
+// Opens prompt dumps for private append on Unix.
+
 package agent
 
 import (

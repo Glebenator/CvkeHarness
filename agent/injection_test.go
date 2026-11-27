@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests how session taint affects follow-up tool calls and memory writes.
+
 package agent
 
 import (

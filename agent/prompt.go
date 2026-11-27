@@ -1,3 +1,5 @@
+// Builds the system prompt, frames tool output, and masks secrets in streamed model text.
+
 package agent
 
 import (

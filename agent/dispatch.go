@@ -1,3 +1,5 @@
+// Validates tool calls, evaluates policy, obtains approval, and dispatches tool execution.
+
 package agent
 
 import (

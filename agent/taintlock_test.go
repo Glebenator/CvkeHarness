@@ -1,3 +1,5 @@
+// Tests post-taint decisions, notices, approval handling, and tool output framing.
+
 package agent
 
 import (

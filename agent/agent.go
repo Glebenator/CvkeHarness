@@ -1,3 +1,5 @@
+// Runs model turns, tracks tool replies, and records model traffic when prompt dumps are enabled.
+
 package agent
 
 import (
