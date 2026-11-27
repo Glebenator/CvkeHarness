@@ -35,9 +35,6 @@ func (g BreakerLimits) effective(p *ProbeSpec) BreakerLimits {
 	} else {
 		g.RunsPerHour = 0
 	}
-	if g.TokensPerRun == 0 {
-		g.TokensPerRun = DefaultTokensPerRun
-	}
 	return g
 }
 
@@ -114,7 +111,11 @@ func (s *Store) ReserveModelBudget(ctx context.Context, c Claim, global BreakerL
 			return err
 		}
 		if b.OpenUntil == nil {
-			budget = min(limits.TokensPerRun, limits.TokensPerHour-b.Tokens)
+			cap := limits.TokensPerRun
+			if cap == 0 {
+				cap = DefaultTokensPerRun
+			}
+			budget = min(cap, limits.TokensPerHour-b.Tokens)
 			if err := leaseResult(tx.Exec(ctx, `INSERT INTO scheduler_model_attempts(claim_owner,run_id,window,tokens)
 				SELECT ?,r.id,?,? FROM scheduler_runs r JOIN scheduler_jobs j ON j.id=r.job_id
 				WHERE r.id=? AND r.status='running' AND j.id=? AND j.claimed_by=? AND j.lease_until>?`,
