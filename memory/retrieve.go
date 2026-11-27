@@ -1,3 +1,5 @@
+// Inspects and exports memory and ranks eligible items for retrieval.
+
 package memory
 
 import (

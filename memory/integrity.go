@@ -1,3 +1,5 @@
+// Verifies per-target memory seals and reseals memory after operator review.
+
 package memory
 
 import (

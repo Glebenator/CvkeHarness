@@ -1,3 +1,5 @@
+// Writes, confirms, retires, and prunes memory items.
+
 package memory
 
 import (

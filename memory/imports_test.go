@@ -1,3 +1,5 @@
+// Checks the package import boundaries between memory and authorization code.
+
 package memory
 
 import (

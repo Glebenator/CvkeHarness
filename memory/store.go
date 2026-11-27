@@ -1,3 +1,5 @@
+// Connects memory to SQLite and signs, verifies, loads, and saves memory items.
+
 package memory
 
 import (

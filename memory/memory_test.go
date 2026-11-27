@@ -1,3 +1,5 @@
+// Tests memory integrity, target isolation, lifecycle, and recall limits.
+
 package memory
 
 import (

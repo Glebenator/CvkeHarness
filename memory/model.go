@@ -1,3 +1,5 @@
+// Defines memory items, their provenance and trust, and the targets they belong to.
+
 package memory
 
 import (
