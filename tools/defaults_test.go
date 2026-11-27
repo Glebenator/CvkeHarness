@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
@@ -118,5 +119,52 @@ func TestDefaultRegistryOutputCapReachesTheShell(t *testing.T) {
 	}
 	if len(res.Output) > 600+200 || !res.Truncated {
 		t.Fatalf("shell output %d bytes (truncated %v) with OutputBytes 600", len(res.Output), res.Truncated)
+	}
+}
+
+// TestDefaultRegistryGivesRecoveryTheToolTimeout: recovery_fleet sizes the
+// rollouts it accepts to the agent's real per-tool deadline.
+func TestDefaultRegistryGivesRecoveryTheToolTimeout(t *testing.T) {
+	if !recovery.Supported() {
+		t.Skip("recovery is unsupported on this platform")
+	}
+	home := t.TempDir()
+	cfg := config.DefaultConfig()
+	policy, err := cfg.EffectiveSecurity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	auth, err := authority.New(t.Context(), store, authority.Options{Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := recovery.New(t.Context(), store, recovery.Options{Roots: []string{home}, Policy: policy.Hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ timeout, want time.Duration }{
+		{17 * time.Minute, 17 * time.Minute},
+		{0, DefaultRecoveryRunBudget},
+	} {
+		reg, err := NewDefaultRegistry(t.Context(), DefaultsConfig{
+			Config: cfg, Authority: auth, Home: home, WorkDir: home, Recovery: engine, ToolTimeout: tc.timeout,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fleet *RecoveryFleetTool
+		for _, tool := range reg.Tools() {
+			if f, ok := tool.(*RecoveryFleetTool); ok {
+				fleet = f
+			}
+		}
+		if fleet == nil || fleet.cfg.RunBudget != tc.want {
+			t.Fatalf("ToolTimeout %s: fleet run budget = %+v, want %s", tc.timeout, fleet, tc.want)
+		}
 	}
 }

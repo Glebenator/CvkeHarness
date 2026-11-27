@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
@@ -40,6 +41,10 @@ type DefaultsConfig struct {
 	// OutputBytes caps every tool's output, the shell's included; 0 means
 	// the policy's limits.output_bytes.
 	OutputBytes int
+	// ToolTimeout is the agent loop's deadline on one tool run. The
+	// recovery tools refuse, before approval, work that cannot finish
+	// inside it; 0 means DefaultRecoveryRunBudget.
+	ToolTimeout time.Duration
 	// TavilyBaseURL overrides the Tavily endpoint (tests).
 	TavilyBaseURL string
 	// LogDir overrides log_inspect's /var/log root (tests).
@@ -158,7 +163,7 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 	if cfg.Recovery != nil {
 		if err := registerAll(NewRecoveryTools(RecoveryToolsConfig{
 			Engine: cfg.Recovery, Session: RecoverySession{Host: cfg.Host, Local: true, Home: cfg.Home, WorkDir: cfg.WorkDir},
-			Authority: cfg.Authority, OutputBytes: outputBytes,
+			Authority: cfg.Authority, OutputBytes: outputBytes, RunBudget: cfg.ToolTimeout,
 		})); err != nil {
 			return nil, err
 		}

@@ -187,6 +187,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 		Model: bindings.Primary, Advisor: bindings.Fast, Registry: reg, Authority: auth, Broker: broker,
 		ResumeApproval: resume, Observer: o.observer, Host: host, Environment: env, Reference: reference, WorkDir: workDir, Unattended: o.unattended, MaxSteps: o.maxSteps,
 		MaxOutputBytes: policy.Int(sp.SettingMaxOutputBytes), PromptDumpPath: o.promptDump, Protected: &set,
+		ToolTimeout: sessionToolTimeout,
 	})
 	if err != nil {
 		return nil, err
@@ -197,12 +198,17 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	return s, nil
 }
 
+// sessionToolTimeout is the agent's deadline on one tool run. The registry
+// gets the same value so tools that plan long work (recovery_fleet) size it
+// to the deadline that will actually apply.
+const sessionToolTimeout = agent.DefaultToolTimeout
+
 func (s *session) buildRegistry(ctx context.Context, db *state.Store, cfg *config.Config,
 	auth authority.Authority, runner sandbox.Runner, home, workDir, host string, unattended bool,
 ) (*tools.Registry, string, func(context.Context) (string, error), error) {
 	defaults := tools.DefaultsConfig{
 		Config: cfg, Authority: auth, Sandbox: runner, Unattended: unattended,
-		Home: home, WorkDir: workDir, Host: host,
+		Home: home, WorkDir: workDir, Host: host, ToolTimeout: sessionToolTimeout,
 	}
 	if cfg.Recovery != nil && !recovery.Supported() {
 		s.notices = append(s.notices, "recovery is unavailable on this platform")
