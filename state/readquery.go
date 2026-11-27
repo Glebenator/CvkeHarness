@@ -1,3 +1,5 @@
+// Checks whether a SQL statement may run through the store's read APIs.
+
 package state
 
 import (

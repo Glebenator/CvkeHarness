@@ -1,3 +1,5 @@
+// Opens the local SQLite database and provides query, write, and transaction methods.
+
 package state
 
 import (

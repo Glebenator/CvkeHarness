@@ -1,3 +1,5 @@
+// Tests secret masking at persistence boundaries and rejection of writes through read APIs.
+
 package state_test
 
 import (

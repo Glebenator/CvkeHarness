@@ -1,3 +1,5 @@
+// Tests database initialization, migration behavior, and masking on writes.
+
 package state
 
 import (

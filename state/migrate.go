@@ -1,3 +1,5 @@
+// Runs versioned schema migrations in transactions for each state domain.
+
 package state
 
 import (
