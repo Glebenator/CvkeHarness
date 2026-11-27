@@ -41,6 +41,7 @@ type OnboardingOptions struct {
 	LookupEnv     func(string) (string, bool)
 	SandboxStatus func() sandbox.Status
 	RunDoctor     func(ctx context.Context, noResolve bool) doctor.Report
+	StartupIssue  string
 }
 
 type providerPreset struct {
@@ -129,6 +130,9 @@ func NewOnboardingView(opts OnboardingOptions) *OnboardingView {
 				v.existingNonV2, v.existingDetail = true, SafeLine(lerr.Error())
 			} else if rerr := cfg.CheckReady(); rerr != nil {
 				v.existingDetail = SafeLine(strings.TrimPrefix(rerr.Error(), cfg.SourcePath()+": "))
+			}
+			if v.existingDetail == "" && opts.StartupIssue != "" {
+				v.existingDetail = SafeLine(opts.StartupIssue)
 			}
 		}
 	}
@@ -250,6 +254,9 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 			if !v.preset().Local && v.refKind == refNone {
 				v.refKind = refEnv
 			}
+			if v.preset().Local && v.refKind == refEnv && !v.envEdited {
+				v.refKind = refNone
+			}
 			v.stepErr, v.step = "", stepSecretRef
 		default:
 			if v.provFocus == len(providerPresets) && v.editField(&v.baseURL, k, 256, fieldURL) {
@@ -352,12 +359,13 @@ func (v *OnboardingView) selectProvider(i int) {
 	}
 }
 func (v *OnboardingView) refChoices() []refChoice {
-	out := []refChoice{refEnv, refFile}
-	if v.goos == "darwin" {
-		out = append(out, refKeychain)
-	}
+	var out []refChoice
 	if v.preset().Local {
 		out = append(out, refNone)
+	}
+	out = append(out, refEnv, refFile)
+	if v.goos == "darwin" {
+		out = append(out, refKeychain)
 	}
 	return out
 }
@@ -528,7 +536,8 @@ func (v *OnboardingView) View(width, height int) string {
 		} else {
 			rows = append(rows, " "+v.theme.WarnBold.Render(clipDisplay("A configuration file already exists: "+pathDisp, w)))
 			if v.existingDetail != "" {
-				rows = append(rows, " "+v.theme.Muted.Render(clipDisplay("Current issue: "+v.existingDetail, w)))
+				rows = append(rows, wrapRows(" ", v.theme.Muted, "Current issue: "+v.existingDetail, w)...)
+				rows = append(rows, " "+v.theme.Body.Render(clipDisplay("You can also fix config.yaml by hand and restart; setup is optional.", w)))
 			}
 		}
 		rows = append(rows, "", " "+v.theme.Accent.Render(clipDisplay("Press Enter to back up the existing file and start setup.", w)),

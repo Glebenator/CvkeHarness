@@ -579,3 +579,15 @@ func TestOnboardingBaseURLKeepsSelectedProvider(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalProviderDefaultsToNoKey(t *testing.T) {
+	v := NewOnboardingView(OnboardingOptions{ConfigDir: t.TempDir(), OS: "darwin"})
+	for i, p := range providerPresets {
+		if p.Local {
+			v.provIdx = i
+		}
+	}
+	if got := v.refChoices()[0]; got != refNone {
+		t.Fatalf("first key choice for a local provider = %v, want no key", got)
+	}
+}

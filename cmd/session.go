@@ -288,8 +288,11 @@ func providerFactory(auth authority.Authority) func(context.Context, string, con
 		if !conn.APIKey.IsZero() {
 			var err error
 			key, err = auth.ResolveSecret(ctx, string(conn.APIKey))
+			if err != nil && config.KeylessProvider(conn.Provider) {
+				key, err = "", nil
+			}
 			if err != nil {
-				return nil, fmt.Errorf("connection %q api_key (%s): %w", id, conn.APIKey.SafeDisplay(), err)
+				return nil, fmt.Errorf("api_key: %w", err)
 			}
 		}
 		base := conn.BaseURL

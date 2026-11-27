@@ -99,6 +99,8 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		status   tui.StatusInfo
 		notices  []string
 		onboard  bool
+
+		startupIssue string
 	)
 	defer func() {
 		mu.Lock()
@@ -123,10 +125,21 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	} else {
 		var err error
 		sess, status, err = openTUISessionForConfig(ctx, cfg, o, bridge, broker)
-		if err != nil {
+		var foreign *state.ForeignDatabaseError
+		switch {
+		case errors.As(err, &foreign):
 			return err
+		case err != nil:
+			sess, onboard = nil, true
+			status = tui.StatusInfo{
+				Target:  approval.Target{Host: localHostName()},
+				Sandbox: newSandboxRunner().Status(),
+				Profile: sp.ProfileReasonable,
+			}
+			startupIssue = err.Error()
+		default:
+			notices = sess.notices
 		}
-		notices = sess.notices
 	}
 
 	if sess != nil && sess.store != nil {
@@ -209,7 +222,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	})
 	newOnboard := func(th tui.Theme) *tui.OnboardingView {
 		return tui.NewOnboardingView(tui.OnboardingOptions{
-			Theme: th, Context: ctx,
+			Theme: th, Context: ctx, StartupIssue: startupIssue,
 			SandboxStatus: func() sandbox.Status { return newSandboxRunner().Status() },
 		})
 	}
