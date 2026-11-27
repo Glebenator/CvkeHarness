@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -365,5 +368,78 @@ func TestEditedActionResultFailsClosedOnReplay(t *testing.T) {
 	var refusal runRefusal
 	if !errors.As(err, &refusal) || refusal.code != CodeActionReplay || executions != 1 {
 		t.Fatalf("replayed edited result: %v, executions %d, run %+v", err, executions, last(t, s, job.ID))
+	}
+}
+
+// dirTool makes or removes one directory: {"op":"mkdir"} or {"op":"rmdir"}.
+type dirTool struct {
+	countedTool
+	path string
+}
+
+func (tool dirTool) Run(_ context.Context, args json.RawMessage) (tools.Result, error) {
+	*tool.executions++
+	var in struct{ Op string }
+	if err := json.Unmarshal(args, &in); err != nil {
+		return tools.Result{}, err
+	}
+	if in.Op == "mkdir" {
+		return tools.Result{Output: in.Op}, os.Mkdir(tool.path, 0o700)
+	}
+	return tools.Result{Output: in.Op}, os.Remove(tool.path)
+}
+
+// I2: an identical repeated call is never answered from an earlier call's
+// journaled result. mkdir A; rmdir A; mkdir A runs three times on three
+// approvals, and A exists at the end.
+func TestIdenticalRepeatedActionNeedsItsOwnApproval(t *testing.T) {
+	s, _ := setup(t)
+	auth := testAuthority(t, s, sp.ProfileReasonable)
+	job := add(t, s, "mkdir twice", "at 2030-01-01T00:00:00Z")
+	dir := filepath.Join(t.TempDir(), "A")
+	executions := 0
+	attempt := func(owner string) error {
+		t.Helper()
+		c := take(t, s, owner)
+		broker, bound := s.NewBroker(c, auth)
+		reg := tools.NewRegistry()
+		check(t, reg.Register(dirTool{countedTool{executions: &executions}, dir}))
+		p := &scriptedModel{}
+		for i, op := range []string{"mkdir", "rmdir", "mkdir"} {
+			p.calls = append(p.calls, provider.ToolCall{ID: fmt.Sprint(i), Name: "fake_write", Arguments: json.RawMessage(`{"op":"` + op + `"}`)})
+		}
+		a, err := agent.New(agent.Options{Model: provider.Model{Provider: p, ID: "scripted"}, Registry: reg, Broker: broker,
+			Authority: bound, ResumeApproval: broker.Resume, Unattended: true, Now: s.now})
+		check(t, err)
+		defer a.Close()
+		out, err := a.Run(t.Context(), c.Job.Prompt)
+		status := Succeeded
+		if err != nil {
+			status = Failed
+		}
+		check(t, s.complete(t.Context(), c, execution{status: status, Result: Result{Summary: out.Text,
+			Usage: Usage{Steps: out.Steps, ToolCalls: out.ToolCalls}}}))
+		return err
+	}
+	for i := range 3 {
+		if err := attempt(fmt.Sprintf("worker:1:%d", i)); !errors.Is(err, agent.ErrApprovalDeferred) {
+			t.Fatalf("attempt %d did not stop for approval %d: %v (executions %d)", i, i+1, err, executions)
+		}
+		if executions != i {
+			t.Fatalf("attempt %d executed %d actions, want %d", i, executions, i)
+		}
+		check(t, s.Decide(t.Context(), onlyPending(t, s, auth), yes, auth))
+	}
+	check(t, attempt("worker:1:final"))
+	if r := last(t, s, job.ID); r.Status != Succeeded || executions != 3 {
+		t.Fatalf("final run = %+v, executions = %d", r, executions)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		t.Fatalf("A after mkdir; rmdir; mkdir: %v", err)
+	}
+	var num, consumed int
+	check(t, s.db.QueryRow(t.Context(), `SELECT count(*),sum(consumed) FROM authority_grants`).Scan(&num, &consumed))
+	if num != 3 || consumed != 3 {
+		t.Fatalf("grants = %d, consumed = %d", num, consumed)
 	}
 }

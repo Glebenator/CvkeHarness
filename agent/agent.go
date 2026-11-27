@@ -172,6 +172,7 @@ type Agent struct {
 	messages []provider.Message
 	specs    []provider.ToolSpec
 	taint    taintRecord
+	replay   replayCursor
 	dump     *os.File
 	dumpMu   sync.Mutex
 }
@@ -350,6 +351,7 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 	a.refreshReference(ctx)
 	a.messages = append(a.messages, provider.Message{Role: provider.RoleUser, Content: content})
 	userIdx := len(a.messages) - 1
+	a.replay = replayCursor{}
 	remaining := a.opts.TokenBudget
 	for {
 		if err := ctx.Err(); err != nil {

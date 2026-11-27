@@ -86,7 +86,7 @@ func (a *Agent) dispatch(ctx context.Context, call provider.ToolCall) (string, e
 	display := describeArgs(args)
 	ev.Summary = oneLine(display, 200)
 	if journal, ok := a.opts.Broker.(approvedActionJournal); ok {
-		key, err := a.approvedActionKey(ctx, tool.Name(), args)
+		key, err := a.nextApprovedActionKey(ctx, tool.Name(), args)
 		if err == nil {
 			var content string
 			var replayed bool

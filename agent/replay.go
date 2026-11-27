@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"strconv"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/termui"
@@ -25,9 +27,20 @@ type approvedActionResult struct {
 	Event   ToolEvent
 }
 
-// This key identifies a previously answered request. It never authorizes
-// execution. New execution still requires a grant for the current plan.
-func (a *Agent) approvedActionKey(ctx context.Context, tool string, args json.RawMessage) (string, error) {
+// replayCursor numbers identical calls within a turn, so the n-th repeat of
+// a call maps to the n-th journaled execution: mkdir A; rmdir A; mkdir A
+// replays the first mkdir once and asks again for the second.
+type replayCursor struct {
+	seen    map[string]int
+	current string
+}
+
+// This key identifies a previously answered request: the call and its
+// occurrence index in this turn. It never authorizes execution. New
+// execution still requires a grant for the current plan. dispatch derives it
+// once per call; runApprovedAction journals under the same key.
+func (a *Agent) nextApprovedActionKey(ctx context.Context, tool string, args json.RawMessage) (string, error) {
+	a.replay.current = ""
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.UseNumber()
 	var value any
@@ -38,9 +51,19 @@ func (a *Agent) approvedActionKey(ctx context.Context, tool string, args json.Ra
 	if err != nil {
 		return "", err
 	}
-	mac, err := a.opts.Authority.RecordMAC(ctx, "scheduler.action.key/v1",
-		[][]byte{[]byte(a.opts.Host), []byte(a.opts.Principal), []byte(a.opts.WorkDir), []byte(tool), canonical})
-	return hex.EncodeToString(mac), err
+	call := tool + "\x00" + string(canonical)
+	if a.replay.seen == nil {
+		a.replay.seen = map[string]int{}
+	}
+	n := a.replay.seen[call]
+	a.replay.seen[call] = n + 1
+	mac, err := a.opts.Authority.RecordMAC(ctx, "scheduler.action.key/v2",
+		[][]byte{[]byte(a.opts.Host), []byte(a.opts.Principal), []byte(a.opts.WorkDir), []byte(tool), canonical, []byte(strconv.Itoa(n))})
+	if err != nil {
+		return "", err
+	}
+	a.replay.current = hex.EncodeToString(mac)
+	return a.replay.current, nil
 }
 
 func (a *Agent) replayApprovedAction(ctx context.Context, journal approvedActionJournal, key string, ev *ToolEvent) (string, bool, error) {
@@ -65,8 +88,9 @@ func (a *Agent) runApprovedAction(ctx context.Context, tool tools.Tool, args jso
 	if !ok {
 		return a.runTool(ctx, tool, args, ev)
 	}
-	key, err := a.approvedActionKey(ctx, tool.Name(), args)
-	if err == nil {
+	key := a.replay.current
+	err := errors.New("approved action has no replay key")
+	if key != "" {
 		err = journal.BeginApprovedAction(ctx, key, grantID)
 	}
 	if err != nil {
