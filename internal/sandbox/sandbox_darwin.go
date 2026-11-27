@@ -45,7 +45,7 @@ const (
 var darwinTierAWarnings = []string{
 	"Tier A on macOS can see other processes' command lines: Seatbelt does not mediate sysctl(KERN_PROCARGS2), so a confined program can read the arguments of other processes of the same user (pgrep and pkill are blocked because their sysmond lookup is denied)",
 	"ps, top and lsof are unavailable in Tier A on macOS: setuid binaries cannot be executed and other processes' file and task information is denied",
-	"Tier A on macOS can reach localhost TCP services: outbound TCP is not confined, so a container-engine API on 127.0.0.1:2375/2376 or any other unauthenticated local service is reachable",
+	"Tier A on macOS can reach localhost TCP services when the command needs sockets: outbound TCP is not confined, so a container-engine API on 127.0.0.1:2375/2376 or any other unauthenticated local service is reachable",
 }
 
 // platformRunner implements Tier A confinement on macOS using Seatbelt
@@ -265,6 +265,7 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 		Homes:          homes,
 		HostTempDirs:   hostTemps,
 		ReadRoots:      spec.ReadRoots,
+		Local:          spec.Local,
 	})
 	if err != nil {
 		_ = os.RemoveAll(rawTmp)
@@ -393,6 +394,7 @@ type seatbeltProfileConfig struct {
 	// private one); Podman machine keeps its API socket in <TMPDIR>/podman.
 	HostTempDirs []string
 	ReadRoots    []string
+	Local        bool
 }
 
 // darwinExtraHomeSocketDirs are additional macOS-specific container runtime
@@ -732,8 +734,11 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 		sb.WriteString(")\n")
 	}
 
-	// Container runtime Unix-domain socket connect denies.
-	if len(socketDenyPaths) > 0 || len(socketDenyRegexes) > 0 {
+	// Local reads have no network access. Commands that need sockets keep
+	// the narrower container-runtime Unix socket deny rules.
+	if cfg.Local {
+		sb.WriteString("(deny network*)\n")
+	} else if len(socketDenyPaths) > 0 || len(socketDenyRegexes) > 0 {
 		sb.WriteString("(deny network-outbound\n")
 		for i, p := range socketDenyPaths {
 			key := "S" + strconv.Itoa(i)

@@ -567,3 +567,36 @@ func TestFinderProbeDistinguishesTimeoutFromDenial(t *testing.T) {
 		})
 	}
 }
+
+func TestDarwinLocalReadSandboxDeniesNetwork(t *testing.T) {
+	r := Default()
+	if status := r.Status(); !status.Available {
+		t.Skipf("seatbelt sandbox unavailable: %s", status.Reason)
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, local := range []bool{false, true} {
+		prep, err := r.Prepare(t.Context(), Spec{
+			Tier: TierA, Argv: []string{"/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", port},
+			Env: tierAEnv(t, nil), Local: local,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := proc.Run(t.Context(), proc.Options{Tier: proc.TierA, Timeout: 10 * time.Second}, prep.Cmd)
+		prep.Cleanup()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.ExitCode() == 65 || res.TimedOut || (res.ExitCode() == 0) == local {
+			t.Fatalf("local=%t: exit %d, timed out %t, stderr %s", local, res.ExitCode(), res.TimedOut, res.Stderr)
+		}
+	}
+}
