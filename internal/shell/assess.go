@@ -47,6 +47,19 @@ type Options struct {
 	GOOS string
 }
 
+// cleaned returns o with Dir and Home in canonical spelling: every home,
+// working-directory and protected-path rule compares lexically, so a
+// trailing slash or "//" in $HOME must not weaken them.
+func (o Options) cleaned() Options {
+	if filepath.IsAbs(o.Dir) {
+		o.Dir = filepath.Clean(o.Dir)
+	}
+	if filepath.IsAbs(o.Home) {
+		o.Home = filepath.Clean(o.Home)
+	}
+	return o
+}
+
 type Mode string
 
 const (
@@ -104,13 +117,15 @@ func (a Assessment) Executables() []string { return slices.Clone(a.executables) 
 // Even when a rule permits an effect, a command outside the read subset still
 // needs explicit approval.
 func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options) Assessment {
-	a := analyzer{opts: opts, policy: policy, seen: make(map[sp.Effect]bool)}
+	a := analyzer{opts: opts.cleaned(), policy: policy, seen: make(map[sp.Effect]bool)}
 	a.result.Host = "localhost"
 	if a.opts.GOOS == "" {
 		a.opts.GOOS = runtime.GOOS
 	}
 	limit := policy.Int(sp.SettingMaxCommandBytes)
 	switch {
+	case (opts.Home != "" && !filepath.IsAbs(opts.Home)) || (opts.Dir != "" && !filepath.IsAbs(opts.Dir)):
+		a.block("the home and working directories must be absolute")
 	case !displayable(command):
 		a.block("command contains invalid UTF-8 or hidden control bytes")
 	case limit <= 0 || len(command) > limit:

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"io"
 	"os"
 	"os/exec"
@@ -115,7 +116,7 @@ func newReadEnv(cfg ReadConfig) (*readEnv, error) {
 		outputBytes: cfg.OutputBytes, trustedPath: cfg.TrustedPath, timeout: cfg.CommandTimeout, sandbox: cfg.Sandbox,
 		mode: cfg.Mode, untrustedRoots: slices.Clone(cfg.UntrustedRoots), scrub: slices.Clone(cfg.Scrub)}
 	if e.home == "" {
-		home, err := os.UserHomeDir()
+		home, err := osroot.Home()
 		if err != nil || home == "" {
 			return nil, fmt.Errorf("typed read tools need the operator's home directory to build the deny list: %v", err)
 		}

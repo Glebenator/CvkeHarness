@@ -2,7 +2,7 @@ package config
 
 import (
 	"fmt"
-	"os"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"path/filepath"
 )
 
@@ -15,7 +15,7 @@ const (
 
 // Dir returns the absolute path of ~/.cvkeharness. It does not create it.
 func Dir() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := osroot.Home()
 	if err != nil {
 		return "", fmt.Errorf("locate home directory: %w", err)
 	}

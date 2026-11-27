@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"io"
 	"os"
 	"os/user"
@@ -109,13 +110,18 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 		return nil, errors.New("shell tool requires an Authority to consume approval grants")
 	}
 	if cfg.Home == "" {
-		cfg.Home, _ = os.UserHomeDir()
+		cfg.Home, _ = osroot.Home()
 	}
 	if cfg.WorkDir == "" {
 		cfg.WorkDir, _ = os.Getwd()
 	}
 	if !filepath.IsAbs(cfg.WorkDir) {
 		return nil, errors.New("shell tool requires an absolute working directory")
+	}
+	// The classifier compares paths with these roots lexically.
+	cfg.WorkDir = filepath.Clean(cfg.WorkDir)
+	if cfg.Home != "" {
+		cfg.Home = filepath.Clean(cfg.Home)
 	}
 	var set protected.Set
 	switch {

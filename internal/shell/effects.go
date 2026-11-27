@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path"
 	"path/filepath"
@@ -181,7 +182,7 @@ func criticalMutation(name, home string, local bool) bool {
 // privateTempRoot checks the actual per-user temp root, including its
 // directory chain. A sticky ancestor protects the next owned entry.
 func privateTempRoot() (lexical, real string) {
-	lexical = filepath.Clean(os.TempDir())
+	lexical = osroot.TempDir()
 	if !filepath.IsAbs(lexical) {
 		return "", ""
 	}

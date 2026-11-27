@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,7 +151,7 @@ func NewSystemCronManage(cfg SystemCronConfig) (Tool, error) {
 	}
 	home, wd := cfg.Home, cfg.WorkDir
 	if home == "" {
-		home, _ = os.UserHomeDir()
+		home, _ = osroot.Home()
 	}
 	if wd == "" {
 		wd, _ = os.Getwd()

@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -64,7 +65,7 @@ var (
 
 // PathTaint applies the taint rule to a resolved (symlink-free) path.
 func PathTaint(real string, extraLogDirs ...string) string {
-	home, _ := os.UserHomeDir()
+	home, _ := osroot.Home()
 	return NewPathTainter(runtime.GOOS, home, nil, extraLogDirs...).Kind(real)
 }
 
@@ -85,7 +86,7 @@ func NewPathTainter(goos, home string, untrusted []string, extraLogDirs ...strin
 	}
 	_, privateTemp := privateTempRoot()
 	return &PathTainter{
-		logs: rootKeys(logs), untrusted: rootKeys(untrusted), temp: resolvedKey(os.TempDir()), privateTemp: privateTemp,
+		logs: rootKeys(logs), untrusted: rootKeys(untrusted), temp: resolvedKey(osroot.TempDir()), privateTemp: privateTemp,
 		checked: make(map[string]string), lstat: os.Lstat,
 	}
 }

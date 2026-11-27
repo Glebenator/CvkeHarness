@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -393,6 +394,9 @@ func (v *ConfigView) renderSettings(w int) []string {
 func shortenHomePath(home, p string) string {
 	if home == "" {
 		home, _ = os.UserHomeDir()
+	}
+	if filepath.IsAbs(home) {
+		home = filepath.Clean(home) // a doubled or trailing slash must not hide the prefix
 	}
 	home = strings.TrimRight(home, `/\`)
 	if home != "" && strings.HasPrefix(p, home) && (len(p) == len(home) || p[len(home)] == '/' || p[len(home)] == '\\') {

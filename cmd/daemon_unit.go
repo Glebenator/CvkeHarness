@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/xml"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"runtime"
 	"strings"
@@ -30,7 +31,7 @@ func newDaemonUnitCmd() *cobra.Command {
 			if runtime.GOOS == "linux" || systemd {
 				_, err = fmt.Fprint(c.OutOrStdout(), systemdUnit(binary))
 			} else {
-				home, homeErr := os.UserHomeDir()
+				home, homeErr := osroot.Home()
 				if homeErr != nil {
 					return homeErr
 				}

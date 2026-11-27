@@ -151,6 +151,7 @@ func cloneStages(stages []Stage) []Stage {
 // NeedsApproval.
 func (engine *Engine) Preflight(command string) (*Execution, error) {
 	snapshot := *engine
+	snapshot.Options = snapshot.Options.cleaned()
 	x := &Execution{
 		engine:     &snapshot,
 		assessment: AssessShellCommand(command, snapshot.Policy, snapshot.Options),

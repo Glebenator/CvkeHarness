@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"net"
 	"os"
 	"path/filepath"
@@ -104,7 +105,9 @@ func Run(ctx context.Context, opts Options) Report {
 	}
 	homeDir := opts.HomeDir
 	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
+		homeDir, _ = osroot.Home()
+	} else if clean, err := osroot.Abs(homeDir); err == nil {
+		homeDir = clean
 	}
 	cfgDir := opts.ConfigDir
 	if cfgDir == "" {

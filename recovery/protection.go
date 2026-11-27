@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path/filepath"
 
@@ -68,7 +69,7 @@ func (e *Engine) protectedIDs() protectedIDs {
 		}
 	}
 	homes := []string{"/root"}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home, err := osroot.Home(); err == nil {
 		homes = append(homes, home)
 	}
 	for _, home := range homes {

@@ -442,3 +442,32 @@ func TestReviewClassifierWorkIsBounded(t *testing.T) {
 		}
 	}
 }
+
+// Item 4: an uncleaned $HOME (trailing slash, "//") or working directory
+// must not weaken any home rule: the classifier compares lexically, so the
+// roots are cleaned on the way in.
+func TestUncleanHomeKeepsHomeRules(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX home spelling")
+	}
+	opts, home := protectedHome(t)
+	for _, spelled := range []string{home + "/", strings.Replace(home, "/", "//", 1), home + "//"} {
+		unclean := opts
+		unclean.Home, unclean.Dir = spelled, opts.Dir+"/"
+		p := policyFor(t, sp.ProfileReasonable)
+		for _, command := range []string{"ls -a ~", "ls -la ~/"} {
+			assertEscalated(t, unclean, command, sp.DecisionAsk, sp.SettingUnknownCommands)
+		}
+		if a := AssessShellCommand("rm -rf ~", p, unclean); !slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
+			return e.Setting == sp.SettingUnknownCommands && e.Detail == criticalMutationEffect
+		}) {
+			t.Errorf("home %q: rm -rf ~ lost its critical-path effect: %+v", spelled, a.Effects)
+		}
+		if a := AssessShellCommand("ls ~/.ss*/*", p, unclean); a.Decision != sp.DecisionDeny || !effectsHave(a, sp.SettingCredentialAccess) {
+			t.Errorf("home %q: ls ~/.ss*/* = %s: %+v", spelled, a.Decision, a.Effects)
+		}
+	}
+	if a := AssessShellCommand("ls", policyFor(t, sp.ProfileReasonable), Options{Dir: "work", Home: home}); !a.Blocked {
+		t.Errorf("a relative working directory was accepted: %+v", a)
+	}
+}

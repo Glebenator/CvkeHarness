@@ -3,6 +3,7 @@ package proc
 import (
 	"errors"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,7 +199,7 @@ type EnvOptions struct {
 	// the current uid with mode 0700. Otherwise Env creates one under
 	// TempRoot.
 	TempDir string
-	// TempRoot is the parent for a created TMPDIR; "" means os.TempDir().
+	// TempRoot is the parent for a created TMPDIR; "" means osroot.TempDir().
 	// On Unix it must be owned by the current uid and not group/other-
 	// writable, or be sticky and owned by root or the current uid. On
 	// Windows privacy relies on the per-user TEMP directory's ACL.
@@ -311,7 +312,7 @@ func makeTempDir(root string) (string, func() error, error) {
 		return "", nil, fmt.Errorf("proc: private TMPDIR: %w", err)
 	}
 	if root == "" {
-		root = os.TempDir()
+		root = osroot.TempDir()
 	}
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {

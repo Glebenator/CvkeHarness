@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/authority"
@@ -14,7 +14,7 @@ import (
 )
 
 func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice func(string)) (scheduler.Runner, error) {
-	home, err := os.UserHomeDir()
+	home, err := osroot.Home()
 	if err != nil {
 		return nil, err
 	}

@@ -522,7 +522,7 @@ func TestPackageApplyInhibitSudoAndRestart(t *testing.T) {
 		!strings.Contains(got.Output, "applied noninteractive l") || !strings.Contains(got.Output, "Verified: the installed versions match the reviewed plan.") {
 		t.Fatalf("run = %+v, %v", got, err)
 	}
-	log := strings.ReplaceAll(f.calls(t), f.dir+string(filepath.Separator), "")
+	log := strings.ReplaceAll(f.calls(t), filepath.Clean(f.dir)+string(filepath.Separator), "")
 	if !strings.Contains(log, "fake-sudo\t-n\t--\tsystemd-inhibit\t--what=shutdown:sleep:idle\t--mode=block\t--who=cvkeharness\t--why=Applying package changes\t--\tapt-get\t-y\t-o\tDpkg::Options::=--force-confdef\t") ||
 		!strings.Contains(log, "needrestart\t-b\t-r\tl\n") || strings.Contains(log, "\tenv\t") {
 		t.Fatalf("unexpected log:\n%s", log)

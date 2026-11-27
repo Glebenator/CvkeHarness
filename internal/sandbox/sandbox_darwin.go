@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -227,7 +228,7 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 		return nil, ErrUnavailable
 	}
 
-	hostTmp := filepath.Clean(os.TempDir())
+	hostTmp := osroot.TempDir()
 	sweepStaleTierATempDirs(hostTmp)
 
 	rawTmp, err := os.MkdirTemp(hostTmp, tierATempPrefix)
@@ -376,7 +377,7 @@ func collectHomes(childEnv []string) []string {
 			homes = append(homes, h)
 		}
 	}
-	if h, err := os.UserHomeDir(); err == nil {
+	if h, err := osroot.Home(); err == nil {
 		add(h)
 	}
 	for _, kv := range childEnv {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"io"
 	"os"
 	"path/filepath"
@@ -174,7 +175,7 @@ func workDirAdvice(policy sp.EffectivePolicy, effects []sp.Effect) string {
 // path carries the unknown/critical effect.
 func dispatchSession() tools.RecoverySession {
 	host, _ := os.Hostname()
-	home, _ := os.UserHomeDir()
+	home, _ := osroot.Home()
 	return tools.RecoverySession{Host: host, Home: home, Local: true}
 }
 

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,7 +133,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	if err := cfg.CheckReady(); err != nil {
 		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml and check it with \"cvkeharness doctor\"", err)
 	}
-	home, err := os.UserHomeDir()
+	home, err := osroot.Home()
 	if err != nil {
 		return nil, fmt.Errorf("home directory: %w", err)
 	}

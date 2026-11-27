@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,7 +77,7 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 		runner = sandbox.Default()
 	}
 	if cfg.Home == "" {
-		home, err := os.UserHomeDir()
+		home, err := osroot.Home()
 		if err != nil {
 			return nil, fmt.Errorf("default tools: home directory: %w", err)
 		}
@@ -92,6 +93,8 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 	if !filepath.IsAbs(cfg.Home) || !filepath.IsAbs(cfg.WorkDir) {
 		return nil, errors.New("default tools: home and working directory must be absolute")
 	}
+	// Every tool compares paths with these roots lexically.
+	cfg.Home, cfg.WorkDir = filepath.Clean(cfg.Home), filepath.Clean(cfg.WorkDir)
 	if cfg.Host == "" {
 		cfg.Host = "localhost"
 	}

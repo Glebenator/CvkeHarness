@@ -16,7 +16,7 @@
 package protected
 
 import (
-	"os"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -86,7 +86,7 @@ type Entry struct {
 // home directory drops the home-relative entries; check Home before relying
 // on the result.
 func Host() Set {
-	home, _ := os.UserHomeDir()
+	home, _ := osroot.Home()
 	return New(home)
 }
 

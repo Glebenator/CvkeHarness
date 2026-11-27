@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,7 +85,7 @@ func defaultCronOpener(cmd *cobra.Command) (*cronRuntime, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := osroot.Home()
 	wd, _ := os.Getwd()
 	host, _ := os.Hostname()
 	return &cronRuntime{client, auth, nil, cmp.Or(host, "localhost"), home, wd, os.Geteuid() == 0, func() { _ = db.Close() }}, nil
