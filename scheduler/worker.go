@@ -446,6 +446,7 @@ func (s *Store) work(claimCtx, active context.Context, runner Runner, owner stri
 }
 
 func (s *Store) run(active context.Context, runner Runner, c Claim, opts WorkerOptions) (bool, error) {
+	c.pinAuthority = opts.PinAuthority
 	ctx, cancel := context.WithTimeout(active, opts.RunTimeout)
 	defer cancel()
 	beat, stop := context.WithCancel(context.WithoutCancel(ctx))
@@ -470,7 +471,6 @@ func (s *Store) run(active context.Context, runner Runner, c Claim, opts WorkerO
 			}
 		}
 	}()
-	c.pinAuthority = opts.PinAuthority
 	r := execute(ctx, runner, c)
 	stop()
 	if err := <-done; err != nil {
