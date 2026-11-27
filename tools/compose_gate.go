@@ -43,9 +43,20 @@ var (
 		"/lib", "/lib32", "/lib64", "/libx32", "/opt", "/System", "/Library", "/Applications", "/private/etc", "/private/var"}
 	composeRoots   = []string{"/home", "/Users"}
 	composeSockets = []string{"docker.sock", "podman.sock", "containerd.sock", "crio.sock", "cri-dockerd.sock"}
-	// composeSafeCaps are the capabilities in every engine's default set
-	// (Docker's and Podman's): re-adding one, typically after cap_drop: ALL,
-	// never grants more than a default container has.
+	// composeSafeCaps are the capabilities cap_add may name without an
+	// allowlist entry: exactly the intersection of the engines' default
+	// sets. Docker (moby oci/caps/defaults.go) grants CHOWN, DAC_OVERRIDE,
+	// FSETID, FOWNER, MKNOD, NET_RAW, SETGID, SETUID, SETFCAP, SETPCAP,
+	// NET_BIND_SERVICE, SYS_CHROOT, KILL and AUDIT_WRITE; Podman
+	// (containers.conf default_capabilities) grants the same set without
+	// MKNOD, NET_RAW and AUDIT_WRITE. A container already holds every one of
+	// these unless the compose file drops it, so re-adding one (the usual
+	// pattern after cap_drop: ALL) can never give a service more than a
+	// default container of either engine has: it is a narrowing, not an
+	// escalation, and needs no review. The three Docker-only defaults are
+	// left out on purpose: under Podman they would be a real grant (raw
+	// sockets, device nodes, audit writes), so they need a
+	// compose.allow_cap_add entry like every other capability.
 	composeSafeCaps = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "NET_BIND_SERVICE", "SETFCAP",
 		"SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"}
 	// composeNamespaceModes are the namespace settings that keep a service

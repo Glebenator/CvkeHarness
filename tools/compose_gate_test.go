@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -190,6 +191,26 @@ func TestComposeStartupMountsUseTheSharedList(t *testing.T) {
 		if !tl.hostCritical(filepath.Join(home, ".config")) {
 			t.Errorf("mount of %s/.config (above .config/fish) is not host-critical", home)
 		}
+	}
+}
+
+// The capabilities cap_add may re-add unreviewed are exactly those both
+// engines grant by default (U14): never one only Docker grants.
+func TestComposeSafeCapsAreTheSharedEngineDefaults(t *testing.T) {
+	docker := []string{"CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP",
+		"SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE"}
+	podman := []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "NET_BIND_SERVICE", "SETFCAP", "SETGID",
+		"SETPCAP", "SETUID", "SYS_CHROOT"}
+	var both []string
+	for _, c := range docker {
+		if slices.Contains(podman, c) {
+			both = append(both, c)
+		}
+	}
+	slices.Sort(both)
+	got := slices.Sorted(slices.Values(composeSafeCaps))
+	if !slices.Equal(got, both) {
+		t.Fatalf("composeSafeCaps = %v, want the engines' shared defaults %v", got, both)
 	}
 }
 
