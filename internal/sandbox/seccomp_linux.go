@@ -31,12 +31,10 @@ import (
 //   - io_uring bypasses seccomp entirely (IORING_OP_SOCKET, xattr ops).
 //     io_uring_setup, io_uring_enter and io_uring_register are always
 //     denied.
-//   - For Spec.Local commands: socket(AF_UNIX), because Landlock below ABI 9
-//     cannot mediate connect() on pathname Unix sockets such as
-//     /var/run/docker.sock (root-equivalent), and socketpair(AF_UNIX) of
-//     any type but SOCK_STREAM and SOCK_SEQPACKET, because an unnamed
-//     datagram socket can still sendto(2) a pathname socket. Denied with
-//     EACCES. A connected stream or seqpacket pair reaches nothing.
+//   - For Spec.Local commands: socket() for all families. Landlock does
+//     not mediate every network protocol. Allow only connected Unix
+//     stream and seqpacket socketpairs, which do not reach another host
+//     or a named socket.
 //
 // Syscalls of a foreign ABI (i386 via int 0x80 on x86_64, x32) are denied
 // with EPERM wholesale so the deny list cannot be sidestepped. Arguments are
@@ -90,7 +88,7 @@ func bpfJump(code uint16, k uint32, jt, jf uint8) unix.SockFilter {
 // that skips itself when the number does not match and reloads the number
 // when it falls through, so blocks can be reordered freely and every jump is
 // short and forward.
-func buildFilter(a *seccompArch, denyUnix, belowABI3 bool) []unix.SockFilter {
+func buildFilter(a *seccompArch, local, belowABI3 bool) []unix.SockFilter {
 	const (
 		ld  = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
 		and = unix.BPF_ALU | unix.BPF_AND | unix.BPF_K
@@ -134,22 +132,20 @@ func buildFilter(a *seccompArch, denyUnix, belowABI3 bool) []unix.SockFilter {
 			prog = append(prog, readTrunc(a.open, 1)...)
 		}
 	}
-	if denyUnix {
+	if local {
+		eacces := retErrno(unix.EACCES)
 		prog = append(prog,
-			bpfJump(jeq, a.socket, 0, 4),
-			bpfStmt(ld, seccompArg(0)),
-			bpfJump(jeq, unix.AF_UNIX, 0, 1),
-			retErrno(unix.EACCES),
-			bpfStmt(ld, seccompDataNr),
+			bpfJump(jeq, a.socket, 0, 1),
+			eacces,
 
 			bpfJump(jeq, a.socketpair, 0, 8),
 			bpfStmt(ld, seccompArg(0)),
-			bpfJump(jeq, unix.AF_UNIX, 0, 5),
+			bpfJump(jeq, unix.AF_UNIX, 0, 4),
 			bpfStmt(ld, seccompArg(1)),
 			bpfStmt(and, sockTypeMask),
 			bpfJump(jeq, unix.SOCK_STREAM, 2, 0),
 			bpfJump(jeq, unix.SOCK_SEQPACKET, 1, 0),
-			retErrno(unix.EACCES),
+			eacces,
 			bpfStmt(ld, seccompDataNr),
 		)
 	}

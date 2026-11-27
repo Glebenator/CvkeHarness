@@ -585,7 +585,10 @@ func TestSeccompFilterSemantics(t *testing.T) {
 	}
 	cases := []tc{
 		{"socket unix local", local, a.audit, a.socket, []uint64{unix.AF_UNIX}, eacces},
-		{"socket inet local", local, a.audit, a.socket, []uint64{unix.AF_INET}, allow},
+		{"socket inet local", local, a.audit, a.socket, []uint64{unix.AF_INET}, eacces},
+		{"socket inet6 local", local, a.audit, a.socket, []uint64{unix.AF_INET6}, eacces},
+		{"socket inet not local", plain, a.audit, a.socket, []uint64{unix.AF_INET}, allow},
+		{"socketpair non-unix local", local, a.audit, a.socketpair, []uint64{unix.AF_INET, unix.SOCK_STREAM}, eacces},
 		{"socket unix not local", plain, a.audit, a.socket, []uint64{unix.AF_UNIX}, allow},
 		{"socketpair unix stream local", local, a.audit, a.socketpair, []uint64{unix.AF_UNIX, unix.SOCK_STREAM | unix.SOCK_CLOEXEC}, allow},
 		{"socketpair unix seqpacket local", local, a.audit, a.socketpair, []uint64{unix.AF_UNIX, unix.SOCK_SEQPACKET}, allow},

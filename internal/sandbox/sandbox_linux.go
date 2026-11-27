@@ -121,7 +121,7 @@ func statusWarnings(abi int) []string {
 	var w []string
 	if socketReachable() {
 		if nativeArch != nil {
-			w = append(w, "docker group ⇒ Tier A socket unconfined: Landlock below ABI 9 cannot mediate connect() on pathname Unix sockets; only Spec.Local commands get the AF_UNIX socket() filter")
+			w = append(w, "docker group ⇒ Tier A socket unconfined: Landlock below ABI 9 cannot mediate connect() on pathname Unix sockets; only Spec.Local commands get the socket() filter")
 		} else {
 			w = append(w, "docker group ⇒ Tier A socket unconfined: Landlock below ABI 9 cannot mediate connect() on pathname Unix sockets and the AF_UNIX filter is unsupported on "+runtime.GOARCH)
 		}
