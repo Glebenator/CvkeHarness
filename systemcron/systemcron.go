@@ -30,6 +30,7 @@ var (
 	ErrCrontabChanged      = errors.New("the crontab changed after review; installation refused without merging; review again")
 	ErrVerifyFailed        = errors.New("systemcron: post-install verification failed")
 	ErrNotFound            = errors.New("systemcron: no matching crontab entry")
+	ErrDuplicate           = errors.New("systemcron: an identical managed entry is already in the crontab")
 	ErrAmbiguous           = errors.New("systemcron: target matched multiple crontab entries")
 	ErrDigestRequired      = errors.New("systemcron: targeting by line requires crontab_digest")
 	ErrDigestMismatch      = errors.New("systemcron: crontab digest mismatch; re-read before targeting by line")
@@ -175,7 +176,7 @@ func (c *Client) PrepareAdd(ctx context.Context, name, schedule, command string)
 	id := EntryID(snap.Digest, name, sched, cmd)
 	for _, e := range snap.Entries {
 		if e.Managed && e.ID == id {
-			return Plan{}, fmt.Errorf("systemcron: entry id %s is already in the crontab", id)
+			return Plan{}, fmt.Errorf("%w (entry id %s)", ErrDuplicate, id)
 		}
 	}
 	lines := splitRawLines(snap.Content)

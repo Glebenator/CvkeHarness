@@ -87,7 +87,7 @@ fi
 				say("package done"),
 			}
 			f.run(t, f.agent(t), "upgrade jq")
-			checkPlanOutcome(t, f, pkg.Name(), "apt/jq", "fixture package upgraded", applied, drift, approval.Tier2)
+			checkPlanOutcome(t, f, pkg.Name(), "apt/jq", "fixture package upgraded", applied, drift, approval.Tier1, approval.Tier2)
 		})
 
 		t.Run(fmt.Sprintf("compose/drift=%t", drift), func(t *testing.T) {

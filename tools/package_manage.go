@@ -21,6 +21,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/termui"
@@ -38,6 +39,7 @@ type PackageManageConfig struct {
 	Host        string
 	Snapshotter Snapshotter
 	SudoArgv    func(proc.Tier, []string) ([]string, error)
+	Mode        config.SandboxMode
 }
 
 type packageManageTool struct {
@@ -303,11 +305,33 @@ func (a packageOperation) effects() []securitypolicy.Effect {
 	for _, target := range targets {
 		effects = append(effects, securitypolicy.Effect{Setting: setting, Target: a.Manager + "/" + target, Detail: a.Action + " with " + a.Manager})
 	}
+	if a.Action == "plan" {
+		effects = append(effects, a.unconfined())
+		if a.Manager != "apt" {
+			effects = append(effects, securitypolicy.Effect{Setting: securitypolicy.SettingNetworkAccess, Target: a.Manager,
+				Detail: a.Manager + " may refresh package metadata over the network during the dry run"})
+		}
+	}
 	if a.Action != "plan" && a.Manager != "brew" {
 		effects = append(effects, securitypolicy.Effect{Setting: securitypolicy.SettingPrivilegeEscalation,
 			Detail: "run the system package transaction with administrative privileges"})
 	}
 	return effects
+}
+
+func (a packageOperation) unconfined() securitypolicy.Effect {
+	return securitypolicy.Effect{Setting: securitypolicy.SettingUnknownCommands, Target: a.Manager,
+		Detail: "the " + a.Manager + " dry run runs unconfined (the package manager cannot run in the sandbox)"}
+}
+
+func (t *packageManageTool) offlinePlan(ctx context.Context, a packageOperation) bool {
+	if a.Action != "plan" || grantRequired(ctx) {
+		return false
+	}
+	if t.cfg.Mode == config.SandboxRequired {
+		return true
+	}
+	return slices.ContainsFunc(a.effects(), func(e securitypolicy.Effect) bool { return !preapproved(ctx, e) })
 }
 
 func (t *packageManageTool) Effects(raw json.RawMessage) ([]securitypolicy.Effect, error) {
@@ -624,6 +648,25 @@ func (t *packageManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	if err != nil {
 		return approval.EffectCard{}, err
 	}
+	if t.offlinePlan(ctx, a) {
+		card := approval.EffectCard{
+			Action: t.Name(), Command: secrets.Mask(packageDisplayArgv(a.argv(true))), DryRun: true,
+			Summary: fmt.Sprintf("Preview package changes with %s. The dry run runs unconfined (the package manager cannot run in the sandbox), "+
+				"so it runs only after approval; nothing is changed.", a.Manager),
+			Target: approval.Target{Host: t.cfg.Host}, Effects: a.effects(), Reversibility: approval.Reversible, SalientTarget: t.cfg.Host,
+		}
+		targets := a.Packages
+		if len(targets) == 0 {
+			targets = []string{"all upgradable"}
+		}
+		for _, target := range targets {
+			card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangePackage, Subject: a.Manager + "/" + target,
+				Action: "preview", After: "shown by the dry run after approval"})
+		}
+		card.SalientTarget = approval.SalientTarget(card)
+		card.Tier = approval.MinimumTier(card)
+		return card, nil
+	}
 	m, err := t.manifest(ctx, a)
 	if err != nil {
 		return approval.EffectCard{}, err
@@ -685,7 +728,7 @@ func (t *packageManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 			subject += ":" + p.Arch
 		}
 		card.Changes = append(card.Changes, approval.Change{
-			Kind: approval.ChangePackage, Subject: subject, Action: p.Action,
+			Kind: approval.ChangePackage, Subject: subject, Action: map[bool]string{true: "would " + p.Action, false: p.Action}[dry],
 			Before: secrets.Mask(absentVersion(p.Before)), After: secrets.Mask(absentVersion(p.After)),
 		})
 	}

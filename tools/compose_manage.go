@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
@@ -35,12 +36,13 @@ const (
 )
 
 var (
-	errComposeRefused = errors.New("unsafe compose specification")
-	composeName       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	composeProject    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
-	composeImage      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$`)
-	composeDigest     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	composeFiles      = []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
+	errComposeRefused    = errors.New("unsafe compose specification")
+	errComposeUnresolved = errors.New("image tag not resolved before approval")
+	composeName          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	composeProject       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+	composeImage         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$`)
+	composeDigest        = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	composeFiles         = []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
 )
 
 type ComposeAllowlist struct {
@@ -92,7 +94,14 @@ type composeManageTool struct {
 	allow                      func() ComposeAllowlist
 	trees, rootTrees           []string
 	planReviews
-	apply chan struct{}
+	apply    chan struct{}
+	digestMu sync.Mutex
+	digests  map[string]composeResolved
+}
+
+type composeResolved struct {
+	ref   string
+	until time.Time
 }
 
 var (
@@ -141,7 +150,9 @@ func (*composeManageTool) Description() string {
 		"automatically on failure (services with writable volumes halt and report unless rollback_stateful is " +
 		"true); restart restarts named services; stop stops services. Privileged containers, host namespaces, " +
 		"dangerous capabilities, devices, unconfined security options and host-critical mounts are refused " +
-		"unless the operator allowlisted them. Local build: contexts are not supported. A project .env and env_file " +
+		"unless the operator allowlisted them. Image tags are resolved through their registries only when the policy allows " +
+		"network access without approval in an untrusted-content-free session, or by an approved plan (its digests are then " +
+		"reused by up for 15 minutes); otherwise pin images as image@sha256:... Local build: contexts are not supported. A project .env and env_file " +
 		"files inside the project are used; only their variable names are ever shown, never their values."
 }
 
@@ -196,9 +207,11 @@ func (t *composeManageTool) Effects(raw json.RawMessage) ([]securitypolicy.Effec
 	return composeEffects(a.Action, composeDirProject(a.ProjectDir), a.Services), nil
 }
 
+var composeNetwork = securitypolicy.Effect{Setting: securitypolicy.SettingNetworkAccess,
+	Detail: "resolve image digests from their registries and pull the pinned images"}
+
 func composeEffects(action, project string, services []string) []securitypolicy.Effect {
-	net := securitypolicy.Effect{Setting: securitypolicy.SettingNetworkAccess,
-		Detail: "resolve image digests from their registries and pull the pinned images"}
+	net := composeNetwork
 	if action == "plan" {
 		return []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands, Target: project,
 			Detail: "resolve the compose spec and read container state through the container engine socket"}, net}
@@ -390,11 +403,23 @@ func (t *composeManageTool) plan(ctx context.Context, raw json.RawMessage) (_ *c
 			sp.Action = "restart"
 		default:
 			if _, ok := resolved[svc.Image]; !ok {
-				if resolved[svc.Image], err = t.resolveDigest(ctx, p.bin, svc.Image); err != nil {
+				ref, err := t.resolveDigest(ctx, p.bin, svc.Image)
+				switch {
+				case errors.Is(err, errComposeUnresolved) && p.a.Action == "plan":
+				case errors.Is(err, errComposeUnresolved):
+					return nil, composeRefusal(svc.Image, "image "+svc.Image+" is referenced by tag and resolving its digest contacts its registry "+
+						"(with this host's registry credentials), which this session may not do before approval; run compose_manage with action plan "+
+						"first (approving it resolves the tag), or pin the image as image@sha256:... in the compose file", errComposeRefused)
+				case err != nil:
 					return nil, err
 				}
+				resolved[svc.Image] = ref
 			}
-			sp.Target = resolved[svc.Image]
+			if sp.Target = resolved[svc.Image]; sp.Target == "" {
+				sp.Action = "resolve"
+				p.services = append(p.services, sp)
+				continue
+			}
 			sp.Changing = cur.ID != "" && digestOf(sp.Prior) != digestOf(sp.Target)
 			sp.Stateful = sp.Changing && len(sp.Writable) > 0
 			if cur.ID != "" {
@@ -535,15 +560,48 @@ func preferRepo(refs []string, want string) string {
 	return ""
 }
 
+func (t *composeManageTool) cachedDigest(image string) (string, bool) {
+	t.digestMu.Lock()
+	defer t.digestMu.Unlock()
+	r, ok := t.digests[image]
+	if !ok || !time.Now().Before(r.until) {
+		delete(t.digests, image)
+		return "", false
+	}
+	return r.ref, true
+}
+
+func (t *composeManageTool) cacheDigest(image, ref string) {
+	t.digestMu.Lock()
+	defer t.digestMu.Unlock()
+	if t.digests == nil {
+		t.digests = map[string]composeResolved{}
+	}
+	t.digests[image] = composeResolved{ref: ref, until: time.Now().Add(composeReviewTTL)}
+}
+
 func (t *composeManageTool) resolveDigest(ctx context.Context, bin, image string) (string, error) {
 	if digestOf(image) != "" {
 		return image, nil
 	}
+	if ref, ok := t.cachedDigest(image); ok {
+		return ref, nil
+	}
+	if !preapproved(ctx, composeNetwork) {
+		return "", errComposeUnresolved
+	}
 	pr, err := t.docker(ctx, composeReadTO, 4096, bin, "buildx", "imagetools", "inspect", "--format", "{{json .Manifest.Digest}}", "--", image)
 	if d := strings.Trim(strings.TrimSpace(string(pr.Stdout)), `"`); err == nil && pr.ExitCode() == 0 && composeDigest.MatchString(d) {
-		return imageRepo(image) + "@" + d, nil
+		ref := imageRepo(image) + "@" + d
+		if grantRequired(ctx) {
+			t.cacheDigest(image, ref)
+		}
+		return ref, nil
 	}
 	if ref := preferRepo(t.repoDigests(ctx, bin, image), image); ref != "" {
+		if grantRequired(ctx) {
+			t.cacheDigest(image, ref)
+		}
 		return ref, nil
 	}
 	return "", fmt.Errorf("compose_manage: cannot resolve a sha256 digest for image %s (registry unreachable and no local copy); pin it as image@sha256:... in the compose file", image)
@@ -596,6 +654,8 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 		prior := cmp.Or(s.Prior, "unknown image digest")
 		before, after := cmp.Or(s.State, "unknown state")+" on "+prior, "running on "+s.Target
 		switch {
+		case s.Action == "resolve":
+			after = "image tag resolved through its registry after approval"
 		case s.Action == "create":
 			before = "not created"
 		case s.Action == "adopt":
@@ -641,6 +701,16 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	}
 	if len(unchanged) > 0 {
 		summary += "; image unchanged: " + strings.Join(unchanged, ", ")
+	}
+	var lookups []string
+	for _, s := range p.services {
+		if s.Action == "resolve" {
+			lookups = append(lookups, p.spec.Services[s.Name].Image)
+		}
+	}
+	if lookups = slices.Compact(slices.Sorted(slices.Values(lookups))); len(lookups) > 0 {
+		notes = append([]string{"Approving contacts the registries of " + strings.Join(lookups, ", ") +
+			" (with this host's registry credentials) to resolve their tags to digests; a following up uses those digests"}, notes...)
 	}
 	rev := approval.Reversible
 	undo := ""
@@ -1002,7 +1072,9 @@ func planText(p *composePlan) string {
 	}
 	for _, s := range p.services {
 		fmt.Fprintf(&b, "- %s: %s", s.Name, s.Action)
-		if s.Target != "" {
+		if s.Action == "resolve" {
+			fmt.Fprintf(&b, " %s (tag resolved through its registry after approval)", p.spec.Services[s.Name].Image)
+		} else if s.Target != "" {
 			fmt.Fprintf(&b, " %s -> %s", cmp.Or(s.Prior, "none"), s.Target)
 		} else if s.Prior != "" {
 			fmt.Fprintf(&b, " (%s)", s.Prior)

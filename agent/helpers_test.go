@@ -291,10 +291,13 @@ type fixture struct {
 }
 
 type fixtureConfig struct {
-	profile   sp.Profile
-	overrides map[string]string
-	mode      config.SandboxMode
-	sandbox   bool
+	profile     sp.Profile
+	overrides   map[string]string
+	mode        config.SandboxMode
+	sandbox     bool
+	trustedPath []string
+	unattended  bool
+	tavily      string
 }
 
 func newFixture(t *testing.T, fc fixtureConfig, steps ...step) *fixture {
@@ -322,6 +325,9 @@ func newFixture(t *testing.T, fc fixtureConfig, steps ...step) *fixture {
 	if cfg.Sandbox == "" {
 		cfg.Sandbox = config.SandboxPreferred
 	}
+	if fc.tavily != "" {
+		cfg.Tools.TavilyAPIKey = "env://CVKE_TEST_TAVILY"
+	}
 	policy, err := cfg.EffectiveSecurity()
 	if err != nil {
 		t.Fatal(err)
@@ -331,7 +337,7 @@ func newFixture(t *testing.T, fc fixtureConfig, steps ...step) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	real, err := authority.New(t.Context(), store, authority.Options{Policy: policy})
+	real, err := authority.New(t.Context(), store, authority.Options{Policy: policy, ResolveSecret: cfg.SecretResolver().ResolveSecret})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,6 +345,7 @@ func newFixture(t *testing.T, fc fixtureConfig, steps ...step) *fixture {
 	runner := &fakeRunner{available: fc.sandbox}
 	reg, err := tools.NewDefaultRegistry(t.Context(), tools.DefaultsConfig{
 		Config: cfg, Authority: auth, Sandbox: runner, Home: home, WorkDir: work, Principal: "operator",
+		TrustedPath: fc.trustedPath, Unattended: fc.unattended, TavilyBaseURL: fc.tavily,
 	})
 	if err != nil {
 		t.Fatal(err)

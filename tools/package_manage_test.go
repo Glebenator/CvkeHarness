@@ -304,8 +304,8 @@ func TestPackagePlanRunsReadOnly(t *testing.T) {
 	f.apt(t, "apt-install.txt")
 	raw := json.RawMessage(`{"action":"plan","packages":["jq"]}`)
 	card := packageReviewFor(t, f.tool, raw)
-	if !card.DryRun || approval.MinimumTier(card) != approval.Tier0 ||
-		len(card.Effects) != 1 || card.Effects[0].Setting != securitypolicy.SettingReadCommands {
+	if !card.DryRun || approval.MinimumTier(card) != approval.Tier1 || len(card.Effects) != 2 ||
+		card.Effects[0].Setting != securitypolicy.SettingReadCommands || card.Effects[1].Setting != securitypolicy.SettingUnknownCommands {
 		t.Fatalf("plan card = %+v", card)
 	}
 	got := runPackageTest(t, f.tool, raw)
@@ -318,18 +318,18 @@ func TestPackagePlanRunsReadOnly(t *testing.T) {
 	}
 }
 
-func TestPackagePlanListingRemovalsIsTier0(t *testing.T) {
+func TestPackagePlanListingRemovalsIsTier1(t *testing.T) {
 	f := packageFakes(t, "linux")
 	f.apt(t, "apt-upgrade.txt")
 	raw := json.RawMessage(`{"action":"plan","all":true}`)
 	card := packageReviewFor(t, f.tool, raw)
-	removes := slices.ContainsFunc(card.Changes, func(c approval.Change) bool { return c.Action == "remove" })
-	if !removes || !card.DryRun || approval.MinimumTier(card) != approval.Tier0 || card.Tier != approval.Tier0 {
+	removes := slices.ContainsFunc(card.Changes, func(c approval.Change) bool { return c.Action == "would remove" })
+	if !removes || !card.DryRun || approval.MinimumTier(card) != approval.Tier1 || card.Tier != approval.Tier1 {
 		t.Fatalf("plan listing removals: removes=%v card=%+v", removes, card)
 	}
 	for _, e := range card.Effects {
-		if e.Setting != securitypolicy.SettingReadCommands {
-			t.Fatalf("plan effect %+v is not read-class", e)
+		if e.Setting != securitypolicy.SettingReadCommands && e.Setting != securitypolicy.SettingUnknownCommands {
+			t.Fatalf("plan effect %+v is neither a read nor the unconfined declaration", e)
 		}
 	}
 	if len(f.tool.reviews) != 0 {

@@ -35,6 +35,7 @@ type DefaultsConfig struct {
 	ToolTimeout   time.Duration
 	TavilyBaseURL string
 	LogDir        string
+	TrustedPath   []string
 }
 
 func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, error) {
@@ -80,7 +81,7 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 
 	read := ReadConfig{
 		Home: cfg.Home, WorkDir: cfg.WorkDir, Protected: &set, OutputBytes: outputBytes, LogDir: cfg.LogDir,
-		Sandbox: runner, Mode: mode, Scrub: slices.Clone(scrub), UntrustedRoots: policy.UntrustedRoots(),
+		Sandbox: runner, Mode: mode, Scrub: slices.Clone(scrub), UntrustedRoots: policy.UntrustedRoots(), TrustedPath: slices.Clone(cfg.TrustedPath),
 	}
 	reg := NewRegistry()
 	register := func(t Tool, err error) error {
@@ -102,12 +103,12 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 	})); err != nil {
 		return nil, err
 	}
-	if err := register(NewServiceManage(ServiceManageConfig{Authority: cfg.Authority, OutputBytes: outputBytes, Host: cfg.Host})); err != nil {
+	if err := register(NewServiceManage(ServiceManageConfig{Authority: cfg.Authority, OutputBytes: outputBytes, Host: cfg.Host, TrustedPath: slices.Clone(cfg.TrustedPath)})); err != nil {
 		return nil, err
 	}
 	if err := register(NewComposeManage(ComposeManageConfig{
 		Authority: cfg.Authority, Policy: policy, Home: cfg.Home, Protected: &set, OutputBytes: outputBytes,
-		Env: env, Allow: composeAllowlist(policy), Host: cfg.Host,
+		Env: env, Allow: composeAllowlist(policy), Host: cfg.Host, TrustedPath: slices.Clone(cfg.TrustedPath),
 	})); err != nil {
 		return nil, err
 	}
@@ -117,11 +118,11 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 	}
 	if err := register(NewSystemCronManage(SystemCronConfig{
 		Authority: cfg.Authority, Home: cfg.Home, WorkDir: cfg.WorkDir, Protected: &set, Host: cfg.Host,
-		OutputBytes: outputBytes, Env: proc.EnvOptions{Scrub: slices.Clone(scrub)}, Mode: mode,
+		OutputBytes: outputBytes, Env: proc.EnvOptions{Scrub: slices.Clone(scrub)}, Mode: mode, TrustedPath: slices.Clone(cfg.TrustedPath),
 	})); err != nil {
 		return nil, err
 	}
-	if err := register(NewPackageManage(PackageManageConfig{OutputBytes: outputBytes, Host: cfg.Host, Snapshotter: snapshotter}), nil); err != nil {
+	if err := register(NewPackageManage(PackageManageConfig{OutputBytes: outputBytes, Host: cfg.Host, Snapshotter: snapshotter, Mode: mode, TrustedPath: slices.Clone(cfg.TrustedPath)}), nil); err != nil {
 		return nil, err
 	}
 	registerAll := func(built []Tool, err error) error {

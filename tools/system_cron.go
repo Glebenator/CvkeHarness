@@ -318,14 +318,30 @@ func (t *systemCronTool) Precheck(raw json.RawMessage) error {
 	if !t.client.Supported() {
 		return &RefusalError{Tool: SystemCronManageName, Reason: systemcron.ErrUnsupportedPlatform.Error(), Cause: systemcron.ErrUnsupportedPlatform}
 	}
-	switch a.Action {
-	case "list", "show":
-		return t.readGate()
-	case "add", "update":
+	if err := t.readGate(); err != nil {
+		return err
+	}
+	if a.Action == "add" || a.Action == "update" {
 		_, _, err = t.classify(a, target)
 		return err
 	}
 	return nil
+}
+
+func cronPreapprovalError(err error) error {
+	var refusal *RefusalError
+	switch {
+	case errors.As(err, &refusal), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, systemcron.ErrDigestMismatch), errors.Is(err, systemcron.ErrDigestRequired):
+		return err
+	case errors.Is(err, systemcron.ErrNotFound):
+		return fmt.Errorf("%w; list the crontab (with approval) to see its entries", systemcron.ErrNotFound)
+	case errors.Is(err, systemcron.ErrAmbiguous):
+		return fmt.Errorf("%w; list the crontab (with approval) and target the entry by id or line", systemcron.ErrAmbiguous)
+	case errors.Is(err, systemcron.ErrDuplicate):
+		return systemcron.ErrDuplicate
+	}
+	return errors.New("system_cron_manage: the crontab could not be read to prepare the change; nothing was changed")
 }
 
 func (t *systemCronTool) classify(a systemCronArgs, target systemcron.Target) ([]sp.Effect, []string, error) {
@@ -372,9 +388,12 @@ func (t *systemCronTool) Review(ctx context.Context, raw json.RawMessage) (appro
 	if err != nil {
 		return approval.EffectCard{}, err
 	}
+	if err := t.readGate(); err != nil {
+		return approval.EffectCard{}, err
+	}
 	plan, err := t.prepare(ctx, a, target)
 	if err != nil {
-		return approval.EffectCard{}, err
+		return approval.EffectCard{}, cronPreapprovalError(err)
 	}
 	card := SystemCronCard(plan, effects, reasons, t.host, isRoot)
 	digest, err := cronPlanDigest(plan)
@@ -557,10 +576,10 @@ func (t *systemCronTool) Run(ctx context.Context, raw json.RawMessage) (Result, 
 	}
 	plan, err := t.prepare(ctx, a, target)
 	if errors.Is(err, systemcron.ErrNotFound) || errors.Is(err, systemcron.ErrAmbiguous) || errors.Is(err, systemcron.ErrDigestMismatch) {
-		return Result{}, fmt.Errorf("%w: %v", errCronChanged, err)
+		return Result{}, errCronChanged
 	}
 	if err != nil {
-		return Result{}, err
+		return Result{}, cronPreapprovalError(err)
 	}
 	if plan.Digest() != hex.EncodeToString(review.digest[:]) {
 		return Result{}, errCronChanged

@@ -131,6 +131,20 @@ func grantRequired(ctx context.Context) bool {
 	return v
 }
 
+type preapprovalKey struct{}
+
+func WithPreapprovalGate(ctx context.Context, allows func(sp.Effect) bool) context.Context {
+	return context.WithValue(ctx, preapprovalKey{}, allows)
+}
+
+func preapproved(ctx context.Context, effect sp.Effect) bool {
+	if grantRequired(ctx) {
+		return true
+	}
+	allows, ok := ctx.Value(preapprovalKey{}).(func(sp.Effect) bool)
+	return !ok || allows(effect)
+}
+
 func (t *ShellTool) preflight(command string) (*shell.Execution, error) {
 	engine := t.engine
 	engine.Policy = t.authority.Policy()

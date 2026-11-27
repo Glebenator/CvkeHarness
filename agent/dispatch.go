@@ -82,7 +82,19 @@ func (a *Agent) dispatch(ctx context.Context, call provider.ToolCall) (string, e
 	return a.dispatchGeneric(ctx, tool, args, display, ev)
 }
 
+func (a *Agent) preapprovalGate() func(sp.Effect) bool {
+	policy := a.opts.Authority.Policy()
+	tainted := len(a.taint.snapshot()) > 0
+	return func(e sp.Effect) bool {
+		if tainted && e.Setting == sp.SettingNetworkAccess {
+			return false
+		}
+		return policy.Evaluate([]sp.Effect{e}).Decision == sp.DecisionAllow
+	}
+}
+
 func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.RawMessage, display string, ev *ToolEvent) (string, error) {
+	ctx = tools.WithPreapprovalGate(ctx, a.preapprovalGate())
 	if pc, ok := tool.(tools.Prechecker); ok {
 		if err := pc.Precheck(args); err != nil {
 			a.emitTool(EventToolStarted, ev)
