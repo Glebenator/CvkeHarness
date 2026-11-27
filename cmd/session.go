@@ -197,7 +197,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	}
 	s.agent, err = agent.New(agent.Options{
 		Model: bindings.Primary, Advisor: bindings.Fast, Registry: reg, Authority: auth, Broker: broker,
-		ResumeApproval: resume, Observer: o.observer, Host: host, Environment: env, Reference: reference, WorkDir: workDir, Unattended: o.unattended, MaxSteps: o.maxSteps,
+		ResumeApproval: resume, Observer: o.observer, Host: host, Environment: env, TargetVerified: s.targetVerified, Reference: reference, WorkDir: workDir, Unattended: o.unattended, MaxSteps: o.maxSteps,
 		MaxOutputBytes: policy.Int(sp.SettingMaxOutputBytes), PromptDumpPath: o.promptDump, Protected: &set,
 		ToolTimeout: sessionToolTimeout,
 	})

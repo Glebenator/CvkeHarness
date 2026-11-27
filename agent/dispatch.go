@@ -497,6 +497,7 @@ func (a *Agent) finalizeCard(card approval.EffectCard) approval.EffectCard {
 		card.Target.Host = a.opts.Host
 	}
 	card.Target.Environment = a.opts.Environment
+	card.Target.Verified = a.opts.TargetVerified && card.Target.Host == a.opts.Host
 	card.Taint = a.taint.snapshot()
 	card.Tier = max(card.Tier, approval.Tier1)
 	if card.SalientTarget == "" {

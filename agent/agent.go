@@ -94,6 +94,10 @@ type Options struct {
 	Host string
 	// Environment is the operator-configured target environment.
 	Environment string
+	// TargetVerified reports that the configured target is enrolled and its
+	// record authenticates; it applies to the session host only, never to a
+	// remote host a card names.
+	TargetVerified bool
 	// WorkDir is the working directory tools resolve relative paths from
 	// (it is bound into every grant). Default os.Getwd.
 	WorkDir string
