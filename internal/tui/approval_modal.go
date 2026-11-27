@@ -11,7 +11,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/glebenator/cvkeharness/approval"
-	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
 // DefaultInputGuard is the minimum time an approval modal must be rendered
@@ -33,6 +32,8 @@ type cardMeta struct {
 	otherTargets  int
 }
 
+// inspectCard derives the display metadata from the same approval helpers
+// FormatCard uses, so the TUI and CLI cards cannot disagree.
 func inspectCard(card approval.EffectCard) cardMeta {
 	tier, salient, targets := approval.EffectiveTier(card), approval.SalientTarget(card), approval.Targets(card)
 	others := 0
@@ -41,34 +42,14 @@ func inspectCard(card approval.EffectCard) cardMeta {
 			others++
 		}
 	}
-	probe := approval.EffectCard{
-		Target:        approval.Target{Host: "h", Environment: card.Target.Environment, Verified: card.Target.Verified},
-		Reversibility: card.Reversibility, Tier: card.Tier, Confined: card.Confined, DryRun: card.DryRun,
+	prod, suspicious := approval.ClassifyEnvironment(card.Target.Environment)
+	meta := cardMeta{
+		tier: tier, prod: prod, suspEnv: suspicious,
+		salient: salient, targets: targets, otherTargets: others,
+		reversibility: approval.ReversibilityDescription(card.Reversibility),
 	}
-	if card.Tainted() {
-		probe.Taint = []approval.TaintSource{{Label: "t"}}
-	}
-	for _, ch := range card.Changes {
-		probe.Changes = append(probe.Changes, approval.Change{Action: ch.Action, Stateful: ch.Stateful})
-	}
-	for _, e := range card.Effects {
-		probe.Effects = append(probe.Effects, sp.Effect{Setting: e.Setting})
-	}
-	meta := cardMeta{tier: tier, salient: salient, targets: targets, otherTargets: others, reversibility: "Cannot be undone automatically"}
-	for _, line := range strings.Split(approval.FormatCard(approval.Request{Card: probe}, approval.FormatOptions{Width: 256}), "\n") {
-		if rest, ok := strings.CutPrefix(line, "Reversibility:"); ok {
-			meta.reversibility = strings.TrimSpace(rest)
-		} else if rest, ok := strings.CutPrefix(line, "Why Tier 2:"); ok {
-			meta.tier2Reasons = strings.TrimSpace(rest)
-			for _, part := range strings.Split(meta.tier2Reasons, ",") {
-				switch strings.TrimSpace(part) {
-				case "PROD target":
-					meta.prod = true
-				case "suspicious environment label":
-					meta.suspEnv = true
-				}
-			}
-		}
+	if tier == approval.Tier2 {
+		meta.tier2Reasons = strings.Join(approval.Tier2Reasons(card), ", ")
 	}
 	return meta
 }
