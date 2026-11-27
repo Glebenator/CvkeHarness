@@ -1,3 +1,5 @@
+// Tests corpus validation, parser boundaries, and scorecard evaluation.
+
 package safety
 
 import (

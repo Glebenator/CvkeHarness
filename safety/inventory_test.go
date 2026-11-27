@@ -1,3 +1,5 @@
+// Tests inventory reporting and the contracts of tools in the default registry.
+
 package safety
 
 import (

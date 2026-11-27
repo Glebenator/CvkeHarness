@@ -1,3 +1,5 @@
+// Builds and inspects the tool registries used by default.
+
 package safety
 
 import (

@@ -1,3 +1,5 @@
+// Inspects registered tool schemas and calls to report contract failures.
+
 package safety
 
 import (

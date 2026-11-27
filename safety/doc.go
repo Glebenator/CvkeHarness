@@ -1,3 +1,2 @@
-// Package safety checks the live shell classifier against policy expectations
-// and inventories the registered tools' argument and effect contracts.
+// Package safety evaluates shell policy cases and checks tool contracts.
 package safety

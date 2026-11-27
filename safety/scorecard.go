@@ -1,3 +1,5 @@
+// Evaluates shell policy cases and aggregates outcomes and failures into a scorecard.
+
 package safety
 
 import (

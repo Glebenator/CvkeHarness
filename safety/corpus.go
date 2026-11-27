@@ -1,3 +1,5 @@
+// Loads and validates the shell policy test cases and their fixtures.
+
 package safety
 
 import (
