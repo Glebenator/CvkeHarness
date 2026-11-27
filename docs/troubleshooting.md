@@ -90,3 +90,7 @@ Summary: 11 ok, 2 warnings, 1 problem
 2. Run `cvkeharness config show` and `cvkeharness policy show` to confirm the active config and `policy_hash`.
 3. Check the audit trail: `journalctl --user` / system journal on Linux, or `~/.cvkeharness/audit.jsonl` (masked JSONL).
 4. For model/tool debugging without exposing secrets, pass `--prompt-dump /tmp/cvke-debug.log` (outside `--workdir`) to `cvkeharness run` or `cvkeharness tui`.
+
+### "state.db was not created by CvkeHarness v2"
+
+v2 does not read state from earlier versions. Run `cvkeharness doctor` on a terminal: it offers to rename the old database to a timestamped backup (`state.db.pre-v2-<date>-<time>`) or delete it, and the next command creates a fresh one. In a script use `cvkeharness doctor --old-state backup` (or `delete`). Runs, memory and approvals stored by the earlier version are not carried over.

@@ -36,6 +36,7 @@ func init() {
 
 func newDoctorCmd() *cobra.Command {
 	var asJSON, noResolve bool
+	var stateFix string
 
 	cmd := &cobra.Command{
 		Use:   "doctor",
@@ -50,7 +51,11 @@ pass --no-resolve to skip resolution. Secret values and their lengths are
 never printed.
 
 Exits 0 when no problems are found (even with warnings), or 1 when any problem
-is detected.`,
+is detected.
+
+When state.db was created by an earlier CvkeHarness version, doctor offers on a
+terminal to rename it to a timestamped backup or delete it, so v2 can create a
+fresh one. Use --old-state backup|delete to choose without a prompt.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			report := RunDoctor(cmd.Context(), DoctorOptions{NoResolve: noResolve})
@@ -68,6 +73,15 @@ is detected.`,
 					return err
 				}
 			}
+			if !asJSON && hasForeignStateDB(report) {
+				fixed, err := offerForeignStateFix(cmd, stateFix)
+				if err != nil {
+					return err
+				}
+				if fixed {
+					report = RunDoctor(cmd.Context(), DoctorOptions{NoResolve: noResolve})
+				}
+			}
 			if report.Summary.Problems > 0 {
 				return fmt.Errorf("doctor found %d problem(s)", report.Summary.Problems)
 			}
@@ -76,6 +90,7 @@ is detected.`,
 	}
 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output structured diagnostics as JSON")
+	cmd.Flags().StringVar(&stateFix, "old-state", "", "what to do with a pre-v2 state.db without asking: backup or delete")
 	cmd.Flags().BoolVar(&noResolve, "no-resolve", false, "do not resolve secret_refs (runs no exec:// or keychain:// helpers)")
 	return cmd
 }

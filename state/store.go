@@ -5,9 +5,11 @@ package state
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -114,11 +116,11 @@ var errForeignDatabase = errors.New("state: this database was not created by Cvk
 type ForeignDatabaseError struct{ Path string }
 
 func (e *ForeignDatabaseError) Error() string {
-	return fmt.Sprintf("%s was not created by CvkeHarness v2 and cannot be read by it. %s", e.Path, e.NextStep())
+	return fmt.Sprintf("%s was not created by CvkeHarness v2 and cannot be read by it. Run \"cvkeharness doctor\" to back it up or delete it. %s", e.Path, e.NextStep())
 }
 
 func (e *ForeignDatabaseError) NextStep() string {
-	return fmt.Sprintf("Keep it as a backup and start fresh: mv %s %s", shellQuote(e.Path), shellQuote(e.Path+".pre-v2"))
+	return fmt.Sprintf("By hand: mv %s %s", shellQuote(e.Path), shellQuote(e.Path+".pre-v2"))
 }
 
 func (e *ForeignDatabaseError) Is(target error) bool { return target == errForeignDatabase }
@@ -277,4 +279,20 @@ func maskArg(arg any) any {
 	default:
 		return arg
 	}
+}
+
+func HeaderIsV2(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	header := make([]byte, 72)
+	if _, err := io.ReadFull(f, header); err != nil {
+		return false, nil
+	}
+	if string(header[:16]) != "SQLite format 3\x00" {
+		return false, nil
+	}
+	return binary.BigEndian.Uint32(header[68:72]) == stateApplicationID && binary.BigEndian.Uint32(header[60:64]) == stateUserVersion, nil
 }
