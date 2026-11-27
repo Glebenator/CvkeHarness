@@ -1,3 +1,5 @@
+// Implements Anthropic message requests and decodes streamed and complete responses.
+
 package provider
 
 import (

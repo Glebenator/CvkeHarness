@@ -1,3 +1,5 @@
+// Defines the shared model interface and its messages, tool calls, usage, and events.
+
 package provider
 
 import (

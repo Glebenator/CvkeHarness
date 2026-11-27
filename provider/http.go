@@ -1,3 +1,5 @@
+// Shares HTTP requests, API error handling, and event stream decoding across model clients.
+
 package provider
 
 import (

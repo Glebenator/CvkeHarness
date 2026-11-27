@@ -1,3 +1,5 @@
+// Implements OpenAI chat requests and decodes streamed and complete responses.
+
 package provider
 
 import (

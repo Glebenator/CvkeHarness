@@ -1,3 +1,5 @@
+// Tests provider requests and response decoding against local HTTP fixtures.
+
 package provider
 
 import (
