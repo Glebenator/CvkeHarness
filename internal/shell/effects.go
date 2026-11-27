@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -93,6 +94,13 @@ func startupPath(name string) bool {
 // protected separately (startupPath). Callers apply it to the lexical path
 // and, through checkPaths, to the resolved real path.
 func CriticalMutation(name, home string) bool {
+	return criticalMutation(name, home, true)
+}
+
+const criticalMutationEffect = "mutation targets a critical path"
+const criticalResolutionEffect = "mutation resolves to a critical path"
+
+func criticalMutation(name, home string, local bool) bool {
 	s := pathKey(name)
 	if s == "/" || (home != "" && s == pathKey(home)) || strings.ContainsAny(s, "*?[{}") {
 		return true
@@ -100,18 +108,62 @@ func CriticalMutation(name, home string) bool {
 	for _, root := range []string{"/etc", "/system", "/library", "/applications", "/bin", "/sbin", "/usr", "/var", "/boot",
 		"/volumes", "/proc", "/sys", "/opt", "/srv", "/root", "/run", "/lib", "/lib32", "/lib64", "/libx32"} {
 		if under(s, root) {
+			if local {
+				lexical, real := privateTempRoot()
+				if inTempRoot(name, lexical) || inTempRoot(name, real) {
+					return false
+				}
+			}
 			return true
 		}
 	}
 	return false
 }
 
+// privateTempRoot checks the actual per-user temp root, including its
+// directory chain. A sticky ancestor protects the next owned entry.
+func privateTempRoot() (lexical, real string) {
+	lexical = filepath.Clean(os.TempDir())
+	if !filepath.IsAbs(lexical) {
+		return "", ""
+	}
+	info, err := os.Lstat(lexical)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 || !ownedByUser(info) {
+		return "", ""
+	}
+	real, err = filepath.EvalSymlinks(lexical)
+	if err != nil {
+		return "", ""
+	}
+	for p := filepath.Dir(real); ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil || !info.IsDir() {
+			return "", ""
+		}
+		foreign, known := foreignOwner(info)
+		if !known || foreign || (info.Mode().Perm()&0o022 != 0 && info.Mode()&os.ModeSticky == 0) {
+			return "", ""
+		}
+		if p == filepath.Dir(p) {
+			return lexical, real
+		}
+	}
+}
+
+func inTempRoot(name, root string) bool {
+	return root != "" && (name == root || strings.HasPrefix(name, root+string(filepath.Separator)))
+}
+
 func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	target := cleanTarget(a.opts.Dir, shown(value), remote)
 	a.add(setting, detail, target)
 	a.inspectPath(value, remote)
-	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) && CriticalMutation(target, a.opts.Home) {
-		a.unknown("mutation targets a critical or unstable path")
+	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) && criticalMutation(target, a.opts.Home, !remote) {
+		detail := criticalMutationEffect
+		if strings.ContainsAny(pathKey(target), "*?[{}") {
+			detail = "mutation targets an unstable path"
+		}
+		a.unknown(detail)
 	}
 }
 

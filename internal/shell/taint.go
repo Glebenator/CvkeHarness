@@ -73,6 +73,7 @@ func PathTaint(real string, extraLogDirs ...string) string {
 type PathTainter struct {
 	logs, untrusted []string
 	temp            string
+	privateTemp     string
 	checked         map[string]string
 	lstat           func(string) (os.FileInfo, error)
 }
@@ -82,8 +83,9 @@ func NewPathTainter(goos, home string, untrusted []string, extraLogDirs ...strin
 	if goos == "darwin" && filepath.IsAbs(home) {
 		logs = append(logs, filepath.Join(home, "Library", "Logs"))
 	}
+	_, privateTemp := privateTempRoot()
 	return &PathTainter{
-		logs: rootKeys(logs), untrusted: rootKeys(untrusted), temp: resolvedKey(os.TempDir()),
+		logs: rootKeys(logs), untrusted: rootKeys(untrusted), temp: resolvedKey(os.TempDir()), privateTemp: privateTemp,
 		checked: make(map[string]string), lstat: os.Lstat,
 	}
 }
@@ -128,7 +130,7 @@ func (t *PathTainter) Kind(real string, original ...string) string {
 		return TaintLog
 	}
 	for _, root := range tempRoots {
-		if under(key, root) {
+		if under(key, root) && !inTempRoot(clean, t.privateTemp) {
 			return TaintTemp
 		}
 	}
@@ -168,7 +170,7 @@ func (t *PathTainter) writableTree(path string) string {
 			kind = TaintShared
 		}
 	}
-	if parent := filepath.Dir(path); kind == "" && parent != path {
+	if parent := filepath.Dir(path); kind == "" && parent != path && path != t.privateTemp {
 		kind = t.writableTree(parent)
 	}
 	t.checked[path] = kind
@@ -202,9 +204,11 @@ func (x *Execution) outputTaint() string {
 		for _, effect := range x.assessment.Effects {
 			switch effect.Setting {
 			case sp.SettingUnknownCommands:
-				if !x.assessment.localMutationFloor || effect.Detail != nonDirectEffect {
-					return "shell:approved"
+				if effect.Detail == criticalMutationEffect || effect.Detail == criticalResolutionEffect ||
+					(x.assessment.localMutationFloor && effect.Detail == nonDirectEffect) {
+					continue
 				}
+				return "shell:approved"
 			case sp.SettingNetworkAccess, sp.SettingScriptExecution:
 				return "shell:approved"
 			}

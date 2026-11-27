@@ -103,7 +103,7 @@ func (x *Execution) checkPaths() []string {
 			slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
 				return e.Target == secrets.Mask(lexical) && filesystemChange(e.Setting)
 			}) {
-			x.addRuntimeEffect(sp.SettingUnknownCommands, "mutation resolves to a critical path", p)
+			x.addRuntimeEffect(sp.SettingUnknownCommands, criticalResolutionEffect, p)
 		}
 	}
 	return bindings

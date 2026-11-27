@@ -537,3 +537,28 @@ func TestApprovedShellOutputTaint(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateTempMutationAndTaint(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix ownership and permission checks")
+	}
+	temp := t.TempDir()
+	if err := os.Chmod(temp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", temp)
+	real, err := filepath.EvalSymlinks(temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := filepath.Join(real, "operator.txt")
+	if CriticalMutation(owned, "") || PathTaint(owned) != "" {
+		t.Fatalf("private temp overrides did not apply to %s (taint %s)", owned, PathTaint(owned))
+	}
+	if runtime.GOOS == "darwin" && keyUnder(real, "/var") && !criticalMutation(owned, "", false) {
+		t.Fatal("the local temp exception applied to a remote path")
+	}
+	if !CriticalMutation(filepath.Join(real, "*"), "") || !CriticalMutation("/var/lib/fixture", "") {
+		t.Fatal("an unstable or critical path lost its approval floor")
+	}
+}
