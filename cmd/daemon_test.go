@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/scheduler"
 	"github.com/glebenator/cvkeharness/tools"
 )
@@ -374,5 +375,49 @@ func TestScheduledTokenBudgetErrorNamesItsSetting(t *testing.T) {
 	}
 	if got := scheduler.TokenBudgetError(4000, limits).Error(); !strings.Contains(got, "(scheduler.tokens_per_hour)") {
 		t.Fatalf("hourly message = %q", got)
+	}
+}
+
+// n1, n5: run-now refuses a job that needs repin instead of queueing a run
+// that would block jobs repin; pause, resume and remove say what they did.
+func TestJobsRunNowRefusesStalePinsAndTogglesReport(t *testing.T) {
+	home, _ := setupCmdHome(t)
+	if code, _, errOut := runRootCmd(t, "config", "init"); code != 0 {
+		t.Fatal(errOut)
+	}
+	if code, _, errOut := runRootCmd(t, "jobs", "add", "--name", "nightly", "--schedule", "every 1h", "--prompt", "Report disk use."); code != 0 {
+		t.Fatal(errOut)
+	}
+	code, out, errOut := runRootCmd(t, "jobs", "list", "--json")
+	var jobs []scheduler.Job
+	if code != 0 || json.Unmarshal([]byte(out), &jobs) != nil || len(jobs) != 1 {
+		t.Fatalf("jobs list: %s %s", out, errOut)
+	}
+	id := jobs[0].ID
+	for _, tc := range []struct{ command, want string }{
+		{"pause", `Paused nightly. Resume with "cvkeharness jobs resume ` + id + `".`},
+		{"resume", `Resumed nightly. Pause it with "cvkeharness jobs pause ` + id + `".`},
+	} {
+		if code, out, errOut := runRootCmd(t, "jobs", tc.command, id); code != 0 || strings.TrimSpace(out) != tc.want {
+			t.Fatalf("jobs %s exited %d: %q %s", tc.command, code, out, errOut)
+		}
+	}
+	path := filepath.Join(home, config.DirName, config.FileName)
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), "profile: reasonable") {
+		t.Fatalf("config: %v\n%s", err, raw)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "profile: reasonable", "profile: extra_strict", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut = runRootCmd(t, "jobs", "run-now", id)
+	if want := "Refused: nightly needs repin (policy changed). Run cvkeharness jobs repin " + id + " first."; code == 0 || !strings.Contains(errOut, want) {
+		t.Fatalf("run-now on stale pins exited %d: %s", code, errOut)
+	}
+	if code, out, errOut := runRootCmd(t, "jobs", "runs", id); code != 0 || strings.Contains(out, "queued") {
+		t.Fatalf("run-now queued a run: %s %s", out, errOut)
+	}
+	if code, out, errOut := runRootCmd(t, "jobs", "remove", id); code != 0 || strings.TrimSpace(out) != "Removed nightly and its run history." {
+		t.Fatalf("jobs remove exited %d: %q %s", code, out, errOut)
 	}
 }

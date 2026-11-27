@@ -52,10 +52,25 @@ limit connections by address.`
 		jobToggle("pause", "Pause future claims", false),
 		jobToggle("resume", "Allow workers to claim the job again", true),
 		jobAction("remove", "Delete an idle job and its history", func(c *cobra.Command, _ *state.Store, s *scheduler.Store, id string) error {
-			return s.Remove(c.Context(), id)
+			job, err := s.Get(c.Context(), id)
+			if err == nil {
+				err = s.Remove(c.Context(), id)
+			}
+			if err == nil {
+				fmt.Fprintf(c.OutOrStdout(), "Removed %s and its run history.\n", safeLine(job.Name))
+			}
+			return err
 		}),
-		jobAction("run-now", "Queue a job for immediate execution by a worker", func(c *cobra.Command, _ *state.Store, s *scheduler.Store, id string) error {
-			runID, err := s.RunNow(c.Context(), id)
+		jobAction("run-now", "Queue a job for immediate execution by a worker", func(c *cobra.Command, db *state.Store, s *scheduler.Store, id string) error {
+			cfg, err := loadJobConfig()
+			if err != nil {
+				return err
+			}
+			auth, err := jobAuthority(c.Context(), db, cfg)
+			if err != nil {
+				return err
+			}
+			runID, err := s.RunNowPinned(c.Context(), id, auth)
 			if err == nil {
 				fmt.Fprintln(c.OutOrStdout(), "Queued run", safeLine(runID))
 			}
@@ -132,7 +147,20 @@ func jobToggle(name, help string, enabled bool) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return s.SetEnabled(c.Context(), id, enabled, auth)
+		job, err := s.Get(c.Context(), id)
+		if err == nil {
+			err = s.SetEnabled(c.Context(), id, enabled, auth)
+		}
+		if err != nil {
+			return err
+		}
+		name, quoted := safeLine(job.Name), safeLine(job.ID)
+		if enabled {
+			fmt.Fprintf(c.OutOrStdout(), "Resumed %s. Pause it with \"cvkeharness jobs pause %s\".\n", name, quoted)
+		} else {
+			fmt.Fprintf(c.OutOrStdout(), "Paused %s. Resume with \"cvkeharness jobs resume %s\".\n", name, quoted)
+		}
+		return nil
 	})
 }
 

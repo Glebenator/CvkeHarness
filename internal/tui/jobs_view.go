@@ -728,7 +728,11 @@ func (b *StoreJobsBackend) RunNow(ctx context.Context, id string) (string, error
 	if b.sched == nil {
 		return "", errors.New("scheduler store unavailable")
 	}
-	return b.sched.RunNow(ctx, id)
+	auth, _, err := b.authority(ctx)
+	if err != nil {
+		return "", err
+	}
+	return b.sched.RunNowPinned(ctx, id, auth)
 }
 
 func (b *StoreJobsBackend) DecideApproval(ctx context.Context, id string, dec approval.Decision) error {

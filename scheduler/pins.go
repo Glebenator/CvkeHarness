@@ -12,6 +12,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/termui"
 	"github.com/glebenator/cvkeharness/state"
 )
 
@@ -235,4 +236,23 @@ func (e runRefusal) Error() string { return e.reason }
 func IsRunRefusal(err error) bool {
 	var refusal runRefusal
 	return errors.As(err, &refusal)
+}
+
+// RunNowPinned queues a manual run only when the job's pins are current: a
+// run queued on stale pins could not start and would block jobs repin.
+func (s *Store) RunNowPinned(ctx context.Context, id string, auth authority.Authority) (string, error) {
+	job, err := s.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	status, err := job.CheckPins(ctx, auth)
+	if err != nil {
+		return "", err
+	}
+	if status != PinsCurrent {
+		why := map[PinStatus]string{PinsPolicyChanged: "policy changed", PinsPromptChanged: "prompt changed",
+			PinsIntegrityFailed: "integrity check failed"}[status]
+		return "", fmt.Errorf("Refused: %s needs repin (%s). Run cvkeharness jobs repin %s first.", termui.SanitizeLine(job.Name), why, job.ID)
+	}
+	return s.RunNow(ctx, id)
 }
