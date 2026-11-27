@@ -590,10 +590,24 @@ func TestPackageSnapshotBeforeApply(t *testing.T) {
 	}
 }
 
+func TestPackageBrewReportsVersionDriftAfterApply(t *testing.T) {
+	f := packageFakes(t, "darwin")
+	f.binary(t, "brew", "if [ \"$3\" = --dry-run ]; then\n"+fakePackageOutput(packageFixture(t, "brew-install.txt"))+
+		"elif [ \"$1\" = list ]; then\n"+fakePackageOutput("hello 2.12.4\ngettext 0.26\n")+"fi")
+	raw := json.RawMessage(`{"action":"install","packages":["hello"]}`)
+	packageReviewFor(t, f.tool, raw)
+	res, err := f.tool.Run(t.Context(), raw)
+	if err != nil || !res.Failed || !strings.Contains(res.Output, "NOT AS REVIEWED") ||
+		!strings.Contains(res.Output, "hello is 2.12.4, reviewed 2.12.3") {
+		t.Fatalf("unreviewed version after apply: %+v, %v", res, err)
+	}
+}
+
 func TestPackageBrewAndDnfApply(t *testing.T) {
 	t.Run("brew", func(t *testing.T) {
 		f := packageFakes(t, "darwin")
 		f.binary(t, "brew", "if [ \"$3\" = --dry-run ]; then\n"+fakePackageOutput(packageFixture(t, "brew-install.txt"))+
+			"elif [ \"$1\" = list ]; then\n"+fakePackageOutput("hello 2.12.3\ngettext 0.26\n")+
 			"else\n printf 'Applied with NONINTERACTIVE=%s\\n' \"$NONINTERACTIVE\"\nfi")
 		raw := json.RawMessage(`{"action":"install","packages":["hello"]}`)
 		card := packageReviewFor(t, f.tool, raw)
@@ -601,10 +615,10 @@ func TestPackageBrewAndDnfApply(t *testing.T) {
 			t.Fatalf("card = %+v", card)
 		}
 		res := runPackageTest(t, f.tool, raw)
-		if !strings.Contains(res.Output, "Applied with NONINTERACTIVE=1") || res.Taint != "package_manage:brew" {
+		if !strings.Contains(res.Output, "Applied with NONINTERACTIVE=1") || !strings.Contains(res.Output, "Verified:") || res.Taint != "package_manage:brew" {
 			t.Fatalf("result = %+v", res)
 		}
-		if log := f.calls(t); log != strings.Repeat("brew\tinstall\t--formula\t--dry-run\thello\n", 2)+"brew\tinstall\t--formula\thello\n" {
+		if log := f.calls(t); log != strings.Repeat("brew\tinstall\t--formula\t--dry-run\thello\n", 2)+"brew\tinstall\t--formula\thello\nbrew\tlist\t--versions\t--formula\n" {
 			t.Fatal(log)
 		}
 	})

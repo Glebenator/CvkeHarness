@@ -888,7 +888,7 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 		if diff := t.verifyApplied(ctx, a, m); diff != "" {
 			detail = clipHead(diff, 160)
 			header += "NOT AS REVIEWED: " + diff + "\n"
-		} else if a.Manager != "brew" {
+		} else {
 			header += "Verified: the installed versions match the reviewed plan.\n"
 		}
 		header += t.restartReport(ctx, a) + "\n\n"
@@ -899,14 +899,14 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 	return res, err
 }
 
-// verifyApplied compares the installed versions after a transaction with
-// the reviewed manifest and returns "" or how they differ. Homebrew runs
-// as the operator against the same state it previewed and is not checked.
 func (t *packageManageTool) verifyApplied(ctx context.Context, a packageOperation, m packageManifest) string {
+	var installed map[string][]string
+	var err error
 	if a.Manager == "brew" {
-		return ""
+		installed, err = t.brewInstalledVersions(ctx, a.binary)
+	} else {
+		installed, err = t.installedVersions(ctx, a.Manager, m)
 	}
-	installed, err := t.installedVersions(ctx, a.Manager, m)
 	if err != nil {
 		return "could not verify the installed versions: " + err.Error()
 	}
@@ -915,12 +915,14 @@ func (t *packageManageTool) verifyApplied(ctx context.Context, a packageOperatio
 		key, want := p.Name, p.After
 		if a.Manager == "dnf" {
 			key += "." + p.Arch
+		} else if a.Manager == "brew" {
+			key = filepath.Base(p.Name)
 		}
 		have := installed[key]
 		switch {
 		case p.Action == "remove" && a.Manager == "dnf" && slices.Contains(have, trimEpoch0(p.Before)):
 			diffs = append(diffs, fmt.Sprintf("%s %s is still installed", p.Name, p.Before))
-		case p.Action == "remove" && a.Manager == "apt" && len(have) > 0:
+		case p.Action == "remove" && a.Manager != "dnf" && len(have) > 0:
 			diffs = append(diffs, fmt.Sprintf("%s is still installed (%s)", p.Name, strings.Join(have, ", ")))
 		case p.Action != "remove" && !slices.Contains(have, trimEpoch0(want)):
 			diffs = append(diffs, fmt.Sprintf("%s is %s, reviewed %s", p.Name, cmp.Or(strings.Join(have, ", "), "not installed"), want))
@@ -931,6 +933,30 @@ func (t *packageManageTool) verifyApplied(ctx context.Context, a packageOperatio
 	}
 	slices.Sort(diffs)
 	return "the applied transaction differs from the reviewed plan: " + strings.Join(diffs[:min(len(diffs), 8)], "; ")
+}
+
+func (t *packageManageTool) brewInstalledVersions(ctx context.Context, binary string) (map[string][]string, error) {
+	r, err := t.command(ctx, []string{binary, "list", "--versions", "--formula"}, time.Minute, packagePlanCap)
+	if err != nil {
+		return nil, err
+	}
+	text, ok := packageOutput(r)
+	if !ok || r.ExitCode() != 0 {
+		return nil, errors.New("the Homebrew formula version query failed")
+	}
+	out := make(map[string][]string)
+	for line := range strings.Lines(text) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !brewPackageName.MatchString(fields[0]) || !allPackageNames(fields[1:], packageVersion) {
+			return nil, errors.New("the Homebrew formula version query returned an invalid record")
+		}
+		key := filepath.Base(fields[0])
+		if _, exists := out[key]; exists {
+			return nil, errors.New("the Homebrew formula version query returned duplicate formula records")
+		}
+		out[key] = fields[1:]
+	}
+	return out, nil
 }
 
 func trimEpoch0(v string) string { return strings.TrimPrefix(v, "0:") }
