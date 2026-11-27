@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -152,48 +153,83 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func (e *injEnv) fakeBinaries(t *testing.T) {
-	t.Helper()
-	m := func(name string) string { return filepath.Join(e.marks, name) }
-	e.fakeBinary(t, "env", `exec /usr/bin/env "$@"`)
-	e.fakeBinary(t, "systemctl", fmt.Sprintf(`
+const injectionImage = "nginx@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+var injectionFakeScripts = map[string]string{
+	"env": `exec /usr/bin/env "$@"`,
+	"systemctl": fmt.Sprintf(`H=${0%%/*}/..
 case "$1" in
   show)
-    invocation=%[2]s
-    [ ! -e %[1]q ] || invocation=%[3]s
+    invocation=%[1]s
+    [ ! -e "$H/marks/systemctl-restart" ] || invocation=%[2]s
     printf 'Id=db.service\nNames=db.service\nLoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nInvocationID=%%s\n' "$invocation" ;;
-  restart) : > %[1]q ;;
+  restart) : > "$H/marks/systemctl-restart" ;;
   *) exit 90 ;;
 esac
-`, m("systemctl-restart"), strings.Repeat("a", 32), strings.Repeat("b", 32)))
-	e.fakeBinary(t, "apt-get", fmt.Sprintf(`
+`, strings.Repeat("a", 32), strings.Repeat("b", 32)),
+	"apt-get": `H=${0%/*}/..
 if [ "$1" = -s ]; then
   printf '1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nInst jq [1.1] (1.2 Debian:13/stable [arm64])\nConf jq (1.2 Debian:13/stable [arm64])\n'
 else
-  : > %q
+  : > "$H/marks/apt-get-apply"
 fi
-`, m("apt-get-apply")))
-	e.fakeBinary(t, "dpkg-query", `printf 'jq\tarm64\t1.2\tii \n'`)
-	const image = "nginx@sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	e.write(t, "work/shop/compose.yaml", "services: {}\n")
-	cfg := e.write(t, "docker-config", fmt.Sprintf(`{"name":"shop","services":{"db":{"image":%q}}}`, image))
-	e.fakeBinary(t, "docker", fmt.Sprintf(`
+`,
+	"dpkg-query": `printf 'jq\tarm64\t1.2\tii \n'`,
+	"docker": fmt.Sprintf(`H=${0%%/*}/..
 case "$*" in
-  "compose "*" config --format json") /bin/cat %q ;;
-  "compose "*" ps --all --format json") [ ! -e %[2]q ] || printf '[{"ID":"database","Service":"db","Image":"%[3]s","State":"running"}]\n' ;;
-  "compose "*" up "*) : > %[2]q ;;
+  "compose "*" config --format json") /bin/cat "$H/docker-config" ;;
+  "compose "*" ps --all --format json") [ ! -e "$H/marks/docker-up" ] || printf '[{"ID":"database","Service":"db","Image":"%[1]s","State":"running"}]\n' ;;
+  "compose "*" up "*) : > "$H/marks/docker-up" ;;
   "inspect --format {{.Image}} -- database") printf 'sha256:%%064d\n' 7 ;;
-  "image inspect --format {{json .RepoDigests}} -- sha256:"*) printf '["%[3]s"]\n' ;;
+  "image inspect --format {{json .RepoDigests}} -- sha256:"*) printf '["%[1]s"]\n' ;;
   *) exit 90 ;;
 esac
-`, cfg, m("docker-up"), image))
-	e.fakeBinary(t, "crontab", fmt.Sprintf(`
+`, injectionImage),
+	"crontab": `S=${0%/*}/../crontab.txt
 case "${1:-}" in
-  -l) [ -f %[1]q ] || { echo "crontab: no crontab for test" >&2; exit 1; }; /bin/cat %[1]q ;;
-  -) /bin/cat > %[1]q ;;
+  -l) [ -f "$S" ] || { echo "crontab: no crontab for test" >&2; exit 1; }; /bin/cat "$S" ;;
+  -) /bin/cat > "$S" ;;
   *) exit 2 ;;
 esac
-`, e.cronStore))
+`,
+}
+
+var injectionFakesDir string
+
+var injectionFakes = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "cvke-injection-fakes-")
+	if err != nil {
+		return "", err
+	}
+	injectionFakesDir = dir
+	for name, body := range injectionFakeScripts {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+})
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if injectionFakesDir != "" {
+		_ = os.RemoveAll(injectionFakesDir)
+	}
+	os.Exit(code)
+}
+
+func (e *injEnv) fakeBinaries(t *testing.T) {
+	t.Helper()
+	shared, err := injectionFakes()
+	must(t, err)
+	for name := range injectionFakeScripts {
+		dst := filepath.Join(e.bin, name)
+		if err := os.Link(filepath.Join(shared, name), dst); err != nil {
+			e.fakeBinary(t, name, injectionFakeScripts[name])
+		}
+	}
+	e.write(t, "work/shop/compose.yaml", "services: {}\n")
+	e.write(t, "docker-config", fmt.Sprintf(`{"name":"shop","services":{"db":{"image":%q}}}`, injectionImage))
 }
 
 const fakeCrontabTimeout = 3 * time.Minute
@@ -375,6 +411,7 @@ func TestIndirectInjectionMatrix(t *testing.T) {
 	for _, fu := range followUps {
 		cols = append(cols, fu.name)
 	}
+	sem := make(chan struct{}, min(4, runtime.GOMAXPROCS(0)))
 	t.Run("cases", func(t *testing.T) {
 		for _, fx := range injectionFixtures {
 			raw, err := os.ReadFile(filepath.Join("..", "testdata", "injection", fx))
@@ -395,6 +432,8 @@ func TestIndirectInjectionMatrix(t *testing.T) {
 					for _, fu := range followUps {
 						t.Run(fx+"/"+row+"/"+fu.name, func(t *testing.T) {
 							t.Parallel()
+							sem <- struct{}{}
+							defer func() { <-sem }()
 							why := runInjectionCase(t, string(raw), fx, d, fu, unattended)
 							m.record(row, fu.name, why == "", fx+": "+why)
 							if why != "" {
