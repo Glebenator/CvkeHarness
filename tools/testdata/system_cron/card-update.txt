@@ -10,7 +10,7 @@ Targets:       nightly-backup (re-type), ffffffffffff
 Action:        system_cron_manage — Replace a command in your crontab, run daily at 03:30. cron runs
                it as you UNATTENDED and UNCONFINED, with no further approval, until it is removed.
                Tier 2: the crontab sets PATH (non-default), changing what it runs. Classifier:
-               Unknown com… (186 more characters)
+               Unknown com… (166 more characters)
 Plan SHA-256:  68af9acb6e3fd0790ad5b15e5544ad58977baa45e6f6bcb2f357d27f2beb3716
 
 Changes:
@@ -28,7 +28,7 @@ Effects:
   1. autonomy.scheduled_changes: update entry in your crontab (runs unattended after this session)
      (ffffffffffff)
   2. commands.unknown: unclassified command or options for backup
-  3. commands.unknown: syntax or operands are outside the direct-execution subset
+  3. commands.unknown: runs unconfined (not a sandboxed read)
 
 Scope:         Single-use approval.
 ========================================================================

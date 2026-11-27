@@ -399,7 +399,7 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 	switch ks {
 	case "ctrl+c":
 		if s.running && !s.cancelling {
-			return true, s.cancelTurn()
+			return true, s.cancelTurnWith(cancelQuitHint)
 		}
 		s.Close()
 		return true, tea.Quit
@@ -552,7 +552,16 @@ func approvalOutcomeText(dec approval.Decision, err error) string {
 	}
 }
 
-func (s *Shell) cancelTurn() tea.Cmd {
+// Cancel notices: Ctrl+C is mentioned only when Ctrl+C started the cancel,
+// since only then does pressing it "again" quit.
+const (
+	cancelNotice   = "Cancelling turn."
+	cancelQuitHint = "Cancelling turn. Press Ctrl+C again to quit."
+)
+
+func (s *Shell) cancelTurn() tea.Cmd { return s.cancelTurnWith(cancelNotice) }
+
+func (s *Shell) cancelTurnWith(notice string) tea.Cmd {
 	if !s.running || s.cancelling {
 		return nil
 	}
@@ -560,7 +569,8 @@ func (s *Shell) cancelTurn() tea.Cmd {
 	if s.turnCancel != nil {
 		s.turnCancel()
 	}
-	s.chat.AppendNotice("Cancelling turn (press Ctrl+C again to quit)")
+	s.chat.AppendNotice(notice)
+	s.chat.cancelText = notice
 	return s.chat.SetRunning(true, true)
 }
 

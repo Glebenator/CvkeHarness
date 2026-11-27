@@ -329,7 +329,7 @@ func TestRefusalPersistsAcrossApprovalReplay(t *testing.T) {
 	b, _ := s.NewBroker(c, auth)
 	_, err := b.Decide(ctx, approval.Request{ID: "card", GrantDigest: strings.Repeat("a", 64), ExpiresAt: s.now().Add(time.Minute)})
 	check(t, err)
-	check(t, s.complete(ctx, c, execution{status: Failed, code: CodeApproval, Result: Result{Refused: true}}))
+	check(t, s.complete(ctx, c, execution{status: Failed, code: CodeApproval, Result: Result{Refusals: 1}}))
 	check(t, s.Decide(ctx, onlyPending(t, s, auth), approval.Decision{Outcome: approval.Approved, Tier: approval.Tier2}, auth))
 	c = take(t, s, "replay")
 	notified := false
@@ -338,9 +338,13 @@ func TestRefusalPersistsAcrossApprovalReplay(t *testing.T) {
 		check(t, err)
 		notified = strings.Contains(string(raw), `"status":"completed_with_refusals","reason_code":"action_refused"`)
 	}
-	check(t, s.complete(ctx, c, execution{status: Succeeded}))
-	if got := last(t, s, job.ID); got.Status != CompletedWithRefusals || got.ErrorCode != CodeRefused || !notified {
+	check(t, s.complete(ctx, c, execution{status: Succeeded, Result: Result{Summary: "Both actions done."}}))
+	got := last(t, s, job.ID)
+	if got.Status != CompletedWithRefusals || got.ErrorCode != CodeRefused || !notified {
 		t.Fatalf("run = %+v, refusal notification = %t", got, notified)
+	}
+	if want := `Completed with 1 refused action. Model summary: "Both actions done."`; got.Summary != want {
+		t.Fatalf("summary = %q, want %q", got.Summary, want)
 	}
 }
 

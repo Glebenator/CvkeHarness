@@ -269,8 +269,13 @@ func TestCronAddRejectsBrokenConfig(t *testing.T) {
 		cmd := newCronCommand(openWithoutCrontab)
 		cmd.SetArgs(args[1:])
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
-		if err := cmd.Execute(); err == nil || err.Error() != configErr.Error() {
-			t.Fatalf("%v returned %v, want %v", args, err, configErr)
+		want := configErr.Error()
+		if args[1] != "add" {
+			// Reads say how to skip the broken config.
+			want += "; or read without it: cvkeharness cron " + args[1] + " --offline"
+		}
+		if err := cmd.Execute(); err == nil || err.Error() != want {
+			t.Fatalf("%v returned %v, want %v", args, err, want)
 		}
 	}
 }

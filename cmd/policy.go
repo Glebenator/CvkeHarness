@@ -70,7 +70,11 @@ func policyCommand(c *cobra.Command, review bool) error {
 		status = "acknowledged"
 	}
 	out := c.OutOrStdout()
-	fmt.Fprintln(out, safeText(auth.Policy().Summary()))
+	profile := "Profile: " + string(auth.Policy().Profile)
+	if n := auth.Policy().OverrideCount(); n > 0 {
+		profile += fmt.Sprintf(" + %d %s", n, pluralize(n, "override", "overrides"))
+	}
+	fmt.Fprintln(out, safeText(profile))
 	fmt.Fprintln(out, "Effective policy hash:", hash)
 	fmt.Fprintln(out, "Acknowledgment:", status)
 	if !review || status == "acknowledged" {

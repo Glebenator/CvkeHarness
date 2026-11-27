@@ -498,3 +498,27 @@ func TestF1OpensHelpWhileDrafting(t *testing.T) {
 		t.Fatal("F1 did not close help")
 	}
 }
+
+// Wording: Esc cancels with "Cancelling turn."; Ctrl+C is mentioned only
+// when Ctrl+C started the cancel.
+func TestCancelNoticeMentionsCtrlCOnlyAfterCtrlC(t *testing.T) {
+	for _, tc := range []struct {
+		key        tea.KeyMsg
+		want, deny string
+	}{
+		{tea.KeyMsg{Type: tea.KeyEsc}, "Cancelling turn.", "Ctrl+C again"},
+		{tea.KeyMsg{Type: tea.KeyCtrlC}, "Cancelling turn. Press Ctrl+C again to quit.", ""},
+	} {
+		th := plainTheme()
+		run := heldRunner{release: make(chan struct{})}
+		s := tui.New(tui.Options{Runner: run, Status: defaultStatus(), Theme: &th, Width: 100, Height: 30})
+		s.Update(tui.SubmitPromptMsg{Prompt: "long task"})
+		s.Update(tc.key)
+		frame := s.View()
+		if !strings.Contains(frame, tc.want) || (tc.deny != "" && strings.Contains(frame, tc.deny)) {
+			t.Errorf("after %s:\n%s", tc.key, frame)
+		}
+		close(run.release)
+		s.Close()
+	}
+}

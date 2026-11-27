@@ -10,7 +10,7 @@ Targets:       disk-report (re-type), /tmp/disk-report.txt
 Action:        system_cron_manage — Add to your crontab, run every 15 minutes. cron runs it as you
                UNATTENDED and UNCONFINED, with no further approval, until it is removed. Tier 2: the
                crontab sets PATH (non-default), changing what it runs. Classifier: Overwrite files:
-               ask (r… (195 more characters)
+               ask (r… (175 more characters)
 Plan SHA-256:  6add3f4ebc2c3792b5e1617efb70cd9fc7b098afe2345145da3fd7ab781b2942
 
 Changes:
@@ -29,7 +29,7 @@ Effects:
   2. commands.read: df read
   3. filesystem.overwrite: output redirection may overwrite (/tmp/disk-report.txt)
   4. filesystem.create: output redirection may create a file (see effect 3)
-  5. commands.unknown: syntax or operands are outside the direct-execution subset
+  5. commands.unknown: runs unconfined (not a sandboxed read)
 
 Scope:         Single-use approval.
 ========================================================================

@@ -49,7 +49,7 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 			return scheduler.Result{}, err
 		}
 		var observation *probeObservation
-		var refused bool
+		var refused int
 		if claim.Job.ProbeSpec != nil {
 			if claim.Job.Probe == nil {
 				return scheduler.Result{}, scheduler.PinsIntegrityFailed.Refusal()
@@ -85,7 +85,7 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 				if event.Kind == agent.EventToolFinished {
 					switch event.Tool.Status {
 					case agent.ToolDenied, agent.ToolRefused, agent.ToolRejected:
-						refused = true
+						refused++
 					}
 				}
 			}),
@@ -114,7 +114,7 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 				notice(msg)
 			}
 		}
-		out = scheduler.Result{Summary: result.Text, Refused: refused, UsageUnreported: result.UsageUnreported, Usage: scheduler.Usage{
+		out = scheduler.Result{Summary: result.Text, Refusals: refused, UsageUnreported: result.UsageUnreported, Usage: scheduler.Usage{
 			InputTokens: result.Usage.InputTokens, OutputTokens: result.Usage.OutputTokens,
 			CachedInputTokens: result.Usage.CachedInputTokens, Steps: result.Steps, ToolCalls: result.ToolCalls,
 		}}

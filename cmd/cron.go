@@ -51,13 +51,20 @@ func defaultCronOpener(cmd *cobra.Command) (*cronRuntime, error) {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Reading the crontab offline without loading the harness config.")
 		return &cronRuntime{client: client, closeFn: func() {}}, nil
 	}
+	// Reads can skip a broken config; say how.
+	offlineHint := func(err error) error {
+		if cmd.Flags().Lookup("offline") == nil {
+			return err
+		}
+		return fmt.Errorf("%w; or read without it: cvkeharness cron %s --offline", err, cmd.Name())
+	}
 	cfg, err := config.Load()
 	if err != nil {
-		return nil, err
+		return nil, offlineHint(err)
 	}
 	policy, err := cfg.EffectiveSecurity()
 	if err != nil {
-		return nil, fmt.Errorf("security policy: %w", err)
+		return nil, offlineHint(fmt.Errorf("security policy: %w", err))
 	}
 	dir, err := config.Dir()
 	if err != nil {

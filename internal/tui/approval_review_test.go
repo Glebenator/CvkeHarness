@@ -275,8 +275,8 @@ func TestTier2ModalRejectsPastedConfirmation(t *testing.T) {
 	salient := approval.SalientTarget(req.Card)
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(salient), Paste: true})
 	frame := s.View()
-	if strings.Contains(frame, "> "+salient) || !strings.Contains(frame, "[does not match yet]") {
-		t.Fatalf("pasted confirmation was accepted:\n%s", frame)
+	if strings.Contains(frame, "> "+salient) || !strings.Contains(frame, "Pasting is disabled here — type the name.") {
+		t.Fatalf("pasted confirmation was accepted or refused silently:\n%s", frame)
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if got.Outcome != "" {

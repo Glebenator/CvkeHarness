@@ -57,6 +57,8 @@ func TestJobsCLIAndDaemonStatus(t *testing.T) {
 	for _, args := range [][]string{{"jobs", "show", id}, {"policy", "show"}} {
 		if code, out, errOut := runRootCmd(t, args...); code != 0 {
 			t.Fatal(errOut)
+		} else if args[0] == "policy" && !strings.HasPrefix(out, "Profile: reasonable\n") {
+			t.Fatalf("policy show first line: %q", out)
 		} else {
 			t.Logf("$ cvkeharness %s\n%s", strings.Join(args, " "), strings.TrimSuffix(out, "\n"))
 		}

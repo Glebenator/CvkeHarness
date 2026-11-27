@@ -77,10 +77,12 @@ type ApprovalModal struct {
 	rendered, effectsExpanded, scrollToEnd bool
 	// taintExpanded shows every taint source instead of the first few.
 	taintExpanded bool
-	resolved                               bool
-	renderedAt                             time.Time
-	input                                  string
-	scroll, lastBodyH                      int
+	// pasteRefused is set by a refused paste until the next key.
+	pasteRefused      bool
+	resolved          bool
+	renderedAt        time.Time
+	input             string
+	scroll, lastBodyH int
 
 	// tooSmall is set by View when the modal area cannot show the header, a
 	// minReviewBodyLines viewport and the whole prompt; needW×needH is the
@@ -284,6 +286,7 @@ func (m *ApprovalModal) handleKey(k tea.KeyMsg) (Modal, bool, tea.Cmd) {
 		}
 		return m, false, nil
 	}
+	m.pasteRefused = false
 	switch k.Type {
 	case tea.KeyCtrlR:
 		return m.finish(approval.Decision{Outcome: approval.Rejected}, nil)
@@ -300,7 +303,8 @@ func (m *ApprovalModal) handleKey(k tea.KeyMsg) (Modal, bool, tea.Cmd) {
 		}
 	case tea.KeyRunes:
 		if k.Paste {
-			// The name must be re-typed, not pasted.
+			// The name must be re-typed, not pasted; say so.
+			m.pasteRefused = true
 			return m, false, nil
 		}
 		for _, r := range k.Runes {
@@ -727,7 +731,10 @@ func (m *ApprovalModal) renderBottom(w int) []string {
 		rows = append(rows, m.theme.ErrBold.Render(l))
 	}
 	fbText, fbStyle := "[does not match yet]", m.theme.Muted
-	if m.input == m.meta.salient {
+	switch {
+	case m.pasteRefused:
+		fbText, fbStyle = "Pasting is disabled here — type the name.", m.theme.WarnBold
+	case m.input == m.meta.salient:
 		fbText, fbStyle = "[matches]", m.theme.OK.Bold(true)
 	}
 	cleanIn := SafeLine(m.input)

@@ -213,7 +213,7 @@ func parse(s string, lang syntax.LangVariant) (*syntax.File, error) {
 	return syntax.NewParser(syntax.Variant(lang), syntax.KeepComments(true)).Parse(strings.NewReader(s), "")
 }
 
-const nonDirectEffect = "syntax or operands are outside the direct-execution subset"
+const nonDirectEffect = "runs unconfined (not a sandboxed read)"
 
 func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 	if depth > maxDepth || !displayable(command) {

@@ -58,12 +58,14 @@ type ChatView struct {
 	input                            textarea.Model
 	spin                             spinner.Model
 	transcriptFocus, running, cancel bool
-	usage                            provider.Usage
-	width, height, scrollOffset      int
-	follow, hasNewOutput, dirty      bool
-	toolLineRange                    map[int][2]int
-	approvalIdx                      map[string]int
-	cachedLines                      []string
+	// cancelText is the status shown while a turn is cancelling.
+	cancelText                  string
+	usage                       provider.Usage
+	width, height, scrollOffset int
+	follow, hasNewOutput, dirty bool
+	toolLineRange               map[int][2]int
+	approvalIdx                 map[string]int
+	cachedLines                 []string
 }
 
 // NewChatView constructs a ChatView bound to theme.
@@ -126,7 +128,7 @@ func (c *ChatView) SetRunning(running, cancelling bool) tea.Cmd {
 		c.input.Blur()
 		c.input.Placeholder = "Waiting for response… (Esc or Ctrl+C to cancel)"
 		if cancelling {
-			c.input.Placeholder = "Cancelling turn… (Ctrl+C again to quit)"
+			c.input.Placeholder = fallback(c.cancelText, "Cancelling turn.")
 		}
 		return c.spin.Tick
 	}
@@ -706,7 +708,7 @@ func (c *ChatView) renderStatusRow(width int) string {
 	if c.running {
 		activity := "Thinking…"
 		if c.cancel {
-			activity = "Cancelling turn… (Ctrl+C again to quit)"
+			activity = fallback(c.cancelText, "Cancelling turn.")
 		} else if c.activeToolIdx >= 0 && c.activeToolIdx < len(c.items) {
 			t := c.items[c.activeToolIdx].tool
 			activity = "Running " + t.name

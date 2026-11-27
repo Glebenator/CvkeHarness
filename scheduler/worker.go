@@ -159,8 +159,11 @@ func (s *Store) renew(ctx context.Context, c Claim, lease time.Duration) error {
 
 // Result contains bounded-history inputs from a runner.
 type Result struct {
-	Summary         string
-	Refused         bool
+	Summary string
+	// Refusals counts the attempt's refused, denied or rejected calls. A
+	// run keeps the largest count of its attempts: a replay after an
+	// approval repeats the same calls.
+	Refusals        int
 	Usage           Usage
 	ModelLimits     BreakerLimits
 	UsageUnreported bool
@@ -214,13 +217,13 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 			}
 		}
 		if r.status == Succeeded {
-			var refused bool
-			if err := tx.QueryRow(ctx, `SELECT had_refusal FROM scheduler_runs WHERE id=?`, c.RunID).Scan(&refused); err != nil {
+			var refusals int
+			if err := tx.QueryRow(ctx, `SELECT refusals FROM scheduler_runs WHERE id=?`, c.RunID).Scan(&refusals); err != nil {
 				return err
 			}
-			if refused || r.Refused {
+			if n := max(refusals, r.Refusals); n > 0 {
 				r.status, r.code = CompletedWithRefusals, CodeRefused
-				r.Summary = "One or more actions were refused. " + r.Summary
+				r.Summary = refusedSummary(n, r.Summary)
 			}
 		}
 		u := r.Usage
@@ -248,9 +251,9 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 		}
 		if err := one(tx.Exec(ctx, `UPDATE scheduler_runs SET status=?,ended_at=?,summary=?,error_code=?,refusal_code=?,breaker_skipped=?,
 			input_tokens=input_tokens+?,output_tokens=output_tokens+?,cached_input_tokens=cached_input_tokens+?,
-			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id),had_refusal=max(had_refusal,?)
+			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id),refusals=max(refusals,?)
 			WHERE id=? AND status='running'`, string(r.status), now, boundSummary(r.Summary), string(code), refusal, skipped,
-			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, r.Refused, c.RunID)); err != nil {
+			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, r.Refusals, c.RunID)); err != nil {
 			return err
 		}
 		opened, err = reconcileModelBudget(ctx, tx, c, r)
@@ -499,4 +502,18 @@ func (s *Store) run(active context.Context, runner Runner, c Claim, opts WorkerO
 	cleanup, end := context.WithTimeout(context.WithoutCancel(active), 5*time.Second)
 	defer end()
 	return r.status == Failed, s.complete(cleanup, c, r)
+}
+
+// refusedSummary leads with the refusal count so the model's own summary
+// ("Both actions done.") is not read as the outcome.
+func refusedSummary(n int, model string) string {
+	noun := "actions"
+	if n == 1 {
+		noun = "action"
+	}
+	out := fmt.Sprintf("Completed with %d refused %s.", n, noun)
+	if model = strings.TrimSpace(model); model != "" {
+		out += ` Model summary: "` + model + `"`
+	}
+	return out
 }

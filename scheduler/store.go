@@ -144,7 +144,7 @@ var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.S
 		steps INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0,
 		error_code TEXT NOT NULL DEFAULT '' CHECK(error_code IN ('','execution','panic','timeout','cancelled',
 			'lease_lost','approval_rejected','approval_expired','policy_changed','approval_queue','approval_limit','action_replay','action_refused','sandbox_unavailable','token_budget')),
-		had_refusal INTEGER NOT NULL DEFAULT 0 CHECK(had_refusal IN (0,1))
+		refusals INTEGER NOT NULL DEFAULT 0 CHECK(refusals >= 0)
 	) STRICT`,
 	`CREATE UNIQUE INDEX scheduler_active_run ON scheduler_runs(job_id)
 		WHERE status IN ('queued','running','waiting_approval')`,
