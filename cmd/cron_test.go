@@ -1,3 +1,5 @@
+// Tests crontab commands, approval prompts, audit handling, and output masking.
+
 package cmd
 
 import (

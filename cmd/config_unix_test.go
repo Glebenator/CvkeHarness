@@ -1,5 +1,7 @@
 //go:build unix
 
+// Checks config directory ownership and permissions in Unix command tests.
+
 package cmd
 
 import (

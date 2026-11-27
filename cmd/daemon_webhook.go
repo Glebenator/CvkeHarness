@@ -1,3 +1,5 @@
+// Queues daemon notifications and delivers them to a webhook with retries.
+
 package cmd
 
 import (

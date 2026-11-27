@@ -1,3 +1,5 @@
+// Registers commands that inspect and manage the operator's system crontab.
+
 package cmd
 
 import (

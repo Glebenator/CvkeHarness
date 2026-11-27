@@ -1,3 +1,5 @@
+// Registers a recovery calculator for exact arithmetic, unit conversion, and rounding.
+
 package cmd
 
 import (

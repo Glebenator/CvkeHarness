@@ -1,3 +1,5 @@
+// Tests TUI startup, onboarding, session rendering, and scheduler error reporting.
+
 package cmd
 
 import (

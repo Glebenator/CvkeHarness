@@ -1,3 +1,5 @@
+// Starts the terminal UI and connects it to agent sessions, recovery, and the scheduler.
+
 package cmd
 
 import (

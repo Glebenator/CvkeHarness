@@ -1,3 +1,5 @@
+// Registers commands to review, export, and maintain stored memory.
+
 package cmd
 
 import (

@@ -1,3 +1,5 @@
+// Tests recovery request parsing, preparation refusals, and fleet command guidance.
+
 package cmd
 
 import (

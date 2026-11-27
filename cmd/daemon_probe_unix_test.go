@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests Unix probe output handling, sandbox preparation, and change detection.
+
 package cmd
 
 import (

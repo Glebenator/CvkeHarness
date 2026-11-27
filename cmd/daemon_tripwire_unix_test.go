@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests the daemon policy tripwire, webhook delivery, and terminal acknowledgment.
+
 package cmd
 
 import (

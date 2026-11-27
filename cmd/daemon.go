@@ -1,3 +1,5 @@
+// Runs the scheduler daemon, reports its status, and handles policy changes.
+
 package cmd
 
 import (

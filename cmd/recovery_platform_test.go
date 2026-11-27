@@ -1,3 +1,5 @@
+// Tests recovery commands for platform checks, confirmation, and offline restore.
+
 package cmd
 
 import (

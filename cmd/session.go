@@ -1,3 +1,5 @@
+// Loads agent session dependencies and builds the tool registry and model bindings.
+
 package cmd
 
 import (

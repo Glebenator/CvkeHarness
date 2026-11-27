@@ -1,3 +1,5 @@
+// Defines the root command and executes the selected command.
+
 package cmd
 
 import (

@@ -1,3 +1,5 @@
+// Tests job commands, daemon status, service units, and scheduled run limits.
+
 package cmd
 
 import (

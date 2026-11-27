@@ -1,3 +1,5 @@
+// Tests that TUI sessions honor profile updates and verify enrolled targets.
+
 package cmd
 
 import (

@@ -1,3 +1,5 @@
+// Builds the daemon runner that dispatches scheduled jobs to agent sessions.
+
 package cmd
 
 import (

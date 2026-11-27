@@ -1,3 +1,5 @@
+// Runs configuration and host readiness checks and formats the doctor report.
+
 package cmd
 
 import (

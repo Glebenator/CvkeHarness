@@ -1,3 +1,5 @@
+// Tests that a scheduled network probe reaches its pinned loopback endpoint.
+
 package cmd
 
 import (

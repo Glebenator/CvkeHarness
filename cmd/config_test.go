@@ -1,3 +1,5 @@
+// Tests the config path, display, and initialization commands with isolated homes.
+
 package cmd
 
 import (

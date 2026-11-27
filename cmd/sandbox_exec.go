@@ -1,3 +1,5 @@
+// Registers the internal command used to launch sandboxed processes.
+
 package cmd
 
 import (

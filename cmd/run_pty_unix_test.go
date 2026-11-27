@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests the interactive run command through a Unix pseudo-terminal.
+
 package cmd
 
 import (

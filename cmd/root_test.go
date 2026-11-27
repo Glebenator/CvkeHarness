@@ -1,3 +1,5 @@
+// Tests version output and how the root command handles unknown commands.
+
 package cmd
 
 import (

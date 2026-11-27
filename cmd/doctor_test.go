@@ -1,3 +1,5 @@
+// Tests doctor check results, report formatting, sanitization, and command exit codes.
+
 package cmd
 
 import (

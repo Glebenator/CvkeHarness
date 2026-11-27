@@ -1,3 +1,5 @@
+// Parses job probe flags, runs scheduled probes, and displays probe health.
+
 package cmd
 
 import (

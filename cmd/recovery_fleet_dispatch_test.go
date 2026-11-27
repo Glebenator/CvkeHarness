@@ -1,3 +1,5 @@
+// Tests fleet dispatch request validation, target policy, and executor integration.
+
 package cmd
 
 import (

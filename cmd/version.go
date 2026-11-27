@@ -1,3 +1,5 @@
+// Registers the version command and derives its revision suffix from build information.
+
 package cmd
 
 import (

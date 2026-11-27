@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests terminal startup behavior for TUI and non-TUI commands.
+
 package cmd
 
 import (

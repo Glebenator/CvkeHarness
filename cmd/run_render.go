@@ -1,3 +1,5 @@
+// Renders agent events, streamed responses, and tool results for the run command.
+
 package cmd
 
 import (

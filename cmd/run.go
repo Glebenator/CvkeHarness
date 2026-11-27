@@ -1,3 +1,5 @@
+// Runs interactive or one-shot model sessions from the command line.
+
 package cmd
 
 import (

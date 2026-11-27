@@ -1,3 +1,5 @@
+// Tests memory commands and the approval card for resealing memory.
+
 package cmd
 
 import (

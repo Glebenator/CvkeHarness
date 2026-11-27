@@ -1,3 +1,5 @@
+// Registers the commands that locate, display, and initialize configuration.
+
 package cmd
 
 import (

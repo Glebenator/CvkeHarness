@@ -1,5 +1,7 @@
 //go:build windows
 
+// Tests refusal of shell changes through the run command on Windows.
+
 package cmd
 
 import (

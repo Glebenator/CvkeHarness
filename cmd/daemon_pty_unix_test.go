@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests daemon approval requests through the CLI on a Unix pseudo-terminal.
+
 package cmd
 
 import (

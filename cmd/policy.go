@@ -1,3 +1,5 @@
+// Displays active policy and records operator acknowledgment for the scheduler.
+
 package cmd
 
 import (

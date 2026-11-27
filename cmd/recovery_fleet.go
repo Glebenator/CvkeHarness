@@ -1,3 +1,5 @@
+// Registers fleet recovery commands for manifest preparation and target enrollment.
+
 package cmd
 
 import (

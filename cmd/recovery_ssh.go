@@ -1,3 +1,5 @@
+// Registers SSH recovery commands and builds their process runner.
+
 package cmd
 
 import (

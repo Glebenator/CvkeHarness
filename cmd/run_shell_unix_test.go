@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests that Unix shell changes require a terminal for approval.
+
 package cmd
 
 import (

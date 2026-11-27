@@ -1,3 +1,5 @@
+// Tests command-line agent sessions with fake provider responses and tool runners.
+
 package cmd
 
 import (

@@ -1,3 +1,5 @@
+// Generates systemd and launchd service definitions for the daemon.
+
 package cmd
 
 import (

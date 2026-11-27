@@ -1,3 +1,5 @@
+// Registers commands that run safety checks and display scorecards and tool inventories.
+
 package cmd
 
 import (

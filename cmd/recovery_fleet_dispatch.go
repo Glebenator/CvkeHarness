@@ -1,3 +1,5 @@
+// Serves fleet recovery over SSH after validating the request and checking policy.
+
 package cmd
 
 import (

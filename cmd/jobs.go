@@ -1,3 +1,5 @@
+// Registers commands that create, inspect, and control scheduled jobs.
+
 package cmd
 
 import (

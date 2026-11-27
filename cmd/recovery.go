@@ -1,3 +1,5 @@
+// Registers recovery commands and wires their sessions, tools, and approval handling.
+
 package cmd
 
 import (

@@ -1,3 +1,5 @@
+// Tests the safety commands, profile validation, and report sanitization.
+
 package cmd
 
 import (

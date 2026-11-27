@@ -1,3 +1,5 @@
+// Tests command-line recovery rules for restoring or continuing interrupted operations.
+
 package cmd
 
 import (

@@ -1,3 +1,5 @@
+// Tests webhook draining, delivery failure counts, and retry idempotency.
+
 package cmd
 
 import (
