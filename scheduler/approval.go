@@ -279,6 +279,14 @@ func (a runAuthority) ConsumeGrant(ctx context.Context, scope authority.GrantSco
 	}
 	return authority.ConsumeDeferredGrant(ctx, a.Authority, a.bind(scope), id)
 }
+func (a runAuthority) RevokeGrant(ctx context.Context, id string) error {
+	a.broker.mu.Lock()
+	if a.broker.selected == id {
+		a.broker.selected = ""
+	}
+	a.broker.mu.Unlock()
+	return a.Authority.RevokeGrant(ctx, id)
+}
 func (a runAuthority) MintGrant(context.Context, authority.GrantScope, time.Duration) (authority.Grant, error) {
 	return authority.Grant{}, errors.New("scheduled grants require a queued operator decision")
 }
@@ -367,40 +375,40 @@ func maskValue(v any) any {
 }
 
 // Resume is the agent's opt-in lookup for an already-minted grant.
-func (b *QueueBroker) Resume(ctx context.Context, req approval.Request) (bool, error) {
+func (b *QueueBroker) Resume(ctx context.Context, req approval.Request) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.used || b.claim.approvalID == "" {
-		return false, nil
+		return "", nil
 	}
 	a, err := scanApproval(b.store.db.QueryRow(ctx, `SELECT `+approvalColumns+approvalJoin+
-		`WHERE a.id=? AND r.id=? AND a.state='approved' AND r.status='running'`, b.claim.approvalID, b.claim.RunID))
+		`WHERE a.id=? AND r.id=? AND j.id=? AND a.state='approved' AND r.status='running'`, b.claim.approvalID, b.claim.RunID, b.claim.Job.ID))
 	if errors.Is(err, ErrNotFound) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if err := a.verify(ctx, b.auth); err != nil {
-		return false, err
+		return "", err
 	}
 	if err := verify(ctx, b.auth, receiptDomain, a.grantFields(), a.grantMAC); err != nil {
-		return false, err
+		return "", err
 	}
 	if a.grantUntil <= b.store.now().UnixNano() || a.policy != b.auth.Policy().Hash || a.Request.GrantDigest != req.GrantDigest {
-		return false, nil
+		return "", nil
 	}
 	values, err := cardFields(req.Card)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	err = verify(ctx, b.auth, cardDomain, values, a.cardMAC)
 	if errors.Is(err, errInvalidApproval) {
-		return false, nil
+		return "", nil
 	}
 	b.used = err == nil
 	if b.used {
 		b.selected = a.grantID
 	}
-	return b.used, err
+	return b.selected, err
 }

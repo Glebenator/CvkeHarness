@@ -148,7 +148,7 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	if card.PlanDigest != "" {
 		scope.EffectDigest = plannedEffectDigest(scope.EffectDigest, card.PlanDigest)
 	}
-	digest, status, detail, resumed := a.approve(ctx, ev, display, card, scope, reason)
+	digest, status, detail, resumedID := a.approve(ctx, ev, display, card, scope, reason)
 	if status != ToolOK {
 		return a.finish(ev, status, detail), a.stopForApproval(status)
 	}
@@ -157,16 +157,19 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	// does not cover it.
 	fresh, err := tool.Effects(args)
 	if err != nil {
+		a.revoke(ctx, resumedID)
 		return a.refuse(ctx, ev, display, err), nil
 	}
 	if effectDigest(fresh) != effectDigest(effects) {
+		a.revoke(ctx, resumedID)
 		return a.finish(ev, ToolError, "not run: what the action would do changed after it was reviewed; it needs a fresh approval"), nil
 	}
 	if d, why, stop := a.decide(ctx, tool.Name(), args, fresh); d != sp.DecisionAllow && d != sp.DecisionAsk {
+		a.revoke(ctx, resumedID)
 		a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(d), why)
 		return a.finish(ev, ToolDenied, why), stop
 	}
-	grant, err := a.approvedGrant(ctx, scope, digest, resumed)
+	grant, err := a.approvedGrant(ctx, scope, digest, resumedID)
 	if err != nil {
 		return a.finish(ev, ToolError, err.Error()), nil
 	}
@@ -231,21 +234,23 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 			return a.finish(ev, ToolDenied, reason), stop
 		}
 		review.Card.Operation = nil
-		digest, status, detail, resumed := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason)
+		digest, status, detail, resumedID := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason)
 		if status != ToolOK {
 			return a.finish(ev, status, detail), a.stopForApproval(status)
 		}
 		fresh, err := sh.Preflight(args)
 		if err != nil {
+			a.revoke(ctx, resumedID)
 			return a.refuse(ctx, ev, display, err), nil
 		}
 		if !reflect.DeepEqual(fresh.Scope, review.Scope) {
+			a.revoke(ctx, resumedID)
 			if drifted(attempt) {
 				continue
 			}
 			return a.finish(ev, ToolError, "not run: the command's reviewed state changed again after it was approved; it needs a fresh approval"), nil
 		}
-		grant, err := a.approvedGrant(ctx, review.Scope, digest, resumed)
+		grant, err := a.approvedGrant(ctx, review.Scope, digest, resumedID)
 		if err != nil {
 			return a.finish(ev, ToolError, err.Error()), nil
 		}
@@ -263,14 +268,15 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 // approvedGrant mints a live approval or checks that the scope still
 // matches the queued approval selected by ResumeApproval. For replay,
 // ConsumeGrant selects that receipt's grant and checks its scope again.
-func (a *Agent) approvedGrant(ctx context.Context, scope authority.GrantScope, digest string, resumed bool) (authority.Grant, error) {
-	var grant authority.Grant
+func (a *Agent) approvedGrant(ctx context.Context, scope authority.GrantScope, digest, resumedID string) (authority.Grant, error) {
+	grant := authority.Grant{ID: resumedID}
 	var current string
-	if resumed {
+	if resumedID != "" {
 		var err error
 		current, err = a.opts.Authority.ScopeDigest(ctx, scope)
 		if err != nil {
-			return grant, fmt.Errorf("could not verify the queued approval grant: %w", err)
+			a.revoke(ctx, resumedID)
+			return authority.Grant{}, fmt.Errorf("could not verify the queued approval grant: %w", err)
 		}
 	} else {
 		var err error
@@ -362,25 +368,25 @@ func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, e
 // approve asks the broker about card and audits the answer. It returns
 // ToolOK only for an approval given at (at least) the tier the card
 // requires.
-func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string) (digest string, status ToolStatus, detail string, resumed bool) {
+func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string) (digest string, status ToolStatus, detail string, resumedID string) {
 	digest, err := a.opts.Authority.ScopeDigest(ctx, scope)
 	if err != nil {
-		return digest, ToolError, "could not bind the approval to this action: " + err.Error(), false
+		return digest, ToolError, "could not bind the approval to this action: " + err.Error(), ""
 	}
 	req := approval.Request{
 		ID: newID(), Card: card, Reason: oneLine(reason, 1024), GrantDigest: digest,
 		ExpiresAt: a.opts.Now().Add(approvalWindow),
 	}
 	if a.opts.ResumeApproval != nil {
-		resumed, err := a.opts.ResumeApproval(ctx, req)
+		id, err := a.opts.ResumeApproval(ctx, req)
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, approval.ErrOperatorCancelled) {
-				return digest, ToolCancelled, "the turn was cancelled while waiting for approval", false
+				return digest, ToolCancelled, "the turn was cancelled while waiting for approval", ""
 			}
-			return digest, ToolDeferred, "could not verify the queued approval", false
+			return digest, ToolDeferred, "could not verify the queued approval", ""
 		}
-		if resumed {
-			return digest, ToolOK, "", true
+		if id != "" {
+			return digest, ToolOK, "", id
 		}
 	}
 	// The advisor sees a copy and only ever sets Advice.
@@ -409,11 +415,11 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	})
 	switch {
 	case ctx.Err() != nil || dec.Outcome == approval.Cancelled:
-		return digest, ToolCancelled, "the turn was cancelled while waiting for approval", false
+		return digest, ToolCancelled, "the turn was cancelled while waiting for approval", ""
 	case a.opts.ResumeApproval != nil && err != nil:
-		return digest, ToolDeferred, "could not queue the approval", false
+		return digest, ToolDeferred, "could not queue the approval", ""
 	case dec.Outcome == approval.Deferred:
-		return digest, ToolDeferred, "this action requires operator approval and no operator is present", false
+		return digest, ToolDeferred, "this action requires operator approval and no operator is present", ""
 	case dec.Outcome != approval.Approved:
 		detail := "rejected by the operator"
 		if dec.Note != "" {
@@ -422,13 +428,13 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 		if err != nil {
 			detail += ": " + err.Error()
 		}
-		return digest, ToolRejected, detail, false
+		return digest, ToolRejected, detail, ""
 	case underTier:
-		return digest, ToolError, fmt.Sprintf("not run: the approval was given at Tier %d but this action requires Tier %d", dec.Tier, required), false
+		return digest, ToolError, fmt.Sprintf("not run: the approval was given at Tier %d but this action requires Tier %d", dec.Tier, required), ""
 	case auditErr != nil:
-		return digest, ToolError, "not run: the approval could not be recorded in the audit log", false
+		return digest, ToolError, "not run: the approval could not be recorded in the audit log", ""
 	}
-	return digest, ToolOK, "", false
+	return digest, ToolOK, "", ""
 }
 
 func (a *Agent) stopForApproval(status ToolStatus) error {

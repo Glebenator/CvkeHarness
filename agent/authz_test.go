@@ -199,7 +199,8 @@ func TestGenericDriftBeforeMintMintsNothing(t *testing.T) {
 
 func TestResumedApprovalRechecksDigestBeforeConsumption(t *testing.T) {
 	f := newFixture(t, fixtureConfig{}, callTool("c1", "restart_demo", `{}`), say("ok"))
-	current := f.auth.Policy()
+	original := f.auth.Policy()
+	current := original
 	selection := sp.DefaultSelection()
 	if err := selection.SetOverride(sp.SettingFileDelete, string(sp.DecisionDeny)); err != nil {
 		t.Fatal(err)
@@ -219,12 +220,12 @@ func TestResumedApprovalRechecksDigestBeforeConsumption(t *testing.T) {
 	f.register(t, reviewedTool{tool})
 
 	var grant authority.Grant
-	f.opts.ResumeApproval = func(_ context.Context, req approval.Request) (bool, error) {
+	f.opts.ResumeApproval = func(_ context.Context, req approval.Request) (string, error) {
 		if req.GrantDigest != grant.Digest {
 			t.Fatal("approval scope did not match the pre-minted grant")
 		}
 		current = changed
-		return true, nil
+		return grant.ID, nil
 	}
 	a := f.agent(t)
 	scope := a.genericScope(tool.Name(), json.RawMessage(`{}`), tool.effects)
@@ -240,6 +241,16 @@ func TestResumedApprovalRechecksDigestBeforeConsumption(t *testing.T) {
 	if out := lastToolResult(t, f.model.requests()[1]); !strings.Contains(out, "not run: the policy changed after approval") {
 		t.Fatalf("model told: %q", out)
 	}
+	current = original
+	consumed, err := local.ConsumeGrant(t.Context(), scope)
+	if err != nil || consumed {
+		t.Fatalf("drifted grant survived: consumed=%t, err=%v", consumed, err)
+	}
+	audit, err := os.ReadFile(filepath.Join(filepath.Dir(f.store.Path()), "audit.jsonl"))
+	if err != nil || !strings.Contains(string(audit), `"kind":"grant.revoked"`) {
+		t.Fatalf("grant revocation was not audited: %v, %s", err, audit)
+	}
+
 }
 
 // recordingReviewer records the argument values Effects, Review and Run see.

@@ -141,3 +141,80 @@ func TestClaimGuardCancelsAndReleasesActiveLease(t *testing.T) {
 		t.Fatalf("status = %+v", status)
 	}
 }
+
+func TestTamperedEnabledAndRecurringPinRefusal(t *testing.T) {
+	s, clock := setup(t)
+	ctx := t.Context()
+	auth := pinTestAuthority(t, s)
+	j, err := s.CreatePinned(ctx, Definitions{Name: "recurring", Schedule: "every 1m", Prompt: "Check."}, nil, auth)
+	check(t, err)
+	check(t, s.SetEnabled(ctx, j.ID, false, auth))
+	_, err = s.db.Exec(ctx, "UPDATE scheduler_jobs SET enabled=1 WHERE id=?", j.ID)
+	check(t, err)
+	var notifications int
+	notify := func(n Notification) {
+		if n.reason != CodePinIntegrity {
+			t.Fatalf("reason = %q", n.reason)
+		}
+		notifications++
+	}
+	for range 4 {
+		clock.advance(time.Minute)
+		c, err := s.claimWithEvents(ctx, "test-owner", time.Minute, notify)
+		check(t, err)
+		if c == nil {
+			continue
+		}
+		c.pinAuthority = auth
+		status, err := c.Job.CheckPins(ctx, auth)
+		check(t, err)
+		if status != PinsIntegrityFailed {
+			t.Fatalf("tampered enabled flag verified: %s", status)
+		}
+		check(t, s.complete(ctx, *c, execute(ctx, func(context.Context, Claim) (Result, error) {
+			return Result{}, status.Refusal()
+		}, *c)))
+	}
+	j, err = s.Get(ctx, j.ID)
+	check(t, err)
+	if notifications != 1 || j.Enabled || j.State != "paused" || j.PauseReason != CodePinIntegrity || j.PauseFix != "jobs repin "+j.ID {
+		t.Fatalf("notifications = %d, job = %+v", notifications, j)
+	}
+}
+
+func TestAutomaticPauseSignsOtherwiseAuthenticPins(t *testing.T) {
+	s, clock := setup(t)
+	ctx := t.Context()
+	auth := pinTestAuthority(t, s)
+	j, err := s.CreatePinned(ctx, Definitions{"recurring", "every 1m", "original prompt"}, nil, auth)
+	check(t, err)
+	check(t, s.Update(ctx, j.ID, Definitions{j.Name, j.Schedule, "changed prompt"}))
+	clock.advance(time.Minute)
+	c := take(t, s, "first")
+	c.pinAuthority = auth
+	status, err := c.Job.CheckPins(ctx, auth)
+	check(t, err)
+	if status != PinsPromptChanged {
+		t.Fatalf("changed prompt: %s", status)
+	}
+	check(t, s.complete(ctx, c, execute(ctx, func(context.Context, Claim) (Result, error) {
+		return Result{}, status.Refusal()
+	}, c)))
+	paused, err := s.Get(ctx, j.ID)
+	check(t, err)
+	if paused.Enabled || paused.PauseReason != CodePromptMismatch {
+		t.Fatalf("automatic pause = %+v", paused)
+	}
+	status, err = paused.CheckPins(ctx, auth)
+	check(t, err)
+	if status != PinsPromptChanged {
+		t.Fatalf("pause damaged otherwise authentic pins: %s", status)
+	}
+	check(t, s.Repin(ctx, paused, nil, auth))
+	check(t, s.SetEnabled(ctx, j.ID, true, auth))
+	resumed, err := s.Get(ctx, j.ID)
+	check(t, err)
+	if !resumed.Enabled || resumed.PauseReason != CodeNone {
+		t.Fatalf("repin and resume = %+v", resumed)
+	}
+}

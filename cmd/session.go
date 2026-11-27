@@ -153,7 +153,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	}
 	s.auth = auth
 	broker := o.broker
-	var resume func(context.Context, approval.Request) (bool, error)
+	var resume func(context.Context, approval.Request) (string, error)
 	if o.bindQueue != nil {
 		queue, bound := o.bindQueue(auth)
 		broker, auth, resume = queue, bound, queue.Resume

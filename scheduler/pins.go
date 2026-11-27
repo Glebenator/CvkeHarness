@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/glebenator/cvkeharness/authority"
@@ -14,7 +15,7 @@ import (
 	"github.com/glebenator/cvkeharness/state"
 )
 
-const pinDomain = "scheduler/job-pins/v1"
+const pinDomain = "scheduler/job-pins/v2"
 
 type PinStatus string
 
@@ -32,7 +33,7 @@ func (j Job) CurrentPromptDigest() string {
 
 func (j Job) pinFields() [][]byte {
 	return [][]byte{[]byte(j.ID), []byte(value(j.PromptDigest)), []byte(value(j.PinnedPolicyHash)),
-		[]byte(value(j.ToolAllowlist)), []byte(j.Schedule), []byte(value(j.ProbeSpec))}
+		[]byte(value(j.ToolAllowlist)), []byte(j.Schedule), []byte(value(j.ProbeSpec)), []byte(strconv.FormatBool(j.pinEnabled))}
 }
 
 func value(s *string) string {
@@ -42,13 +43,17 @@ func value(s *string) string {
 	return *s
 }
 
+func (j Job) verifyPinMAC(ctx context.Context, auth authority.Authority) (bool, error) {
+	if j.PromptDigest == nil || j.PinnedPolicyHash == nil || j.ToolAllowlist == nil || len(j.pinMAC) == 0 {
+		return false, nil
+	}
+	return auth.VerifyRecordMAC(ctx, pinDomain, j.pinFields(), j.pinMAC)
+}
+
 // CheckPins verifies the stored record and compares it with the prompt and
 // effective policy that would be used by this run.
 func (j Job) CheckPins(ctx context.Context, auth authority.Authority) (PinStatus, error) {
-	if j.PromptDigest == nil || j.PinnedPolicyHash == nil || j.ToolAllowlist == nil || len(j.pinMAC) == 0 {
-		return PinsIntegrityFailed, nil
-	}
-	ok, err := auth.VerifyRecordMAC(ctx, pinDomain, j.pinFields(), j.pinMAC)
+	ok, err := j.verifyPinMAC(ctx, auth)
 	if err != nil {
 		return "", err
 	}
@@ -101,7 +106,7 @@ func (s *Store) writePins(ctx context.Context, tx *state.Tx, j Job, names []stri
 		return err
 	}
 	if err := one(tx.Exec(ctx, `UPDATE scheduler_jobs SET prompt_digest=?,pinned_policy_hash=?,
-		tool_allowlist=?,pin_mac=?,probe_spec=?,updated_at=? WHERE id=?`,
+		tool_allowlist=?,pin_mac=?,probe_spec=?,pause_reason=NULL,updated_at=? WHERE id=?`,
 		digest, hash, allowlist, mac, valueOrNull(j.ProbeSpec), s.now().UnixNano(), j.ID)); err != nil {
 		return err
 	}
@@ -146,7 +151,7 @@ func (s *Store) repin(ctx context.Context, reviewed Job, names []string, spec *s
 		if err != nil {
 			return err
 		}
-		if j.Definitions != reviewed.Definitions || !j.UpdatedAt.Equal(reviewed.UpdatedAt) ||
+		if j.Definitions != reviewed.Definitions || j.PauseReason != reviewed.PauseReason || !j.UpdatedAt.Equal(reviewed.UpdatedAt) ||
 			!slices.Equal(j.pinMAC, reviewed.pinMAC) || !slices.EqualFunc(j.pinFields(), reviewed.pinFields(), slices.Equal[[]byte]) {
 			return errors.New("job changed during review; run jobs repin again")
 		}
@@ -164,8 +169,46 @@ func (s *Store) repin(ctx context.Context, reviewed Job, names []string, spec *s
 				return errors.New("probe integrity check failed; supply a replacement probe or remove it explicitly")
 			}
 		}
+		// A damaged record cannot establish the operator's enable setting.
+		// Repair it in a paused state so an explicit resume is required.
+		valid, err := j.verifyPinMAC(ctx, auth)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			j.pinEnabled = false
+			if err := one(tx.Exec(ctx, `UPDATE scheduler_jobs SET enabled=0 WHERE id=?`, j.ID)); err != nil {
+				return err
+			}
+		}
 		return s.writePins(ctx, tx, j, names, auth)
 	})
+}
+
+// Pause with a new MAC only if the stored record still authenticates. An
+// invalid definition loses its old MAC so a later edit to enabled alone
+// cannot restore the previously runnable state.
+func pauseForPinRefusal(ctx context.Context, tx *state.Tx, c Claim, reason ErrorCode, now int64) error {
+	var mac []byte
+	if c.pinAuthority != nil {
+		j, err := scanJob(tx.QueryRow(ctx, `SELECT `+jobColumns+` FROM scheduler_jobs WHERE id=?`, c.Job.ID))
+		if err != nil {
+			return err
+		}
+		ok, err := j.verifyPinMAC(ctx, c.pinAuthority)
+		if err != nil {
+			return err
+		}
+		if ok {
+			j.pinEnabled = false
+			mac, err = c.pinAuthority.RecordMAC(ctx, pinDomain, j.pinFields())
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return one(tx.Exec(ctx, `UPDATE scheduler_jobs SET enabled=0,pin_mac=?,pause_reason=?,updated_at=? WHERE id=?`,
+		mac, reason, now, c.Job.ID))
 }
 
 func (p PinStatus) Refusal() error {

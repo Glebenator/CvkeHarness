@@ -208,6 +208,9 @@ func repinJob(c *cobra.Command, args []string) error {
 		return err
 	}
 	fmt.Fprintln(out, "Repinned job", safeLine(job.ID))
+	if !job.Enabled || status == scheduler.PinsIntegrityFailed {
+		fmt.Fprintln(out, "Job is paused. To enable it, run jobs resume", safeLine(job.ID))
+	}
 	return nil
 }
 

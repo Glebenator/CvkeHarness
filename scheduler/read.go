@@ -8,7 +8,7 @@ import (
 )
 
 const jobColumns = `id,name,schedule,prompt,enabled,next_run_at,created_at,updated_at,
-	prompt_digest,pinned_policy_hash,tool_allowlist,probe_spec,pin_mac`
+	prompt_digest,pinned_policy_hash,tool_allowlist,probe_spec,pin_mac,coalesce(pause_reason,'')`
 
 const runColumns = `id,job_id,status,queued_at,started_at,ended_at,summary,
 	input_tokens,output_tokens,cached_input_tokens,steps,tool_calls,CASE WHEN breaker_skipped=1 THEN 'breaker_open' ELSE coalesce(refusal_code,error_code) END`
@@ -19,10 +19,14 @@ func scanJob(row scanner) (Job, error) {
 	var j Job
 	var next sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&j.ID, &j.Name, &j.Schedule, &j.Prompt, &j.Enabled, &next, &created, &updated,
-		&j.PromptDigest, &j.PinnedPolicyHash, &j.ToolAllowlist, &j.ProbeSpec, &j.pinMAC)
+	err := row.Scan(&j.ID, &j.Name, &j.Schedule, &j.Prompt, &j.pinEnabled, &next, &created, &updated,
+		&j.PromptDigest, &j.PinnedPolicyHash, &j.ToolAllowlist, &j.ProbeSpec, &j.pinMAC, &j.PauseReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, ErrNotFound
+	}
+	j.Enabled = j.pinEnabled && j.PauseReason == CodeNone
+	if j.PauseReason != CodeNone {
+		j.PauseFix = "jobs repin " + j.ID
 	}
 	j.Probe, _ = decodeProbe(j.ProbeSpec)
 	j.NextRunAt, j.CreatedAt, j.UpdatedAt = asTime(next), time.Unix(0, created).UTC(), time.Unix(0, updated).UTC()
@@ -105,6 +109,8 @@ func (s *Store) decorate(ctx context.Context, j *Job) error {
 		}
 	}
 	switch {
+	case j.PauseReason != CodeNone:
+		j.State = "paused"
 	case r.Status == WaitingApproval:
 		j.State = string(WaitingApproval)
 	case !j.Enabled:
@@ -187,7 +193,7 @@ func (s *Store) Status(ctx context.Context) (Snapshot, error) {
 	status := Snapshot{Daemons: daemons, Owners: owners}
 	err = s.db.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM scheduler_jobs j LEFT JOIN scheduler_runs r ON r.job_id=j.id
-			AND r.status IN ('queued','running','waiting_approval') WHERE j.enabled=1 AND
+			AND r.status IN ('queued','running','waiting_approval') WHERE j.enabled=1 AND j.pause_reason IS NULL AND
 			(r.status='queued' OR (r.id IS NULL AND j.next_run_at<=?) OR (r.status='running' AND j.lease_until<=?))),
 		(SELECT count(*) FROM scheduler_approvals a JOIN scheduler_runs r ON r.approval_id=a.id
 			WHERE r.status='waiting_approval' AND a.state='pending' AND a.expires_at>?)`, now, now, now).

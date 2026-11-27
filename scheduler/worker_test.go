@@ -148,11 +148,13 @@ func TestTakeoverCancelsOldWorkerAndFencesItsResults(t *testing.T) {
 
 func TestCompletionPreservesPauseAndUpdate(t *testing.T) {
 	s, clock := setup(t)
-	j := add(t, s, "initial", "every 1m")
+	auth := pinTestAuthority(t, s)
+	j, err := s.CreatePinned(t.Context(), Definitions{"initial", "every 1m", "initial prompt"}, nil, auth)
+	check(t, err)
 	clock.advance(time.Minute)
 	c := take(t, s, "worker:1:first")
 	updated := Definitions{Name: "updated", Schedule: "every 4m", Prompt: "New prompt"}
-	check(t, s.SetEnabled(t.Context(), j.ID, false))
+	check(t, s.SetEnabled(t.Context(), j.ID, false, auth))
 	check(t, s.Update(t.Context(), j.ID, updated))
 	check(t, s.complete(t.Context(), c, execution{status: Succeeded}))
 	dbJob, err := s.Get(t.Context(), j.ID)
@@ -166,7 +168,9 @@ func TestCompletionPreservesPauseAndUpdate(t *testing.T) {
 func TestIntervalsMissedSlotsAndRunNow(t *testing.T) {
 	s, clock := setup(t)
 	ctx := t.Context()
-	j := add(t, s, "recurring", "every 1m")
+	auth := pinTestAuthority(t, s)
+	j, err := s.CreatePinned(ctx, Definitions{"recurring", "every 1m", "recurring prompt"}, nil, auth)
+	check(t, err)
 	var invalid = Definitions{Name: "short", Schedule: "every 59s", Prompt: "never runs"}
 	if _, err := s.Create(ctx, invalid); err == nil {
 		t.Fatal("accepted short schedule")
@@ -177,7 +181,7 @@ func TestIntervalsMissedSlotsAndRunNow(t *testing.T) {
 	clock.advance(15 * time.Minute)
 	c := take(t, s, "worker:1:recurring")
 	check(t, s.complete(ctx, c, execution{status: Succeeded}))
-	j, err := s.Get(ctx, j.ID)
+	j, err = s.Get(ctx, j.ID)
 	check(t, err)
 	if !j.NextRunAt.Equal(clock.now().Add(time.Minute)) {
 		t.Fatalf("next slot = %v", j.NextRunAt)
@@ -209,15 +213,15 @@ func TestIntervalsMissedSlotsAndRunNow(t *testing.T) {
 	if _, err := s.RunNow(ctx, oneShot.ID); err == nil || !strings.Contains(err.Error(), "limited") {
 		t.Fatalf("rate limit: %v", err)
 	}
-	check(t, s.SetEnabled(ctx, j.ID, false))
+	check(t, s.SetEnabled(ctx, j.ID, false, auth))
 	if _, err := s.RunNow(ctx, j.ID); err == nil {
 		t.Fatal("queued a paused job")
 	}
 
 	// Simulate an invalid schedule already present in the database.
+	check(t, s.SetEnabled(ctx, j.ID, true, auth))
 	_, err = s.db.Exec(ctx, `UPDATE scheduler_jobs SET schedule='every 5s',next_run_at=? WHERE id=?`, clock.now().UnixNano(), j.ID)
 	check(t, err)
-	check(t, s.SetEnabled(ctx, j.ID, true))
 	next, err = s.claim(ctx, "worker:1:invalid", time.Minute)
 	check(t, err)
 	if next != nil || last(t, s, j.ID).Status != Failed {

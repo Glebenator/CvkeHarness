@@ -45,16 +45,12 @@ from an interactive run, or read service logs with log_inspect.`
 		readJobsCommand("show <id>", "Show a job's schedule, pins and most recent run", cobra.ExactArgs(1), showJob),
 		readJobsCommand("runs [job-id]", "List up to 50 recent runs", cobra.MaximumNArgs(1), listJobRuns),
 		readJobsCommand("approvals", "List pending operator approvals", cobra.NoArgs, listJobApprovals),
-		jobAction("pause", "Pause future claims", func(c *cobra.Command, s *scheduler.Store, id string) error {
-			return s.SetEnabled(c.Context(), id, false)
-		}),
-		jobAction("resume", "Allow workers to claim the job again", func(c *cobra.Command, s *scheduler.Store, id string) error {
-			return s.SetEnabled(c.Context(), id, true)
-		}),
-		jobAction("remove", "Delete an idle job and its history", func(c *cobra.Command, s *scheduler.Store, id string) error {
+		jobToggle("pause", "Pause future claims", false),
+		jobToggle("resume", "Allow workers to claim the job again", true),
+		jobAction("remove", "Delete an idle job and its history", func(c *cobra.Command, _ *state.Store, s *scheduler.Store, id string) error {
 			return s.Remove(c.Context(), id)
 		}),
-		jobAction("run-now", "Queue a job for immediate execution by a worker", func(c *cobra.Command, s *scheduler.Store, id string) error {
+		jobAction("run-now", "Queue a job for immediate execution by a worker", func(c *cobra.Command, _ *state.Store, s *scheduler.Store, id string) error {
 			runID, err := s.RunNow(c.Context(), id)
 			if err == nil {
 				fmt.Fprintln(c.OutOrStdout(), "Queued run", safeLine(runID))
@@ -125,7 +121,18 @@ func addJob(c *cobra.Command, _ []string) error {
 	return err
 }
 
-func jobAction(name, help string, run func(*cobra.Command, *scheduler.Store, string) error) *cobra.Command {
+func jobToggle(name, help string, enabled bool) *cobra.Command {
+	return jobAction(name, help, func(c *cobra.Command, db *state.Store, s *scheduler.Store, id string) error {
+		// Record MACs use the authority key independently of the policy.
+		auth, err := jobAuthority(c.Context(), db, config.DefaultConfig())
+		if err != nil {
+			return err
+		}
+		return s.SetEnabled(c.Context(), id, enabled, auth)
+	})
+}
+
+func jobAction(name, help string, run func(*cobra.Command, *state.Store, *scheduler.Store, string) error) *cobra.Command {
 	return &cobra.Command{Use: name + " <id>", Short: help, Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			db, s, err := openJobs(c.Context())
@@ -133,7 +140,7 @@ func jobAction(name, help string, run func(*cobra.Command, *scheduler.Store, str
 				return err
 			}
 			defer db.Close()
-			return run(c, s, args[0])
+			return run(c, db, s, args[0])
 		}}
 }
 
@@ -209,10 +216,23 @@ func jobTime(t *time.Time) string {
 	return safeLine(t.UTC().Format(time.RFC3339))
 }
 
-func listJobs(c *cobra.Command, _ *state.Store, s *scheduler.Store, _ []string, asJSON bool) error {
+func listJobs(c *cobra.Command, db *state.Store, s *scheduler.Store, _ []string, asJSON bool) error {
 	jobs, err := s.List(c.Context())
 	if err != nil {
 		return err
+	}
+	cfg, cfgErr := loadJobConfig()
+	if len(jobs) > 0 && cfgErr == nil {
+		auth, err := jobAuthority(c.Context(), db, cfg)
+		if err != nil {
+			return err
+		}
+		for i := range jobs {
+			jobs[i].PinStatus, err = jobs[i].CheckPins(c.Context(), auth)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if asJSON {
 		return writeJobJSON(c, jobs)
@@ -237,7 +257,14 @@ func printJobs(out io.Writer, jobs []scheduler.Job) error {
 		if j.State == string(scheduler.WaitingApproval) {
 			last = "operator action needed (jobs approvals)"
 		}
-		t.row(j.ID, j.Name, j.State, jobTime(j.NextRunAt), last)
+		status := j.State
+		if j.PauseReason != scheduler.CodeNone {
+			status += " (" + string(j.PauseReason) + "), run " + j.PauseFix
+		}
+		if j.PinStatus != "" && j.PinStatus != scheduler.PinsCurrent {
+			status += " — " + string(j.PinStatus)
+		}
+		t.row(j.ID, j.Name, status, jobTime(j.NextRunAt), last)
 	}
 	return t.Flush()
 }

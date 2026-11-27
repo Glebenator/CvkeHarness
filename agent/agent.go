@@ -74,10 +74,11 @@ type Options struct {
 	Registry  *tools.Registry
 	Authority authority.Authority
 	Broker    approval.Broker
-	// ResumeApproval opts into durable scheduled approvals. It may return
-	// true only for an authenticated, already-minted approval for req.
+	// ResumeApproval opts into durable scheduled approvals. It returns
+	// the grant ID for an authenticated, already-minted approval for req,
+	// or an empty ID if none matches.
 	// A deferred decision then stops the turn at the blocked action.
-	ResumeApproval func(context.Context, approval.Request) (bool, error)
+	ResumeApproval func(context.Context, approval.Request) (string, error)
 	// Observer receives the event stream; nil discards it.
 	Observer Observer
 	// TaintLock replaces the default post-taint lock (see the package doc).

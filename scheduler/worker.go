@@ -13,15 +13,17 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/state"
 )
 
 type Claim struct {
-	Job        Job
-	RunID      string
-	owner      string
-	approvalID string
-	notify     func(Notification)
+	Job          Job
+	RunID        string
+	owner        string
+	approvalID   string
+	notify       func(Notification)
+	pinAuthority authority.Authority
 }
 
 func (s *Store) claim(ctx context.Context, owner string, lease time.Duration) (*Claim, error) {
@@ -40,7 +42,7 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 		err := tx.QueryRow(ctx, `SELECT j.id,coalesce(r.id,''),coalesce(r.status,''),coalesce(r.approval_id,'')
 			FROM scheduler_jobs j LEFT JOIN scheduler_runs r ON r.job_id=j.id
 			AND r.status IN ('queued','running','waiting_approval')
-			WHERE (j.lease_until<=? AND r.status='running') OR (j.enabled=1 AND j.claimed_by IS NULL
+			WHERE (j.lease_until<=? AND r.status='running') OR (j.enabled=1 AND j.pause_reason IS NULL AND j.claimed_by IS NULL
 				AND (r.status='queued' OR (r.id IS NULL AND j.next_run_at<=?)))
 			ORDER BY CASE WHEN r.status IS NULL THEN j.next_run_at ELSE r.queued_at END,j.id LIMIT 1`,
 			now.UnixNano(), now.UnixNano()).Scan(&id, &runID, &status, &approvalID)
@@ -60,6 +62,9 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 			}
 			runID, approvalID = "", ""
 		}
+		if !job.Enabled {
+			return nil
+		}
 		next, scheduleErr := nextRun(job.Schedule, now)
 		due := status == ""
 		if runID == "" {
@@ -69,9 +74,6 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 			}
 		}
 		if scheduleErr != nil {
-			if _, err := tx.Exec(ctx, `UPDATE scheduler_jobs SET enabled=0 WHERE id=?`, id); err != nil {
-				return err
-			}
 			summary := "Invalid schedule. Update the job before resuming it."
 			code := CodeExecution
 			var refusal any
@@ -82,12 +84,13 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 			if refusal != nil {
 				reason = CodePinIntegrity
 			}
+			if _, err := tx.Exec(ctx, `UPDATE scheduler_jobs SET
+				enabled=0,pin_mac=NULL,pause_reason=?,updated_at=? WHERE id=?`, refusal, now.UnixNano(), id); err != nil {
+				return err
+			}
 			event = Notification{jobID: id, status: Failed, reason: reason, at: now}
 			return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='failed',ended_at=?,error_code=?,refusal_code=?,summary=?
 				WHERE id=?`, now.UnixNano(), code, refusal, summary, runID))
-		}
-		if !job.Enabled {
-			return nil
 		}
 		var nextAt any
 		if strings.HasPrefix(job.Schedule, "every ") {
@@ -155,6 +158,10 @@ type WorkerOptions struct {
 	OnError                                           func(error)                 // Called concurrently by slots, if configured.
 	BeforeClaim                                       func(context.Context) error // Serialized with claims. An error stops all slots.
 	Notify                                            func(Notification)          // Called after commit; may be called concurrently by slots.
+	// PinAuthority re-signs authentic definitions when an automatic pause
+	// changes their enabled flag. With no authority the pause invalidates the
+	// pins, so those jobs require a new review before they can resume.
+	PinAuthority authority.Authority
 }
 
 type execution struct {
@@ -193,6 +200,11 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 		switch code {
 		case CodePinIntegrity, CodePromptMismatch, CodePinPolicy:
 			refusal, code = code, CodeNone
+			if strings.HasPrefix(c.Job.Schedule, "every ") || r.code == CodePinIntegrity {
+				if err := pauseForPinRefusal(ctx, tx, c, r.code, now); err != nil {
+					return err
+				}
+			}
 		}
 		if (r.status == Failed && r.code != CodeBreakerOpen) || r.status == WaitingApproval {
 			reason := r.code
@@ -458,6 +470,7 @@ func (s *Store) run(active context.Context, runner Runner, c Claim, opts WorkerO
 			}
 		}
 	}()
+	c.pinAuthority = opts.PinAuthority
 	r := execute(ctx, runner, c)
 	stop()
 	if err := <-done; err != nil {

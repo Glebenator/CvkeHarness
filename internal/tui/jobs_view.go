@@ -666,7 +666,11 @@ func (b *StoreJobsBackend) SetEnabled(ctx context.Context, id string, on bool) e
 	if b.sched == nil {
 		return errors.New("scheduler store unavailable")
 	}
-	return b.sched.SetEnabled(ctx, id, on)
+	auth, _, err := b.authority(ctx)
+	if err != nil {
+		return err
+	}
+	return b.sched.SetEnabled(ctx, id, on, auth)
 }
 
 func (b *StoreJobsBackend) RunNow(ctx context.Context, id string) (string, error) {

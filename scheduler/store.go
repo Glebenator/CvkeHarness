@@ -33,7 +33,10 @@ type Definitions struct {
 type Job struct {
 	ID string `json:"id"`
 	Definitions
-	Enabled          bool       `json:"enabled"`
+	Enabled          bool      `json:"enabled"`
+	PauseReason      ErrorCode `json:"pause_reason,omitempty"`
+	PauseFix         string    `json:"pause_fix,omitempty"`
+	pinEnabled       bool
 	State            string     `json:"state"`
 	NextRunAt        *time.Time `json:"next_run_at,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
@@ -120,7 +123,9 @@ func New(ctx context.Context, db *state.Store, now func() time.Time) (*Store, er
 var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.SQL(
 	`CREATE TABLE scheduler_jobs (
 		id TEXT PRIMARY KEY, name TEXT NOT NULL, schedule TEXT NOT NULL, prompt TEXT NOT NULL,
-		enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+		enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+		pause_reason TEXT CHECK(pause_reason IN ('pin_integrity','prompt_mismatch','pin_policy_mismatch')),
+		created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
 		next_run_at INTEGER, last_manual_at INTEGER, claimed_by TEXT, lease_until INTEGER, heartbeat_at INTEGER,
 		prompt_digest TEXT, pinned_policy_hash TEXT, tool_allowlist TEXT, probe_spec TEXT
 	) STRICT`,
@@ -255,7 +260,7 @@ func (s *Store) CreatePinnedProbe(ctx context.Context, def Definitions, names []
 		if err != nil {
 			return err
 		}
-		return s.writePins(ctx, tx, Job{ID: id, Definitions: def, ProbeSpec: encoded}, names, auth)
+		return s.writePins(ctx, tx, Job{ID: id, Definitions: def, ProbeSpec: encoded, pinEnabled: true}, names, auth)
 	})
 	if err != nil {
 		return Job{}, err
@@ -275,9 +280,32 @@ func (s *Store) Update(ctx context.Context, id string, def Definitions) error {
 		def.Name, def.Prompt, now.UnixNano(), def.Schedule, next.UnixNano(), def.Schedule, id))
 }
 
-func (s *Store) SetEnabled(ctx context.Context, id string, enabled bool) error {
-	return one(s.db.Exec(ctx, `UPDATE scheduler_jobs SET enabled=?,updated_at=? WHERE id=?`,
-		enabled, s.now().UnixNano(), id))
+// SetEnabled authenticates the existing pin record before changing the
+// operator-controlled enabled flag. Repin clears an automatic pause.
+func (s *Store) SetEnabled(ctx context.Context, id string, enabled bool, auth authority.Authority) error {
+	return s.db.InTx(ctx, func(tx *state.Tx) error {
+		j, err := scanJob(tx.QueryRow(ctx, `SELECT `+jobColumns+` FROM scheduler_jobs WHERE id=?`, id))
+		if err != nil {
+			return err
+		}
+		if enabled && j.PauseReason != CodeNone {
+			return fmt.Errorf("job paused (%s); run %s", j.PauseReason, j.PauseFix)
+		}
+		ok, err := j.verifyPinMAC(ctx, auth)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%s; run jobs repin %s", PinsIntegrityFailed, id)
+		}
+		j.pinEnabled = enabled
+		mac, err := auth.RecordMAC(ctx, pinDomain, j.pinFields())
+		if err != nil {
+			return err
+		}
+		return one(tx.Exec(ctx, `UPDATE scheduler_jobs SET enabled=?,pin_mac=?,updated_at=? WHERE id=?`,
+			enabled, mac, s.now().UnixNano(), id))
+	})
 }
 
 // Remove deletes an idle job and its history.

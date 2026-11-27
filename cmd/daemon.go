@@ -89,7 +89,7 @@ func runDaemon(c *cobra.Command, _ []string) error {
 	notify, stopWebhook := newDaemonWebhook(cfg.Notifications.Webhook, auth, store, report).start(ctx)
 	err = store.Serve(ctx, runner, scheduler.WorkerOptions{
 		Slots: slots, OnError: func(err error) { report(err.Error()) },
-		BeforeClaim: beforeClaim, Notify: notify,
+		BeforeClaim: beforeClaim, Notify: notify, PinAuthority: auth,
 	})
 	stopWebhook()
 	if tripped != nil {
