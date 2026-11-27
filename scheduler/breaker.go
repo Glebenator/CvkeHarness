@@ -4,24 +4,37 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/glebenator/cvkeharness/state"
 )
 
 const (
-	// DefaultTokensPerRun caps the reservation for each model attempt.
-	DefaultTokensPerRun = 8_000
+	// DefaultTokensPerRun caps the reservation for each model attempt
+	// (scheduler.tokens_per_run). Input is re-sent on every request, so a
+	// run of a few tool calls already spends tens of thousands.
+	DefaultTokensPerRun = 100_000
 	// MinModelBudget is the smallest useful model allowance.
 	MinModelBudget = 256
 )
 
-// BreakerLimits apply per job within a UTC clock hour. A zero job override
-// inherits the global cap. A lowered global cap also bounds existing jobs.
+// BreakerLimits apply per job within a UTC clock hour; TokensPerRun bounds
+// each run. RunsPerHour counts probe-triggered runs only; TokensPerHour
+// bounds every job. A zero job override inherits the global cap. A lowered
+// global cap also bounds existing jobs.
 type BreakerLimits struct {
 	RunsPerHour   int `json:"runs_per_hour,omitempty"`
 	TokensPerHour int `json:"tokens_per_hour,omitempty"`
 	TokensPerRun  int `json:"tokens_per_run,omitempty"`
+}
+
+// RunCap is the per-run token cap after defaults.
+func (g BreakerLimits) RunCap() int {
+	if g.TokensPerRun > 0 {
+		return g.TokensPerRun
+	}
+	return DefaultTokensPerRun
 }
 
 func (g BreakerLimits) effective(p *ProbeSpec) BreakerLimits {
@@ -52,7 +65,7 @@ func readBreaker(ctx context.Context, db rowReader, id string, since time.Time, 
 	err := db.QueryRow(ctx, `SELECT count(*),coalesce(sum(a.tokens),0) FROM scheduler_model_attempts a
 		JOIN scheduler_runs r ON r.id=a.run_id WHERE r.job_id=? AND a.window=?`, id, since.Unix()).Scan(&b.LLMRuns, &b.Tokens)
 	if err == nil && ((limits.RunsPerHour > 0 && b.LLMRuns >= limits.RunsPerHour) ||
-		limits.TokensPerHour-b.Tokens < MinModelBudget) {
+		(limits.TokensPerHour > 0 && limits.TokensPerHour-b.Tokens < MinModelBudget)) {
 		until := since.Add(time.Hour)
 		b.OpenUntil = &until
 	}
@@ -111,11 +124,10 @@ func (s *Store) ReserveModelBudget(ctx context.Context, c Claim, global BreakerL
 			return err
 		}
 		if b.OpenUntil == nil {
-			cap := limits.TokensPerRun
-			if cap == 0 {
-				cap = DefaultTokensPerRun
+			budget = limits.RunCap()
+			if limits.TokensPerHour > 0 {
+				budget = min(budget, limits.TokensPerHour-b.Tokens)
 			}
-			budget = min(cap, limits.TokensPerHour-b.Tokens)
 			if err := leaseResult(tx.Exec(ctx, `INSERT INTO scheduler_model_attempts(claim_owner,run_id,window,tokens)
 				SELECT ?,r.id,?,? FROM scheduler_runs r JOIN scheduler_jobs j ON j.id=r.job_id
 				WHERE r.id=? AND r.status='running' AND j.id=? AND j.claimed_by=? AND j.lease_until>?`,
@@ -171,7 +183,14 @@ func reconcileModelBudget(ctx context.Context, tx *state.Tx, c Claim, r executio
 	return openBreaker(ctx, tx, c, at, b)
 }
 
-var (
-	ErrProbeSandboxUnavailable error = runRefusal{CodeSandbox, "Probe requires the Tier A sandbox. No probe was run."}
-	ErrModelTokenBudget        error = runRefusal{CodeTokenBudget, "Run reached its model token budget."}
-)
+var ErrProbeSandboxUnavailable error = runRefusal{CodeSandbox, "Probe requires the Tier A sandbox. No probe was run."}
+
+// TokenBudgetError reports a run that spent its reserved budget, naming the
+// setting that set it: the hourly cap when it left less than a full run.
+func TokenBudgetError(budget int, limits BreakerLimits) error {
+	setting := "scheduler.tokens_per_run"
+	if budget < limits.RunCap() {
+		setting = "scheduler.tokens_per_hour"
+	}
+	return runRefusal{CodeTokenBudget, fmt.Sprintf("Run stopped at its %d-token budget (%s). Raise it in config.yaml.", budget, setting)}
+}

@@ -40,8 +40,8 @@ cvkeharness config show   # Validate and print config with secrets masked
 | `env_passthrough` | list of string | `[]` | Extra environment variable names passed to Tier B subprocesses. Rejects `LD_*`, `DYLD_*`, `GIT_*`, shell startup hooks, harness-managed vars (`PATH`, `HOME`, `TMPDIR`, etc.), and any `env://` secret variable. |
 | `scheduler.approvals_per_run` | int | `3` | Maximum queued approval cycles per scheduled job run. |
 | `scheduler.probe_runs_per_hour` | int | `3` | Per-job UTC-hour cap on LLM diagnosis runs triggered by probe drift. |
-| `scheduler.tokens_per_run` | int | `8000` | Per-run token budget for probe-triggered diagnosis (minimum `256` if set). |
-| `scheduler.probe_tokens_per_hour` | int | `50000` | Per-job UTC-hour token budget for probe-triggered diagnosis. |
+| `scheduler.tokens_per_run` | int | `100000` | Per-run model token budget (input plus output) for every scheduled run (minimum `256` if set). |
+| `scheduler.tokens_per_hour` | int | `300000` | Per-job UTC-hour model token budget for every scheduled job. |
 | `notifications.webhook.url` | string | `""` | HTTP(S) endpoint for daemon notifications. Must use `https://`, except loopback addresses (`127.0.0.1`, `[::1]`, `localhost`) which may use `http://`. |
 | `notifications.webhook.secret_ref` | SecretRef | `""` | Optional shared secret used to sign webhook requests with `X-Cvkeharness-Signature: sha256=<hex>`. |
 | `tools.tavily_api_key` | SecretRef | `""` | When set, enables `web_search` and `web_fetch` tools. |
@@ -115,8 +115,8 @@ env_passthrough: []
 scheduler:
   approvals_per_run: 3
   probe_runs_per_hour: 3
-  tokens_per_run: 8000
-  probe_tokens_per_hour: 50000
+  tokens_per_run: 100000
+  tokens_per_hour: 300000
 
 notifications:
   webhook:

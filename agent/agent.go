@@ -33,6 +33,9 @@ const (
 	// operator decided and is consumed immediately; the thinking time is
 	// before minting.
 	DefaultGrantTTL = 10 * time.Second
+	// DefaultBudgetedMaxTokens caps each completion of a metered turn when
+	// MaxTokens is unset; the remaining budget lowers it further.
+	DefaultBudgetedMaxTokens = 8192
 	// approvalWindow is how long an approval request stays answerable.
 	approvalWindow = authority.MaxGrantTTL
 )
@@ -124,8 +127,9 @@ type Options struct {
 	MaxContextBytes int
 	// MaxTokens caps each completion (0: provider default).
 	MaxTokens int
-	// TokenBudget meters all primary requests in a turn. For providers that
-	// omit usage, each request draws down its allocated completion allowance.
+	// TokenBudget meters all primary requests in a turn: each completion is
+	// capped at min(MaxTokens, remaining budget). For providers that omit
+	// usage, each request draws down that whole completion cap.
 	TokenBudget int
 	// ToolTimeout bounds each tool run; ModelTimeout each model call;
 	// AdvisorTimeout each advisor call.
@@ -367,10 +371,10 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 			if remaining <= 0 {
 				return res, ErrTokenBudget
 			}
-			allowance := max(1, remaining/(a.opts.MaxSteps-res.Steps))
-			if maxTokens == 0 || maxTokens > allowance {
-				maxTokens = allowance
+			if maxTokens == 0 {
+				maxTokens = DefaultBudgetedMaxTokens
 			}
+			maxTokens = min(maxTokens, remaining)
 		}
 		resp, err := a.chat(ctx, maxTokens)
 		res.Steps++

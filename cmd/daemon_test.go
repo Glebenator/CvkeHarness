@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/scheduler"
 	"github.com/glebenator/cvkeharness/tools"
 )
@@ -281,5 +285,94 @@ func TestJobsShowFlagsMutatingPins(t *testing.T) {
 	code, out, errOut = runRootCmd(t, "jobs", "show", mutating)
 	if code != 0 || !strings.Contains(out, "Not read-only: shell (") || strings.Contains(out, "Not read-only: file_read") {
 		t.Fatalf("mutating pin not flagged (%d): %s %s", code, out, errOut)
+	}
+}
+
+// sseWithUsage appends an OpenAI usage chunk to a scripted stream body.
+func sseWithUsage(body string, prompt, completion int) string {
+	usage, _ := json.Marshal(map[string]any{"id": "c", "object": "chat.completion.chunk", "model": "test-model",
+		"choices": []any{}, "usage": map[string]any{"prompt_tokens": prompt, "completion_tokens": completion}})
+	return strings.TrimSuffix(body, "data: [DONE]\n\n") + "data: " + string(usage) + "\n\ndata: [DONE]\n\n"
+}
+
+func TestScheduledJobWithSmallToolCallsFitsDefaultBudget(t *testing.T) {
+	var replies []func(map[string]any) string
+	for i := range 4 {
+		name := fmt.Sprintf("f%d.txt", i)
+		replies = append(replies, func(map[string]any) string {
+			// Input is re-sent each request: roughly 3k tokens of context.
+			return sseWithUsage(sseToolCall(fmt.Sprintf("read-%d", i), "file_read", `{"path":"`+name+`"}`), 3000+200*i, 40)
+		})
+	}
+	replies = append(replies, func(map[string]any) string { return sseWithUsage(sseText("All four read."), 3900, 20) })
+	chat := &fakeChat{replies: replies}
+	srv := httptest.NewServer(chat)
+	defer srv.Close()
+	_, work := setupRunHome(t, srv, "target: {id: lab, environment: staging}\n")
+	for i := range 4 {
+		if err := os.WriteFile(filepath.Join(work, fmt.Sprintf("f%d.txt", i)), []byte("small\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	db, store, err := openJobs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	run, err := newDaemonRunner(db, store, work, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadJobConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := jobAuthority(ctx, db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := store.CreatePinnedProbe(ctx, scheduler.Definitions{Name: "Reads", Schedule: "every 1h", Prompt: "Read f0..f3."},
+		[]string{"file_read"}, nil, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RunNow(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var result scheduler.Result
+	var runErr error
+	if err := store.Serve(ctx, func(ctx context.Context, claim scheduler.Claim) (scheduler.Result, error) {
+		defer cancel()
+		result, runErr = run(ctx, claim)
+		return result, runErr
+	}, scheduler.WorkerOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if runErr != nil || result.Summary != "All four read." || result.Usage.ToolCalls != 4 {
+		t.Fatalf("scheduled result = %+v, %v", result, runErr)
+	}
+	chat.mu.Lock()
+	defer chat.mu.Unlock()
+	if len(chat.bodies) != 5 {
+		t.Fatalf("model requests = %d, want 5", len(chat.bodies))
+	}
+	for i, body := range chat.bodies {
+		if cap, _ := body["max_tokens"].(float64); int(cap) != agent.DefaultBudgetedMaxTokens {
+			t.Fatalf("request %d max_tokens = %v, want %d", i, body["max_tokens"], agent.DefaultBudgetedMaxTokens)
+		}
+	}
+}
+
+func TestScheduledTokenBudgetErrorNamesItsSetting(t *testing.T) {
+	limits := scheduler.BreakerLimits{TokensPerHour: 300_000}
+	if got := scheduler.TokenBudgetError(scheduler.DefaultTokensPerRun, limits).Error(); got !=
+		"Run stopped at its 100000-token budget (scheduler.tokens_per_run). Raise it in config.yaml." {
+		t.Fatalf("per-run message = %q", got)
+	}
+	if got := scheduler.TokenBudgetError(4000, limits).Error(); !strings.Contains(got, "(scheduler.tokens_per_hour)") {
+		t.Fatalf("hourly message = %q", got)
 	}
 }

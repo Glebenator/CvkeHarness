@@ -64,10 +64,13 @@ cvkeharness jobs add \
 - `--probe` takes a JSON array with an absolute executable path (up to 64 args, no shell). Probes run inside the **Tier A** sandbox with an 8 KiB output cap and timeout ≤ `1m` (default `5s`).
 - If the probe exits with `--probe-exit-code` (default `0`, range `0..255`) and stdout matches optional RE2 `--probe-stdout` (≤ 512 bytes), no model call is made.
 - On drift, the daemon starts a **tainted** diagnosis run (`scheduled_probe`), which engages the taint lock (all non-read actions are denied unattended).
-- **Per-job UTC-hour circuit breaker:** before the first model request, the daemon reserves against UTC-hour limits configured in `config.yaml` (or overridden per job with `--probe-runs-per-hour` / `--probe-tokens-per-hour`, never above the config caps):
-  - `scheduler.probe_runs_per_hour`: default `3`
-  - `scheduler.probe_tokens_per_hour`: default `50000`
-  - `scheduler.tokens_per_run`: default `8000` (minimum `256` if set)
+- **Per-job UTC-hour circuit breaker:** before the first model request, the daemon reserves against UTC-hour limits configured in `config.yaml` (or overridden per probe job with `--probe-runs-per-hour` / `--probe-tokens-per-hour`, never above the config caps):
+  - `scheduler.probe_runs_per_hour`: default `3` (probe-triggered runs only)
+  - `scheduler.tokens_per_hour`: default `300000` (every job, probe or not)
+
+## Token budget
+
+Every scheduled run, probe-triggered or not, reserves at most `scheduler.tokens_per_run` model tokens (input plus output, default `100000`, minimum `256` if set), less if the job's hourly allowance (`scheduler.tokens_per_hour`) has less left. Each request asks for at most 8192 completion tokens, never more than the budget left. A run that spends its budget fails with `Run stopped at its N-token budget (scheduler.tokens_per_run). Raise it in config.yaml.`; the message names `scheduler.tokens_per_hour` when the hourly cap set the budget.
 
 ## Deferred approvals and run statuses
 

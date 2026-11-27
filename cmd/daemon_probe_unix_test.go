@@ -48,7 +48,7 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer hook.Close()
-	_, work := setupRunHome(t, model, "scheduler: {probe_runs_per_hour: 1, probe_tokens_per_hour: 1000}\nnotifications: {webhook: {url: "+hook.URL+"}}\n")
+	_, work := setupRunHome(t, model, "scheduler: {probe_runs_per_hour: 1, tokens_per_hour: 100000}\nnotifications: {webhook: {url: "+hook.URL+"}}\n")
 	if err := os.WriteFile(filepath.Join(work, "diagnosis.txt"), []byte("diagnostic fixture\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

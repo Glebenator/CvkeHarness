@@ -128,7 +128,7 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 			return out, nil
 		}
 		if errors.Is(err, agent.ErrTokenBudget) {
-			return out, scheduler.ErrModelTokenBudget
+			return out, scheduler.TokenBudgetError(budget, limits)
 		}
 		if err != nil {
 			// Preserve scheduler's closed reasons from the replay journal.

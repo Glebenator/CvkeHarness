@@ -25,12 +25,12 @@ func addProbeFlags(c *cobra.Command) {
 	c.Flags().Duration("probe-timeout", 5*time.Second, "maximum probe duration")
 	c.Flags().Int("probe-exit-code", 0, "expected probe exit code")
 	c.Flags().String("probe-stdout", "", "RE2 pattern expected in probe stdout")
-	c.Flags().Int("probe-runs-per-hour", 0, "hourly drift attempts (0 inherits daemon configuration)")
-	c.Flags().Int("probe-tokens-per-hour", 0, "hourly drift tokens (0 inherits daemon configuration)")
+	c.Flags().Int("probe-runs-per-hour", 0, "hourly drift attempts (0 inherits scheduler.probe_runs_per_hour)")
+	c.Flags().Int("probe-tokens-per-hour", 0, "hourly model tokens for this probe job (0 inherits scheduler.tokens_per_hour)")
 }
 
 func schedulerLimits(cfg *config.Config) scheduler.BreakerLimits {
-	runs, tokens := cfg.Scheduler.EffectiveProbeLimits()
+	runs, tokens := cfg.Scheduler.EffectiveHourlyLimits()
 	return scheduler.BreakerLimits{RunsPerHour: runs, TokensPerHour: tokens, TokensPerRun: cfg.Scheduler.TokensPerRun}
 }
 

@@ -482,8 +482,8 @@ func (c *Config) Validate() error {
 	if c.Scheduler.ApprovalsPerRun < 0 {
 		return errors.New("scheduler.approvals_per_run must be non-negative")
 	}
-	if c.Scheduler.ProbeRunsPerHour < 0 || c.Scheduler.ProbeTokensPerHour < 0 {
-		return fmt.Errorf("%s: scheduler probe limits must be positive when set", loc)
+	if c.Scheduler.ProbeRunsPerHour < 0 || c.Scheduler.TokensPerHour < 0 {
+		return fmt.Errorf("%s: scheduler hourly limits must be positive when set", loc)
 	}
 	if w := c.Notifications.Webhook; w != nil {
 		if err := w.validate(); err != nil {
