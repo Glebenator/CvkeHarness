@@ -497,7 +497,15 @@ func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.
 	}
 	card.Action = name
 	card.Confined = false
+	// A fleet call's card names the hosts it reaches (never verified, PROD
+	// when a host is); any other generic call acts on the session host.
+	remote := card.Target
 	card.Target = approval.Target{Host: a.opts.Host}
+	_, fleet := tool.(*tools.RecoveryFleetTool)
+	fleet = fleet && reviewed != nil && remote.Host != "" && remote.Host != "localhost" && remote.Host != a.opts.Host
+	if fleet {
+		card.Target = approval.Target{Host: remote.Host, Environment: remote.Environment}
+	}
 	card.DryRun = card.DryRun && readOnly(effects)
 	// Show exactly the effects the grant binds.
 	card.Effects = effects
@@ -505,6 +513,9 @@ func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.
 	case *tools.RecoveryManageTool, *tools.RecoveryFleetTool:
 	default:
 		card.Operation = nil
+	}
+	if fleet {
+		return a.finalizeRemoteCard(card)
 	}
 	return a.finalizeCard(card)
 }
@@ -544,6 +555,22 @@ func (a *Agent) finalizeCard(card approval.EffectCard) approval.EffectCard {
 	}
 	card.Target.Environment = a.opts.Environment
 	card.Target.Verified = a.opts.TargetVerified && card.Target.Host == a.opts.Host
+	return a.finalizeTier(card)
+}
+
+// finalizeRemoteCard finalizes a card whose target is other hosts (a fleet
+// call): it keeps their name and environment and is never verified. A PROD
+// or suspicious session environment still sets Tier 2, without lending the
+// targets its badge.
+func (a *Agent) finalizeRemoteCard(card approval.EffectCard) approval.EffectCard {
+	card.Target.Verified = false
+	if prod, suspicious := approval.ClassifyEnvironment(a.opts.Environment); prod || suspicious {
+		card.Tier = approval.Tier2
+	}
+	return a.finalizeTier(card)
+}
+
+func (a *Agent) finalizeTier(card approval.EffectCard) approval.EffectCard {
 	card.Taint = a.taint.snapshot()
 	card.Tier = max(card.Tier, approval.Tier1)
 	if card.SalientTarget == "" {

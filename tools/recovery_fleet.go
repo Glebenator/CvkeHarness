@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -321,8 +322,8 @@ func (t *RecoveryFleetTool) Review(ctx context.Context, raw json.RawMessage) (ap
 			card.Summary += " on " + a.Host
 			card.Changes = append(card.Changes, approval.Change{Kind: approval.ChangeRemote, Subject: a.Host, Action: a.diagnostic().Verb, After: "read-only: " + strings.TrimPrefix(a.diagnostic().String(), recovery.FleetProtocol+" "+a.diagnostic().Verb+" ")})
 		}
-		card.Target.Host = t.cfg.Session.Host
 		card.Effects, err = t.Effects(raw)
+		card.Target = t.fleetTarget(card.Effects)
 		return card, err
 	}
 	b, err := t.batch(ctx, a)
@@ -330,8 +331,65 @@ func (t *RecoveryFleetTool) Review(ctx context.Context, raw json.RawMessage) (ap
 		return approval.EffectCard{}, err
 	}
 	card := FleetCard(a.Action, b)
-	card.Target.Host = t.cfg.Session.Host
+	card.Target = t.fleetTarget(card.Effects)
 	return card, nil
+}
+
+// fleetTarget is the card target of a call: the session host for a local
+// read of saved evidence; for a call that reaches fleet hosts (a remote.*
+// effect per host), the hosts themselves, never the controller. Such a
+// target is never verified (the controller's enrollment says nothing about
+// the targets) and is PROD when a host's name or pinned expected target
+// names a production environment (fleet hosts carry no environment label).
+func (t *RecoveryFleetTool) fleetTarget(effects []sp.Effect) approval.Target {
+	var hosts []string
+	for _, e := range effects {
+		if strings.HasPrefix(e.Setting, "remote.") && e.Target != "" && !slices.Contains(hosts, e.Target) {
+			hosts = append(hosts, e.Target)
+		}
+	}
+	if len(hosts) == 0 {
+		return approval.Target{Host: t.cfg.Session.Host}
+	}
+	expected := map[string]string{}
+	if t.cfg.Engine != nil {
+		for _, h := range t.cfg.Engine.FleetHosts() {
+			expected[h.Name] = h.ExpectedTarget
+		}
+	}
+	target := approval.Target{Host: fleetHeader(hosts)}
+	for _, h := range hosts {
+		for _, label := range []string{h, expected[h]} {
+			if prod, _ := approval.ClassifyEnvironment(label); prod {
+				target.Environment = "prod"
+			}
+		}
+	}
+	return target
+}
+
+// fleetHeader names up to three hosts and how many there are, within the
+// 64 bytes a card header shows.
+func fleetHeader(hosts []string) string {
+	shown := hosts[:min(3, len(hosts))]
+	head := "fleet " + strings.Join(shown, ", ")
+	if more := len(hosts) - len(shown); more > 0 {
+		head += fmt.Sprintf(" +%d more", more)
+	}
+	if len(head) > 48 {
+		head = "fleet " + hosts[0]
+		if len(head) > 48 {
+			head = "fleet"
+		}
+		if len(hosts) > 1 {
+			head += fmt.Sprintf(" +%d more", len(hosts)-1)
+		}
+	}
+	noun := "hosts"
+	if len(hosts) == 1 {
+		noun = "host"
+	}
+	return fmt.Sprintf("%s (%d %s)", head, len(hosts), noun)
 }
 
 // FleetPrepareCard is the card for preparing reviewed plans on their

@@ -281,3 +281,31 @@ func TestFleetRolloutMustFitTheToolDeadline(t *testing.T) {
 		t.Fatalf("over-budget batch apply: %v", err)
 	}
 }
+
+// Item 5: a fleet card's header names the hosts the call reaches, never the
+// controller: it is never verified, and PROD when a host is.
+func TestFleetCardTargetNamesTheHosts(t *testing.T) {
+	tool := &RecoveryFleetTool{cfg: RecoveryToolsConfig{Session: RecoverySession{Host: "controller"}}}
+	remote := func(hosts ...string) []sp.Effect {
+		var out []sp.Effect
+		for _, h := range hosts {
+			out = append(out, sp.Effect{Setting: sp.SettingRemoteMutation, Target: h})
+		}
+		return out
+	}
+	if got := tool.fleetTarget(recoveryFleetEffects("list", nil)); got != (approval.Target{Host: "controller"}) {
+		t.Fatalf("local listing target = %+v", got)
+	}
+	got := tool.fleetTarget(remote("web-1", "web-2", "web-1"))
+	if got != (approval.Target{Host: "fleet web-1, web-2 (2 hosts)"}) {
+		t.Fatalf("fleet target = %+v", got)
+	}
+	got = tool.fleetTarget(remote("web-1", "db-prod-2", "cache", "queue", "edge"))
+	if got.Host != "fleet web-1, db-prod-2, cache +2 more (5 hosts)" || got.Environment != "prod" || got.Verified {
+		t.Fatalf("fleet target with a PROD host = %+v", got)
+	}
+	long := strings.Repeat("h", 60)
+	if got := tool.fleetTarget(remote(long, "b")); len(got.Host) > 64 || !strings.HasSuffix(got.Host, "(2 hosts)") {
+		t.Fatalf("long host names: %q", got.Host)
+	}
+}

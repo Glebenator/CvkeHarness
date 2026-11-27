@@ -240,3 +240,28 @@ func TestVerifiedReadRule(t *testing.T) {
 		}
 	}
 }
+
+// Item 5: the dispatcher keeps a fleet card's own target (the hosts), never
+// verifies it, and a PROD session still forces Tier 2 without lending the
+// targets its badge; any other tool's card names the session host.
+func TestFleetCardKeepsItsTargets(t *testing.T) {
+	f := newFixture(t, fixtureConfig{})
+	f.opts.Host, f.opts.Environment, f.opts.TargetVerified = "controller", "staging", true
+	a := f.agent(t)
+	effects := []sp.Effect{{Setting: sp.SettingRemoteMutation, Target: "web-1"}}
+	reviewed := approval.EffectCard{Summary: "apply", Reversibility: approval.Recoverable, Tier: approval.Tier1,
+		Target: approval.Target{Host: "fleet web-1 (1 host)", Verified: true}}
+	card := a.genericCard(&tools.RecoveryFleetTool{}, "{}", &reviewed, effects)
+	if card.Target != (approval.Target{Host: "fleet web-1 (1 host)"}) || card.Tier != approval.Tier1 {
+		t.Fatalf("fleet card target %+v tier %v", card.Target, card.Tier)
+	}
+	other := a.genericCard(&fakeTool{name: "x"}, "{}", &reviewed, effects)
+	if other.Target != (approval.Target{Host: "controller", Environment: "staging", Verified: true}) {
+		t.Fatalf("other card target %+v", other.Target)
+	}
+	f.opts.Environment = "production"
+	card = f.agent(t).genericCard(&tools.RecoveryFleetTool{}, "{}", &reviewed, effects)
+	if card.Target.Environment != "" || card.Target.Verified || card.Tier != approval.Tier2 {
+		t.Fatalf("fleet card from a PROD controller: %+v tier %v", card.Target, card.Tier)
+	}
+}
