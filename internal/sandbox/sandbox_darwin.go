@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"golang.org/x/sys/unix"

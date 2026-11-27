@@ -1,13 +1,13 @@
 package shell
 
 import (
-	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"

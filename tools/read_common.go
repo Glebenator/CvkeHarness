@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/glebenator/cvkeharness/internal/osroot"
 	"io"
 	"os"
 	"os/exec"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/safefs"

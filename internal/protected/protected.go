@@ -16,13 +16,13 @@
 package protected
 
 import (
-	"github.com/glebenator/cvkeharness/internal/osroot"
 	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 

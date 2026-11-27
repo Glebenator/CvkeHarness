@@ -2,8 +2,9 @@ package config
 
 import (
 	"fmt"
-	"github.com/glebenator/cvkeharness/internal/osroot"
 	"path/filepath"
+
+	"github.com/glebenator/cvkeharness/internal/osroot"
 )
 
 const (

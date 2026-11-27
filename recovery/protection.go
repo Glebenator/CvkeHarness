@@ -2,10 +2,10 @@ package recovery
 
 import (
 	"fmt"
-	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path/filepath"
 
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )

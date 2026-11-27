@@ -3,11 +3,12 @@ package proc
 import (
 	"errors"
 	"fmt"
-	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/glebenator/cvkeharness/internal/osroot"
 )
 
 // DaemonSelectors are variables that point a client at a privileged daemon
