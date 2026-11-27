@@ -75,11 +75,13 @@ Every scheduled run, probe-triggered or not, reserves at most `scheduler.tokens_
 
 ## Deferred approvals and run statuses
 
-When an untainted scheduled job with `--allow-mutations` requests an action that policy gates with `ask`, the run transitions to `waiting_approval` and queues a signed approval request (up to `scheduler.approvals_per_run`, default `3` per run):
+When an untainted scheduled job with `--allow-mutations` requests an action that policy gates with `ask`, the run transitions to `waiting_approval` and queues a signed approval request (up to `scheduler.approvals_per_run`, default `5` per run):
 
 1. Inspect pending requests: `cvkeharness jobs approvals` (or open **2 Approvals** / **3 Jobs** in `cvkeharness tui`).
 2. Approve once: `cvkeharness jobs approve <approval-id>` on a terminal. Approving mints a single-use grant (TTL ≤ 15 minutes) and re-queues the job **from its prompt** so the next run can consume that exact grant.
 3. Reject: `cvkeharness jobs reject <approval-id>`.
+
+Every action the run already executed, approved or run without a card under `approval.allowed_changes: run`, is journaled in order. The replay serves those results instead of running them again only while the model repeats them in the same order; a replay that skips, reorders or changes an earlier action before reaching the newly approved one fails closed with `action_replay` and runs nothing further, so inspect the target before using `jobs run-now`.
 
 ### Run statuses
 
@@ -141,16 +143,17 @@ RestartPreventExitStatus=78
 # systemd copies it into this unit's credentials directory (%d, exported to
 # the daemon as $CREDENTIALS_DIRECTORY). config.yaml cannot expand %d, so set
 #   api_key: file:///run/user/1000/credentials/cvkeharness-scheduler.service/provider-key
-# The daemon accepts root-owned 0400/0440 credentials only inside the
-# directory $CREDENTIALS_DIRECTORY names; otherwise the file must be yours
-# with mode 0400 or 0600 like any file:// secret.
+# Inside the directory $CREDENTIALS_DIRECTORY names, the daemon accepts a
+# credential owned by root or by you with mode 0400 or 0440 (or yours with
+# 0600); anywhere else the file must be yours with mode 0400 or 0600 like
+# any file:// secret.
 
 [Install]
 WantedBy=default.target
 ```
 
 > **Tip:** Generated units use `WorkingDirectory=%h` (systemd) or `$HOME` (launchd). For a tighter default read scope, set `WorkingDirectory` to a dedicated directory or pass `--workdir /path/to/dir` to `daemon run`.
-> **Note on systemd `LoadCredential=`:** `daemon unit` prints your own uid in place of `1000`. A `file://` secret inside the service's credentials directory gets the systemd-credential rule (root-owned `0400`/`0440` accepted) only when `$CREDENTIALS_DIRECTORY` names exactly that directory, directly under `/run/credentials/` (system manager) or `/run/user/<your uid>/credentials/` (user manager; derived from the effective uid, never from `$XDG_RUNTIME_DIR`). Anywhere else, including a user-manager credential owned by you, the ordinary `file://` rule applies (owned by you, mode `0400` or `0600`). The user-manager location follows systemd's documented `$CREDENTIALS_DIRECTORY` semantics but was not verified against a live user manager for this release; if the daemon refuses the key, run `cvkeharness doctor` under the unit to see which rule refused it.
+> **Note on systemd `LoadCredential=`:** `daemon unit` prints your own uid in place of `1000`. A `file://` secret inside the service's credentials directory gets the systemd-credential rule (owned by root or by you with mode `0400` or `0440`, or by you with `0600`) only when `$CREDENTIALS_DIRECTORY` names exactly that directory, directly under `/run/credentials/` (system manager) or `/run/user/<your uid>/credentials/` (user manager; derived from the effective uid, never from `$XDG_RUNTIME_DIR`). Anywhere else, including a user-manager credential owned by you, the ordinary `file://` rule applies (owned by you, mode `0400` or `0600`). The user-manager location follows systemd's documented `$CREDENTIALS_DIRECTORY` semantics but was not verified against a live user manager for this release; if the daemon refuses the key, run `cvkeharness doctor` under the unit to see which rule refused it.
 
 ### macOS (`launchd`)
 

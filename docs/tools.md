@@ -10,7 +10,7 @@ With `approval.allowed_changes: ask`, verified reads can run without prompting. 
 - **Platforms:** Linux, macOS, Windows.
 - **What it does:** Reads line ranges or tails of regular text files. `max_bytes` limits content and `limits.output_bytes` caps the full result.
 - **What is refused and why:**
-  - Protected and credential paths (`~/.cvkeharness`, `~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`, keychains, `.env` secrets, private keys), token-bearing startup files (shell rc/profile/environment files, X session files, `.gitconfig`, `.config/git`, a repository's `.git/config` and `.git/config.*`), and Linux kernel pseudo-filesystems such as `/proc` and `/sys`. Other startup files, such as systemd user units, LaunchAgent plists, Git hooks, and `.git/HEAD`, can be read.
+  - Protected and credential paths (`~/.cvkeharness`, `~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.config/gh`, keychains, `.netrc`, `.npmrc`, `.pypirc`, `.env` secrets, private keys), token-bearing startup files (shell rc/profile/environment files, X session files, `.gitconfig`, `.config/git`, `.curlrc`, `.wgetrc`, a repository's `.git/config` and `.git/config.*`), and Linux kernel pseudo-filesystems such as `/proc` and `/sys`. Other startup files, such as systemd user units, LaunchAgent plists, Git hooks, and `.git/HEAD`, can be read.
   - Symlinks resolving into protected locations, binary, hard-linked or non-regular files, and paths containing hidden control characters.
 - **Taint:** Reading logs, known shared temp paths, or paths under `taint.untrusted_roots` taints the session. Linux and macOS also check file and ancestor ownership and group/world write permissions. Windows skips ownership and write-permission taint checks.
 
@@ -36,7 +36,7 @@ With `approval.allowed_changes: ask`, verified reads can run without prompting. 
 
 ## Mutating DevOps tools (Tier B)
 
-With `approval.allowed_changes: ask`, mutations require approval. `package_manage plan` is a verified dry run. `compose_manage plan` contacts registries and needs approval under the default policy. Crontab mutations always have an approval floor.
+With `approval.allowed_changes: ask`, mutations require approval. `package_manage plan` runs the package manager unconfined, so it is not a verified read: it needs approval under the default policy, its review runs nothing until then, and with the sandbox required it runs only with an approval. `compose_manage plan` needs approval under the default policy, and approving it is what lets it contact registries to resolve image tags. Crontab mutations always have an approval floor.
 
 ### `service_manage`
 - **Platforms:** Linux (`systemd`), macOS (`launchctl`).
@@ -47,7 +47,7 @@ With `approval.allowed_changes: ask`, mutations require approval. `package_manag
 ### `package_manage`
 - **Platforms:** Linux (`apt`, `dnf`), macOS (`brew`).
 - **What it does:** Plans, installs, upgrades, or removes OS packages. Linux mutations can optionally checkpoint a writable Btrfs root subvolume before applying when recovery is configured and can save the snapshot.
-- **Effects & policy:** `plan` emits `commands.read`. Mutations emit `system.package_changes`. APT and DNF mutations also emit `system.privilege_escalation`. Package managers can make network requests during these operations.
+- **Effects & policy:** `plan` emits `commands.read` and `commands.unknown` (the dry run runs unconfined), and `network.outbound` for DNF and Homebrew, which may refresh metadata. Mutations emit `system.package_changes`. APT and DNF mutations also emit `system.privilege_escalation`. Package managers can make network requests during these operations.
 - **What is refused and why:** Arbitrary flags, invalid package names, unsupported dry-run output, and protected package removals. Package managers use their configured repositories.
 - **Limits & taint:** Pre-change Btrfs snapshots require snapshot privileges. Restoring a root snapshot requires operator action. Transaction transcripts containing package manager output taint the session. Homebrew applies formula names without version pins. After a successful command, the tool checks listed keg versions and removals against the reviewed manifest and reports any mismatch or verification failure.
 
@@ -55,13 +55,14 @@ With `approval.allowed_changes: ask`, mutations require approval. `package_manag
 - **Platforms:** Linux, macOS (Docker Compose v2).
 - **What it does:** `plan` previews an update. `up` applies reviewed, digest-pinned images and checks service health. `restart` acts on named services and `stop` stops selected or all services.
 - **Effects & policy:** `plan` emits `commands.read` and `network.outbound`. Mutations emit `remote.container_changes`, and `up` also emits `network.outbound`. An `up` that changes a service with writable volumes escalates to **Tier 2**.
+- **Image tags:** before an approval the tool reads only local state (the compose spec, `docker compose ps`, local image inspection). It resolves a tag through its registry, with this host's registry credentials, only when the policy allows `network.outbound` without approval and the session has read no untrusted content, or when the operator approves a `plan` whose card names the registries; `up` then reuses those digests for 15 minutes. Otherwise `up` refuses a tag-only image: approve a `plan` first or pin it as `image@sha256:...`.
 - **Operator allowlists (`security.lists`):**
   - `compose.allow_project_roots` — exact project directories. For an eligible project under `/opt`, `/srv`, or `/var`, this waives the system-tree bind-mount rule for sources strictly inside that project. Other protected-path checks still apply.
   - `compose.allow_privileged`, `compose.allow_host_namespaces`, `compose.allow_cap_add`, `compose.allow_host_mounts`, `compose.allow_devices` — dangerous Compose features are **refused by default** unless explicitly listed here.
 - **`.env` rules and refusals:**
   - `.env` files must be real regular files (no symlinks, FIFOs, or escapes outside the project root).
   - `.env` (and an `include` `env_file`) **may not set** `COMPOSE_*`, `DOCKER_*`, or `BUILDKIT_*` keys that select the project, files, profiles, engine or platform (`COMPOSE_FILE`, `COMPOSE_PROFILES`, `COMPOSE_ENV_FILES`, `COMPOSE_REMOVE_ORPHANS`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_TLS*`, `DOCKER_CERT_PATH`, `DOCKER_DEFAULT_PLATFORM`, ...). Accepted: `COMPOSE_PROJECT_NAME` equal to the reviewed project (derived from the directory name), and the tuning variables `COMPOSE_ANSI`, `COMPOSE_HTTP_TIMEOUT`, `COMPOSE_IGNORE_ORPHANS`, `COMPOSE_MENU`, `COMPOSE_PARALLEL_LIMIT`, `COMPOSE_PROGRESS`, `COMPOSE_STATUS_STDOUT`, `BUILDKIT_PROGRESS`, `DOCKER_CLI_HINTS`.
-  - Referenced files (`include`, `extends`, `env_file`, `label_file`) must be spelled relative to the project directory. Compose resolves the project from a private `0700` snapshot of the verified bytes of the compose file and every referenced file (under `~/.cvkeharness/compose-snapshots`, removed after each review or run), so Compose resolves those files from reviewed bytes. Bind mounts and Compose secret/config files keep their real host paths. For `plan` and `up`, local build contexts on targeted services are refused.
+  - Referenced files (`include`, `extends`, `env_file`, `label_file`) must be spelled relative to the project directory. Compose resolves the project from a private `0700` snapshot of the verified bytes of the compose file and every referenced file (under `~/.cvkeharness/compose-snapshots`, removed after each review or run), so Compose resolves those files from reviewed bytes. Relative bind sources and secret/config files are resolved against the real project directory (an included or extended file against its own directory) before Compose sees them, `~` against your home; a host path taken from a variable (unless it starts with `/`) or another user's `~name` is refused. Every bind mount, read-only ones too, is listed on the card. For `plan` and `up`, local build contexts on targeted services are refused.
   - The Compose environment masker skips values shorter than 4 bytes and values of accepted project-name and tuning settings.
   - Passing `DOCKER_HOST`, `DOCKER_CONTEXT`, or `DOCKER_CONFIG` via `env_passthrough` makes `compose_manage` trust that container daemon/config.
   - The bind-mount gate refuses protected sources, home directories, and shell startup paths by default. An explicit `compose.allow_host_mounts` entry exempts that exact source from this gate.

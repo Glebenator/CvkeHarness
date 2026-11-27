@@ -64,6 +64,7 @@ Safety rules enforced on both CLI and tool mutations:
 
 ## Troubleshooting
 
+- **Errors before approval are generic:** a review that cannot find or uniquely match an entry says so without echoing crontab lines, hashes or candidate lists; an approved `list` shows them.
 - **`crontab` read refused in `sandbox: required` or scheduled jobs:** `crontab` is a set-ID helper that cannot run inside Tier A confinement. Use `cvkeharness cron list` directly on a terminal, or run interactively with `sandbox: preferred`.
 - **`@reboot` rejected:** `@reboot` is intentionally refused in v2.0. Use a standard 5-field schedule or `@hourly`/`@daily`/`@weekly`/`@monthly`/`@yearly`, or use a systemd/launchd service.
 - **External edit conflict during install:** Another program modified your crontab between review and installation. Re-run `cvkeharness cron list` to inspect the updated crontab and retry.

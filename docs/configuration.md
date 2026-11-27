@@ -38,7 +38,7 @@ cvkeharness config show   # Validate and print config with secrets masked
 | `security.lists` | map | `{}` | Operator allow/deny lists for services and Compose (see [Operator lists](#operator-lists)). |
 | `sandbox` | string | `preferred` (interactive) | `preferred` or `required`. There is no `off` mode. Unattended runs (`run --unattended` and scheduled jobs) always force `required`. |
 | `env_passthrough` | list of string | `[]` | Extra environment variable names available to Tier B tools that support passthrough. Rejects `LD_*`, `DYLD_*`, `GIT_*`, shell startup hooks, harness-managed vars (`PATH`, `HOME`, `TMPDIR`, etc.), and any `env://` secret variable. |
-| `scheduler.approvals_per_run` | int | `3` | Maximum queued approval cycles per scheduled job run. |
+| `scheduler.approvals_per_run` | int | `5` | Maximum queued approval cycles per scheduled job run. |
 | `scheduler.probe_runs_per_hour` | int | `3` | Per-job UTC-hour cap on LLM diagnosis runs triggered by probe drift. |
 | `scheduler.tokens_per_run` | int | `100000` | Per-run model token budget (input plus output) for every scheduled run (minimum `256` if set). |
 | `scheduler.tokens_per_hour` | int | `300000` | Per-job UTC-hour model token budget for every scheduled job. |
@@ -59,7 +59,7 @@ Plaintext API keys and tokens in `config.yaml` are always rejected. Resolved sec
 | Scheme | Platforms | Rules and behavior |
 | :--- | :--- | :--- |
 | `env://VAR` | Linux, macOS, Windows | Reads environment variable `VAR`. Automatically scrubbed from every child process (including `exec://` helpers) and rejected in `env_passthrough`. |
-| `file:///abs/path` | Linux, macOS (refused on Windows) | Reads a real, non-symlink, single-hard-link file owned by your user with mode `0600` or `0400` in trusted ancestor directories (max 64 KiB; trailing CR/LF trimmed). On Linux, root- or user-owned `0400`/`0440` files inside systemd's `$CREDENTIALS_DIRECTORY` are also accepted when it is a unit directory directly under `/run/credentials/` (system manager) or `/run/user/<euid>/credentials/` (user manager). |
+| `file:///abs/path` | Linux, macOS (refused on Windows) | Reads a real, non-symlink, single-hard-link file owned by your user with mode `0600` or `0400` in trusted ancestor directories (max 64 KiB; trailing CR/LF trimmed). On Linux, files inside systemd's `$CREDENTIALS_DIRECTORY` owned by root or by you with mode `0400` or `0440` (or by you with `0600`) are also accepted when it is a unit directory directly under `/run/credentials/` (system manager) or `/run/user/<euid>/credentials/` (user manager). |
 | `exec:///abs/path?arg=...` | Linux, macOS (refused on Windows) | Runs a trusted binary (root-owned system binary or user-owned in trusted directories) with fixed `argv` and no shell. Uses a clean Tier B environment with no `env_passthrough`, scrubbed `env://` vars, 5-second timeout, 64 KiB stdout cap, stderr discarded. Arguments that look like inline credentials are rejected. |
 | `keychain://service/account` | macOS only | Reads a generic password via `/usr/bin/security` (5-second timeout, 64 KiB cap). |
 
@@ -115,7 +115,7 @@ sandbox: preferred
 env_passthrough: []
 
 scheduler:
-  approvals_per_run: 3
+  approvals_per_run: 5
   probe_runs_per_hour: 3
   tokens_per_run: 100000
   tokens_per_hour: 300000

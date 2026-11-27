@@ -76,9 +76,10 @@ RestartPreventExitStatus=78
 # systemd copies it into this unit's credentials directory (%%d, exported to
 # the daemon as $CREDENTIALS_DIRECTORY). config.yaml cannot expand %%d, so set
 #   api_key: file://%[2]s/cvkeharness-scheduler.service/provider-key
-# The daemon accepts root-owned 0400/0440 credentials only inside the
-# directory $CREDENTIALS_DIRECTORY names; otherwise the file must be yours
-# with mode 0400 or 0600 like any file:// secret.
+# Inside the directory $CREDENTIALS_DIRECTORY names, the daemon accepts a
+# credential owned by root or by you with mode 0400 or 0440 (or yours with
+# 0600); anywhere else the file must be yours with mode 0400 or 0600 like
+# any file:// secret.
 
 [Install]
 WantedBy=default.target
