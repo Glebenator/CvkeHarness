@@ -13,30 +13,19 @@ import (
 )
 
 const (
-	// DefaultAnthropicBaseURL is used when AnthropicConfig.BaseURL is empty.
-	DefaultAnthropicBaseURL = "https://api.anthropic.com/v1"
-	anthropicVersion        = "2023-06-01"
-	// defaultAnthropicMaxTokens fills the API's required max_tokens when
-	// Request.MaxTokens is 0.
+	DefaultAnthropicBaseURL   = "https://api.anthropic.com/v1"
+	anthropicVersion          = "2023-06-01"
 	defaultAnthropicMaxTokens = 8192
 )
 
-// AnthropicConfig configures the Anthropic Messages API backend.
 type AnthropicConfig struct {
-	// BaseURL is the API root that /messages is appended to.
 	BaseURL string
-	// APIKey is the resolved x-api-key value.
-	APIKey string
-	// Client overrides the HTTP client; nil uses a default httputil.Client.
-	Client *httputil.Client
+	APIKey  string
+	Client  *httputil.Client
 }
 
-// Anthropic is a Messages API Provider. Stop reasons are normalised to the
-// chat-completions vocabulary ("stop", "tool_calls", "length") so the agent
-// loop sees one set of values across providers.
 type Anthropic struct{ ep endpoint }
 
-// NewAnthropic returns a Messages API provider.
 func NewAnthropic(cfg AnthropicConfig) *Anthropic {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
@@ -53,7 +42,6 @@ func NewAnthropic(cfg AnthropicConfig) *Anthropic {
 	return &Anthropic{ep: endpoint{name: "anthropic", url: base + "/messages", apiKey: cfg.APIKey, headers: headers, client: client}}
 }
 
-// Name implements Provider.
 func (p *Anthropic) Name() string { return p.ep.name }
 
 type anBlock struct {
@@ -94,8 +82,6 @@ type anUsage struct {
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 }
 
-// merge overlays the non-zero fields of u (message_delta carries cumulative
-// counts for the fields it reports).
 func (a *anUsage) merge(u *anUsage) {
 	if u == nil {
 		return
@@ -106,8 +92,6 @@ func (a *anUsage) merge(u *anUsage) {
 	a.CacheReadInputTokens = cmp.Or(u.CacheReadInputTokens, a.CacheReadInputTokens)
 }
 
-// usage reports total input (uncached + cache writes + cache reads), so
-// InputTokens means the same thing as for chat-completions providers.
 func (a anUsage) usage() Usage {
 	return Usage{
 		InputTokens:       a.InputTokens + a.CacheCreationInputTokens + a.CacheReadInputTokens,
@@ -123,7 +107,6 @@ type anResponse struct {
 	Usage      *anUsage  `json:"usage"`
 }
 
-// Chat implements Provider.
 func (p *Anthropic) Chat(ctx context.Context, req Request, onEvent func(Event)) (Response, error) {
 	wire, err := p.request(req, onEvent != nil)
 	if err != nil {
@@ -190,7 +173,6 @@ func (p *Anthropic) request(req Request, stream bool) (anRequest, error) {
 			if m.ToolCallID == "" {
 				return anRequest{}, fmt.Errorf("%s: tool message without tool_call_id", p.ep.name)
 			}
-			// Tool results travel in a user turn.
 			role = "user"
 			blocks = append(blocks, anBlock{Type: "tool_result", ToolUseID: m.ToolCallID, Content: m.Content})
 		default:
@@ -199,8 +181,6 @@ func (p *Anthropic) request(req Request, stream bool) (anRequest, error) {
 		if len(blocks) == 0 {
 			continue
 		}
-		// The API requires alternating roles, and every tool_result for one
-		// assistant turn must sit in the single following user turn.
 		if n := len(out.Messages); n > 0 && out.Messages[n-1].Role == role {
 			out.Messages[n-1].Content = append(out.Messages[n-1].Content, blocks...)
 			continue
@@ -330,8 +310,6 @@ func stopReason(s string) string {
 	return s
 }
 
-// objectOrEmpty returns raw when it is a JSON object, else {} (tool_use
-// input must be an object; non-object arguments were already invalid).
 func objectOrEmpty(raw json.RawMessage) json.RawMessage {
 	if t := bytes.TrimSpace(raw); len(t) > 0 && t[0] == '{' && json.Valid(t) {
 		return t

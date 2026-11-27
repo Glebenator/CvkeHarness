@@ -63,14 +63,10 @@ func savePolicyAck(ctx context.Context, tx *state.Tx, auth authority.Authority) 
 	if err != nil {
 		return err
 	}
-	// Track first use separately so deletion of the acknowledgment never
-	// turns an existing installation into a first daemon start.
 	_, err = tx.Exec(ctx, `INSERT INTO scheduler_policy_bootstrap(id) VALUES(1) ON CONFLICT DO NOTHING`)
 	return err
 }
 
-// InitializePolicy establishes the first daemon policy. Existing records
-// require verification and may only be replaced through AcknowledgePolicy.
 func (s *Store) InitializePolicy(ctx context.Context, auth authority.Authority) (PolicyAck, error) {
 	var ack PolicyAck
 	err := s.db.InTx(ctx, func(tx *state.Tx) error {

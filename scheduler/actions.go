@@ -11,16 +11,12 @@ import (
 
 const actionResultDomain = "scheduler.action.result/v1"
 
-// The tool output limit is at most 1 MiB. Leave room for JSON escaping and
-// the result frame, while bounding any other metadata a tool can return.
 const maxActionResultBytes = 8 << 20
 
 func actionReplayFailure() error {
 	return runRefusal{CodeActionReplay, "Could not safely replay an approved action. It may have partly run. Inspect the target before retrying."}
 }
 
-// ReplayApprovedAction retrieves an authenticated result from this run.
-// An action with a start marker but no verified result is unsafe to repeat.
 func (b *QueueBroker) ReplayApprovedAction(ctx context.Context, key string) ([]byte, error) {
 	var result []byte
 	var signature, receipt, policy string
@@ -37,7 +33,6 @@ func (b *QueueBroker) ReplayApprovedAction(ctx context.Context, key string) ([]b
 	return result, nil
 }
 
-// BeginApprovedAction persists the start marker before invoking a tool.
 func (b *QueueBroker) BeginApprovedAction(ctx context.Context, key, grant string) error {
 	err := b.store.db.InTx(ctx, func(tx *state.Tx) error {
 		return leaseResult(tx.Exec(ctx, `INSERT INTO scheduler_actions(run_id,action_key,grant_id)
@@ -52,7 +47,6 @@ func (b *QueueBroker) BeginApprovedAction(ctx context.Context, key, grant string
 	return nil
 }
 
-// FinishApprovedAction seals the model-facing result, including its taint.
 func (b *QueueBroker) FinishApprovedAction(ctx context.Context, key string, result []byte) error {
 	if len(result) == 0 || len(result) > maxActionResultBytes {
 		return actionReplayFailure()

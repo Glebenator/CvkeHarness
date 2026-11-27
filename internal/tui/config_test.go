@@ -62,7 +62,6 @@ func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 				resolveCalls.Add(1)
 			}
 			rep := stubDoctorOK(home, cfgDir)(ctx, noResolve)
-			// Inject one problem with next step in the top Sandbox group so it renders immediately.
 			rep.Checks = append([]doctor.Check{{
 				Group: "Sandbox", ID: "sandbox.extra", Name: "Test problem",
 				Status: doctor.StatusProblem, Message: "example check failed", NextStep: "Fix example setting.",
@@ -79,7 +78,6 @@ func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 		Height: 30,
 	})
 
-	// Entering Config view runs doctor with --no-resolve (opt-in helper verification).
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
 	if resolveCalls.Load() != 0 {
 		t.Fatalf("secret helpers ran without opt-in (calls=%d)", resolveCalls.Load())
@@ -100,18 +98,15 @@ func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 			t.Fatalf("Config/Doctor view missing %q:\n%s", want, frame)
 		}
 	}
-	// Secret value and its exact length (50) must never appear.
 	if strings.Contains(frame, rawSecret) || strings.Contains(frame, fmt.Sprintf("%d", len(rawSecret))) {
 		t.Fatalf("Config/Doctor leaked secret value or length:\n%s", frame)
 	}
 
-	// Pressing 'r' still uses --no-resolve.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
 	if resolveCalls.Load() != 0 {
 		t.Fatalf("refresh ran secret helpers without 'v' (calls=%d)", resolveCalls.Load())
 	}
 
-	// Pressing 'v' opts into secret helper verification.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
 	if resolveCalls.Load() != 1 {
 		t.Fatalf("pressing 'v' did not run secret helper verification (calls=%d)", resolveCalls.Load())
@@ -144,7 +139,6 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 	})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
 
-	// Open profile picker with 'p', move up to extra_strict, press Enter.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	if !s.HasModal() || !strings.Contains(s.View(), "Select Security Profile") {
 		t.Fatalf("expected profile picker modal:\n%s", s.View())
@@ -152,7 +146,6 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 	sendKey(s, tea.KeyMsg{Type: tea.KeyUp})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Explicit confirmation modal must state policy hash change & pinned jobs repinning.
 	confirmFrame := s.View()
 	for _, want := range []string{"Change security profile?", "The policy hash changes", "2 scheduled job(s) are pinned", "jobs repin", "policy ack"} {
 		if !strings.Contains(confirmFrame, want) {
@@ -160,7 +153,6 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 		}
 	}
 
-	// Cancelling must leave config.yaml unchanged.
 	clk.Advance(tui.DefaultInputGuard)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
 	loaded, err := config.LoadFromDir(cfgDir)
@@ -168,7 +160,6 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 		t.Fatalf("cancelled profile change mutated config: %+v (err=%v)", loaded, err)
 	}
 
-	// Confirming writes through config.SaveToDir and updates status bar.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyUp})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
@@ -244,8 +235,6 @@ func TestConfigDoctorGoldenSnapshots(t *testing.T) {
 	}
 }
 
-// openProfileConfirm drives Config → p → extra_strict and returns the
-// confirmation frame.
 func openProfileConfirm(t *testing.T, s *tui.Shell) string {
 	t.Helper()
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
@@ -259,9 +248,6 @@ func openProfileConfirm(t *testing.T, s *tui.Shell) string {
 	return s.View()
 }
 
-// TestConfigProfileChangeClearsOverrides is C4.2: switching profile goes
-// through ApplyProfile, so less_strict + filesystem.delete: allow →
-// extra_strict does not keep the override, and the dialog says so.
 func TestConfigProfileChangeClearsOverrides(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	cfg := writeSampleV2Config(t, cfgDir, sp.ProfileLessStrict, false)
@@ -303,7 +289,6 @@ func TestConfigProfileChangeClearsOverrides(t *testing.T) {
 	}
 }
 
-// heldRunner holds a turn open until release is closed.
 type heldRunner struct{ release chan struct{} }
 
 func (b heldRunner) Run(ctx context.Context, _ string) (agent.TurnResult, error) {
@@ -315,8 +300,6 @@ func (b heldRunner) Run(ctx context.Context, _ string) (agent.TurnResult, error)
 }
 func (heldRunner) Taint() []approval.TaintSource { return nil }
 
-// TestConfigProfileChangeRefusedWhileBusy is C4: the profile cannot change
-// while a turn is running, and the reason is shown.
 func TestConfigProfileChangeRefusedWhileBusy(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
@@ -349,9 +332,6 @@ func TestConfigProfileChangeRefusedWhileBusy(t *testing.T) {
 	}
 }
 
-// TestConfigReloadRebuildFailureBlocksChat is QC1: if the session cannot be
-// rebuilt for the new policy, Chat refuses turns instead of running the
-// old one, and the status bar does not claim a profile.
 func TestConfigReloadRebuildFailureBlocksChat(t *testing.T) {
 	th := plainTheme()
 	var ran atomic.Int32
@@ -373,7 +353,6 @@ func TestConfigReloadRebuildFailureBlocksChat(t *testing.T) {
 	if ran.Load() != 0 || !strings.Contains(frame, "Chat is blocked") {
 		t.Fatalf("turn ran on the old session after a failed rebuild (runs %d):\n%s", ran.Load(), frame)
 	}
-	// n7: the cause is shown once; later messages get a one-line pointer.
 	s.Update(tui.SubmitPromptMsg{Prompt: "again"})
 	if frame := s.View(); strings.Count(frame, "database is locked") != 1 || strings.Count(frame, "Chat is blocked (see above).") != 2 {
 		t.Fatalf("blocked chat repeated its cause:\n%s", frame)
@@ -388,8 +367,6 @@ func (c countingRunner) Run(context.Context, string) (agent.TurnResult, error) {
 }
 func (countingRunner) Taint() []approval.TaintSource { return nil }
 
-// TestConfirmModalInputGuardAndPaste is I4: a double Enter (type-ahead) and
-// pasted text cannot answer a confirmation dialog.
 func TestConfirmModalInputGuardAndPaste(t *testing.T) {
 	clk := newFakeClock()
 	th := plainTheme()
@@ -402,7 +379,6 @@ func TestConfirmModalInputGuardAndPaste(t *testing.T) {
 		})})
 	}
 	open()
-	// Enter before the dialog was ever drawn, then right after it was.
 	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	_ = s.View()
 	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -424,8 +400,6 @@ func TestConfirmModalInputGuardAndPaste(t *testing.T) {
 	}
 }
 
-// TestConfirmModalNeverHidesPrompt: a dialog taller than the terminal keeps
-// its prompt, says how much is hidden and refuses to confirm.
 func TestConfirmModalNeverHidesPrompt(t *testing.T) {
 	clk := newFakeClock()
 	th := plainTheme()
@@ -452,8 +426,6 @@ func TestConfirmModalNeverHidesPrompt(t *testing.T) {
 	}
 }
 
-// TestConfigDoctorWrapsMessagesAndNextSteps is m3: long doctor messages and
-// their next steps wrap instead of being clipped.
 func TestConfigDoctorWrapsMessagesAndNextSteps(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
@@ -477,8 +449,6 @@ func TestConfigDoctorWrapsMessagesAndNextSteps(t *testing.T) {
 	}
 }
 
-// TestF1OpensHelpWhileDrafting is m3: "?" is a character in a draft, F1
-// opens help everywhere and the footer says so.
 func TestF1OpensHelpWhileDrafting(t *testing.T) {
 	th := plainTheme()
 	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 100, Height: 30})
@@ -499,8 +469,6 @@ func TestF1OpensHelpWhileDrafting(t *testing.T) {
 	}
 }
 
-// Wording: Esc cancels with "Cancelling turn."; Ctrl+C is mentioned only
-// when Ctrl+C started the cancel.
 func TestCancelNoticeMentionsCtrlCOnlyAfterCtrlC(t *testing.T) {
 	for _, tc := range []struct {
 		key        tea.KeyMsg

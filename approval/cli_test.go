@@ -75,7 +75,7 @@ func sampleTier2Request() Request {
 				{Setting: securitypolicy.SettingFileOverwrite, Detail: "rewrite compose file", Target: "/srv/db/compose.yaml"},
 			},
 			Reversibility: Recoverable,
-			Tier:          Tier1, // broker must raise to Tier2
+			Tier:          Tier1,
 			SalientTarget: "postgres",
 		},
 	}
@@ -177,7 +177,6 @@ func TestFormatCardGolden(t *testing.T) {
 
 func TestCLIBrokerTier0NoPrompt(t *testing.T) {
 	var out bytes.Buffer
-	// Deliberately non-interactive and nil reader: Tier 0 never prompts.
 	broker := NewCLIBroker(nil, &out)
 	req := Request{
 		ID: "req-read",
@@ -232,7 +231,7 @@ func TestCLIBrokerTier1SingleKey(t *testing.T) {
 				WithClock(func() time.Time { return fixedNow }),
 			)
 			req := sampleTier1Request()
-			req.Card.Tier = Tier0 // broker must raise to Tier1
+			req.Card.Tier = Tier0
 
 			dec, err := broker.Decide(context.Background(), req)
 			if err != nil {
@@ -480,10 +479,6 @@ func TestCLIBrokerSpoofingResistance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decide error: %v", err)
 	}
-	// Every candidate confirmation string (salient target, subject, effect
-	// target, host) was altered by sanitization or carries hidden characters,
-	// so there is nothing unambiguous to re-type: the request cannot be
-	// approved from this prompt, even by typing the sanitized display form.
 	if dec.Tier != Tier2 || dec.Outcome != Rejected {
 		t.Fatalf("Decide = %+v, want Rejected at Tier2 (no acceptable salient target)", dec)
 	}
@@ -510,7 +505,6 @@ func TestCLIBrokerSpoofingResistance(t *testing.T) {
 		}
 	}
 
-	// Verify forged single-line headers cannot appear as top-level lines.
 	lines := strings.Split(rendered, "\n")
 	targetLines := 0
 	reversibilityLines := 0
@@ -537,7 +531,6 @@ func TestCLIBrokerSpoofingResistance(t *testing.T) {
 	if !strings.Contains(rendered, "[TAINTED BY: web_fetch:evil.example [CLEAN]]") {
 		t.Errorf("expected sanitized single-line taint banner in:\n%s", rendered)
 	}
-	// Verify multiline command / diff lines are indented and cannot forge top-level lines.
 	if !strings.Contains(rendered, "  Target: localhost · dev (verified)") {
 		t.Errorf("expected multiline command line to remain indented:\n%s", rendered)
 	}
@@ -633,8 +626,6 @@ func TestPackagesNeverTouchProcessStdio(t *testing.T) {
 	}
 }
 
-// lateReader calls onRead before serving each Read, so a test can move the
-// clock or cancel the context while the operator is typing.
 type lateReader struct {
 	r      io.Reader
 	onRead func()
@@ -689,15 +680,13 @@ func TestCLIBrokerRechecksBeforeApproving(t *testing.T) {
 }
 
 func TestCLIBrokerFlushesBeforeReading(t *testing.T) {
-	// The flush hook stands in for tcflush: it discards whatever the operator
-	// typed before the prompt became active.
 	in := strings.NewReader("a\nx\n")
 	var out bytes.Buffer
 	flushes := 0
 	broker := NewCLIBroker(in, &out, withInteractive(true), WithClock(func() time.Time { return fixedNow }),
 		withInputFlush(func() error {
 			flushes++
-			_, _ = in.Seek(2, io.SeekStart) // drop the queued "a\n"
+			_, _ = in.Seek(2, io.SeekStart)
 			return nil
 		}))
 	dec, err := broker.Decide(context.Background(), sampleTier1Request())
@@ -717,7 +706,6 @@ func TestCLIBrokerFlushesBeforeReading(t *testing.T) {
 }
 
 func TestCLIBrokerSerializesPrompts(t *testing.T) {
-	// Two concurrent requests must not interleave their cards or share input.
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	var out syncWriter
@@ -766,7 +754,6 @@ func (s *syncWriter) String() string {
 	return s.buf.String()
 }
 
-// n4: an operator card names this machine instead of "unknown host".
 func TestFormatCardLocalOperatorTarget(t *testing.T) {
 	req := sampleTier1Request()
 	req.Card.Target = Target{Host: "lab-mac", Local: true}

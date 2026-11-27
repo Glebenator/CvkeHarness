@@ -62,19 +62,16 @@ var (
 	weekdays = [...]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
 )
 
-// Config configures a Client (zero value uses runtime.GOOS and proc.TrustedPath).
 type Config struct {
 	TrustedPath []string
-	// StateDir holds the shared writer lock. Set it for harness installations.
-	StateDir string
-	Binary   string
-	Env      proc.EnvOptions
-	Timeout  time.Duration
-	MaxBytes int
-	GOOS     string
+	StateDir    string
+	Binary      string
+	Env         proc.EnvOptions
+	Timeout     time.Duration
+	MaxBytes    int
+	GOOS        string
 }
 
-// Client reads and mutates the invoking user's crontab.
 type Client struct {
 	trustedPath []string
 	stateDir    string
@@ -85,7 +82,6 @@ type Client struct {
 	goos        string
 }
 
-// Entry is one active cron entry parsed from a crontab.
 type Entry struct {
 	ID       string `json:"id,omitempty"`
 	Name     string `json:"name,omitempty"`
@@ -97,32 +93,24 @@ type Entry struct {
 	Hash     string `json:"hash"`
 }
 
-// UnmanagedLine is a line outside any managed block.
 type UnmanagedLine struct {
 	Line int    `json:"line"`
 	Text string `json:"text"`
 }
 
-// EnvAssignment is a NAME=VALUE line of a crontab. cron applies it to every
-// entry below it (a later assignment of the same name replaces it).
 type EnvAssignment struct {
 	Line  int    `json:"line"`
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
 
-// Snapshot is a parsed point-in-time crontab and its exact SHA-256 digest.
 type Snapshot struct {
 	Content, Digest string
 	Entries         []Entry
 	UnmanagedLines  []UnmanagedLine
-	// Env lists the environment assignments in file order.
-	Env []EnvAssignment
+	Env             []EnvAssignment
 }
 
-// EnvAt returns the assignments in effect for an entry on 1-based line
-// (those above it, the last one of each name), in file order. line <= 0
-// means an entry appended at the end of the crontab.
 func (s Snapshot) EnvAt(line int) []EnvAssignment {
 	last := map[string]int{}
 	for i, a := range s.Env {
@@ -139,36 +127,25 @@ func (s Snapshot) EnvAt(line int) []EnvAssignment {
 	return out
 }
 
-// Target selects one entry by exactly one of ID, Hash, or 1-based Line (+ CrontabDigest).
 type Target struct {
 	ID, Hash, CrontabDigest string
 	Line                    int
 }
 
-// Plan is a prepared crontab mutation ready for review and CAS Apply.
 type Plan struct {
 	Action, BaseDigest, NewDigest, OldContent, NewContent string
 	Entry, Previous                                       Entry
-	// Env is the crontab environment in effect for the entry (added,
-	// updated or removed): the assignments above it.
-	Env []EnvAssignment
+	Env                                                   []EnvAssignment
 }
 
-// Digest binds the plan to the exact crontab it was prepared against and
-// the exact crontab it installs: sha256(BaseDigest + ":" + NewDigest).
 func (p Plan) Digest() string { return Digest(p.BaseDigest + ":" + p.NewDigest) }
 
-// EntryID derives the id of a new managed entry from the crontab it is
-// added to and the request, so the same request against the same crontab
-// always names the same entry.
 func EntryID(baseDigest, name, schedule, command string) string {
 	return Digest("cvkeharness-cron-id/v1\x00" + baseDigest + "\x00" + name + "\x00" + schedule + "\x00" + command)[:12]
 }
 
-// SupportedOS reports whether OS user crontab is supported on goos.
 func SupportedOS(goos string) bool { return goos != "windows" }
 
-// New creates a Client after validating cfg.
 func New(cfg Config) (*Client, error) {
 	for _, dir := range cfg.TrustedPath {
 		if !filepath.IsAbs(dir) {
@@ -185,10 +162,8 @@ func New(cfg Config) (*Client, error) {
 	}, nil
 }
 
-// Supported reports whether this client's target OS supports user crontabs.
 func (c *Client) Supported() bool { return SupportedOS(c.goos) }
 
-// Read fetches the current user's crontab via crontab -l and parses it.
 func (c *Client) Read(ctx context.Context) (Snapshot, error) {
 	if !c.Supported() {
 		return Snapshot{}, ErrUnsupportedPlatform
@@ -200,7 +175,6 @@ func (c *Client) Read(ctx context.Context) (Snapshot, error) {
 	return Parse(raw), nil
 }
 
-// PrepareAdd validates inputs and prepares a plan adding a new managed entry.
 func (c *Client) PrepareAdd(ctx context.Context, name, schedule, command string) (Plan, error) {
 	if err := ValidateName(name); err != nil {
 		return Plan{}, err
@@ -230,7 +204,6 @@ func (c *Client) PrepareAdd(ctx context.Context, name, schedule, command string)
 	return Plan{"add", snap.Digest, Digest(next), snap.Content, next, entry, Entry{}, snap.EnvAt(0)}, nil
 }
 
-// PrepareUpdate validates inputs and prepares a plan updating one targeted entry.
 func (c *Client) PrepareUpdate(ctx context.Context, target Target, schedule, command, name string) (Plan, error) {
 	if err := ValidateTarget(target); err != nil {
 		return Plan{}, err
@@ -263,7 +236,6 @@ func (c *Client) PrepareUpdate(ctx context.Context, target Target, schedule, com
 	return Plan{"update", snap.Digest, Digest(next), snap.Content, next, upd, prev, snap.EnvAt(prev.Line)}, nil
 }
 
-// PrepareRemove validates target and prepares a plan deleting one entry.
 func (c *Client) PrepareRemove(ctx context.Context, target Target) (Plan, error) {
 	if err := ValidateTarget(target); err != nil {
 		return Plan{}, err
@@ -290,10 +262,6 @@ func (c *Client) readTarget(ctx context.Context, target Target) (Snapshot, Entry
 	return snap, entry, err
 }
 
-// Apply verifies plan.BaseDigest via crontab -l before installing via crontab -,
-// then re-reads crontab -l to verify plan.NewDigest. Harness writers sharing
-// a state directory hold its lock across all three steps. External editors
-// can still write between the final pre-install read and installation.
 func (c *Client) Apply(ctx context.Context, plan Plan) error {
 	if !c.Supported() {
 		return ErrUnsupportedPlatform
@@ -405,18 +373,15 @@ func (c *Client) readRaw(ctx context.Context) (string, error) {
 	return string(res.Stdout), nil
 }
 
-// Digest returns the lowercase 64-hex SHA-256 of content.
 func Digest(content string) string {
 	s := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(s[:])
 }
 
-// CanonicalHash returns the 64-hex SHA-256 of "<schedule> <command>".
 func CanonicalHash(schedule, command string) string {
 	return Digest(strings.TrimSpace(schedule) + " " + strings.TrimSpace(command))
 }
 
-// ValidateName enforces a 3–64 char ASCII identifier ([A-Za-z0-9][A-Za-z0-9._-]*).
 func ValidateName(name string) error {
 	if !nameRe.MatchString(name) {
 		return errors.New("cron entry name must be 3 to 64 ASCII characters starting with a letter or digit (allowed: A-Z, a-z, 0-9, '.', '_', '-')")
@@ -424,7 +389,6 @@ func ValidateName(name string) error {
 	return nil
 }
 
-// ValidateSchedule validates a 5-field cron schedule or recurring @-macro (@reboot refused).
 func ValidateSchedule(schedule string) (string, error) {
 	if err := checkNoControls(schedule, "cron schedule"); err != nil {
 		return "", err
@@ -458,7 +422,6 @@ func parseSchedule(trimmed string, allowReboot bool) (string, error) {
 	return strings.Join(fields, " "), nil
 }
 
-// ValidateCommand checks single-line UTF-8 text with no controls and no unescaped '%'.
 func ValidateCommand(command string) (string, error) {
 	if err := checkNoControls(command, "cron command"); err != nil {
 		return "", err
@@ -479,7 +442,6 @@ func ValidateCommand(command string) (string, error) {
 	return trimmed, nil
 }
 
-// UnescapePercent converts cron-escaped "\%" to "%" for shell classification.
 func UnescapePercent(command string) string { return strings.ReplaceAll(command, `\%`, "%") }
 
 func validateSchedCmd(schedule, command string) (string, string, error) {
@@ -491,7 +453,6 @@ func validateSchedCmd(schedule, command string) (string, string, error) {
 	return s, c, err
 }
 
-// ValidateTarget checks that target specifies exactly one valid selector.
 func ValidateTarget(t Target) error {
 	n := 0
 	for _, set := range []bool{t.ID != "", t.Hash != "", t.Line != 0} {
@@ -517,7 +478,6 @@ func ValidateTarget(t Target) error {
 	return nil
 }
 
-// Parse extracts managed and unmanaged entries and preserves unmanaged lines.
 func Parse(content string) Snapshot {
 	snap, lines := Snapshot{Content: content, Digest: Digest(content)}, splitRawLines(content)
 	for i := 0; i < len(lines); i++ {
@@ -542,7 +502,6 @@ func Parse(content string) Snapshot {
 	return snap
 }
 
-// ResolveTarget finds the single entry matching target or refuses listing candidates.
 func ResolveTarget(snap Snapshot, target Target) (Entry, error) {
 	if err := ValidateTarget(target); err != nil {
 		return Entry{}, err
@@ -567,7 +526,6 @@ func ResolveTarget(snap Snapshot, target Target) (Entry, error) {
 	return matches[0], nil
 }
 
-// DescribeSchedule renders a cron schedule in plain words.
 func DescribeSchedule(schedule string) string {
 	trimmed := strings.TrimSpace(schedule)
 	if desc, ok := macros[strings.ToLower(trimmed)]; ok {
@@ -640,9 +598,6 @@ func joinRawLines(lines []rawLine) string {
 	return b.String()
 }
 
-// parseEnvLine recognises a crontab environment assignment the way cron
-// does: NAME = VALUE with optional blanks around '=', the name and the value
-// optionally quoted. A line whose text before '=' holds a blank is an entry.
 func parseEnvLine(line string) (string, string, bool) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {

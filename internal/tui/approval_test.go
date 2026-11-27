@@ -72,8 +72,6 @@ func sendRunes(s *tui.Shell, text string) {
 	}
 }
 
-// reviewWholeCard pages through the open approval modal until every body
-// line has been on screen, as Tier 2 approval requires.
 func reviewWholeCard(t *testing.T, s *tui.Shell) {
 	t.Helper()
 	for range 200 {
@@ -249,26 +247,22 @@ func TestTier1ApproveRejectAndTypeAheadGuard(t *testing.T) {
 			t.Fatalf("Approvals badge = %q, want 1", badge)
 		}
 
-		// Key sent BEFORE first render must be ignored.
 		s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 		if !s.HasModal() {
 			t.Fatal("key sent before first render should be ignored")
 		}
 
-		// First render starts the guard timer.
 		frame := s.View()
 		if !strings.Contains(frame, "Approve once") || !strings.Contains(frame, "[web-01 · STAGING]") {
 			t.Fatalf("expected Tier 1 modal with persistent status bar:\n%s", frame)
 		}
 
-		// Key sent within guard interval must be ignored.
 		clk.Advance(tui.DefaultInputGuard / 2)
 		s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 		if !s.HasModal() {
 			t.Fatal("key sent inside guard interval should be ignored")
 		}
 
-		// Once guard elapses, 'a' approves once.
 		clk.Advance(tui.DefaultInputGuard)
 		s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 		if s.HasModal() {
@@ -349,7 +343,6 @@ func TestTier2SalientTargetMatchingAndRefusal(t *testing.T) {
 	_ = s.View()
 	clk.Advance(tui.DefaultInputGuard)
 
-	// Bare 'a', 'y', Enter on empty, wrong name, wrong case, look-alike, and prefix must all fail to approve.
 	attempts := []struct {
 		label string
 		text  string
@@ -383,8 +376,6 @@ func TestTier2SalientTargetMatchingAndRefusal(t *testing.T) {
 		}
 	}
 
-	// Exact target shows [matches]; Enter approves once the whole card has
-	// been on screen.
 	s.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
 	sendRunes(s, wantTarget)
 	if frame := s.View(); !strings.Contains(frame, "[matches]") {
@@ -405,7 +396,6 @@ func TestTier2NoAcceptableTargetCannotApprove(t *testing.T) {
 	s := newApprovalShell(clk, broker, plainTheme(), 100, 30)
 	defer s.Close()
 
-	// Host and subject are both unacceptable ("ok" is <3 chars and reserved).
 	req := approval.Request{
 		ID: "req-notarget",
 		Card: approval.EffectCard{
@@ -432,12 +422,10 @@ func TestTier2NoAcceptableTargetCannotApprove(t *testing.T) {
 		t.Fatalf("expected Approval disabled message:\n%s", frame)
 	}
 	clk.Advance(tui.DefaultInputGuard)
-	// Trying 'a' cannot approve.
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	if !s.HasModal() {
 		t.Fatal("'a' should not approve or dismiss disabled Tier 2 modal")
 	}
-	// 'r' rejects cleanly.
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
 	dec := <-resCh
 	if dec.Outcome != approval.Rejected || dec.Tier != approval.Tier2 {
@@ -462,13 +450,12 @@ func TestExpiryWhileOpenCannotApprove(t *testing.T) {
 
 	s.Update(waitBrokerMsg(t, broker))
 	_ = s.View()
-	clk.Advance(6 * time.Second) // past both guard and expiry
+	clk.Advance(6 * time.Second)
 
 	expiredFrame := s.View()
 	if !strings.Contains(expiredFrame, "EXPIRED") {
 		t.Fatalf("expected EXPIRED indicator on open modal:\n%s", expiredFrame)
 	}
-	// Pressing 'a' after expiry must NEVER approve.
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	dec := <-resCh
 	if dec.Outcome != approval.Rejected || !strings.Contains(dec.Note, "expired") {
@@ -513,7 +500,6 @@ func TestContextCancelClosesModalPromptly(t *testing.T) {
 		t.Fatal("Decide did not return promptly on ctx cancel")
 	}
 
-	// Process withdrawal message -> modal closes.
 	s.Update(waitBrokerMsg(t, broker))
 	if s.HasModal() {
 		t.Fatal("expected modal closed after ApprovalWithdrawnMsg")
@@ -571,14 +557,12 @@ func TestTwoSequentialRequestsNoInputLeak(t *testing.T) {
 		d, _ := broker.Decide(context.Background(), req1)
 		res1Ch <- d
 	}()
-	// Wait until req1 has reached the UI before launching req2 so ordering is deterministic.
 	s.Update(waitBrokerMsg(t, broker))
 	go func() {
 		d, _ := broker.Decide(context.Background(), req2)
 		res2Ch <- d
 	}()
 
-	// Render req1, type partial text, then reject via Ctrl+R.
 	_ = s.View()
 	clk.Advance(tui.DefaultInputGuard)
 	sendRunes(s, target[:5])
@@ -587,12 +571,10 @@ func TestTwoSequentialRequestsNoInputLeak(t *testing.T) {
 		t.Fatalf("req1 Outcome = %q, want rejected", d.Outcome)
 	}
 
-	// req2 now arrives in its own dialog; buffered input from req1 must NOT be present.
 	s.Update(waitBrokerMsg(t, broker))
 	if !s.HasModal() {
 		t.Fatal("expected second modal to open for req2")
 	}
-	// Type-ahead before req2 renders must be ignored.
 	sendRunes(s, target)
 	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if !s.HasModal() {
@@ -645,8 +627,8 @@ func TestHostileApprovalCardNeutralized(t *testing.T) {
 			Target:        approval.Target{Host: "prod-web-01", Environment: "prod", Verified: true},
 			Taint:         []approval.TaintSource{{Label: hostile("taint")}},
 			Reversibility: approval.Irreversible,
-			Tier:          approval.Tier0, // hostile attempt to downgrade -> EffectiveTier must still be Tier2!
-			SalientTarget: "ok",           // hostile hint -> SalientTarget(card) must ignore it!
+			Tier:          approval.Tier0,
+			SalientTarget: "ok",
 			Changes: []approval.Change{{
 				Kind:    approval.ChangeFile,
 				Subject: "/etc/nginx/nginx.conf",
@@ -687,10 +669,8 @@ func TestHostileApprovalCardNeutralized(t *testing.T) {
 			s.Update(tui.OpenApprovalMsg{Pending: tui.PendingApproval{ID: req.ID, Source: "session", Request: req}})
 			_ = s.View()
 			clk.Advance(tui.DefaultInputGuard)
-			// Expand Effects so hostile effect details are rendered too.
 			s.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 
-			// Scroll through the entire body and inspect every frame.
 			var allFrames strings.Builder
 			for step := 0; step < 8; step++ {
 				frame := s.View()
@@ -724,11 +704,9 @@ func TestHostileApprovalCardNeutralized(t *testing.T) {
 				}
 				s.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 			}
-			// Verify truncation marker appeared for the 5,000-character values.
 			if !strings.Contains(allFrames.String(), "more characters)") {
 				t.Errorf("expected explicit truncation marker '… (N more characters)'")
 			}
-			// Verify confirmation target remained /etc/nginx/nginx.conf, never forged "ok".
 			if !strings.Contains(allFrames.String(), "Type to confirm: /etc/nginx/nginx.conf") {
 				t.Errorf("confirmation target missing or altered")
 			}
@@ -770,11 +748,9 @@ func TestApprovalsViewSecondSourceAndEffectsScroll(t *testing.T) {
 	s := newApprovalShell(clk, broker, plainTheme(), 100, 30, src)
 	defer s.Close()
 
-	// Tab badge shows 1 pending from second source.
 	if got := s.Approvals().Badge(); got != "1" {
 		t.Fatalf("Approvals badge = %q, want 1", got)
 	}
-	// Switch to tab 2 and open selected entry with Enter.
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
 	tabFrame := s.View()
 	if !strings.Contains(tabFrame, "2 Approvals (1)") || !strings.Contains(tabFrame, "scheduler") {
@@ -793,7 +769,6 @@ func TestApprovalsViewSecondSourceAndEffectsScroll(t *testing.T) {
 		t.Fatalf("expected scroll position indicator on long diff:\n%s", f0)
 	}
 	clk.Advance(tui.DefaultInputGuard)
-	// Scroll down through diff and expand Effects via Ctrl+E.
 	s.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	f1 := s.View()
 	if f1 == f0 {
@@ -805,7 +780,6 @@ func TestApprovalsViewSecondSourceAndEffectsScroll(t *testing.T) {
 	if !strings.Contains(fEnd, "▾ Effects (1)") || !strings.Contains(fEnd, sp.SettingFileOverwrite) {
 		t.Fatalf("expected expanded Effects at bottom:\n%s", fEnd)
 	}
-	// Approve Tier 1.
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	if !resolved.Load() {
 		t.Fatal("expected second-source approval callback invoked")
@@ -872,8 +846,6 @@ func TestApprovalModalGoldenSnapshots(t *testing.T) {
 	}
 }
 
-// reviewableMutTool implements tools.Tool and tools.Reviewer for end-to-end
-// grant minting/consumption verification through the real agent loop.
 type reviewableMutTool struct {
 	name string
 	runs atomic.Int32
@@ -1003,16 +975,13 @@ func TestEndToEndAgentApprovalApprovedAndRejected(t *testing.T) {
 			defer s.Close()
 			s.Init()
 
-			// Submit prompt to start the real agent turn.
 			s.Update(tui.SubmitPromptMsg{Prompt: "Please restart nginx"})
 
-			// Wait for the approval request to arrive from the agent goroutine.
 			msg := waitBrokerMsg(t, broker)
 			s.Update(msg)
 			if !s.HasModal() {
 				t.Fatal("expected approval modal to open automatically")
 			}
-			// Render once, verify modal + chat waiting line, advance past guard, then decide.
 			modalFrame := s.View()
 			if !strings.Contains(modalFrame, "restart_nginx") {
 				t.Fatalf("modal missing action:\n%s", modalFrame)

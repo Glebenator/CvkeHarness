@@ -10,8 +10,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/protected"
 )
 
-// fixture lays out a fake home with a protected ~/.ssh and ~/.cvkeharness and
-// an ordinary work tree, all under t.TempDir().
 type fixture struct {
 	base, home, work string
 	fsys             *FS
@@ -115,8 +113,6 @@ func TestDirWalk(t *testing.T) {
 	}
 }
 
-// A nil deny list must never mean "no protection" by accident: New refuses
-// it, and only the explicitly named Unguarded option turns checks off.
 func TestNewRequiresGuard(t *testing.T) {
 	if _, err := New(Options{}); !errors.Is(err, ErrNoGuard) {
 		t.Fatalf("New(Options{}) err = %v, want ErrNoGuard", err)
@@ -138,7 +134,6 @@ func TestNewRequiresGuard(t *testing.T) {
 	if (&FS{}).Guarded() || !f.fsys.Guarded() || open.Guarded() {
 		t.Error("Guarded() misreports")
 	}
-	// The zero FS (no constructor) refuses instead of reading unchecked.
 	if _, err := (&FS{}).OpenFile(filepath.Join(f.work, "notes.txt")); !errors.Is(err, ErrNoGuard) {
 		t.Errorf("zero FS err = %v, want ErrNoGuard", err)
 	}

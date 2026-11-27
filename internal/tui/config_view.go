@@ -41,13 +41,11 @@ func profileDescription(p sp.Profile) string {
 	return "Custom security profile."
 }
 
-// ConfigReloadedMsg notifies Shell that config.yaml was saved.
 type ConfigReloadedMsg struct {
 	Config *config.Config
 	Policy sp.EffectivePolicy
 }
 
-// ConfigOptions configures ConfigView.
 type ConfigOptions struct {
 	Theme           Theme
 	ConfigDir       string
@@ -74,8 +72,6 @@ type (
 	}
 )
 
-// ConfigView implements tab 4 ("Config"): settings summary, profile picker,
-// and live doctor diagnostics.
 type ConfigView struct {
 	opts                     ConfigOptions
 	theme                    Theme
@@ -87,8 +83,7 @@ type ConfigView struct {
 	verifiedSecrets, loading bool
 	report                   doctor.Report
 	scroll, lastHeight       int
-	// busy reports why the live session cannot be replaced (set by Shell).
-	busy func() string
+	busy                     func() string
 }
 
 func (v *ConfigView) setBusyCheck(f func() string) { v.busy = f }
@@ -100,7 +95,6 @@ func (v *ConfigView) busyReason() string {
 	return v.busy()
 }
 
-// NewConfigView builds a ConfigView bound to opts.
 func NewConfigView(opts ConfigOptions) *ConfigView {
 	ctx := opts.Context
 	if ctx == nil {
@@ -126,7 +120,6 @@ func (v *ConfigView) configDir() string {
 	return dir
 }
 
-// RefreshCmd loads config and runs doctor asynchronously.
 func (v *ConfigView) RefreshCmd(noResolve bool) tea.Cmd {
 	v.loading = true
 	dir, home, runDoc, ctx := v.configDir(), v.opts.HomeDir, v.opts.RunDoctor, v.ctx
@@ -396,7 +389,7 @@ func shortenHomePath(home, p string) string {
 		home, _ = os.UserHomeDir()
 	}
 	if filepath.IsAbs(home) {
-		home = filepath.Clean(home) // a doubled or trailing slash must not hide the prefix
+		home = filepath.Clean(home)
 	}
 	home = strings.TrimRight(home, `/\`)
 	if home != "" && strings.HasPrefix(p, home) && (len(p) == len(home) || p[len(home)] == '/' || p[len(home)] == '\\') {
@@ -458,11 +451,8 @@ func (m *profilePickerModal) View(maxWidth, maxHeight int) string {
 	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, w+4)).Render(strings.Join(rows, "\n")), maxWidth)
 }
 
-// maxDoctorText caps one doctor message or next step, in runes.
 const maxDoctorText = 400
 
-// doctorCheckRows renders one doctor check with its badge; the message and
-// (when withNext) its next step wrap under the badge instead of clipping.
 func doctorCheckRows(th Theme, indent string, c doctor.Check, withNext bool, w int) []string {
 	badge, bst := "[OK]  ", th.OK
 	if c.Status == doctor.StatusWarning {

@@ -32,8 +32,6 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 		if err != nil {
 			return scheduler.Result{}, err
 		}
-		// Recheck the policy against the same config snapshot used to build
-		// the session. The config can change after the pre-claim check.
 		ack, err := store.PolicyAck(ctx, auth)
 		if errors.Is(err, scheduler.ErrPolicyAckIntegrity) || (err == nil && ack.Hash != "" && ack.Hash != auth.Policy().Hash) {
 			return scheduler.Result{}, scheduler.PinsPolicyChanged.Refusal()
@@ -119,8 +117,6 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 			CachedInputTokens: result.Usage.CachedInputTokens, Steps: result.Steps, ToolCalls: result.ToolCalls,
 		}}
 		if errors.Is(err, agent.ErrApprovalDeferred) {
-			// Completion publishes the staged card. If staging failed the
-			// same sentinel records a queue failure instead.
 			return out, errors.Join(scheduler.ErrApprovalQueue, err)
 		}
 		if errors.Is(err, agent.ErrProbeActionDenied) {
@@ -131,7 +127,6 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 			return out, scheduler.TokenBudgetError(budget, limits)
 		}
 		if err != nil {
-			// Preserve scheduler's closed reasons from the replay journal.
 			if scheduler.IsRunRefusal(err) {
 				return out, err
 			}

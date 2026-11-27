@@ -9,34 +9,14 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// Wrappers and launchers run another command. Each is classified with its
-// own option grammar (combined short clusters, attached and separate values,
-// long options) so the wrapped command is found where the program finds it,
-// and the wrapped command's effects are added to the wrapper's own. A
-// wrapper is therefore never assessed with weaker effects than its target.
-//
-// Opaque input rule: where the code or arguments a wrapper runs are not
-// statically known (a shell reading unknown stdin or a script file, sh -c
-// "$X", eval of dynamic text, env -S "$X", an interactive shell), the
-// classifier assumes every effect an operator could approve (opaqueCode).
-// The hard-stop kinds, raw devices and credential access, are only emitted
-// on evidence, so an opaque script stays approvable. Statically unknown
-// arguments (xargs reading names from stdin, find's {}) become a dynamic
-// operand of the target command, which then contributes its own effect kinds
-// on an unknown target, and a static prefix still decides: xargs -I{} dd
-// of=/dev/{} is a raw-device write.
-
 type optKind byte
 
 const (
 	optFlag optKind = iota
 	optValue
-	optOptional // value only when attached
+	optOptional
 )
 
-// optGrammar describes a program's options. Short options in value take a
-// value (rest of the cluster, else the next word); those in optional take
-// one only when attached. Unknown short options and long options are flags.
 type optGrammar struct {
 	value, optional string
 	long            map[string]optKind
@@ -44,9 +24,6 @@ type optGrammar struct {
 
 type option struct{ name, value string }
 
-// scanOptions consumes leading options. It returns them, the index of the
-// first operand and whether "--" ended the options. A lone "-" is an
-// operand.
 func scanOptions(g optGrammar, args []string) ([]option, int, bool) {
 	var opts []option
 	for i := 0; i < len(args); i++ {
@@ -87,8 +64,6 @@ func scanOptions(g optGrammar, args []string) ([]option, int, bool) {
 	return opts, len(args), false
 }
 
-// scanPermuted is scanOptions with GNU getopt permutation: options may
-// follow operands until "--".
 func scanPermuted(g optGrammar, args []string) ([]option, []string) {
 	var opts []option
 	var operands []string
@@ -147,19 +122,15 @@ var wrapperGrammars = map[string]optGrammar{
 		"max-chars": optValue, "process-slot-var": optValue}},
 }
 
-// nested classifies a wrapped command one level deeper.
 func (a *analyzer) nested(argv []string, remote bool, depth int) {
 	if len(argv) != 0 {
 		a.command(argv, nil, remote, depth+1)
 	}
 }
 
-// wrapperEffects classifies a known non-privileged wrapper and reports
-// whether key was one.
 func (a *analyzer) wrapperEffects(key string, args []string, remote bool, depth int) bool {
 	switch key {
 	case "arch", "xcrun":
-		// Multi-letter options: arch -arch NAME -e K=V prog; xcrun --sdk X tool.
 		a.unknown(key + " wraps a command")
 		values := map[string]bool{"-arch": true, "-d": true, "-e": true, "--sdk": true, "-sdk": true, "--toolchain": true, "-toolchain": true}
 		i := 0
@@ -187,7 +158,7 @@ func (a *analyzer) wrapperEffects(key string, args []string, remote bool, depth 
 	a.unknown(key + " wraps a command")
 	if key == "nice" && len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' &&
 		strings.Trim(strings.TrimLeft(args[0], "-+"), "0123456789") == "" {
-		args = args[1:] // nice -10 cmd
+		args = args[1:]
 	}
 	opts, i, _ := scanOptions(g, args)
 	rest := args[i:]
@@ -231,7 +202,6 @@ func (a *analyzer) wrapperEffects(key string, args []string, remote bool, depth 
 		}
 		a.nested(rest[1:], remote, depth)
 	case "watch":
-		// watch joins its arguments for sh -c unless -x; classify both.
 		if len(rest) > 0 {
 			a.sourceDynamic(strings.Join(rest, " "), remote, depth)
 			a.nested(rest, remote, depth)
@@ -261,20 +231,17 @@ func (a *analyzer) wrapperEffects(key string, args []string, remote bool, depth 
 		if !hasOption(opts, "v", "V") {
 			a.nested(rest, remote, depth)
 		}
-	default: // nice nohup stdbuf setsid caffeinate exec builtin
+	default:
 		a.nested(rest, remote, depth)
 	}
 	return true
 }
 
-// envEffects: env [-iv0] [-u NAME] [-C DIR] [-S STRING] [NAME=VALUE...] cmd.
 func (a *analyzer) envEffects(opts []option, rest []string, remote bool, depth int) {
 	dir := ""
 	for _, o := range opts {
 		switch o.name {
 		case "S", "--split-string":
-			// The string is split into words that stand where it stood,
-			// and may itself hold options and assignments.
 			if strings.Contains(o.value, dynMark) {
 				a.opaqueCode("env -S splits a string only known at run time")
 			}
@@ -292,9 +259,6 @@ func (a *analyzer) envEffects(opts []option, rest []string, remote bool, depth i
 	a.withDir(dir, remote, func() { a.nested(rest, remote, depth) })
 }
 
-// assignments consumes leading NAME=VALUE words (env, sudo), inspects each
-// value and makes it visible to the wrapped command. The caller's scope is
-// restored by the enclosing call.
 func (a *analyzer) assignments(rest []string, remote bool) []string {
 	for len(rest) > 0 {
 		name, value, ok := strings.Cut(rest[0], "=")
@@ -302,7 +266,6 @@ func (a *analyzer) assignments(rest []string, remote bool) []string {
 			break
 		}
 		if strings.HasPrefix(value, "~/") && a.opts.Home != "" {
-			// Bash expands ~ in assignment-like arguments.
 			value = a.opts.Home + value[1:]
 		}
 		a.inspectPath(value, remote)
@@ -316,9 +279,6 @@ func (a *analyzer) assignments(rest []string, remote bool) []string {
 	return rest
 }
 
-// splitEnvString splits an env -S string: whitespace separates words,
-// single quotes are literal, double quotes and backslashes escape, and
-// ${VAR} or $VAR expand at run time.
 func splitEnvString(s string) []string {
 	var words []string
 	var b strings.Builder
@@ -378,8 +338,6 @@ func splitEnvString(s string) []string {
 	return words
 }
 
-// withDir classifies f as if the working directory were dir (env -C,
-// sudo -D, run0 -D).
 func (a *analyzer) withDir(dir string, remote bool, f func()) {
 	if dir == "" || remote {
 		f()
@@ -400,8 +358,6 @@ func (a *analyzer) withDir(dir string, remote bool, f func()) {
 	f()
 }
 
-// xargsEffects: the target command receives arguments read from stdin (or
-// -a FILE), appended or substituted for the -I/-J/-i replacement string.
 func (a *analyzer) xargsEffects(opts []option, rest []string, remote bool, depth int) {
 	a.add(sp.SettingScriptExecution, "xargs launches a nested command", "")
 	replace := ""
@@ -437,8 +393,6 @@ func (a *analyzer) xargsEffects(opts []option, rest []string, remote bool, depth
 	if unknown {
 		items = append(items, dynMark)
 	}
-	// The target's own stdin is not xargs's input (GNU xargs gives it
-	// /dev/null), so a nested xargs cannot multiply these items again.
 	saved := a.stdin
 	a.stdin = stdinInfo{}
 	defer func() { a.stdin = saved }()
@@ -455,8 +409,6 @@ func (a *analyzer) xargsEffects(opts []option, rest []string, remote bool, depth
 	}
 }
 
-// opaqueCode records what statically unknown code may do: every effect an
-// operator could approve. The hard-stop kinds are left to evidence.
 func (a *analyzer) opaqueCode(detail string) {
 	for _, setting := range []string{
 		sp.SettingScriptExecution, sp.SettingUnknownCommands, sp.SettingFileCreate, sp.SettingFileOverwrite,
@@ -468,8 +420,6 @@ func (a *analyzer) opaqueCode(detail string) {
 	}
 }
 
-// sourceDynamic classifies text as nested shell code. Dynamic parts make it
-// opaque; they are classified as "*" so static prefixes still decide.
 func (a *analyzer) sourceDynamic(text string, remote bool, depth int) {
 	if strings.Contains(text, dynMark) {
 		a.opaqueCode("shell code is only known at run time")
@@ -481,8 +431,6 @@ func (a *analyzer) sourceDynamic(text string, remote bool, depth int) {
 	a.source(text, remote, depth+1)
 }
 
-// shellEffects classifies sh, bash and the other shells: -c in any cluster
-// position, a script operand, or commands read from stdin.
 func (a *analyzer) shellEffects(args []string, remote bool, depth int) {
 	a.add(sp.SettingScriptExecution, "shell interpreter", "")
 	hasC, fromStdin := false, false
@@ -497,7 +445,7 @@ scan:
 		case strings.HasPrefix(arg, "--"):
 			name, value, attached := strings.Cut(arg[2:], "=")
 			switch name {
-			case "command": // fish
+			case "command":
 				if !attached && i+1 < len(args) {
 					i++
 					value = args[i]
@@ -520,7 +468,7 @@ scan:
 				case 's':
 					fromStdin = true
 				case 'o', 'O':
-					i++ // the option name is the next word
+					i++
 				}
 			}
 		default:
@@ -564,7 +512,6 @@ var (
 		"unit": optValue, "machine": optValue, "background": optValue}}
 )
 
-// launcherEffects classifies the command a privilege launcher runs.
 func (a *analyzer) launcherEffects(key string, args []string, remote bool, depth int) {
 	switch key {
 	case "sudo", "sudoedit":
@@ -613,7 +560,6 @@ func (a *analyzer) launcherEffects(key string, args []string, remote bool, depth
 			a.sourceDynamic(args[len(args)-1], remote, depth)
 		}
 	case "sg":
-		// sg [-] group [-c] command
 		rest := args
 		if len(rest) > 0 && rest[0] == "-" {
 			rest = rest[1:]
@@ -643,7 +589,7 @@ func (a *analyzer) launcherEffects(key string, args []string, remote bool, depth
 			}
 		}
 		a.opaqueCode("ksu starts a shell")
-	default: // pfexec and any other launcher: options, then the command
+	default:
 		i := 0
 		for i < len(args) && strings.HasPrefix(args[i], "-") {
 			i++
@@ -656,8 +602,6 @@ func (a *analyzer) launcherEffects(key string, args []string, remote bool, depth
 	}
 }
 
-// suEffects: su and runuser permute their options, so -c may follow the
-// user (su root -c CMD). runuser -u USER runs a command directly.
 func (a *analyzer) suEffects(key string, args []string, remote bool, depth int) {
 	if key == "runuser" {
 		opts, i, _ := scanOptions(suGrammar, args)

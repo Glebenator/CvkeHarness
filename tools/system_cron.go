@@ -29,13 +29,10 @@ import (
 	"github.com/glebenator/cvkeharness/systemcron"
 )
 
-// SystemCronManageName is the exposed name of the user crontab tool.
 const SystemCronManageName = "system_cron_manage"
 
 const cronReviewTTL = authority.MaxGrantTTL + time.Minute
 
-// cronTaint is the Result.Taint label of output that carries crontab lines
-// the harness did not write (anyone running as the operator can edit them).
 const cronTaint = "system_cron_manage:crontab"
 
 var (
@@ -46,8 +43,6 @@ var (
 	errCronNotApproved   = errors.New("system_cron_manage not run: every crontab call needs a consumed operator approval and this call was not approved; nothing was read or changed")
 )
 
-// SystemCronConfig configures system_cron_manage. Authority is required for
-// live policy classification and security audit logging.
 type SystemCronConfig struct {
 	Authority     authority.Authority
 	Home, WorkDir string
@@ -57,21 +52,12 @@ type SystemCronConfig struct {
 	TrustedPath   []string
 	Env           proc.EnvOptions
 	GOOS          string
-	// Timeout bounds each crontab process. Default 10s.
-	Timeout time.Duration
-	// Mode is the effective sandbox mode (Config.EffectiveSandboxMode).
-	// crontab is a set-ID program and never runs under Tier A, so list and
-	// show are refused unless it is preferred (as log_inspect and
-	// service_inspect refuse a diagnostic they cannot confine); unset means
-	// required.
-	Mode config.SandboxMode
-	// Self lists the harness's own executable paths, which a scheduled
-	// command must not invoke. Default: os.Executable and its resolved path.
-	Self    []string
-	geteuid func() int
+	Timeout       time.Duration
+	Mode          config.SandboxMode
+	Self          []string
+	geteuid       func() int
 }
 
-// CronEntryView is the masked, sanitized public representation of a cron entry.
 type CronEntryView struct {
 	ID            string `json:"id,omitempty"`
 	Name          string `json:"name,omitempty"`
@@ -95,11 +81,6 @@ type systemCronArgs struct {
 	IncludeUnmanaged bool   `json:"include_unmanaged,omitempty"`
 }
 
-// systemCronTool binds Run to the reviewed plan the way compose_manage and
-// package_manage do: Review records sha256(BaseDigest:NewDigest) as the
-// card's PlanDigest, the dispatcher hands the approved digest back through
-// WithReviewedPlan, and Run prepares the plan again from a fresh read of
-// the crontab and refuses unless it is the same plan.
 type systemCronTool struct {
 	planReviews
 	authority authority.Authority
@@ -119,7 +100,6 @@ var (
 	_ Prechecker = (*systemCronTool)(nil)
 )
 
-// harnessSelf is the running harness's executable, as started and resolved.
 var harnessSelf = sync.OnceValue(func() []string {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
@@ -128,8 +108,6 @@ var harnessSelf = sync.OnceValue(func() []string {
 	return withResolved([]string{exe})
 })
 
-// withResolved returns the absolute paths, cleaned, followed by the path
-// each resolves to where that differs.
 func withResolved(paths []string) []string {
 	var out []string
 	for _, p := range paths {
@@ -144,7 +122,6 @@ func withResolved(paths []string) []string {
 	return out
 }
 
-// NewSystemCronManage builds system_cron_manage for the invoking user's crontab.
 func NewSystemCronManage(cfg SystemCronConfig) (Tool, error) {
 	if cfg.Authority == nil {
 		return nil, errors.New("system_cron_manage: Authority is required")
@@ -261,10 +238,6 @@ func validateCronMutationArgs(name, schedule, command string, nameReq bool) erro
 	return err
 }
 
-// ClassifySystemCron evaluates a crontab mutation's policy effects and checks
-// command via shell.AssessShellCommand under policy (shared by tool and CLI).
-// A remove also declares a delete. A scheduled command that would start the
-// harness itself is refused (see classifyCron).
 func ClassifySystemCron(policy sp.EffectivePolicy, opts shell.Options, action, subject, command string, isRoot bool) ([]sp.Effect, []string, error) {
 	return classifyCron(policy, opts, action, subject, command, isRoot, harnessSelf())
 }
@@ -295,11 +268,6 @@ func classifyCron(policy sp.EffectivePolicy, opts shell.Options, action, subject
 	return effects, a.Reasons, nil
 }
 
-// invokesHarness reports the first of the classifier's executables (every
-// command the scheduled line invokes, through env, nohup, exec, sh -c and
-// the other wrappers) that is the harness: named cvkeharness, or a path
-// (absolute, or relative to home, where cron runs) that is or resolves to
-// one of self or to a file named cvkeharness.
 func invokesHarness(executables []string, home string, self []string) (string, bool) {
 	isHarness := func(p string) bool {
 		base := strings.ToLower(filepath.Base(p))
@@ -332,9 +300,6 @@ func invokesHarness(executables []string, home string, self []string) (string, b
 	return "", false
 }
 
-// readGate refuses list and show unless the sandbox mode is preferred:
-// crontab cannot be confined, so in required mode (unattended by default)
-// it is never run, and in preferred mode it runs only once approved.
 func (t *systemCronTool) readGate() error {
 	if t.mode == config.SandboxPreferred {
 		return nil
@@ -418,8 +383,6 @@ func (t *systemCronTool) Review(ctx context.Context, raw json.RawMessage) (appro
 	return card, nil
 }
 
-// prepare plans a mutation against a fresh read of the crontab. The plan is
-// deterministic: the same request against the same crontab is the same plan.
 func (t *systemCronTool) prepare(ctx context.Context, a systemCronArgs, target systemcron.Target) (systemcron.Plan, error) {
 	switch a.Action {
 	case "add":
@@ -442,12 +405,6 @@ func cronPlanDigest(plan systemcron.Plan) ([32]byte, error) {
 	return out, nil
 }
 
-// SystemCronCard builds the shared approval.EffectCard for both tool and CLI.
-// add and update are of unknown reversibility (Tier 2): once cron has run the
-// command, removing the entry cannot undo what it did. The Command block
-// shows the crontab line followed by the crontab environment it runs with;
-// the summary (a capped single line) names the assignments that change what
-// the command executes (cronEnvRisks).
 func SystemCronCard(plan systemcron.Plan, effects []sp.Effect, reasons []string, host string, isRoot bool) approval.EffectCard {
 	owner, runsAs := cronOwner(isRoot), "you"
 	if isRoot {
@@ -505,9 +462,6 @@ func SystemCronCard(plan systemcron.Plan, effects []sp.Effect, reasons []string,
 	return card
 }
 
-// cronEnvRisky reports whether an assignment changes what a scheduled
-// command executes, or where its output goes: SHELL, PATH other than cron's
-// defaults, BASH_ENV, ENV, LD_* and DYLD_* at all, a MAILTO with a pipe.
 func cronEnvRisky(a systemcron.EnvAssignment) bool {
 	switch {
 	case a.Name == "SHELL":
@@ -522,7 +476,6 @@ func cronEnvRisky(a systemcron.EnvAssignment) bool {
 	return false
 }
 
-// cronEnvRisks names the risky assignments in env.
 func cronEnvRisks(env []systemcron.EnvAssignment) []string {
 	var out []string
 	for _, a := range env {
@@ -533,8 +486,6 @@ func cronEnvRisks(env []systemcron.EnvAssignment) []string {
 	return out
 }
 
-// formatCronEnv renders env, masked, as comment lines that follow the
-// entry's line in the card's Command block ("" when env is empty).
 func formatCronEnv(env []systemcron.EnvAssignment) string {
 	if len(env) == 0 {
 		return ""
@@ -567,9 +518,6 @@ func (t *systemCronTool) Run(ctx context.Context, raw json.RawMessage) (Result, 
 	if err := t.Precheck(raw); err != nil {
 		return Result{}, err
 	}
-	// No call is a verified read (a read runs crontab unconfined), so the
-	// dispatcher asks for every one; enforced here too: only a call the
-	// dispatcher approved (and whose grant it consumed) runs.
 	if !grantRequired(ctx) {
 		return Result{}, errCronNotApproved
 	}
@@ -605,9 +553,6 @@ func (t *systemCronTool) Run(ctx context.Context, raw json.RawMessage) (Result, 
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
 	}
-	// Prepare again from a fresh read: the plan installed is the reviewed
-	// plan only if the crontab is byte-for-byte the one reviewed. Apply then
-	// compares it once more (CAS) immediately before installing.
 	plan, err := t.prepare(ctx, a, target)
 	if errors.Is(err, systemcron.ErrNotFound) || errors.Is(err, systemcron.ErrAmbiguous) || errors.Is(err, systemcron.ErrDigestMismatch) {
 		return Result{}, fmt.Errorf("%w: %v", errCronChanged, err)
@@ -647,7 +592,6 @@ func (t *systemCronTool) Run(ctx context.Context, raw json.RawMessage) (Result, 
 	return withAuditWarning(ctx, res, auditErr), err
 }
 
-// AuditSystemCronOutcome records a masked crontab mutation outcome on auth.
 func AuditSystemCronOutcome(ctx context.Context, auth authority.Authority, plan systemcron.Plan, err error) error {
 	decision := "applied"
 	reason := fmt.Sprintf("crontab %s (%s)", plan.Action, secrets.Mask(cmp.Or(plan.Entry.Raw, plan.Previous.Raw)))
@@ -678,7 +622,6 @@ func (t *systemCronTool) jsonResult(v any) (Result, error) {
 	return Result{Output: text}, nil
 }
 
-// MaskCronEntry returns a masked, terminal-sanitized view of e.
 func MaskCronEntry(e systemcron.Entry) CronEntryView {
 	return CronEntryView{
 		e.ID, secrets.Mask(termui.SanitizeLine(secrets.Mask(e.Name))), e.Line, e.Managed,
@@ -687,7 +630,6 @@ func MaskCronEntry(e systemcron.Entry) CronEntryView {
 	}
 }
 
-// BuildCronList builds the masked list payload shared by system_cron_manage and CLI.
 func BuildCronList(snap systemcron.Snapshot, includeUnmanaged bool) map[string]any {
 	managed, unmanaged := make([]CronEntryView, 0), make([]CronEntryView, 0)
 	for _, e := range snap.Entries {

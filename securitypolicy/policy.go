@@ -13,24 +13,18 @@ import (
 	"unicode/utf8"
 )
 
-// SchemaVersion is the supported Selection schema version.
 const SchemaVersion = 2
 
-// Profile names a shipped bundle of setting values.
 type Profile string
 
 const (
 	ProfileExtraStrict Profile = "extra_strict"
 	ProfileReasonable  Profile = "reasonable"
-	// ProfileLLMAdvisor has exactly reasonable's values; additionally the
-	// Fast/Advisor model writes plain-language advice on ask cards. The
-	// advice is untrusted and can never change a decision.
-	ProfileLLMAdvisor Profile = "llm_advisor"
-	ProfileLessStrict Profile = "less_strict"
-	ProfileMinimal    Profile = "minimal"
+	ProfileLLMAdvisor  Profile = "llm_advisor"
+	ProfileLessStrict  Profile = "less_strict"
+	ProfileMinimal     Profile = "minimal"
 )
 
-// Decision is the lattice value of a decision setting.
 type Decision string
 
 const (
@@ -39,8 +33,6 @@ const (
 	DecisionDeny  Decision = "deny"
 )
 
-// rank orders the lattice; anything that is not a known decision ranks as
-// deny so a corrupt value can only ever fail closed.
 func (d Decision) rank() int {
 	switch d {
 	case DecisionAllow:
@@ -52,7 +44,6 @@ func (d Decision) rank() int {
 	}
 }
 
-// Valid reports whether d is one of allow, ask or deny.
 func (d Decision) Valid() bool {
 	return d == DecisionAllow || d == DecisionAsk || d == DecisionDeny
 }
@@ -92,7 +83,6 @@ const (
 	AllowedChangesRun = "run"
 )
 
-// ValueKind is the type of a setting's value.
 type ValueKind string
 
 const (
@@ -102,7 +92,6 @@ const (
 	KindChoice   ValueKind = "choice"
 )
 
-// Setting describes one policy setting.
 type Setting struct {
 	ID          string
 	Category    string
@@ -149,9 +138,6 @@ var settingChoices = map[string][]string{
 
 func (s Setting) Choices() []string { return slices.Clone(settingChoices[s.ID]) }
 
-// List IDs name operator allow/deny lists. Entries are set-valued: order and
-// duplicates are not significant. A deny entry always beats an allow entry
-// in the consuming tool.
 const (
 	ListServiceAllow          = "services.allow"
 	ListServiceDeny           = "services.deny"
@@ -163,7 +149,6 @@ const (
 	ListComposeProjectRoots   = "compose.allow_project_roots"
 )
 
-// ListSpec describes one operator list.
 type ListSpec struct {
 	ID          string
 	Label       string
@@ -186,13 +171,10 @@ const (
 	maxListEntryByte = 256
 )
 
-// Catalog returns a copy of every setting, in display order.
 func Catalog() []Setting { return slices.Clone(settings) }
 
-// Lists returns a copy of every operator list spec, in display order.
 func Lists() []ListSpec { return slices.Clone(lists) }
 
-// SettingByID looks up a setting.
 func SettingByID(id string) (Setting, bool) {
 	for _, setting := range settings {
 		if setting.ID == id {
@@ -211,7 +193,6 @@ func listByID(id string) bool {
 	return false
 }
 
-// Bundle is a shipped profile.
 type Bundle struct {
 	ID          Profile
 	Label       string
@@ -229,7 +210,6 @@ var profileLabels = map[Profile][2]string{
 	ProfileMinimal:     {"Minimal", "For disposable machines and labs: changes the policy allows run without asking (floors still ask); nothing is blocked outright (raw devices and credentials can be approved); largest limits"},
 }
 
-// Profiles returns every selectable profile, strictest first.
 func Profiles() []Bundle {
 	out := make([]Bundle, 0, len(profileOrder))
 	for _, id := range profileOrder {
@@ -239,7 +219,6 @@ func Profiles() []Bundle {
 	return out
 }
 
-// BundleFor returns a copy of a profile's bundle.
 func BundleFor(profile Profile) (Bundle, bool) {
 	values, ok := bundleValues()[profile]
 	if !ok {
@@ -249,10 +228,6 @@ func BundleFor(profile Profile) (Bundle, bool) {
 	return Bundle{ID: profile, Label: labels[0], Description: labels[1], Values: values}, true
 }
 
-// Selection is the durable operator choice. Version must be SchemaVersion.
-// Overrides contain only values
-// that differ from (or intentionally restate, to pin against future default
-// changes) the selected profile.
 type Selection struct {
 	Version   int                 `yaml:"version" json:"version"`
 	Profile   Profile             `yaml:"profile" json:"profile"`
@@ -260,12 +235,10 @@ type Selection struct {
 	Lists     map[string][]string `yaml:"lists,omitempty" json:"lists,omitempty"`
 }
 
-// DefaultSelection is the reasonable profile with no overrides.
 func DefaultSelection() *Selection {
 	return &Selection{Version: SchemaVersion, Profile: ProfileReasonable}
 }
 
-// Clone deep-copies s.
 func (s *Selection) Clone() *Selection {
 	if s == nil {
 		return nil
@@ -283,9 +256,6 @@ func (s *Selection) Clone() *Selection {
 	return &out
 }
 
-// Normalize canonicalises s in place: default profile, lower-cased trimmed
-// override values, and trimmed, de-duplicated, sorted list entries with
-// empty lists dropped.
 func (s *Selection) Normalize() {
 	if s.Profile == "" {
 		s.Profile = ProfileReasonable
@@ -311,8 +281,6 @@ func (s *Selection) Normalize() {
 	}
 }
 
-// Validate checks s against the current schema. Unknown profiles, setting
-// IDs, list IDs and out-of-range values are errors (fail closed).
 func (s *Selection) Validate() error {
 	if s == nil {
 		return fmt.Errorf("security selection is required")
@@ -355,7 +323,6 @@ func unknownSetting(id string) error {
 	return fmt.Errorf("unknown security setting %q", id)
 }
 
-// SetOverride validates and records one override.
 func (s *Selection) SetOverride(id, value string) error {
 	setting, ok := SettingByID(id)
 	if !ok {
@@ -372,8 +339,6 @@ func (s *Selection) SetOverride(id, value string) error {
 	return nil
 }
 
-// ApplyProfile switches profile and clears all overrides. Lists are operator
-// inventory rather than profile tuning, so they are kept.
 func (s *Selection) ApplyProfile(profile Profile) error {
 	if _, ok := BundleFor(profile); !ok {
 		return fmt.Errorf("unknown security profile %q", profile)
@@ -383,7 +348,6 @@ func (s *Selection) ApplyProfile(profile Profile) error {
 	return nil
 }
 
-// Origin says where an effective value came from.
 type Origin string
 
 const (
@@ -391,17 +355,9 @@ const (
 	OriginOverride Origin = "override"
 )
 
-// EffectivePolicy is a fully resolved, immutable snapshot used by one
-// runtime. Its maps are unexported so holders cannot mutate a shared policy;
-// use the accessors. The zero value resolves nothing and every evaluation
-// against it fails closed (deny).
 type EffectivePolicy struct {
-	// Profile is the selected profile.
 	Profile Profile
-	// Hash is the config-scoped policy_hash (64 hex chars) that grants and
-	// pinned jobs bind to. It changes on any operator policy change and is
-	// independent of classifier code and catalogue order; see policyHash.
-	Hash string
+	Hash    string
 
 	values         map[string]string
 	origins        map[string]Origin
@@ -409,15 +365,11 @@ type EffectivePolicy struct {
 	untrustedRoots []string
 }
 
-// Resolve normalizes and validates a selection and returns the effective
-// policy without modifying the input. Nil selects the default policy.
 func Resolve(selection *Selection) (EffectivePolicy, error) {
 	if selection == nil {
 		selection = DefaultSelection()
 	}
 	selection = selection.Clone()
-	// Check list shape before Normalize, which drops blank entries and empty
-	// lists: a typo'd list ID or blank entry must fail, not vanish.
 	if err := validateRawLists(selection.Lists); err != nil {
 		return EffectivePolicy{}, err
 	}
@@ -447,14 +399,10 @@ func Resolve(selection *Selection) (EffectivePolicy, error) {
 	return effective, nil
 }
 
-// Value returns a setting's raw value, or "" if unknown.
 func (p EffectivePolicy) Value(id string) string { return p.values[id] }
 
-// Origin returns where a setting's value came from, or "" if unknown.
 func (p EffectivePolicy) Origin(id string) Origin { return p.origins[id] }
 
-// Decision returns a decision setting's value. Unknown settings and
-// non-decision values return DecisionDeny (fail closed).
 func (p EffectivePolicy) Decision(id string) Decision {
 	setting, ok := SettingByID(id)
 	if !ok || setting.Kind != KindDecision {
@@ -466,30 +414,24 @@ func (p EffectivePolicy) Decision(id string) Decision {
 	return DecisionDeny
 }
 
-// Bool returns a bool setting's value (false if unset or invalid).
 func (p EffectivePolicy) Bool(id string) bool {
 	value, _ := strconv.ParseBool(p.values[id])
 	return value
 }
 
-// Int returns an int setting's value (0 if unset or invalid).
 func (p EffectivePolicy) Int(id string) int {
 	value, _ := strconv.Atoi(p.values[id])
 	return value
 }
 
-// List returns a copy of an operator list, sorted and de-duplicated.
 func (p EffectivePolicy) List(id string) []string { return slices.Clone(p.lists[id]) }
 
 func (p EffectivePolicy) RunsAllowedChanges() bool {
 	return p.values[SettingAllowedChanges] == AllowedChangesRun
 }
 
-// Advisor reports whether the Fast/Advisor model should write advice for
-// ask decisions. Advice is display-only: Evaluate never consults it.
 func (p EffectivePolicy) Advisor() bool { return p.Profile == ProfileLLMAdvisor }
 
-// OverrideCount returns how many settings come from overrides.
 func (p EffectivePolicy) OverrideCount() int {
 	count := 0
 	for _, origin := range p.origins {
@@ -500,7 +442,6 @@ func (p EffectivePolicy) OverrideCount() int {
 	return count
 }
 
-// Summary is a short label such as "reasonable + 2 overrides".
 func (p EffectivePolicy) Summary() string {
 	label := strings.ReplaceAll(string(p.Profile), "_", " ")
 	if count := p.OverrideCount(); count > 0 {

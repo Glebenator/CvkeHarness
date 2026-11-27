@@ -20,9 +20,7 @@ type fleetFixture struct {
 	calls      []string
 	loseHost   string
 	failRepair bool
-	// refuse makes a host's target authorizer refuse verb (host:verb) with
-	// a typed code, as a target whose policy says ask or deny does.
-	refuse map[string]string
+	refuse     map[string]string
 }
 
 func makeFleet(t *testing.T, n int) *fleetFixture {
@@ -81,7 +79,6 @@ func makeFleet(t *testing.T, n int) *fleetFixture {
 	return f
 }
 
-// wire round-trips a response through JSON, as the SSH transport does.
 func wire(t *testing.T, r FleetResponse) FleetResponse {
 	t.Helper()
 	b, err := json.Marshal(r)
@@ -121,8 +118,6 @@ func TestFleetLostAckStopsLaterHostAndOfflineRecovery(t *testing.T) {
 	if _, err = f.controller.ApplyBatch(ctx, b.ID, b.Digest); err == nil {
 		t.Fatal("uncertain apply retried")
 	}
-	// Reload the persisted controller without model/fleet config; saved identity
-	// bindings and exact target references still support inspection/restoration.
 	e, err := New(context.Background(), f.controller.journal.store, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +169,6 @@ func TestFleetRepairBudgetDurableAndNoRewrap(t *testing.T) {
 			t.Fatal("budget exceeded")
 		}
 	}
-	// A different controller engine sharing the durable store cannot reset count.
 	e, err := New(context.Background(), f.controller.journal.store, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +277,6 @@ func TestFleetAggregateBoundsAndTargetClaims(t *testing.T) {
 	if _, err := f.controller.PrepareBatch(context.Background(), f.refs, FleetRollout{}); err == nil || !strings.Contains(err.Error(), "already belongs") {
 		t.Fatalf("claim not enforced: %v", err)
 	}
-	// A denied duplicate preparation must leave the original batch usable.
 	if _, err := f.controller.ApplyBatch(context.Background(), b.ID, b.Digest); err != nil {
 		t.Fatal(err)
 	}
@@ -361,9 +354,6 @@ func TestFleetSSHFixedArgumentsAndAssetBinding(t *testing.T) {
 	}
 }
 
-// The immutable plan is written once: a later save never re-submits it, so
-// an in-memory change cannot reach the journal, and a stale revision loses
-// the compare-and-swap.
 func TestFleetStoreRejectsImmutableRewrite(t *testing.T) {
 	f := makeFleet(t, 1)
 	b := f.prepare(t)
@@ -409,9 +399,6 @@ func TestFleetServiceCountAndCheckedByteTotals(t *testing.T) {
 	}
 }
 
-// A rollout stopped before its first dispatch has restored nothing: neither
-// reconcile nor recover may report it Recovered while every target
-// operation is still prepared.
 func TestFleetStoppedBeforeDispatchIsNotRecovered(t *testing.T) {
 	f := makeFleet(t, 2)
 	b := f.prepare(t)
@@ -420,7 +407,7 @@ func TestFleetStoppedBeforeDispatchIsNotRecovered(t *testing.T) {
 	f.controller.fleetCall = func(ctx context.Context, h FleetHostPlan, c FleetCommand, payload []byte) (FleetResponse, error) {
 		if c.Verb == FleetInspect {
 			inspects++
-			if inspects == 3 { // host0's pre-dispatch re-inspection
+			if inspects == 3 {
 				return FleetResponse{}, errors.New("transport down")
 			}
 		}
@@ -449,10 +436,6 @@ func TestFleetStoppedBeforeDispatchIsNotRecovered(t *testing.T) {
 	}
 }
 
-// A target whose own policy refuses the controller's apply has run
-// nothing: the rollout stops cleanly at that host, which is reported as
-// never dispatched (not as an unknown outcome), and the controller says how
-// the target can delegate.
 func TestFleetTargetPolicyRefusalStopsRollout(t *testing.T) {
 	for _, code := range []string{CodeLocalApproval, CodePolicyDenied} {
 		f := makeFleet(t, 2)
@@ -478,8 +461,6 @@ func TestFleetTargetPolicyRefusalStopsRollout(t *testing.T) {
 	}
 }
 
-// A target refusing restoration keeps its operation as inspected; the
-// attempt does not consume a repair.
 func TestFleetTargetPolicyRefusesRecover(t *testing.T) {
 	f := makeFleet(t, 1)
 	b := f.prepare(t)
@@ -500,8 +481,6 @@ func TestFleetTargetPolicyRefusesRecover(t *testing.T) {
 	}
 }
 
-// The target asks its authorizer before preparing anything, with the
-// requested paths, and fails closed without one.
 func TestFleetServePrepareIsAuthorized(t *testing.T) {
 	f := makeFleet(t, 1)
 	e := f.targets[0]

@@ -81,7 +81,6 @@ func TestRunApprovalGate(t *testing.T) {
 		t.Fatalf("second run of a spent execution: %v", err)
 	}
 
-	// An auto-allowed execution never consults the approver.
 	y, err := e.Preflight("printf ok")
 	if err != nil || y.NeedsApproval() {
 		t.Fatal(err)
@@ -129,7 +128,7 @@ func TestApprovedShellDialect(t *testing.T) {
 			continue
 		}
 		if errors.Is(err, ErrDialect) {
-			continue // no system-owned Bash on this host
+			continue
 		}
 		if err != nil || filepath.Base(x.Interpreter()) != "bash" {
 			t.Fatalf("%q: interpreter %q: %v", cmd, x.Interpreter(), err)
@@ -175,16 +174,12 @@ func TestOutputOverLimitKeepsMaskedPrefix(t *testing.T) {
 }
 
 func TestClipStreamSecretBoundaries(t *testing.T) {
-	// Masking (which sees the whole capture) is not relied on for a block
-	// it does not recognise: once clipping cuts off the END line, the open
-	// block goes.
 	pem := "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUfakefakefakefakefakefakefakefakewCgYIKoZIzj0EAwIw\nEjEQMA4GA1UEAwwHZXhhbXBsZTAeFw0yNjAxMDEwMDAwMDBaFw0yNzAxMDEwMDAwMDBa\n-----END CERTIFICATE-----\n"
 	prefix := strings.Repeat("ok\n", 10)
 	shown, omitted := clipStream([]byte(prefix+pem), int64(len(prefix+pem)), false, len(prefix)+60)
 	if shown != prefix || strings.Contains(shown, "BEGIN") || omitted <= 0 {
 		t.Fatalf("open PEM block kept: %q (omitted %d)", shown, omitted)
 	}
-	// A capture cut mid-line drops the partial last line before masking.
 	key := "registered-fixture-77Qz31aa"
 	secrets.RegisterLiteral(key)
 	data := prefix + "token " + key[:12]
@@ -192,7 +187,6 @@ func TestClipStreamSecretBoundaries(t *testing.T) {
 	if shown != prefix || omitted != int64(len(data)-len(prefix))+500 {
 		t.Fatalf("partial capture line: %q (omitted %d)", shown, omitted)
 	}
-	// Within the limit nothing is dropped and secrets are masked.
 	shown, omitted = clipStream([]byte("a "+key+"\n"), int64(len(key)+3), false, 1<<20)
 	if strings.Contains(shown, key) || omitted != 0 {
 		t.Fatalf("masking: %q %d", shown, omitted)

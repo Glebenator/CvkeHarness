@@ -11,11 +11,6 @@ import (
 	"golang.org/x/term"
 )
 
-// queryBackground writes the background-colour and cursor-position queries
-// to out and collects the terminal's reply from in, in raw mode, until the
-// cursor report arrives or timeout passes. A process outside the terminal's
-// foreground group never queries: changing the terminal mode from the
-// background stops it with SIGTTOU.
 func queryBackground(in, out *os.File, timeout time.Duration, requireForeground bool) (string, error) {
 	fd := int(in.Fd())
 	if !term.IsTerminal(fd) || !term.IsTerminal(int(out.Fd())) {

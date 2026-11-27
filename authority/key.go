@@ -13,8 +13,6 @@ import (
 
 const keyFile = "authority.key"
 
-// staleKeyTempAge is far longer than publishKey holds its temp file, so a
-// concurrent publisher's in-flight temp file is never removed.
 const staleKeyTempAge = time.Minute
 
 const (
@@ -36,9 +34,6 @@ func loadOrCreateKey(path string) ([32]byte, error) {
 	return key, err
 }
 
-// removeStaleKeyTemps deletes key temp files left by a process that crashed
-// between creating and linking one. Failures are ignored: a leftover file is
-// owner-only and is never read as the key.
 func removeStaleKeyTemps(path string) {
 	dir, prefix := filepath.Dir(path), filepath.Base(path)+"."
 	entries, err := os.ReadDir(dir)
@@ -92,7 +87,5 @@ func publishKey(path string) error {
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	// Publish the O_EXCL-created file only once all bytes are written.
-	// A concurrent process publishing its own key wins without overwrite.
 	return os.Link(temp, path)
 }

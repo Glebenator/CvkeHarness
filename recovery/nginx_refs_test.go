@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-// refLab is a temporary tree of NGINX reference locations and a service
-// whose lists point at them.
 type refLab struct {
 	base, live, archive, content, logs, sockets, outside string
 	s                                                    NGINXService
@@ -68,8 +66,6 @@ func mustLink(t *testing.T, target, link string) {
 	}
 }
 
-// Let's Encrypt live/ holds symlinks into archive/: allowed when the target
-// is inside a certificate directory. Every other escape is refused.
 func TestNGINXReferencesResolveInsideTrustedTrees(t *testing.T) {
 	l := newRefLab(t)
 	mustWrite(t, filepath.Join(l.archive, "example.com", "fullchain1.pem"), "cert", 0o644)
@@ -78,7 +74,7 @@ func TestNGINXReferencesResolveInsideTrustedTrees(t *testing.T) {
 	refs := []nginxRef{
 		{refCertificate, filepath.Join(l.live, "example.com", "fullchain.pem")},
 		{refContent, filepath.Join(l.content, "site")},
-		{refLog, filepath.Join(l.logs, "access.log")}, // not created yet
+		{refLog, filepath.Join(l.logs, "access.log")},
 		{refSocket, filepath.Join(l.sockets, "app.sock")},
 	}
 	got, err := resolveReferences(l.s, refs)
@@ -99,12 +95,10 @@ func TestNGINXReferencesResolveInsideTrustedTrees(t *testing.T) {
 	if err = verifyReferences(l.s, got); err != nil {
 		t.Fatalf("unchanged references: %v", err)
 	}
-	// A rotated log and a re-created socket keep their directory identity.
 	mustWrite(t, filepath.Join(l.logs, "access.log"), "rotated", 0o640)
 	if err = verifyReferences(l.s, got); err != nil {
 		t.Fatalf("log rotation refused: %v", err)
 	}
-	// Renewal points live/ at a new archive file: a different reviewed file.
 	if err = os.Remove(filepath.Join(l.live, "example.com", "fullchain.pem")); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +145,6 @@ func TestNGINXReferencesRefuseEscapesAndUntrustedTrees(t *testing.T) {
 			t.Errorf("%s %s: %v (want %q)", c.ref.Kind, c.ref.Path, err, c.want)
 		}
 	}
-	// A directory owned by an untrusted account is refused.
 	mustWrite(t, filepath.Join(l.content, "ok", "index.html"), "x", 0o644)
 	saved := referenceOwnerOK
 	referenceOwnerOK = func(uint32) bool { return false }
@@ -161,8 +154,6 @@ func TestNGINXReferencesRefuseEscapesAndUntrustedTrees(t *testing.T) {
 	}
 }
 
-// The parser collects every file, directory and socket reference (in
-// includes too) for resolution.
 func TestNGINXConfigCollectsReferences(t *testing.T) {
 	s := prodNGINXService()
 	cfg, err := parseNGINXConfig(s, []byte(acceptedNGINX["TLS reverse proxy with upstream keepalive"]), nil)
@@ -189,16 +180,12 @@ func TestNGINXConfigCollectsReferences(t *testing.T) {
 	}
 }
 
-// trusted_owners (U12) lets a socket or content directory be owned by an
-// operator-named account (php-fpm's /run/php is owned by www-data); it
-// never widens certificate or log directories, and writability is still
-// refused.
 func TestNGINXTrustedOwnersForSocketAndContentDirectories(t *testing.T) {
 	l := newRefLab(t)
 	mustWrite(t, filepath.Join(l.content, "site", "index.html"), "x", 0o644)
 	mustWrite(t, filepath.Join(l.live, "cert.pem"), "cert", 0o644)
 	saved := referenceOwnerOK
-	referenceOwnerOK = func(uint32) bool { return false } // every directory is "someone else's"
+	referenceOwnerOK = func(uint32) bool { return false }
 	defer func() { referenceOwnerOK = saved }()
 	content := nginxRef{refContent, filepath.Join(l.content, "site")}
 	socket := nginxRef{refSocket, filepath.Join(l.sockets, "app.sock")}

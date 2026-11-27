@@ -99,14 +99,8 @@ type fakeCronHarness struct {
 	tool      Tool
 }
 
-// fakeCrontabTimeout bounds each fake crontab process. The fake is a shell
-// script that can start slowly under -race -p N; the bound only catches a
-// hung fake (M3).
 const fakeCrontabTimeout = 3 * time.Minute
 
-// newFakeCronHarness builds the tool over a fake crontab on an injected
-// trusted PATH, in the sandbox mode the attended default uses (preferred);
-// mutateCfg may change that.
 func newFakeCronHarness(t *testing.T, initial string, exists bool, profile sp.Profile, mutateCfg func(*SystemCronConfig)) *fakeCronHarness {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -218,8 +212,6 @@ func (h *fakeCronHarness) setStore(t *testing.T, content string) {
 	}
 }
 
-// approvedRun runs args the way the dispatcher runs an approved call bound
-// to card's plan.
 func (h *fakeCronHarness) approvedRun(t *testing.T, card approval.EffectCard, args json.RawMessage) (Result, error) {
 	t.Helper()
 	ctx := WithGrantRequired(context.Background())
@@ -229,10 +221,6 @@ func (h *fakeCronHarness) approvedRun(t *testing.T, card approval.EffectCard, ar
 	return h.tool.Run(ctx, args)
 }
 
-// dispatchCron drives tool through the agent dispatcher's flow:
-// Precheck -> Effects -> policy -> verified-read rule -> Review -> Broker ->
-// Run, marked WithGrantRequired on the approval path and bound to the
-// reviewed plan with WithReviewedPlan.
 func dispatchCron(t *testing.T, auth authority.Authority, broker approval.Broker, tool Tool, args json.RawMessage) (status string, card approval.EffectCard, res Result, err error) {
 	t.Helper()
 	ctx := context.Background()
@@ -317,7 +305,6 @@ func TestSystemCronPrecheckRejectsInvalidNamesDuplicateKeysAndDeniedCommands(t *
 		}
 	}
 
-	// Command denied by classifier under reasonable policy (raw device access / credential path).
 	denied := []string{
 		`{"action":"add","name":"wipe-disk","schedule":"0 3 * * *","command":"dd if=/dev/zero of=/dev/sda"}`,
 		`{"action":"add","name":"read-key","schedule":"0 3 * * *","command":"cat ~/.ssh/id_rsa"}`,
@@ -355,7 +342,6 @@ func TestSystemCronEffectsAndCardGoldenAndRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Review failed: %v", err)
 	}
-	// Once cron has run the command, removing the entry undoes nothing.
 	if card.Reversibility != approval.ReversibilityUnknown || approval.EffectiveTier(card) != approval.Tier2 {
 		t.Fatalf("Reversibility = %q, tier %v; want unknown at Tier 2", card.Reversibility, approval.EffectiveTier(card))
 	}
@@ -393,7 +379,6 @@ func TestSystemCronEffectsAndCardGoldenAndRoot(t *testing.T) {
 		}
 	}
 
-	// Root crontab prominently warns and escalates to Tier 2.
 	hRoot := newFakeCronHarness(t, "", false, sp.ProfileReasonable, func(c *SystemCronConfig) {
 		c.geteuid = func() int { return 0 }
 	})
@@ -415,7 +400,6 @@ func TestSystemCronMaskingInListShowCardAndAudit(t *testing.T) {
 	initial := "0 1 * * * curl -fsS https://ops:" + unmanagedSecret + "@internal.example/ping\n"
 	h := newFakeCronHarness(t, initial, true, sp.ProfileReasonable, nil)
 
-	// Default list hides unmanaged line contents and only reports their count.
 	listRaw := json.RawMessage(`{"action":"list"}`)
 	res, err := h.approvedRun(t, approval.EffectCard{}, listRaw)
 	if err != nil {
@@ -428,7 +412,6 @@ func TestSystemCronMaskingInListShowCardAndAudit(t *testing.T) {
 		t.Fatalf("expected unmanaged_line_count=1: %s", res.Output)
 	}
 
-	// list with include_unmanaged: true masks secrets.
 	resInc, err := h.approvedRun(t, approval.EffectCard{}, json.RawMessage(`{"action":"list","include_unmanaged":true}`))
 	if err != nil {
 		t.Fatal(err)
@@ -437,7 +420,6 @@ func TestSystemCronMaskingInListShowCardAndAudit(t *testing.T) {
 		t.Fatalf("include_unmanaged did not mask secret: %s", resInc.Output)
 	}
 
-	// Add an entry containing URL credentials: masked in card, audit, list, and show.
 	addRaw := json.RawMessage(`{"action":"add","name":"hook-ping","schedule":"*/5 * * * *","command":"curl -fsS https://bot:` + secretPass + `@hooks.example/check"}`)
 	broker := &scriptedBroker{t: t, outcomes: []approval.Outcome{approval.Approved}}
 	status, card, addRes, err := dispatchCron(t, h.auth, broker, h.tool, addRaw)
@@ -450,7 +432,6 @@ func TestSystemCronMaskingInListShowCardAndAudit(t *testing.T) {
 	if strings.Contains(addRes.Output, secretPass) {
 		t.Fatalf("add output leaked secret: %s", addRes.Output)
 	}
-	// The outcome uses its own audit kind and masks sensitive fields.
 	foundOutcome := false
 	for _, ev := range h.auth.audits {
 		if ev.Kind == "systemcron.outcome" && ev.Decision == "applied" && ev.ActionKind == SystemCronManageName {
@@ -463,7 +444,6 @@ func TestSystemCronMaskingInListShowCardAndAudit(t *testing.T) {
 	if !foundOutcome {
 		t.Fatalf("missing systemcron.outcome for crontab add: %+v", h.auth.audits)
 	}
-	// Extract entry ID and check show masking.
 	var parsed struct {
 		Entry struct {
 			ID string `json:"id"`
@@ -485,7 +465,6 @@ func TestSystemCronApprovalPathsAndTOCTOUAndVerifyFailure(t *testing.T) {
 	h := newFakeCronHarness(t, "0 1 * * * echo keep\n", true, sp.ProfileReasonable, nil)
 	addRaw := json.RawMessage(`{"action":"add","name":"health-check","schedule":"*/5 * * * *","command":"echo ok"}`)
 
-	// 1. Rejecting broker: nothing installed.
 	rejectBroker := &scriptedBroker{t: t, outcomes: []approval.Outcome{approval.Rejected}}
 	status, _, _, err := dispatchCron(t, h.auth, rejectBroker, h.tool, addRaw)
 	if err != nil || status != "rejected" {
@@ -495,7 +474,6 @@ func TestSystemCronApprovalPathsAndTOCTOUAndVerifyFailure(t *testing.T) {
 		t.Fatal("rejected add modified crontab")
 	}
 
-	// 2. Headless DeferredBroker: returns deferred, nothing installed.
 	status, _, _, err = dispatchCron(t, h.auth, approval.NewDeferredBroker(), h.tool, addRaw)
 	if err != nil || status != "deferred" {
 		t.Fatalf("deferred path: status=%s err=%v", status, err)
@@ -504,8 +482,6 @@ func TestSystemCronApprovalPathsAndTOCTOUAndVerifyFailure(t *testing.T) {
 		t.Fatal("deferred add modified crontab")
 	}
 
-	// 3. TOCTOU between Review and Run: a concurrent edit makes Run's fresh
-	// plan differ from the reviewed one; nothing is installed.
 	reviewed, err := h.tool.(Reviewer).Review(context.Background(), addRaw)
 	if err != nil {
 		t.Fatal(err)
@@ -521,7 +497,6 @@ func TestSystemCronApprovalPathsAndTOCTOUAndVerifyFailure(t *testing.T) {
 		t.Fatalf("crontab overwritten on TOCTOU: %q", got)
 	}
 
-	// 4. Approving broker succeeds, then update and remove work end-to-end.
 	approveBroker := &scriptedBroker{t: t, outcomes: []approval.Outcome{approval.Approved}}
 	status, _, addRes, err := dispatchCron(t, h.auth, approveBroker, h.tool, addRaw)
 	if err != nil || status != "ok" || addRes.Failed {
@@ -531,7 +506,6 @@ func TestSystemCronApprovalPathsAndTOCTOUAndVerifyFailure(t *testing.T) {
 		t.Fatalf("expected health-check installed, got:\n%s", h.store(t))
 	}
 
-	// 5. Post-install verification failure reports Result.Failed == true.
 	hook := `if [ "${1:-}" = "-" ]; then cat >/dev/null; printf '0 1 * * * echo corrupted\n' > "$STORE"; exit 0; fi`
 	if err := os.WriteFile(h.hookPath, []byte(hook), 0o600); err != nil {
 		t.Fatal(err)
@@ -575,7 +549,6 @@ func TestSystemCronLivePolicyReloadAndTargetMutations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Update by 1-based line + crontab_digest.
 	updRaw := json.RawMessage(fmt.Sprintf(`{"action":"update","line":%d,"crontab_digest":%q,"schedule":"15 3 * * *","command":"echo sync2"}`, added.Entry.Line, added.Digest))
 	status, _, updRes, err := dispatchCron(t, h.auth, approve, h.tool, updRaw)
 	if err != nil || status != "ok" {
@@ -590,7 +563,6 @@ func TestSystemCronLivePolicyReloadAndTargetMutations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Remove by unambiguous hash prefix (>= 8 hex).
 	remRaw := json.RawMessage(fmt.Sprintf(`{"action":"remove","hash":%q}`, updated.Entry.Hash[:10]))
 	status, _, _, err = dispatchCron(t, h.auth, approve, h.tool, remRaw)
 	if err != nil || status != "ok" {
@@ -600,16 +572,12 @@ func TestSystemCronLivePolicyReloadAndTargetMutations(t *testing.T) {
 		t.Fatalf("unexpected store after remove: %q", got)
 	}
 
-	// Live policy reload to extra_strict: commands allowed by classifier (date) are
-	// denied by autonomy.scheduled_changes without constructing a new tool.
 	h.auth.setPolicy(t, sp.ProfileExtraStrict)
 	dateRaw := json.RawMessage(`{"action":"add","name":"nightly-date","schedule":"0 3 * * *","command":"date"}`)
 	status, _, _, _ = dispatchCron(t, h.auth, approve, h.tool, dateRaw)
 	if status != "denied" {
 		t.Fatalf("expected denied after live policy reload to extra_strict, got %s", status)
 	}
-	// And unknown commands are refused immediately in Precheck (echo is a
-	// classified read since I7c, so it is denied like date above).
 	unknownRaw := json.RawMessage(`{"action":"add","name":"nightly-tool","schedule":"0 3 * * *","command":"frobnicate --all"}`)
 	status, _, _, _ = dispatchCron(t, h.auth, approve, h.tool, unknownRaw)
 	if status != "refused" {
@@ -617,9 +585,6 @@ func TestSystemCronLivePolicyReloadAndTargetMutations(t *testing.T) {
 	}
 }
 
-// cronVerifiedRead mirrors the dispatcher's rule for a policy allow: only a
-// local read-only tool, a declared read-only call or a dry-run card runs
-// without approval.
 func cronVerifiedRead(tool Tool, args json.RawMessage, card approval.EffectCard) bool {
 	if IsLocalReadOnly(tool) || card.DryRun {
 		return true

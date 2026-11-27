@@ -36,7 +36,6 @@ func checkMemoryIntegrity(ctx context.Context, dir string, add func(Check)) {
 	if !exists {
 		return
 	}
-	// Doctor must not create a new authority key for existing memory.
 	if _, err := os.Stat(filepath.Join(dir, "authority.key")); err != nil {
 		c := base
 		c.Message = "Memory integrity check requires the existing authority key."

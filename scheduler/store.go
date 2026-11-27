@@ -110,7 +110,6 @@ type Run struct {
 	ErrorCode ErrorCode  `json:"error_code,omitempty"`
 }
 
-// Store holds the scheduler domain. The caller owns the underlying state.Store.
 type Store struct {
 	db  *state.Store
 	now func() time.Time
@@ -261,7 +260,6 @@ func (s *Store) CreatePinnedProbe(ctx context.Context, def Definitions, names []
 	return s.Get(ctx, id)
 }
 
-// Update replaces the definition, resetting the next slot when the schedule changes.
 func (s *Store) Update(ctx context.Context, id string, def Definitions) error {
 	now := s.now()
 	def, next, err := normalize(def, now)
@@ -273,8 +271,6 @@ func (s *Store) Update(ctx context.Context, id string, def Definitions) error {
 		def.Name, def.Prompt, now.UnixNano(), def.Schedule, next.UnixNano(), def.Schedule, id))
 }
 
-// SetEnabled authenticates the existing pin record before changing the
-// operator-controlled enabled flag. Repin clears an automatic pause.
 func (s *Store) SetEnabled(ctx context.Context, id string, enabled bool, auth authority.Authority) error {
 	return s.db.InTx(ctx, func(tx *state.Tx) error {
 		j, err := scanJob(tx.QueryRow(ctx, `SELECT `+jobColumns+` FROM scheduler_jobs WHERE id=?`, id))
@@ -301,7 +297,6 @@ func (s *Store) SetEnabled(ctx context.Context, id string, enabled bool, auth au
 	})
 }
 
-// Remove deletes an idle job and its history.
 func (s *Store) Remove(ctx context.Context, id string) error {
 	return s.db.InTx(ctx, func(tx *state.Tx) error {
 		if _, err := idle(ctx, tx, id); err != nil {
@@ -311,7 +306,6 @@ func (s *Store) Remove(ctx context.Context, id string) error {
 	})
 }
 
-// RunNow queues one operator-triggered run without changing the regular schedule.
 func (s *Store) RunNow(ctx context.Context, id string) (string, error) {
 	runID := rand.Text()
 	err := s.db.InTx(ctx, func(tx *state.Tx) error {

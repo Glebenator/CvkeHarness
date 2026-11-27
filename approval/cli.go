@@ -13,64 +13,40 @@ import (
 
 const maxInputLineBytes = 4096
 
-// ctrlC is the byte a raw-mode terminal delivers for Ctrl-C.
 const ctrlC = 0x03
 
-// CLIOption configures a CLIBroker.
 type CLIOption func(*CLIBroker)
 
-// WithColor overrides automatic TTY / NO_COLOR detection for card output.
 func WithColor(enabled bool) CLIOption {
 	return func(b *CLIBroker) {
 		b.colorOverride = &enabled
 	}
 }
 
-// WithClock overrides the clock used for expiry checks and formatting.
 func WithClock(now func() time.Time) CLIOption {
 	return func(b *CLIBroker) {
 		b.clock = now
 	}
 }
 
-// withInteractive overrides terminal detection on the input reader. It is
-// unexported on purpose: production code cannot make a pipe, file or other
-// non-terminal reader count as an operator, so non-interactive input never
-// approves anything. Tests use it with in-memory readers.
 func withInteractive(interactive bool) CLIOption {
 	return func(b *CLIBroker) {
 		b.interactiveOverride = &interactive
 	}
 }
 
-// withInputFlush replaces the platform flush of pending terminal input
-// (tcflush / FlushConsoleInputBuffer). Test hook.
 func withInputFlush(flush func() error) CLIOption {
 	return func(b *CLIBroker) {
 		b.flushOverride = flush
 	}
 }
 
-// withPromptActiveHook is called once a prompt accepts input, after pending
-// input was discarded. Test hook.
 func withPromptActiveHook(f func()) CLIOption {
 	return func(b *CLIBroker) {
 		b.promptActive = f
 	}
 }
 
-// CLIBroker implements Broker for interactive terminal sessions using an
-// injected io.Reader and io.Writer. It never references os.Stdin or os.Stdout;
-// cmd/ constructs it with the process streams.
-//
-// Input safety:
-//   - Only one prompt is on screen at a time; concurrent Decide calls queue
-//     (honouring their contexts) so cards and keystrokes never interleave.
-//   - Input typed before a prompt is active is discarded: once the prompt is
-//     written, pending terminal input is flushed (tcflush TCIFLUSH on Linux,
-//     TIOCFLUSH on macOS, FlushConsoleInputBuffer on Windows). If the flush
-//     fails the request is rejected.
-//   - Approval re-checks ctx and ExpiresAt immediately before it is returned.
 type CLIBroker struct {
 	in                  io.Reader
 	out                 io.Writer
@@ -81,14 +57,10 @@ type CLIBroker struct {
 	flushOverride       func() error
 	promptActive        func()
 
-	// turn serializes prompts; holding it guards port.
 	turn chan struct{}
 	port inputPort
 }
 
-// NewCLIBroker constructs a CLI approval broker reading from in and writing to
-// out. If in is not an interactive terminal or is closed, Tier 1 and Tier 2
-// requests are always rejected.
 func NewCLIBroker(in io.Reader, out io.Writer, opts ...CLIOption) *CLIBroker {
 	b := &CLIBroker{
 		in:    in,
@@ -104,12 +76,6 @@ func NewCLIBroker(in io.Reader, out io.Writer, opts ...CLIOption) *CLIBroker {
 	return b
 }
 
-// Decide evaluates req under plan 2.7 tier rules and prompts the operator when
-// required. Tier 0 returns Approved without prompting. Tier 1 requires the
-// single key 'a' on a terminal (a complete "a" line elsewhere); Ctrl-C at
-// that prompt returns Outcome Cancelled with ErrOperatorCancelled. Tier 2
-// requires re-typing SalientTarget(req.Card) followed by Enter; when no
-// acceptable target exists the request is rejected without reading input.
 func (b *CLIBroker) Decide(ctx context.Context, req Request) (Decision, error) {
 	tier := EffectiveTier(req.Card)
 	reject := func(note string) Decision {
@@ -189,8 +155,6 @@ func (b *CLIBroker) Decide(ctx context.Context, req Request) (Decision, error) {
 		return reject(""), nil
 	}
 
-	// The operator's answer may arrive after the context ended or the
-	// request expired; neither may turn into an approval.
 	if err := ctx.Err(); err != nil {
 		_, _ = io.WriteString(b.out, "Rejected (cancelled).\n")
 		return reject(""), err
@@ -345,7 +309,6 @@ func (b *CLIBroker) promptTier2(ctx context.Context, style cardStyler, target st
 		return false, err
 	}
 	if !complete {
-		// EOF before Enter: never approve a partial line.
 		return false, io.EOF
 	}
 	return line == target, nil
@@ -377,8 +340,6 @@ func (b *CLIBroker) flushInput() error {
 	return nil
 }
 
-// input returns the broker's input port, created on first use. Callers hold
-// b.turn.
 func (b *CLIBroker) input() inputPort {
 	if b.port == nil {
 		if f, ok := b.terminalInput(); ok {
@@ -391,7 +352,6 @@ func (b *CLIBroker) input() inputPort {
 	return b.port
 }
 
-// terminalInput returns in as an *os.File when it is a real terminal.
 func (b *CLIBroker) terminalInput() (*os.File, bool) {
 	f, ok := b.in.(*os.File)
 	if !ok || f == nil || !term.IsTerminal(int(f.Fd())) {
@@ -400,9 +360,6 @@ func (b *CLIBroker) terminalInput() (*os.File, bool) {
 	return f, true
 }
 
-// readLine reads one line byte by byte. complete is false when input ended
-// before a newline. Overlong lines are consumed and returned as "" so they
-// can never match.
 func (b *CLIBroker) readLine(ctx context.Context) (line string, complete bool, err error) {
 	var buf []byte
 	var one [1]byte

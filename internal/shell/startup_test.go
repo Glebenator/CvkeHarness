@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// StartupPath is the one list of shell and session startup files: the
-// shell classifier (writes), recovery and compose_manage all use it, so a
-// file one of them refuses to change is refused by all; StartupSecretPath
-// is its read-denied subset, shared by the classifier and the read tools.
 func TestStartupPathIsTheCompleteList(t *testing.T) {
 	for _, home := range []string{"/home/op", "/Users/Op", "/root", "/var/lib/svc"} {
 		for _, entry := range StartupEntries() {
@@ -48,7 +44,6 @@ func TestStartupPathIsTheCompleteList(t *testing.T) {
 			t.Errorf("StartupPath(%q) = false", p)
 		}
 	}
-	// Read protection covers exactly the token-bearing subset.
 	for _, entry := range startupSecretEntries {
 		if !StartupPath("/home/op/" + entry) {
 			t.Errorf("read-denied entry %q is not write-protected", entry)

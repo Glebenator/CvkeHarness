@@ -12,21 +12,10 @@ import (
 	"github.com/glebenator/cvkeharness/state"
 )
 
-// Options configures an in-process Authority. Injected functions must be
-// safe to call concurrently.
 type Options struct {
-	// Policy is the resolved policy for a process with static configuration.
-	Policy securitypolicy.EffectivePolicy
-	// PolicyLoader, when provided, takes precedence over Policy. It returns
-	// the current config snapshot and is never called inside a state
-	// transaction. Return a zero policy if the configuration is unavailable;
-	// minting and consumption then fail closed.
-	PolicyLoader func() securitypolicy.EffectivePolicy
-	// ResolveSecret resolves operator-configured references. Its errors
-	// must be safe for callers to display.
-	ResolveSecret func(ctx context.Context, ref string) (string, error)
-	// Now controls grant lifetimes and default audit timestamps. It defaults
-	// to time.Now.
+	Policy         securitypolicy.EffectivePolicy
+	PolicyLoader   func() securitypolicy.EffectivePolicy
+	ResolveSecret  func(ctx context.Context, ref string) (string, error)
 	Now            func() time.Time
 	AuditJSONLOnly bool
 }
@@ -43,9 +32,6 @@ type localAuthority struct {
 	auditFailures auditFailures
 }
 
-// New loads the key and migrates the grant tables in store. The key and
-// fallback audit file live beside the database. The caller owns store and
-// must keep it open for the lifetime of the Authority.
 func New(ctx context.Context, store *state.Store, opts Options) (Authority, error) {
 	if store == nil {
 		return nil, errors.New("authority: state store is required")

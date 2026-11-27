@@ -73,7 +73,6 @@ func TestMemoryToolsUseSessionAndNeutralProvenance(t *testing.T) {
 	cfg.Taint = func() []approval.TaintSource { return []approval.TaintSource{{Label: "log_inspect:remote"}} }
 	registered, err := NewMemoryTools(cfg)
 	check(err)
-	// Verify registration by the same concrete tool interface as defaults.go.
 	reg := NewRegistry()
 	for _, tool := range registered {
 		check(reg.Register(tool))

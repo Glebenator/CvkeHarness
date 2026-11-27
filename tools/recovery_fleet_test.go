@@ -16,9 +16,6 @@ import (
 	"github.com/glebenator/cvkeharness/state"
 )
 
-// The fleet mapping no longer declares credential access (which the
-// reasonable profile denies outright, so fleet could never run): reads of
-// targets are remote.read, changes remote.mutations, one per host.
 func TestFleetPolicyAcrossProfiles(t *testing.T) {
 	hosts := []string{"web1", "web2"}
 	want := map[sp.Profile]map[string]sp.Decision{
@@ -59,8 +56,6 @@ func TestFleetPolicyAcrossProfiles(t *testing.T) {
 			t.Fatalf("%s remote effects do not name every host: %v", action, targets)
 		}
 	}
-	// A remote.mutations denial denies dispatch; prepare's arguments name
-	// its hosts.
 	deny := policyWith(t, map[string]string{sp.SettingRemoteMutation: "deny"})
 	if v := deny.Evaluate(recoveryFleetEffects("apply", hosts)); v.Decision != sp.DecisionDeny {
 		t.Fatal("apply bypassed a remote.mutations denial")
@@ -158,7 +153,6 @@ func TestFleetRemotePrepareAndDiagnosticArguments(t *testing.T) {
 	if v := policyWith(t, nil).Evaluate(effects); v.Decision != sp.DecisionAllow {
 		t.Fatalf("reasonable profile asks for a typed remote read: %+v", v)
 	}
-	// An unenrolled host is a final refusal before any approval.
 	e, _ := recoveryFixture(t)
 	tools, err := NewRecoveryTools(RecoveryToolsConfig{Engine: e})
 	if err != nil {
@@ -174,8 +168,6 @@ func TestFleetRemotePrepareAndDiagnosticArguments(t *testing.T) {
 	}
 }
 
-// The reviewed rollout gate is stated on the apply card, and it can only
-// be set where it enters the digest: at prepare.
 func TestFleetCardStatesRolloutGate(t *testing.T) {
 	b := recovery.FleetBatch{Plan: recovery.FleetPlan{Rollout: recovery.FleetRollout{SoakSeconds: 60, HealthUnit: "nginx.service"}}}
 	for i := 0; i < 3; i++ {
@@ -211,7 +203,6 @@ func TestFleetCardStatesRolloutGate(t *testing.T) {
 	}
 }
 
-// fleetToolFixture is a controller with enrolled hosts (never contacted).
 func fleetToolFixture(t *testing.T, hosts int, budget time.Duration) *RecoveryFleetTool {
 	t.Helper()
 	if !recovery.Supported() {
@@ -244,8 +235,6 @@ func fleetToolFixture(t *testing.T, hosts int, budget time.Duration) *RecoveryFl
 	return list[1].(*RecoveryFleetTool)
 }
 
-// A gated rollout whose soaks alone outlast the tool deadline is refused
-// before approval, with the CLI named as the way to run it.
 func TestFleetRolloutMustFitTheToolDeadline(t *testing.T) {
 	tool := fleetToolFixture(t, 3, 0)
 	req := func(soak int) json.RawMessage {
@@ -255,7 +244,6 @@ func TestFleetRolloutMustFitTheToolDeadline(t *testing.T) {
 		}
 		return mustJSON(t, a)
 	}
-	// 2 soaks of 900 s exceed the default five-minute deadline.
 	err := tool.Precheck(req(900))
 	var refusal *RefusalError
 	if !errors.As(err, &refusal) || !errors.Is(err, ErrNotApprovable) || !strings.Contains(err.Error(), "recovery fleet apply") || !strings.Contains(err.Error(), "deadline") {
@@ -264,15 +252,12 @@ func TestFleetRolloutMustFitTheToolDeadline(t *testing.T) {
 	if _, err = tool.Review(context.Background(), req(900)); err == nil {
 		t.Fatal("card built for an over-budget rollout")
 	}
-	// 2 soaks of 60 s plus 3 transport timeouts of 20 s fit.
 	if err = tool.Precheck(req(60)); err != nil {
 		t.Fatalf("rollout inside the deadline refused: %v", err)
 	}
-	// A longer caller deadline admits the long soak.
 	if err = fleetToolFixture(t, 3, time.Hour).Precheck(req(900)); err != nil {
 		t.Fatalf("rollout inside a one-hour deadline refused: %v", err)
 	}
-	// The same rule binds apply of a batch prepared elsewhere (the CLI).
 	b := recovery.FleetBatch{Plan: recovery.FleetPlan{Rollout: recovery.FleetRollout{SoakSeconds: 900, HealthUnit: "nginx.service"}}}
 	for _, h := range tool.cfg.Engine.FleetHosts() {
 		b.Plan.Entries = append(b.Plan.Entries, recovery.FleetEntry{Host: recovery.FleetHostPlan{Config: h}})
@@ -282,8 +267,6 @@ func TestFleetRolloutMustFitTheToolDeadline(t *testing.T) {
 	}
 }
 
-// Item 5: a fleet card's header names the hosts the call reaches, never the
-// controller: it is never verified, and PROD when a host is.
 func TestFleetCardTargetNamesTheHosts(t *testing.T) {
 	tool := &RecoveryFleetTool{cfg: RecoveryToolsConfig{Session: RecoverySession{Host: "controller"}}}
 	remote := func(hosts ...string) []sp.Effect {

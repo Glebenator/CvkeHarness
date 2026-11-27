@@ -18,18 +18,12 @@ import (
 	"github.com/glebenator/cvkeharness/state"
 )
 
-// MaxGrantTTL is the maximum lifetime of an approve-once grant by plan 2.7.
 const MaxGrantTTL = 15 * time.Minute
 
-// grantRetention keeps expired rows briefly, for inspection and so clock
-// differences between processes sharing the store never prune a live grant.
 const grantRetention = time.Hour
 
-// maxTamperEvents bounds per-call audit output when many forged rows match.
 const maxTamperEvents = 16
 
-// Hex constraints make the masked store reject any write whose digest was
-// altered by a registered masking literal.
 var grantMigration = state.Migration{
 	Domain: "authority",
 	Steps: []state.Step{state.SQL(
@@ -52,12 +46,10 @@ type grantRow struct {
 	consumed            bool
 }
 
-// suspectRow is a candidate grant row that lookup refused.
 type suspectRow struct {
 	id, reason string
 }
 
-// writeField prefixes the byte length, including for arbitrary payload bytes.
 func writeField(h hash.Hash, value []byte) {
 	var size [8]byte
 	binary.BigEndian.PutUint64(size[:], uint64(len(value)))
@@ -65,8 +57,6 @@ func writeField(h hash.Hash, value []byte) {
 	h.Write(value)
 }
 
-// scopeDigest is keyed so the index cannot be used to guess short payloads
-// offline. The row MAC binds this digest to the grant's lifecycle fields.
 func (a *localAuthority) scopeDigest(scope GrantScope, policyHash string) string {
 	h := hmac.New(sha256.New, a.key[:])
 	for _, field := range []string{
@@ -92,7 +82,6 @@ func (a *localAuthority) grantMAC(scopeDigest string, row grantRow) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// currentScopeDigest reads the policy once, outside any transaction.
 func (a *localAuthority) currentScopeDigest(scope GrantScope) (string, error) {
 	policyHash := a.Policy().Hash
 	if policyHash == "" {
@@ -153,8 +142,6 @@ func (a *localAuthority) ConsumeGrant(ctx context.Context, scope GrantScope) (bo
 }
 
 func (a *localAuthority) consumeGrant(ctx context.Context, scope GrantScope, id string) (bool, error) {
-	// The policy loader runs before the write transaction. The policy hash
-	// is still compared inside it, through the scope digest lookup.
 	scopeDigest, err := a.currentScopeDigest(scope)
 	if err != nil {
 		return false, fmt.Errorf("authority: consume grant: %w", err)
@@ -169,8 +156,6 @@ func (a *localAuthority) consumeGrant(ctx context.Context, scope GrantScope, id 
 			return err
 		}
 
-		// Re-sign the row in its consumed state. Resetting the flag alone
-		// leaves a MAC that cannot authorize the grant again.
 		row.consumed = true
 		result, err := tx.Exec(ctx, `
 			UPDATE authority_grants SET consumed = 1, mac = ?
@@ -190,7 +175,6 @@ func (a *localAuthority) consumeGrant(ctx context.Context, scope GrantScope, id 
 		return nil
 	})
 	if err == nil && consumed.id != "" {
-		// Only after commit: a rolled-back consumption must stay usable.
 		a.spent.add(consumed.id, consumed.expiresAt, now)
 	}
 	a.auditAutomatic(ctx, tamperEvents(suspects)...)
@@ -204,8 +188,6 @@ func (a *localAuthority) consumeGrant(ctx context.Context, scope GrantScope, id 
 	return true, nil
 }
 
-// revokeTimeout bounds a revocation, which runs detached from the caller's
-// cancellation.
 const revokeTimeout = 5 * time.Second
 
 func validGrantID(id string) bool {
@@ -242,7 +224,6 @@ func (a *localAuthority) RevokeGrant(ctx context.Context, grantID string) error 
 			return nil
 		}
 		if !hmac.Equal([]byte(a.grantMAC(scopeDigest, row)), []byte(row.mac)) {
-			// A forged row is never consumable; leave it for inspection.
 			suspects = append(suspects, suspectRow{row.id, "row MAC verification failed"})
 			return nil
 		}
@@ -266,8 +247,6 @@ func (a *localAuthority) RevokeGrant(ctx context.Context, grantID string) error 
 	})
 	a.auditAutomatic(ctx, tamperEvents(suspects)...)
 	if err != nil {
-		// The database may still hold the row unspent: the in-memory set
-		// refuses it for the longest lifetime a grant can have.
 		a.spent.add(grantID, now+int64(MaxGrantTTL), now)
 		return fmt.Errorf("authority: revoke grant: %w", err)
 	}
@@ -279,8 +258,6 @@ func (a *localAuthority) RevokeGrant(ctx context.Context, grantID string) error 
 	return nil
 }
 
-// findGrant returns the first authentic, unspent candidate and every
-// candidate it refused.
 func (a *localAuthority) findGrant(ctx context.Context, tx *state.Tx, scopeDigest string, now int64, id string) (grantRow, []suspectRow, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id, issued_at, expires_at, consumed, mac FROM authority_grants

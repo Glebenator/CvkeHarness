@@ -18,38 +18,21 @@ import (
 	"github.com/glebenator/cvkeharness/internal/termui"
 )
 
-// Typed remote read-only diagnostics. Each is one fleet-dispatch verb with
-// strict argument classes, run on the target with fixed argv (systemd) or
-// descriptor-relative safe reads (fingerprints), bounded, and validated,
-// masked and truncated again on the controller. Nothing here writes.
-
-// ServiceDiagnostic is a unit's state from "systemctl show".
 type ServiceDiagnostic struct {
-	Unit        string `json:"unit"`
-	LoadState   string `json:"load_state"`
-	ActiveState string `json:"active_state"`
-	SubState    string `json:"sub_state"`
-	Result      string `json:"result,omitempty"`
-	// SinceUnix is when the unit last entered the active state (0: never
-	// or unknown).
-	SinceUnix int64 `json:"since_unix,omitempty"`
-	// Unrecognized names the fields ("sub_state", "result") holding a
-	// well-formed value this harness does not know (a newer systemd), shown
-	// for display. Load and active states, which the health gate reads, are
-	// always from the known set.
+	Unit         string   `json:"unit"`
+	LoadState    string   `json:"load_state"`
+	ActiveState  string   `json:"active_state"`
+	SubState     string   `json:"sub_state"`
+	Result       string   `json:"result,omitempty"`
+	SinceUnix    int64    `json:"since_unix,omitempty"`
 	Unrecognized []string `json:"unrecognized,omitempty"`
 }
 
-// LogDiagnostic is a bounded tail of a unit's system journal. Lines are
-// untrusted remote text: masked, stripped of controls, each cut to
-// fleetMaxLogLine bytes.
 type LogDiagnostic struct {
 	Unit  string   `json:"unit"`
 	Lines []string `json:"lines"`
 }
 
-// FileDiagnostic fingerprints a regular file inside the target's recovery
-// roots. Its content never leaves the target.
 type FileDiagnostic struct {
 	Path       string `json:"path"`
 	Exists     bool   `json:"exists"`
@@ -59,14 +42,11 @@ type FileDiagnostic struct {
 	SHA256     string `json:"sha256,omitempty"`
 }
 
-// FleetDiagnostic is one diagnostic's controller-validated result.
 type FleetDiagnostic struct {
-	Host   string `json:"host"`
-	Verb   string `json:"verb"`
-	Status string `json:"status"`
-	Code   string `json:"code,omitempty"`
-	// Detail is the target's bounded, masked explanation of a refusal;
-	// display only.
+	Host    string             `json:"host"`
+	Verb    string             `json:"verb"`
+	Status  string             `json:"status"`
+	Code    string             `json:"code,omitempty"`
 	Detail  string             `json:"detail,omitempty"`
 	Service *ServiceDiagnostic `json:"service,omitempty"`
 	Logs    *LogDiagnostic     `json:"logs,omitempty"`
@@ -86,7 +66,6 @@ func closedSet(words string) map[string]bool {
 	return out
 }
 
-// The systemd values a ServiceDiagnostic may carry.
 var (
 	loadStates   = closedSet("loaded not-found bad-setting error merged masked stub")
 	activeStates = closedSet("active reloading inactive failed activating deactivating maintenance refreshing")
@@ -94,8 +73,6 @@ var (
 	unitResults  = closedSet("success protocol timeout exit-code signal core-dump watchdog start-limit-hit resources oom-kill exec-condition condition-failed trigger-limit-hit skipped")
 )
 
-// systemdWord is the bounded class an unrecognized sub-state or result must
-// match to be shown: lowercase letters, digits and '-', at most 64 bytes.
 func systemdWord(s string) bool {
 	if s == "" || len(s) > 64 {
 		return false
@@ -108,7 +85,6 @@ func systemdWord(s string) bool {
 	return true
 }
 
-// systemdTool is the first existing fixed path of a systemd utility.
 func systemdTool(name string) string {
 	if runtime.GOOS != "linux" {
 		return ""
@@ -122,7 +98,6 @@ func systemdTool(name string) string {
 	return ""
 }
 
-// serveDiagnostic runs one diagnostic verb on this executor.
 func (e *Engine) serveDiagnostic(ctx context.Context, c FleetCommand) FleetResponse {
 	r := FleetResponse{Protocol: FleetProtocol, Status: FleetOK}
 	var err error
@@ -147,7 +122,6 @@ func (e *Engine) serveDiagnostic(ctx context.Context, c FleetCommand) FleetRespo
 
 var errDiagUnsupported = fmt.Errorf("diagnostic unsupported on this target")
 
-// diagRun runs a systemd utility with fixed argv in UTC and the C locale.
 func (e *Engine) diagRun(ctx context.Context, tool string, limit int, args ...string) ([]byte, error) {
 	bin := systemdTool(tool)
 	if bin == "" {
@@ -166,8 +140,6 @@ func (e *Engine) diagnoseService(ctx context.Context, unit string) (*ServiceDiag
 	return parseServiceShow(unit, out)
 }
 
-// parseServiceShow reads the fixed properties of "systemctl show" (run in
-// UTC and the C locale), each exactly once.
 func parseServiceShow(unit string, out []byte) (*ServiceDiagnostic, error) {
 	d := &ServiceDiagnostic{Unit: unit}
 	seen := map[string]bool{}
@@ -205,7 +177,6 @@ func (d *ServiceDiagnostic) validate(unit string) error {
 	if d == nil || d.Unit != unit || !loadStates[d.LoadState] || !activeStates[d.ActiveState] || !systemdWord(d.SubState) || (d.Result != "" && !systemdWord(d.Result)) || d.SinceUnix < 0 {
 		return fmt.Errorf("service state outside the diagnostic protocol")
 	}
-	// Recomputed here: the target's opinion of what is unknown is not used.
 	d.Unrecognized = nil
 	if !subStates[d.SubState] {
 		d.Unrecognized = append(d.Unrecognized, "sub_state")
@@ -224,11 +195,6 @@ func (e *Engine) diagnoseLogs(ctx context.Context, unit string, lines int) (*Log
 	return parseJournal(unit, out, lines)
 }
 
-// parseJournal reads "journalctl --output=json": one JSON object per
-// record, so a multi-line message is one entry and continuations never use
-// up the count. It keeps the newest lines records, each rendered as
-// "<UTC time> <identifier>[<pid>]: <message>" and bounded by logLine.
-// MESSAGE may be a string, a byte array (binary or invalid UTF-8) or null.
 func parseJournal(unit string, out []byte, lines int) (*LogDiagnostic, error) {
 	d := &LogDiagnostic{Unit: unit, Lines: []string{}}
 	for _, raw := range bytes.Split(bytes.TrimRight(out, "\n"), []byte("\n")) {
@@ -280,7 +246,6 @@ func parseJournal(unit string, out []byte, lines int) (*LogDiagnostic, error) {
 	return d, nil
 }
 
-// logLine masks, strips controls and bounds one untrusted log line.
 func logLine(s string) string {
 	s = termui.SanitizeLine(secrets.Mask(s))
 	if len(s) > fleetMaxLogLine {
@@ -293,9 +258,6 @@ func logLine(s string) string {
 	return s
 }
 
-// diagnoseFile fingerprints path under the same rules Prepare applies to a
-// target path: inside a recovery root, outside every protected path,
-// opened without following symlinks, verified handle, bounded size.
 func (e *Engine) diagnoseFile(path string) (*FileDiagnostic, error) {
 	if _, err := e.checkPath(path); err != nil {
 		return nil, err
@@ -329,8 +291,6 @@ func (d *FileDiagnostic) validate(path string) error {
 	return nil
 }
 
-// CheckFleetDiagnostic validates a diagnostic request's verb and argument
-// classes (the target identity is filled in from the host's enrolment).
 func CheckFleetDiagnostic(c FleetCommand) error {
 	switch c.Verb {
 	case FleetDiagService, FleetDiagLogs, FleetDiagFingerprint:
@@ -347,7 +307,6 @@ func CheckFleetDiagnostic(c FleetCommand) error {
 	return nil
 }
 
-// fleetHost returns the configured, non-controller host named name.
 func (e *Engine) fleetHost(name string) (FleetHost, error) {
 	for _, h := range e.fleet.Hosts {
 		if h.Name == name && h.ExpectedTarget != e.target {
@@ -357,10 +316,6 @@ func (e *Engine) fleetHost(name string) (FleetHost, error) {
 	return FleetHost{}, fmt.Errorf("fleet host must be operator-configured and different from controller")
 }
 
-// FleetDiagnose runs one typed read-only diagnostic on an enrolled host
-// over its pinned transport. The answer is validated against the
-// diagnostic's closed sets, and every free-form string is masked and
-// bounded again here: the target is not trusted to have done so.
 func (e *Engine) FleetDiagnose(ctx context.Context, host string, c FleetCommand) (FleetDiagnostic, error) {
 	out := FleetDiagnostic{Host: host, Verb: c.Verb}
 	if err := CheckFleetDiagnostic(c); err != nil {
@@ -377,7 +332,6 @@ func (e *Engine) FleetDiagnose(ctx context.Context, host string, c FleetCommand)
 	return e.diagnose(ctx, plan, c)
 }
 
-// diagnose runs a validated diagnostic over the pinned transport plan.
 func (e *Engine) diagnose(ctx context.Context, plan FleetHostPlan, c FleetCommand) (FleetDiagnostic, error) {
 	out := FleetDiagnostic{Host: plan.Config.Name, Verb: c.Verb}
 	r, err := e.fleetRequest(ctx, plan, c, nil)

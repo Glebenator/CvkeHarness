@@ -27,56 +27,21 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// GenericAnalyzerVersion is GrantScope.AnalyzerVersion for tools without
-// their own grant contract: their effects come from Tool.Effects, and a
-// change to how the loop binds them must invalidate outstanding grants.
 const GenericAnalyzerVersion = "agent-generic/2"
 
 const (
-	maxArgsBytes     = 256 << 10
-	maxArgsDepth     = 64
-	maxDetailToModel = 2048
-	// reviewedPlanMargin is how long past the grant TTL a reviewed plan
-	// stays valid for the tool's re-verification before its first change.
+	maxArgsBytes       = 256 << 10
+	maxArgsDepth       = 64
+	maxDetailToModel   = 2048
 	reviewedPlanMargin = time.Minute
 )
 
-// ErrToolCrashed ends a turn whose tool panicked: what it did on the host
-// is unknown, so the loop neither continues nor retries.
 var ErrToolCrashed = errors.New("agent: a tool crashed; its outcome is unknown")
 
-// shellContract is the shell tool's own review-and-grant contract (see
-// tools.ShellTool): the loop reviews and mints, Run consumes.
 type shellContract interface {
 	Preflight(args json.RawMessage) (tools.ShellReview, error)
 }
 
-// dispatch authorizes and runs one tool call and returns the tool message
-// content for the model, plus a non-nil error when the turn must end (a
-// tool crashed). This file is the only code in the process that calls
-// Tool.Run (enforced by TestOnlyDispatcherRunsTools), and only through
-// execute, after one of these paths:
-//
-//   - Precheck (when implemented) refused nothing, Effects succeeded, the
-//     policy verdict (made stricter by the TaintLock) is allow, the call
-//     is a verified read (read-class effects, and a read-only tool or call
-//     or a dry-run card), and a tools.Reviewer reviewed the call (its card
-//     is not shown); or
-//   - the verdict is ask (or an allow raised to ask because the call is
-//     not a verified read, see verifiedRead), the broker approved at the
-//     card's tier, the
-//     action was re-derived unchanged, and the Authority minted a
-//     single-use grant for exactly that scope, which is consumed before the
-//     run (generic tools here, the shell tool inside its Run, which the
-//     loop marks with tools.WithGrantRequired). A minted grant the run did
-//     not consume is revoked; or
-//   - under approval.allowed_changes: run, the verdict is allow for a
-//     change no floor in allowed_change.go holds back: it is audited as
-//     tool.ran_unapproved and runs with no card or grant (the shell tool
-//     only for the reviewed digest, see tools.WithAllowedChange).
-//
-// Every call emits exactly one EventToolStarted followed by exactly one
-// EventToolFinished.
 func (a *Agent) dispatch(ctx context.Context, call provider.ToolCall) (string, error) {
 	ev := &ToolEvent{CallID: oneLine(call.ID, 128), Name: oneLine(call.Name, 64)}
 	tool, ok := a.opts.Registry.Get(call.Name)
@@ -135,9 +100,6 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		return a.finish(ev, ToolDenied, reason), stop
 	}
 
-	// A Reviewer may bind its Run to what Review computed (package_manage
-	// binds its plan), so review on allow and ask; on a verified read the
-	// card is simply not shown.
 	var reviewed *approval.EffectCard
 	if r, ok := tool.(tools.Reviewer); ok {
 		card, err := r.Review(ctx, args)
@@ -148,9 +110,6 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		reviewed = &card
 	}
 	card := a.genericCard(tool, display, reviewed, effects)
-	// Tier 0 is for verified reads only: a policy allow runs any other call
-	// (a change, an unconfined step, network traffic) only once approved,
-	// at the tier its card computes, and an unattended run queues it.
 	var unapproved error
 	if decision == sp.DecisionAllow && !verifiedRead(tool, args, effects, card) {
 		if ok, floor := a.allowedChange(tool.Name(), effects, card); ok {
@@ -166,10 +125,6 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	if unapproved != nil {
 		return a.finish(ev, ToolError, unapproved.Error()), nil
 	}
-	// The reviewed plan is bound only once the call is authorized, on the
-	// loop's clock, for as long as a grant lives (plus a margin for the
-	// tool's own re-check): a decision taken late in the approval window
-	// must not leave the tool a plan that expires between side effects.
 	runCtx := func() context.Context {
 		if card.PlanDigest == "" {
 			return ctx
@@ -188,9 +143,6 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	if status != ToolOK {
 		return a.finish(ev, status, detail), a.stopForApproval(ev, status)
 	}
-	// Derive the action again before anything is minted: if what the
-	// effects describe changed while the operator decided, the approval
-	// does not cover it.
 	fresh, err := tool.Effects(args)
 	if err != nil {
 		a.revoke(ctx, resumedID)
@@ -214,17 +166,9 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		a.revoke(ctx, grant.ID)
 		return a.finish(ev, ToolError, "not run: the approval grant could not be consumed (the policy or the action changed after the review)"), nil
 	}
-	// The marker tells tools that gate their own unconfined steps on an
-	// approval (log_inspect, service_inspect) that this call was approved.
 	return a.runApprovedAction(tools.WithGrantRequired(runCtx()), tool, args, ev, grant.ID)
 }
 
-// dispatchShell follows tools.ShellTool's contract: Preflight, then either
-// Run directly (a confined read the policy allows) or card, broker, a fresh
-// Preflight compared with the reviewed one, MintGrant and Run marked with
-// tools.WithGrantRequired, which consumes the grant itself whatever its
-// own preflight says. shell.ErrApprovalRequired means the reviewed state
-// drifted: review again, at most once automatically.
 func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellContract, args json.RawMessage, display string, ev *ToolEvent) (string, error) {
 	started := false
 	start := func() {
@@ -312,8 +256,6 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 			return content, stop
 		}
 		res, err := a.execute(tools.WithGrantRequired(ctx), tool, args)
-		// A no-op when Run consumed it; otherwise the grant must not
-		// outlive the run it was minted for.
 		a.revoke(ctx, grant.ID)
 		if errors.Is(err, shell.ErrApprovalRequired) && drifted(attempt) {
 			continue
@@ -322,9 +264,6 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 	}
 }
 
-// approvedGrant mints a live approval or checks that the scope still
-// matches the queued approval selected by ResumeApproval. For replay,
-// ConsumeGrant selects that receipt's grant and checks its scope again.
 func (a *Agent) approvedGrant(ctx context.Context, scope authority.GrantScope, digest, resumedID string) (authority.Grant, error) {
 	grant := authority.Grant{ID: resumedID}
 	var current string
@@ -359,13 +298,11 @@ func (a *Agent) revoke(ctx context.Context, grantID string) {
 	}
 }
 
-// emitTool sends a copy of ev, so observers may keep it.
 func (a *Agent) emitTool(kind EventKind, ev *ToolEvent) {
 	c := *ev
 	a.emit(Event{Kind: kind, Tool: &c})
 }
 
-// panicError is what execute returns when Tool.Run panicked.
 type panicError struct {
 	value any
 	stack []byte
@@ -373,8 +310,6 @@ type panicError struct {
 
 func (e *panicError) Error() string { return "the tool crashed; its outcome is unknown" }
 
-// execute is the single call site of Tool.Run. A panic inside the tool is
-// recovered and reported as a *panicError.
 func (a *Agent) execute(ctx context.Context, tool tools.Tool, args json.RawMessage) (res tools.Result, err error) {
 	ctx, cancel := context.WithTimeout(ctx, a.opts.ToolTimeout)
 	defer cancel()
@@ -391,9 +326,6 @@ func (a *Agent) runTool(ctx context.Context, tool tools.Tool, args json.RawMessa
 	return a.finishRun(ctx, ev, tool.Name(), res, err)
 }
 
-// decide evaluates effects under the current policy, then lets the
-// TaintLock make the decision stricter (never laxer). A denial by the lock
-// during unattended probe diagnosis ends the turn before another model call.
 func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, effects []sp.Effect) (sp.Decision, string, error) {
 	verdict := a.opts.Authority.Policy().Evaluate(effects)
 	decision, reason := verdict.Decision, strings.Join(verdict.Reasons, "; ")
@@ -412,7 +344,6 @@ func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, e
 		if s := stricter(decision, locked); s != decision {
 			decision, reason = s, why
 		} else if decision == sp.DecisionAsk && locked == decision && why != "" {
-			// Leave space for the lock explanation in the displayed reason.
 			reason = oneLine(reason, 100) + "; " + why
 		}
 	}
@@ -422,9 +353,6 @@ func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, e
 	return decision, reason, nil
 }
 
-// approve asks the broker about card and audits the answer. It returns
-// ToolOK only for an approval given at (at least) the tier the card
-// requires.
 func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string) (digest string, status ToolStatus, detail string, resumedID string) {
 	digest, err := a.opts.Authority.ScopeDigest(ctx, scope)
 	if err != nil {
@@ -446,7 +374,6 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 			return digest, ToolOK, "", id
 		}
 	}
-	// The advisor sees a copy and only ever sets Advice.
 	req.Advice = a.advise(ctx, card, req.Reason)
 	a.emit(Event{Kind: EventApprovalRequested, Approval: &ApprovalEvent{CallID: ev.CallID, Request: req}})
 	dec, err := a.opts.Broker.Decide(ctx, req)
@@ -495,9 +422,6 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	return digest, ToolOK, "", ""
 }
 
-// taintLockWarning is the note an approval reason gets when approving the
-// action would taint a clean unattended run: from then on the taint lock
-// denies every later change in the run (quality review I7c).
 func (a *Agent) taintLockWarning(label string) string {
 	if label == "" || !a.opts.Unattended || a.opts.TaintLock == nil || len(a.taint.snapshot()) > 0 {
 		return ""
@@ -518,12 +442,6 @@ func (a *Agent) stopForApproval(ev *ToolEvent, status ToolStatus) error {
 	return nil
 }
 
-// genericCard builds the card for a generic tool: the tool's own Reviewer
-// card when it has one, otherwise a conservative card (unknown
-// reversibility, hence Tier 2) showing the full arguments. Confinement and
-// target verification are cleared: the loop cannot verify them for these
-// tools. A tool's dry-run claim survives only when every effect is
-// read-class, which is what Tier 0 requires anyway.
 func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.EffectCard, effects []sp.Effect) approval.EffectCard {
 	name := tool.Name()
 	var card approval.EffectCard
@@ -537,8 +455,6 @@ func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.
 	}
 	card.Action = name
 	card.Confined = false
-	// A fleet call's card names the hosts it reaches (never verified, PROD
-	// when a host is); any other generic call acts on the session host.
 	remote := card.Target
 	card.Target = approval.Target{Host: a.opts.Host}
 	_, fleet := tool.(*tools.RecoveryFleetTool)
@@ -547,7 +463,6 @@ func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.
 		card.Target = approval.Target{Host: remote.Host, Environment: remote.Environment}
 	}
 	card.DryRun = card.DryRun && readOnly(effects)
-	// Show exactly the effects the grant binds.
 	card.Effects = effects
 	switch tool.(type) {
 	case *tools.RecoveryManageTool, *tools.RecoveryFleetTool:
@@ -560,10 +475,6 @@ func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.
 	return a.finalizeCard(card)
 }
 
-// verifiedRead reports whether a generic call may run on a policy allow
-// with no prompt: every effect is read-class and the call cannot change
-// state, as the tool's code declares (a local read-only tool, or a read
-// action of a mixed tool) or its reviewed card proves (a dry run).
 func verifiedRead(tool tools.Tool, args json.RawMessage, effects []sp.Effect, card approval.EffectCard) bool {
 	if !readOnly(effects) {
 		return false
@@ -587,8 +498,6 @@ func readOnly(effects []sp.Effect) bool {
 	return true
 }
 
-// finalizeCard attaches the session taint and fixes the tier: an ask always
-// prompts (at least Tier 1), and the plan 2.7 floor applies.
 func (a *Agent) finalizeCard(card approval.EffectCard) approval.EffectCard {
 	if card.Target.Host == "" || card.Target.Host == "localhost" {
 		card.Target.Host = a.opts.Host
@@ -598,10 +507,6 @@ func (a *Agent) finalizeCard(card approval.EffectCard) approval.EffectCard {
 	return a.finalizeTier(card)
 }
 
-// finalizeRemoteCard finalizes a card whose target is other hosts (a fleet
-// call): it keeps their name and environment and is never verified. A PROD
-// or suspicious session environment still sets Tier 2, without lending the
-// targets its badge.
 func (a *Agent) finalizeRemoteCard(card approval.EffectCard) approval.EffectCard {
 	card.Target.Verified = false
 	if prod, suspicious := approval.ClassifyEnvironment(a.opts.Environment); prod || suspicious {
@@ -632,8 +537,6 @@ func (a *Agent) genericScope(name string, args json.RawMessage, effects []sp.Eff
 	}
 }
 
-// effectDigest hashes the canonical JSON encoding of effects (struct field
-// order is fixed, so equal effect lists hash equally).
 func plannedEffectDigest(effects, plan string) string {
 	sum := sha256.Sum256([]byte("reviewed-plan/v1:" + effects + ":" + plan))
 	return hex.EncodeToString(sum[:])
@@ -645,9 +548,6 @@ func effectDigest(effects []sp.Effect) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// refuse reports a Precheck/Preflight/Effects/Review failure: a refusal
-// wrapping tools.ErrNotApprovable is final; anything else is an argument
-// error. Neither reaches an approval card.
 func (a *Agent) refuse(ctx context.Context, ev *ToolEvent, target string, err error) string {
 	if errors.Is(err, tools.ErrNotApprovable) {
 		a.audit(ctx, authority.AuditToolDenied, ev.Name, target, "refused", err.Error())
@@ -665,8 +565,6 @@ func (a *Agent) audit(ctx context.Context, kind, action, target, decision, reaso
 	}
 }
 
-// finish reports a call that did not run (or did not run successfully)
-// and returns the model-facing message.
 func (a *Agent) finish(ev *ToolEvent, status ToolStatus, detail string) string {
 	ev.Status, ev.Detail = status, oneLine(detail, 300)
 	a.emitTool(EventToolFinished, ev)
@@ -693,9 +591,6 @@ func (a *Agent) finish(ev *ToolEvent, status ToolStatus, detail string) string {
 	return wrapResult(ev.Name, status, "", false, body)
 }
 
-// synthetic answers a call the loop will not dispatch (the turn was
-// cancelled, a limit was reached, an earlier tool crashed), with the same
-// started/finished event pair every call gets.
 func (a *Agent) synthetic(call provider.ToolCall, status ToolStatus, detail string) string {
 	ev := &ToolEvent{CallID: oneLine(call.ID, 128), Name: oneLine(call.Name, 64)}
 	if args, err := normalizeArgs(call.Arguments); err == nil {
@@ -705,8 +600,6 @@ func (a *Agent) synthetic(call provider.ToolCall, status ToolStatus, detail stri
 	return a.finish(ev, status, detail)
 }
 
-// finishRun records a tool's result: masked, bounded, framed, and its taint
-// added to the session record. A crashed tool is audited and ends the turn.
 func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res tools.Result, err error) (string, error) {
 	var crash *panicError
 	if errors.As(err, &crash) {
@@ -769,11 +662,6 @@ func countLines(s string) int {
 	return n
 }
 
-// normalizeArgs accepts exactly one JSON object and returns it trimmed; an
-// empty argument string (sent by some providers for tools without
-// parameters) means {}. It rejects what parsers disagree about: duplicate
-// keys at any depth, keys in one object that differ only by case, invalid
-// UTF-8 and data after the object.
 func normalizeArgs(raw json.RawMessage) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	switch {
@@ -801,7 +689,6 @@ func normalizeArgs(raw json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(trimmed), nil
 }
 
-// checkObject walks the members of an object whose '{' was just read.
 func checkObject(dec *json.Decoder, fold cases.Caser, depth int) error {
 	if depth > maxArgsDepth {
 		return fmt.Errorf("arguments nest deeper than %d levels", maxArgsDepth)
@@ -858,9 +745,6 @@ func checkValue(dec *json.Decoder, fold cases.Caser, depth int) error {
 	return nil
 }
 
-// rejectedArgs is the placeholder kept in history for a call whose
-// arguments were refused, so an oversized payload does not keep filling the
-// context. It stays a valid JSON object for every provider's wire format.
 func rejectedArgs(raw json.RawMessage, err error) json.RawMessage {
 	note, _ := json.Marshal(map[string]string{
 		"harness_note": clip(fmt.Sprintf("arguments removed by the harness (%d bytes): %v", len(raw), err), 300),
@@ -868,8 +752,6 @@ func rejectedArgs(raw json.RawMessage, err error) json.RawMessage {
 	return note
 }
 
-// describeArgs renders arguments in full for cards and audit records: the
-// command for shell-like tools, compact JSON otherwise.
 func describeArgs(args json.RawMessage) string {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(args, &fields) == nil && len(fields) == 1 {

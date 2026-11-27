@@ -73,8 +73,6 @@ import (
 	"time"
 )
 
-// Tier mirrors sandbox.Tier ("A" confined read, "B" approved mutation)
-// without importing it, so the sandbox package may depend on proc.
 type Tier string
 
 const (
@@ -84,44 +82,29 @@ const (
 
 func (t Tier) valid() bool { return t == TierA || t == TierB }
 
-// WaitDelay bounds how long Wait keeps waiting for I/O after the child
-// exits or is killed (a descendant outside the group holding the pipe open).
 const WaitDelay = 2 * time.Second
 
-// Default output caps used by Run when Options leaves them zero.
 const (
 	DefaultStdoutCap = 1 << 20
 	DefaultStderrCap = 256 << 10
 )
 
-// ErrNoEnv is returned when a command would be launched with cmd.Env == nil
-// (Go then hands the child the entire parent environment), or on Windows
-// without an explicit SYSTEMROOT (Go would copy the parent's). Build Env
-// with Env.
 var ErrNoEnv = errors.New("proc: cmd.Env must be set explicitly (use proc.Env)")
 
-// Process is a hardened command. Create it with Harden.
 type Process struct {
 	Cmd *exec.Cmd
 
 	tier Tier
 
 	mu          sync.Mutex
-	started     bool        // Start was called
-	proc        *os.Process // published under mu once Cmd.Start returns
-	killPending bool        // Kill arrived while Cmd.Start was running
-	done        bool        // group killed and released; Kill is a no-op
-	killErr     error       // signal errors other than "already gone"
+	started     bool
+	proc        *os.Process
+	killPending bool
+	done        bool
+	killErr     error
 	plat        platform
 }
 
-// Harden applies process-group hygiene to an unstarted cmd, which must have
-// been created with exec.CommandContext (exec rejects a Cancel otherwise).
-// It sets the platform group attributes, a Cancel that kills every member
-// of the child's process group (Job Object on Windows) and WaitDelay (if
-// unset). A nil Stdin stays nil, which exec wires
-// to the null device. tier governs the launch checks Start applies. Harden
-// is not idempotent; call it once per cmd.
 func Harden(tier Tier, cmd *exec.Cmd) *Process {
 	p := &Process{Cmd: cmd, tier: tier}
 	hardenAttr(cmd)
@@ -132,8 +115,6 @@ func Harden(tier Tier, cmd *exec.Cmd) *Process {
 	return p
 }
 
-// checkLaunch is applied to every command before it starts: a known tier,
-// an explicit environment, and the privilege-launcher rule.
 func checkLaunch(tier Tier, cmd *exec.Cmd) error {
 	if !tier.valid() {
 		return fmt.Errorf("proc: unknown tier %q", tier)
@@ -147,9 +128,6 @@ func checkLaunch(tier Tier, cmd *exec.Cmd) error {
 	return checkPrivilege(tier, cmd)
 }
 
-// Start checks the launch rules, starts the command and attaches platform
-// group tracking. If tracking fails the child is killed and an error
-// returned (fail closed).
 func (p *Process) Start() error {
 	if err := checkLaunch(p.tier, p.Cmd); err != nil {
 		return err
@@ -173,55 +151,42 @@ func (p *Process) Start() error {
 	err := p.plat.attach(p.proc)
 	if err != nil {
 		_ = p.proc.Kill()
-		p.done = true // turns a concurrent Cancel into a no-op
+		p.done = true
 	} else if p.killPending {
 		p.killErr = errors.Join(p.killErr, p.plat.kill(p.proc))
 	}
 	p.mu.Unlock()
 	if err != nil {
-		_ = p.Cmd.Wait() // not under mu: Wait joins the Cancel goroutine
+		_ = p.Cmd.Wait()
 		p.plat.release()
 		return err
 	}
 	return nil
 }
 
-// Wait waits for the command and kills every member of its process group
-// (Job Object on Windows) as soon as the leader exits, before the leader is
-// reaped where the platform allows, so no group member outlives the
-// invocation (see "Kill contract" in the package doc for what escapes). A descendant outside the group that
-// still holds the child's output pipe delays Wait by WaitDelay, which then
-// returns exec.ErrWaitDelay (the output may be incomplete). Signal failures
-// other than "already gone" are joined to the returned error.
 func (p *Process) Wait() error {
 	err, kerr := p.wait()
 	if kerr != nil {
 		return errors.Join(err, kerr)
 	}
-	return err // unwrapped, so err == exec.ErrWaitDelay and type checks work
+	return err
 }
 
-// wait is Wait with the command's own error and the group-signal errors
-// reported separately.
 func (p *Process) wait() (err, killErr error) {
 	p.mu.Lock()
 	proc := p.proc
 	p.mu.Unlock()
 	if proc == nil {
-		return p.Cmd.Wait(), nil // exec reports "not started"
+		return p.Cmd.Wait(), nil
 	}
 	if p.plat.waitExit(proc) {
-		p.cleanup() // leader is a zombie: its pgid cannot be reused yet
+		p.cleanup()
 	}
 	err = p.Cmd.Wait()
-	p.cleanup() // fallback where exit cannot be observed without reaping
+	p.cleanup()
 	return err, p.cleanupErr()
 }
 
-// cleanup kills the group after the leader's exit has been observed (or
-// after it was reaped where exit cannot be observed first). At that point
-// a group that refuses the signal holds no member the harness may still
-// signal, so killExited does not treat EPERM as a failure.
 func (p *Process) cleanup() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -233,12 +198,6 @@ func (p *Process) cleanup() {
 	p.done = true
 }
 
-// Kill sends SIGKILL to every member of the child's process group (on
-// Windows, terminates its Job Object); members that left the group escape,
-// see "Kill contract" in the package doc. It is safe to call concurrently with
-// Start and Wait; before Start and after the group was cleaned up it is a
-// no-op. A Kill that races with Start is applied as soon as the process
-// exists. It returns signal errors other than "already gone".
 func (p *Process) Kill() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -262,79 +221,39 @@ func (p *Process) cleanupErr() error {
 	return p.killErr
 }
 
-// Options configures Run.
 type Options struct {
-	// Tier selects the launch rules (privilege launchers are refused
-	// outside Tier B). It is required.
-	Tier Tier
-	// Stdin feeds the first stage; nil means the null device. An *os.File
-	// is handed to the child directly; any other reader is copied by a
-	// goroutine that Run abandons (closing the child's stdin pipe) when the
-	// pipeline ends, so a blocked reader never delays a timeout.
-	Stdin io.Reader
-	// Timeout kills every stage when it elapses; zero means only ctx.
-	Timeout time.Duration
-	// StdoutCap and StderrCap bound captured bytes; zero means default.
+	Tier                 Tier
+	Stdin                io.Reader
+	Timeout              time.Duration
 	StdoutCap, StderrCap int
-	// Redirects lists, for cmds[i], descriptor operations applied in order
-	// (POSIX left-to-right) on top of Run's default wiring: stdout to the
-	// next stage (the capture for the last stage), stderr to the stderr
-	// capture. Missing entries mean no redirection.
-	Redirects [][]Redirect
+	Redirects            [][]Redirect
 }
 
-// Redirect is a descriptor operation on one Run stage.
 type Redirect uint8
 
 const (
-	// StdoutToNull is ">/dev/null": the stage's stdout goes to the null
-	// device.
 	StdoutToNull Redirect = iota + 1
-	// StderrToStdout is "2>&1": the stage's stderr goes wherever its stdout
-	// goes at that point in the list.
 	StderrToStdout
 )
 
-// Stage is the outcome of one pipeline stage.
 type Stage struct {
-	// ExitCode is the exit status, or -1 if killed by a signal or never run.
 	ExitCode int
-	// Err is set for failures other than a plain non-zero exit (I/O wait
-	// timeout, sudo password required, ...).
-	Err error
-	// Cleanup reports a failure to signal the stage's process group (on a
-	// kill or after the leader exited). The stage itself ran to the
-	// reported status; a member may have outlived it.
-	Cleanup error
-	// Signal names the signal that terminated the stage ("" if it exited,
-	// and always on Windows).
-	Signal string
+	Err      error
+	Cleanup  error
+	Signal   string
 }
 
-// Result is the outcome of Run.
 type Result struct {
 	Stdout, Stderr                   []byte
 	StdoutTruncated, StderrTruncated bool
-	// StdoutTotal and StderrTotal count all bytes written, kept or not.
-	StdoutTotal, StderrTotal int64
-	Stages                   []Stage
-	TimedOut                 bool
-	Canceled                 bool
+	StdoutTotal, StderrTotal         int64
+	Stages                           []Stage
+	TimedOut                         bool
+	Canceled                         bool
 }
 
-// ExitCode returns the last stage's exit code (shell pipeline semantics).
 func (r *Result) ExitCode() int { return r.Stages[len(r.Stages)-1].ExitCode }
 
-// Run hardens and runs cmds as a linear pipeline cmds[0] | cmds[1] | ...
-// joined with os.Pipe. Every stage is checked (tier, explicit Env,
-// privilege launchers) before any starts. Each stage leads its own session
-// (see the package doc), and all stages' groups are killed together on
-// timeout or ctx cancel. The last stage's stdout and every stage's stderr
-// are captured with caps, after Options.Redirects. Run owns stdio wiring:
-// cmds must have nil Stdin, Stdout and Stderr. A non-zero exit is reported
-// in Stages, not as an error; the error is for invalid input or start
-// failure, in which case every started stage has been killed and reaped
-// and every pipe closed.
 func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) {
 	if len(cmds) == 0 {
 		return nil, errors.New("proc: no commands")
@@ -427,12 +346,10 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 	}
 
 	killAll := func() {
-		// Last stage first: a downstream stage killed before its producer
-		// cannot see the producer's death as EOF and finish normally.
 		for i := len(procs) - 1; i >= 0; i-- {
 			_ = procs[i].Kill()
 		}
-		pump.close() // abandon a copy blocked in the caller's reader
+		pump.close()
 	}
 	for i, p := range procs {
 		if err := p.Start(); err != nil {
@@ -444,8 +361,6 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 			return nil, err
 		}
 	}
-	// Children hold their own copies; dropping ours lets EOF and SIGPIPE
-	// propagate between stages.
 	closeEnds()
 	pump.start()
 
@@ -488,10 +403,6 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 	return res, nil
 }
 
-// stdinPump copies a non-file Stdin into the first stage's pipe. Nothing
-// ever waits for the copying goroutine: close drops the pipe's write end,
-// which ends the child's input; a goroutine still blocked in src.Read is
-// left behind and exits on its next Write.
 type stdinPump struct {
 	src  io.Reader
 	w    *os.File
@@ -517,9 +428,6 @@ func (s *stdinPump) close() {
 
 func isSudo(path string) bool { return launcherName(filepath.Base(path)) == "sudo" }
 
-// launcherName normalizes an executable base name for launcher matching:
-// lower case (case-insensitive file systems on macOS and Windows) and
-// without a Windows executable extension.
 func launcherName(base string) string {
 	b := strings.ToLower(base)
 	for _, ext := range []string{".exe", ".com"} {
@@ -535,9 +443,6 @@ func orDefault(v, d int) int {
 	return v
 }
 
-// CappedBuffer is an io.Writer that keeps the first max bytes and discards
-// the rest while still reporting success, so a child never blocks on a full
-// pipe. It is safe for concurrent writers.
 type CappedBuffer struct {
 	mu    sync.Mutex
 	buf   []byte
@@ -545,10 +450,8 @@ type CappedBuffer struct {
 	total int64
 }
 
-// NewCappedBuffer returns a buffer keeping at most max bytes.
 func NewCappedBuffer(max int) *CappedBuffer { return &CappedBuffer{max: max} }
 
-// Write implements io.Writer and never fails.
 func (b *CappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -559,21 +462,18 @@ func (b *CappedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Bytes returns a copy of the kept bytes.
 func (b *CappedBuffer) Bytes() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]byte(nil), b.buf...)
 }
 
-// Truncated reports whether bytes were discarded.
 func (b *CappedBuffer) Truncated() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.total > int64(len(b.buf))
 }
 
-// Total returns the number of bytes written, kept or not.
 func (b *CappedBuffer) Total() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()

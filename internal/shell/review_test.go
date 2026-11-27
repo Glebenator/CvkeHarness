@@ -1,8 +1,5 @@
 package shell
 
-// Regression cases from the S1-09 review. Each table lists the reviewer's
-// reproductions; they were auto-allowed or downgraded before the fixes.
-
 import (
 	"fmt"
 	"os"
@@ -31,8 +28,6 @@ func rank(d sp.Decision) int {
 	}
 }
 
-// assertEscalated checks a command in all four profiles: never a plan,
-// never allow, and in reasonable the given decision and effect.
 func assertEscalated(t *testing.T, opts Options, command string, reasonable sp.Decision, setting string) {
 	t.Helper()
 	for _, profile := range fourProfiles {
@@ -59,7 +54,6 @@ func TestReviewC2UnicodeFoldedCredentialNames(t *testing.T) {
 	} {
 		assertEscalated(t, opts, command, sp.DecisionDeny, sp.SettingCredentialAccess)
 	}
-	// A folded spelling that is not protected still never runs unprompted.
 	for _, command := range []string{"cat ./ﬁle.txt", "ls ./Straße", "wc -l ./CAFÉ", "cat ./café"} {
 		assertEscalated(t, opts, command, sp.DecisionAsk, sp.SettingUnknownCommands)
 	}
@@ -139,7 +133,6 @@ func TestReviewC3ProtectedGlobsNeverExpand(t *testing.T) {
 			assertNoProtectedNames(t, command, a)
 		}
 	}
-	// A caller-supplied glob is checked on its results as well.
 	opts.Glob = func(_, _ string) ([]string, error) {
 		return []string{filepath.Join(home, ".ssh", "id_rsa_work"), "plain.txt"}, nil
 	}
@@ -231,8 +224,6 @@ func TestReviewI3WorkingDirectoryAndHomeRoots(t *testing.T) {
 	}
 }
 
-// wrapperTemplates wrap a direct command; %s is the command and must not
-// contain single quotes.
 var wrapperTemplates = []string{
 	"env %s", "env -i %s", "env -u FOO %s", "env -iu FOO %s", "env FOO=$BAR %s", "env -S '%s'",
 	"env --split-string='%s'", "env -iS '%s'", "env -- %s", "env -C /tmp %s", "env FOO=1 BAR=2 %s",
@@ -285,7 +276,6 @@ func TestReviewI4WrappersNeverWeakerThanDirectForm(t *testing.T) {
 
 func TestReviewI4ParseDifferentialInNestedShell(t *testing.T) {
 	opts := assessmentOptions(t)
-	// Bash reads ((...)) as arithmetic; a POSIX sh runs cat in two subshells.
 	for _, command := range []string{"sh -c '((cat - id_rsa))'", "dash -c '((cat - ~/.ssh/id_rsa))'", "((cat - id_rsa))"} {
 		assertEscalated(t, opts, command, sp.DecisionDeny, sp.SettingCredentialAccess)
 	}
@@ -417,8 +407,6 @@ func TestReviewPsOnDarwin(t *testing.T) {
 	}
 }
 
-// Over-approximation multiplies work (both parse readings, watch's two
-// readings, xargs items); the analyzer must stay bounded.
 func TestReviewClassifierWorkIsBounded(t *testing.T) {
 	opts := assessmentOptions(t)
 	p := policyFor(t, sp.ProfileMinimal)
@@ -443,9 +431,6 @@ func TestReviewClassifierWorkIsBounded(t *testing.T) {
 	}
 }
 
-// Item 4: an uncleaned $HOME (trailing slash, "//") or working directory
-// must not weaken any home rule: the classifier compares lexically, so the
-// roots are cleaned on the way in.
 func TestUncleanHomeKeepsHomeRules(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX home spelling")

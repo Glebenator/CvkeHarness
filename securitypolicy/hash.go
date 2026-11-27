@@ -11,17 +11,6 @@ import (
 
 const policyHashDomain = "cvkeharness/policy_hash/v1"
 
-// policyHash computes the config-scoped policy_hash of a normalized
-// and validated selection. It covers exactly the operator's configuration:
-// profile (with its bundle revision), every override and every list entry.
-//
-// It deliberately excludes the classifier, the setting catalogue, display
-// text and any iteration order, so a binary upgrade that leaves the
-// operator's config and the shipped profile defaults unchanged keeps the
-// hash (pinned jobs and grants survive), while any operator edit changes it.
-//
-// Encoding: SHA-256 over a domain tag followed by length-prefixed fields,
-// with overrides and lists in sorted order. Output is lowercase hex.
 func policyHash(s *Selection) string {
 	h := sha256.New()
 	field := func(value string) {
@@ -69,8 +58,6 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// WithUntrustedRoots returns a policy snapshot with operator-configured taint
-// roots. Call it once on a freshly resolved policy with validated, clean paths.
 func (p EffectivePolicy) WithUntrustedRoots(roots []string) EffectivePolicy {
 	if len(roots) == 0 {
 		return p
@@ -87,5 +74,4 @@ func (p EffectivePolicy) WithUntrustedRoots(roots []string) EffectivePolicy {
 	return p
 }
 
-// UntrustedRoots returns a copy of the additional filesystem taint roots.
 func (p EffectivePolicy) UntrustedRoots() []string { return slices.Clone(p.untrustedRoots) }

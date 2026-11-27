@@ -20,19 +20,11 @@ import (
 	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
-// Two small public images pinned by digest (multi-arch index digests). The
-// health check passes only on the 3.20 image, so an update to 3.22 fails
-// its health check with no other change to the compose file, and a rollback
-// to the journaled 3.20 digest is healthy again.
 const (
-	e2eGoodImage = "alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc" // 3.20
-	e2eBadImage  = "alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f" // 3.22
+	e2eGoodImage = "alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
+	e2eBadImage  = "alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 )
 
-// TestComposeManageDockerE2E drives compose_manage against a real Docker
-// engine in throwaway projects. It is build-tagged e2e and gated on
-// CVKE_DOCKER_E2E=1; it removes every container, volume and network it
-// creates.
 func TestComposeManageDockerE2E(t *testing.T) {
 	if os.Getenv("CVKE_DOCKER_E2E") != "1" {
 		t.Skip("set CVKE_DOCKER_E2E=1 on a host with Docker and docker compose v2")
@@ -131,7 +123,6 @@ func TestComposeManageDockerE2E(t *testing.T) {
 		if got := p.running(t); !strings.HasPrefix(got, e2eBadImage) {
 			t.Fatalf("a halted stateful service was changed: it runs %q", got)
 		}
-		// The reported manual command restores the journaled digest.
 		manual := regexp.MustCompile(`manual rollback: (.*)`).FindStringSubmatch(res.Output)
 		if manual == nil {
 			t.Fatalf("no manual rollback command in:\n%s", res.Output)
@@ -164,13 +155,11 @@ func newE2EProject(t *testing.T, docker, extra string) *e2eProject {
 	return p
 }
 
-// newEmptyE2EProject is a project with no containers yet.
 func newEmptyE2EProject(t *testing.T, docker, extra string) *e2eProject {
 	t.Helper()
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
 	p := &e2eProject{docker: docker, name: "cvke-e2e-" + hex.EncodeToString(suffix), extra: extra}
-	// compose_manage names the project after its directory.
 	p.dir = filepath.Join(t.TempDir(), p.name)
 	if err := os.Mkdir(p.dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -201,8 +190,6 @@ func (p *e2eProject) args(extra string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"action":"up","project_dir":%q%s}`, p.dir, extra))
 }
 
-// up updates app to the failing image through Review and Run and returns
-// the result; stateful says whether the card must be a stateful Tier 2 one.
 func (p *e2eProject) up(t *testing.T, stateful bool) Result {
 	t.Helper()
 	p.write(t, e2eBadImage)
@@ -223,7 +210,6 @@ func (p *e2eProject) up(t *testing.T, stateful bool) Result {
 	return res
 }
 
-// running returns "<image as configured> <health>" of the app container.
 func (p *e2eProject) running(t *testing.T) string {
 	t.Helper()
 	out, err := exec.Command(p.docker, "compose", "-p", p.name, "ps", "--format", "{{.Image}} {{.Health}}", "app").Output()

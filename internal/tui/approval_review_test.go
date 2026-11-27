@@ -13,8 +13,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/tui"
 )
 
-// openCard opens req in a w×h shell and returns the shell and a pointer to
-// the decision it resolves with (nil until resolved).
 func openCard(t *testing.T, clk *fakeClock, req approval.Request, w, h int) (*tui.Shell, *approval.Decision) {
 	t.Helper()
 	th := plainTheme()
@@ -30,8 +28,6 @@ func openCard(t *testing.T, clk *fakeClock, req approval.Request, w, h int) (*tu
 
 var dividerRe = regexp.MustCompile(`lines (\d+)-(\d+)/(\d+)`)
 
-// visibleBodyLines parses the divider's "lines a-b/n" (or, with no divider
-// count, reports the whole body as visible).
 func visibleBodyLines(frame string) (from, to, total int, ok bool) {
 	m := dividerRe.FindStringSubmatch(frame)
 	if m == nil {
@@ -53,9 +49,6 @@ func heavyTaintTier2(clk *fakeClock) approval.Request {
 	return req
 }
 
-// TestApprovalModalHeavyTaintStaysReviewable is the reviewer's C1 probe:
-// eight 140-character taint sources at 80×24 used to fill the fixed header,
-// leaving no body and an approvable prompt.
 func TestApprovalModalHeavyTaintStaysReviewable(t *testing.T) {
 	clk := newFakeClock()
 	req := heavyTaintTier2(clk)
@@ -81,7 +74,6 @@ func TestApprovalModalHeavyTaintStaysReviewable(t *testing.T) {
 	if got.Outcome != "" {
 		t.Fatalf("approved before the card was scrolled to the end: %+v", got)
 	}
-	// End jumps past unseen lines: still not approvable.
 	s.Update(tea.KeyMsg{Type: tea.KeyEnd})
 	if f := s.View(); !strings.Contains(f, "not shown yet") {
 		t.Fatalf("End over unseen lines should still block confirmation:\n%s", f)
@@ -91,7 +83,6 @@ func TestApprovalModalHeavyTaintStaysReviewable(t *testing.T) {
 		t.Fatalf("approved with unseen lines: %+v", got)
 	}
 
-	// Scroll line by line from the top: every card line is reachable.
 	scrollAll := func() string {
 		s.Update(tea.KeyMsg{Type: tea.KeyHome})
 		seen := map[string]bool{}
@@ -104,7 +95,6 @@ func TestApprovalModalHeavyTaintStaysReviewable(t *testing.T) {
 		return strings.Join(mapKeys(seen), "\n")
 	}
 	all := scrollAll()
-	// n9: the taint list shows three sources, then "+N more".
 	wants := []string{"Targets (2, highest risk first):", "Command:", "docker compose -f /srv/db/compose.yml", "Changes:", "recreate postgres-primary", "Binds: deadbeef0123", "Tainted by (8):",
 		"+5 more (press Ctrl+T to expand)"}
 	for i := range 3 {
@@ -118,7 +108,6 @@ func TestApprovalModalHeavyTaintStaysReviewable(t *testing.T) {
 	if strings.Contains(all, "source-3-") {
 		t.Error("collapsed taint list showed a fourth source")
 	}
-	// Ctrl+T lists every source.
 	s.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
 	_, _, total, _ = visibleBodyLines(s.View())
 	all = scrollAll()
@@ -144,9 +133,6 @@ func mapKeys(m map[string]bool) []string {
 	return out
 }
 
-// TestApprovalModalLowerRankedDestructiveTargetIsListed is the reviewer's
-// probe of a benign network read ranked above an rm -rf: the prompt must
-// say there is another target and the body must list it.
 func TestApprovalModalLowerRankedDestructiveTargetIsListed(t *testing.T) {
 	clk := newFakeClock()
 	req := approval.Request{
@@ -186,9 +172,6 @@ func TestApprovalModalLowerRankedDestructiveTargetIsListed(t *testing.T) {
 	}
 }
 
-// TestApprovalModalTooSmallRefusesApproval covers terminal heights 6–12: the
-// card cannot be reviewed, so it shows the enlarge banner, ignores every
-// approval key and still rejects.
 func TestApprovalModalTooSmallRefusesApproval(t *testing.T) {
 	clk := newFakeClock()
 	cards := map[string]approval.Request{"tier1": sampleTier1Req(clk.Now()), "tier2": sampleTier2Req(clk.Now())}
@@ -224,8 +207,6 @@ func TestApprovalModalTooSmallRefusesApproval(t *testing.T) {
 	}
 }
 
-// TestApprovalModalTooSmallNamesWorkingSize checks the banner's "need at
-// least W×H" is the real threshold, and that enlarging re-arms the guard.
 func TestApprovalModalTooSmallNamesWorkingSize(t *testing.T) {
 	clk := newFakeClock()
 	req := sampleTier2Req(clk.Now())
@@ -253,16 +234,12 @@ func TestApprovalModalTooSmallNamesWorkingSize(t *testing.T) {
 	if from, to, _, ok := visibleBodyLines(f); !ok || to-from+1 < 5 {
 		t.Fatalf("80×%d shows %d-%d body lines, want 5:\n%s", h, from, to, f)
 	}
-	// Narrow terminals name the minimum width.
 	s.Update(tea.WindowSizeMsg{Width: 30, Height: 40})
 	if f := s.View(); !strings.Contains(f, "40×") {
 		t.Fatalf("30 columns should ask for 40:\n%s", f)
 	}
 }
 
-// TestTier2ModalRejectsPastedConfirmation is Q6: a bracketed paste of the
-// exact target must not fill the re-type field, and the action and target
-// stay visible next to the confirmation.
 func TestTier2ModalRejectsPastedConfirmation(t *testing.T) {
 	clk := newFakeClock()
 	req := sampleTier2Req(clk.Now())
@@ -297,8 +274,6 @@ func TestTier2ModalRejectsPastedConfirmation(t *testing.T) {
 	}
 }
 
-// TestApprovalModalNarrowFooterKeepsCancel is m3: the Esc hint survives a
-// narrow footer and the in-card key help wraps instead of clipping.
 func TestApprovalModalNarrowFooterKeepsCancel(t *testing.T) {
 	clk := newFakeClock()
 	req := sampleTier2Req(clk.Now())
@@ -315,9 +290,6 @@ func TestApprovalModalNarrowFooterKeepsCancel(t *testing.T) {
 	}
 }
 
-// TestApprovalModalNeverClipsItsPromptWhileReviewing: the help line changes
-// as the card is reviewed (and wraps differently by width); the modal must
-// keep its prompt and bottom border on screen in every state.
 func TestApprovalModalNeverClipsItsPromptWhileReviewing(t *testing.T) {
 	clk := newFakeClock()
 	for w := 44; w <= 100; w += 4 {

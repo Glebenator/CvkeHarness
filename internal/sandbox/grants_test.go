@@ -18,8 +18,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// realTemp returns a symlink-free temp dir (macOS t.TempDir is under the
-// /var -> /private/var symlink).
 func realTemp(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -79,7 +77,6 @@ func TestPlannerHomeSplitSkipsDotfilesAndProtected(t *testing.T) {
 		t.Fatal(err)
 	}
 	prot := protected.New(home).Entries()
-	// cwd == $HOME, an ancestor of $HOME, and $HOME through a symlinked root.
 	link := filepath.Join(root, "homelink")
 	if err := os.Symlink(home, link); err != nil {
 		t.Fatal(err)
@@ -114,9 +111,9 @@ func TestPlannerDropsProtectedAndDeniedRoots(t *testing.T) {
 	mkfile(t, filepath.Join(root, "s/ok"))
 	prot := []string{filepath.Join(root, "s/.ssh")}
 	p := newPlanner(prot, nil, func(s string) bool { return strings.HasSuffix(s, ".pem") })
-	p.add(filepath.Join(root, "s/.ssh/k"), accRead) // inside protected
-	p.add(filepath.Join(root, "s"), accRead)        // split; .pem denied
-	p.add("relative/path", accRead)                 // ignored
+	p.add(filepath.Join(root, "s/.ssh/k"), accRead)
+	p.add(filepath.Join(root, "s"), accRead)
+	p.add("relative/path", accRead)
 	gs, _ := p.result()
 	if got, want := grantPaths(gs), []string{filepath.Join(root, "s/ok")}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("grants %v, want %v", got, want)
@@ -158,10 +155,10 @@ func TestParseMountinfoAndBindAliases(t *testing.T) {
 		`22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw`,
 		`23 22 8:2 / /home rw - ext4 /dev/sda2 rw`,
 		`24 22 0:5 / /proc rw - proc proc rw`,
-		`30 22 8:2 /u /srv/u rw - ext4 /dev/sda2 rw`,           // exposes /home/u/.ssh
-		`31 22 8:2 /u/.ssh/keys /mnt/k rw - ext4 /dev/sda2 rw`, // inside protected
-		`32 22 8:1 / /mnt/root\040fs rw - ext4 /dev/sda1 rw`,   // whole root fs again
-		`33 22 8:2 /other /srv/o rw - ext4 /dev/sda2 rw`,       // unrelated subtree
+		`30 22 8:2 /u /srv/u rw - ext4 /dev/sda2 rw`,
+		`31 22 8:2 /u/.ssh/keys /mnt/k rw - ext4 /dev/sda2 rw`,
+		`32 22 8:1 / /mnt/root\040fs rw - ext4 /dev/sda1 rw`,
+		`33 22 8:2 /other /srv/o rw - ext4 /dev/sda2 rw`,
 		`garbage`,
 	}, "\n")
 	mounts := parseMountinfo(mi)
@@ -170,20 +167,12 @@ func TestParseMountinfoAndBindAliases(t *testing.T) {
 	}
 	got := bindAliases([]string{"/home/u/.ssh", "/etc/ssh/ssh_host_*"}, mounts)
 	sort.Strings(got)
-	// /mnt/root fs/home/u/.ssh is the root filesystem's (shadowed) copy of
-	// the path: a harmless extra deny.
 	want := []string{"/mnt/k", "/mnt/root fs/etc/ssh/ssh_host_*", "/mnt/root fs/home/u/.ssh", "/srv/u/.ssh"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("aliases %q, want %q", got, want)
 	}
 }
 
-// TestRulesetCoverageRandomized builds random trees (dirs, files, dotfiles,
-// symlinks to protected dirs and to ancestors, symlinked roots), plans grants
-// for random roots and checks the Landlock-relevant invariant: no grant is,
-// is beneath, or is an ancestor of a protected path's real location, and
-// every grant is a realpath. Landlock grants by resolved path, so this is
-// exactly "no rule covers a protected path".
 func TestRulesetCoverageRandomized(t *testing.T) {
 	for seed := uint64(1); seed <= 150; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) { coverageTrial(t, seed) })
@@ -221,7 +210,6 @@ func coverageTrial(t *testing.T, seed uint64) {
 	grow(root, 3)
 	grow(home, 2)
 
-	// Random extra protected entries, some as glob patterns.
 	prot := protectedPatterns([]string{home})
 	for i := rng.IntN(4); i > 0; i-- {
 		d := dirs[rng.IntN(len(dirs))]
@@ -234,7 +222,6 @@ func coverageTrial(t *testing.T, seed uint64) {
 			prot = append(prot, escapeGlob(d))
 		}
 	}
-	// Symlinks: to protected dirs, to ancestors, and dangling.
 	for i := 0; i < 6; i++ {
 		at := filepath.Join(dirs[rng.IntN(len(dirs))], fmt.Sprintf("ln%d", i))
 		targets := []string{filepath.Join(home, ".ssh"), home, root, dirs[rng.IntN(len(dirs))], filepath.Join(root, "missing")}
@@ -245,21 +232,19 @@ func coverageTrial(t *testing.T, seed uint64) {
 		cands := append([]string{root, home, filepath.Join(root, "home")}, dirs...)
 		r := cands[rng.IntN(len(cands))]
 		if rng.IntN(4) == 0 {
-			r = filepath.Join(r, fmt.Sprintf("ln%d", rng.IntN(6))) // maybe a symlinked root
+			r = filepath.Join(r, fmt.Sprintf("ln%d", rng.IntN(6)))
 		}
 		roots = append(roots, r)
 	}
 
 	gs := planDenied(t, prot, home, secrets.IsCredentialTarget, roots...)
-	realRoots := map[string]bool{} // a root naming a dotfile itself is granted
+	realRoots := map[string]bool{}
 	for _, r := range roots {
 		if real, err := filepath.EvalSymlinks(r); err == nil {
 			realRoots[real] = true
 		}
 	}
 
-	// Real locations of everything protected: walk the tree and collect
-	// every path whose real path the protected patterns cover.
 	checker := newPlanner(prot, nil, nil)
 	var protectedReal []string
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -307,7 +292,6 @@ func coverageTrial(t *testing.T, seed uint64) {
 	}
 }
 
-// within reports whether p is base or beneath it.
 func within(p, base string) bool {
 	rel, err := filepath.Rel(base, p)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
@@ -326,8 +310,6 @@ func TestEscapeGlob(t *testing.T) {
 	}
 }
 
-// TestPlannerHomeWithGlobChars: a home path is literal; "[2026]" in it must
-// not turn its protected entries into patterns that fail to match it.
 func TestPlannerHomeWithGlobChars(t *testing.T) {
 	root := realTemp(t)
 	home := filepath.Join(root, "backup[2026]", "u*")
@@ -347,8 +329,6 @@ func TestPlannerHomeWithGlobChars(t *testing.T) {
 	}
 }
 
-// TestProtectedPatternsCoverRealHome: entries are protected under the
-// home's real spelling even when the symlinked component has glob chars.
 func TestProtectedPatternsCoverRealHome(t *testing.T) {
 	root := realTemp(t)
 	real := filepath.Join(root, "real[1]")
@@ -375,22 +355,20 @@ func TestBindAliasesEscapeMountPaths(t *testing.T) {
 	mounts := []mountEntry{
 		{Dev: "8:1", Root: "/", Point: "/"},
 		{Dev: "8:2", Root: "/u", Point: home},
-		{Dev: "8:2", Root: "/u", Point: point},       // $HOME again, glob chars in the point
-		{Dev: "8:2", Root: "/x[1]", Point: "/mnt/x"}, // glob chars in the root: unrelated
+		{Dev: "8:2", Root: "/u", Point: point},
+		{Dev: "8:2", Root: "/x[1]", Point: "/mnt/x"},
 	}
 	prot := []string{escapeGlob(home) + "/.ssh"}
 	aliases := bindAliases(prot, mounts)
 	if want := escapeGlob(point) + "/.ssh"; !reflect.DeepEqual(aliases, []string{want}) {
 		t.Fatalf("aliases %q, want [%q]", aliases, want)
 	}
-	// The planner sees the bind as an ordinary directory tree.
 	mkfile(t, filepath.Join(point, ".ssh", "id_ed25519"))
 	mkfile(t, filepath.Join(point, "notes"))
 	got := grantPaths(plan(t, append(prot, aliases...), "", filepath.Join(root, "srv")))
 	if want := []string{filepath.Join(point, "notes")}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("grants %v, want %v", got, want)
 	}
-	// A root with glob chars is matched literally.
 	if got := bindAliases([]string{"/x[1]/s/.ssh"}, []mountEntry{{Dev: "1:1", Root: "/", Point: "/"}, {Dev: "1:1", Root: "/x[1]", Point: "/m"}}); len(got) != 0 {
 		t.Errorf("pattern [1] matched mount root x[1] literally: %q", got)
 	}
@@ -399,9 +377,6 @@ func TestBindAliasesEscapeMountPaths(t *testing.T) {
 	}
 }
 
-// TestPlannerWithholdsCredentialChildren documents the per-directory rule:
-// credential-named direct children of a granted directory are withheld and
-// the directory stays listable, unless a withheld entry is a directory.
 func TestPlannerWithholdsCredentialChildren(t *testing.T) {
 	root := realTemp(t)
 	for _, f := range []string{"proj/.env", "proj/tls.key", "proj/main.go", "proj/sub/x", "proj/sub/deep/.env",
@@ -414,10 +389,10 @@ func TestPlannerWithholdsCredentialChildren(t *testing.T) {
 		got[strings.TrimPrefix(g.Path, root+"/")] = g.Access
 	}
 	want := map[string]access{
-		"proj":         accList, // listable, .env and tls.key withheld
+		"proj":         accList,
 		"proj/main.go": accRead,
-		"proj/sub":     accRead, // whole: no credential direct child (sub/deep/.env stays readable)
-		"ops/run.sh":   accRead, // ops not listable: .kube is a directory
+		"proj/sub":     accRead,
+		"ops/run.sh":   accRead,
 		"clean":        accRead,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -433,7 +408,7 @@ func TestPlannerDevicesIgnoreProtectedSet(t *testing.T) {
 	p := newPlanner([]string{"/dev"}, nil, nil)
 	p.addDevice("/dev/null", accRead|accDev)
 	p.add("/dev", accRead)
-	p.addDevice("/etc/passwd", accRead) // not a device
+	p.addDevice("/etc/passwd", accRead)
 	gs, err := p.result()
 	if err != nil {
 		t.Fatal(err)

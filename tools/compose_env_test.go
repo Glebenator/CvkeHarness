@@ -17,8 +17,6 @@ const (
 	envMultiTok = "multi-line-s3cr3t"
 )
 
-// envProject gives the fake project a .env and a service env_file holding
-// values that must never leave the tool.
 func envProject(t *testing.T) *composeFake {
 	t.Helper()
 	f := newComposeFake(t)
@@ -38,10 +36,6 @@ func assertNoEnvValue(t *testing.T, where, text string) {
 	}
 }
 
-// A regular project .env and in-project env_files are used (U13): compose
-// resolves with exactly the inspected .env, the card and output say which
-// environment files with how many variables are used, by name, and no value
-// reaches the card, the output or an error.
 func TestComposeManageUsesProjectEnvWithoutShowingValues(t *testing.T) {
 	f := envProject(t)
 	tl := f.tool(ComposeAllowlist{})
@@ -59,8 +53,6 @@ func TestComposeManageUsesProjectEnvWithoutShowingValues(t *testing.T) {
 	if !strings.Contains(card.Summary, wantEnv) {
 		t.Fatalf("card summary = %q, want %q", card.Summary, wantEnv)
 	}
-	// Compose resolves inside a private snapshot of the inspected files
-	// (item 3), named like the project directory, with its copy of .env.
 	snapshot := regexp.MustCompile(`compose --project-directory (\S+/compose-snapshots/s-[0-9]+/shop) --env-file (\S+) -f - config --format json\n`)
 	m := snapshot.FindStringSubmatch(f.calls())
 	if m == nil || m[2] != filepath.Join(m[1], ".env") || !strings.Contains(card.Command, "--env-file "+filepath.Join(m[1], ".env")) {
@@ -76,8 +68,6 @@ func TestComposeManageUsesProjectEnvWithoutShowingValues(t *testing.T) {
 	}
 	assertNoEnvValue(t, "plan output", res.Output)
 
-	// Compose's own output is masked; later commands get the resolved spec
-	// and no env file.
 	f.write(filepath.Join(f.bin, "up-leak"), "Container shop-web-1 Recreated\nDB_PASSWORD="+envSecret+" "+envFileTok+"\n")
 	f.rule("0|compose * up -d --wait *|0|up-leak|1")
 	card, res = reviewAndRun(t, tl, f.args(`"action":"up","services":["web"]`))
@@ -149,8 +139,6 @@ func TestParseComposeEnv(t *testing.T) {
 	}
 }
 
-// A project listed in compose.allow_project_roots may bind-mount its own
-// subdirectories even in a system tree; nothing else about mounts changes.
 func TestComposeManageProjectRoots(t *testing.T) {
 	setup := func(t *testing.T, src string, roots []string) error {
 		t.Helper()
@@ -164,7 +152,6 @@ func TestComposeManageProjectRoots(t *testing.T) {
 			roots[i] = strings.NewReplacer("$LEX", f.proj, "$P", f.real).Replace(r)
 		}
 		tl.allow = func() ComposeAllowlist { return ComposeAllowlist{ProjectRoots: roots} }
-		// The temp directory stands in for /opt or /var on every host.
 		tl.trees = append(append([]string(nil), composeTrees...), filepath.Dir(f.real))
 		tl.rootTrees = append(append([]string(nil), composeRootTrees...), filepath.Dir(f.real))
 		_, err := tl.Review(context.Background(), f.args(`"action":"plan"`))
@@ -206,11 +193,6 @@ func TestComposeManageProjectRoots(t *testing.T) {
 	}
 }
 
-// Item 3: compose reads environment files by path, following symlinks. A
-// writer to the project directory that swaps .env (or an env_file) for a
-// link to a credential file while compose resolves must not get compose to
-// read it: compose resolves from a private snapshot of the verified bytes,
-// and the swap itself fails the review.
 func TestComposeManageResolvesFromSnapshotNotLivePaths(t *testing.T) {
 	f := envProject(t)
 	creds := filepath.Join(f.home, "credentials")
@@ -251,9 +233,6 @@ exec ` + orig + ` "$@"
 	}
 }
 
-// The resolved spec is rebased onto the real project directory: bind
-// sources and other paths are real, env_file entries stay in the snapshot
-// compose reads, and the plan digest does not depend on which snapshot.
 func TestComposeSnapshotRebase(t *testing.T) {
 	s := &composeSnapshot{root: "/state/s-1", dir: "/state/s-1/shop"}
 	config := []byte(`{"name":"shop","services":{"web":{"image":"nginx","env_file":["/state/s-1/shop/conf/app.env",{"path":"/state/s-1/shop/x.env","required":false}],` +

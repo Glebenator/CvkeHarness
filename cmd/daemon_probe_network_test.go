@@ -12,8 +12,6 @@ import (
 	"github.com/glebenator/cvkeharness/scheduler"
 )
 
-// I4: --probe-network loopback lets a probe reach a loopback HTTP service,
-// the setting is covered by the pin MAC, and the default stays no-network.
 func TestProbeNetworkLoopbackIsPinnedAndReachesLoopback(t *testing.T) {
 	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
@@ -94,8 +92,6 @@ func TestProbeNetworkLoopbackIsPinnedAndReachesLoopback(t *testing.T) {
 	if status, err := loopback.CheckPins(ctx, auth); err != nil || status != scheduler.PinsCurrent {
 		t.Fatalf("pins before tamper = %q, %v", status, err)
 	}
-	// Granting network to the offline probe, or dropping it from the
-	// loopback one, each break the pin MAC.
 	for id, update := range map[string]string{
 		offline.ID:  `UPDATE scheduler_jobs SET probe_spec=substr(probe_spec,1,length(probe_spec)-1)||',"network":"loopback"}' WHERE id=?`,
 		loopback.ID: `UPDATE scheduler_jobs SET probe_spec=replace(probe_spec,',"network":"loopback"','') WHERE id=?`,

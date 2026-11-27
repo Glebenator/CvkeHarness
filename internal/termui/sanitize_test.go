@@ -45,7 +45,7 @@ func TestSanitize(t *testing.T) {
 		{
 			name: "strips C1 controls",
 			in:   "before\u0080\u0085\u008f\u009fafter",
-			want: "before", // U+009F is APC introducer, consumes to EOF
+			want: "before",
 		},
 		{
 			name: "strips non-introducer C1 controls",
@@ -228,7 +228,6 @@ func TestSanitize(t *testing.T) {
 			if !utf8.ValidString(got) {
 				t.Errorf("Sanitize(%q) produced invalid UTF-8: %q", tc.in, got)
 			}
-			// Idempotence
 			if again := Sanitize(got); again != got {
 				t.Errorf("Sanitize not idempotent: first=%q second=%q", got, again)
 			}
@@ -311,14 +310,12 @@ func TestSanitizeZeroAllocsCleanInput(t *testing.T) {
 }
 
 func TestSanitizeExhaustiveForbiddenRunes(t *testing.T) {
-	// Every C0 control except \n and \t, plus DEL.
 	for r := rune(0); r <= 0x1F; r++ {
 		if r == '\n' || r == '\t' {
 			continue
 		}
 		want := "xy"
 		if r == 0x1B {
-			// ESC followed by 'y' (0x79) is a 2-byte ECMA-48 escape sequence.
 			want = "x"
 		}
 		if got := Sanitize("x" + string(r) + "y"); got != want {
@@ -332,7 +329,6 @@ func TestSanitizeExhaustiveForbiddenRunes(t *testing.T) {
 		t.Errorf("Sanitize DEL = %q, want %q", got, "xy")
 	}
 
-	// Every C1 control U+0080-U+009F.
 	for r := rune(0x80); r <= 0x9F; r++ {
 		got := Sanitize("x" + string(r))
 		if got != "x" {
@@ -340,8 +336,6 @@ func TestSanitizeExhaustiveForbiddenRunes(t *testing.T) {
 		}
 	}
 
-	// Every raw (non-UTF-8) C1 byte 0x80-0x9F behaves exactly like its UTF-8
-	// encoded C1 rune, so an 8-bit terminal and the sanitizer agree.
 	payloads := []string{"", "y", "31mred", "8;;https://evil\x07meta", "title\x9cvisible", "title\u009cvisible", "p\x1b\\after", "q\x1b[1mz"}
 	for b := 0x80; b <= 0x9F; b++ {
 		raw := string([]byte{byte(b)})
@@ -356,7 +350,6 @@ func TestSanitizeExhaustiveForbiddenRunes(t *testing.T) {
 		}
 	}
 
-	// Every Unicode Bidi override/isolate and directional mark.
 	bidiRunes := []rune{0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
 	for _, r := range bidiRunes {
 		if got := Sanitize("a" + string(r) + "b"); got != "ab" {
@@ -367,7 +360,6 @@ func TestSanitizeExhaustiveForbiddenRunes(t *testing.T) {
 		}
 	}
 
-	// Every Unicode tag block rune U+E0000-U+E007F.
 	for r := rune(0xE0000); r <= 0xE007F; r++ {
 		if got := Sanitize("a" + string(r) + "b"); got != "ab" {
 			t.Errorf("Sanitize tag U+%05X = %q, want %q", r, got, "ab")

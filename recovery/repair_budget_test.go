@@ -35,8 +35,6 @@ func TestModelRepairBudgetSurvivesRestartAndLeavesOperatorRecovery(t *testing.T)
 		t.Fatal(err)
 	}
 	content(t, path, "external writer")
-	// Explicit fixture/operator conflict resolution followed by direct engine
-	// recovery, the same model-independent escape hatch used by the CLI.
 	put(t, path, "changed")
 	op, err = reloaded.Recover(ctx, op.ID, op.Digest)
 	if err != nil || op.Status != Recovered {

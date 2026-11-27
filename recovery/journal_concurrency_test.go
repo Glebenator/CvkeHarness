@@ -18,8 +18,6 @@ func TestRecoveryWriterReservationBlocksHeartbeatSnapshotUpgrade(t *testing.T) {
 	if err := heartbeat.putGuard(ctx, "target", "ssh", json.RawMessage(`{"sequence":1}`)); err != nil {
 		t.Fatal(err)
 	}
-	// The evidence writer reads before inserting. A deferred read transaction
-	// would let this heartbeat commit, then fail its own upgrade to a write.
 	done := make(chan error, 1)
 	err := s.store.InTx(ctx, func(tx *state.Tx) error {
 		var n int
@@ -52,9 +50,6 @@ func TestRecoveryWriterReservationBlocksHeartbeatSnapshotUpgrade(t *testing.T) {
 	}
 }
 
-// Every pooled connection must wait for the writer lock rather than fail
-// with SQLITE_BUSY: a second connection is forced by holding the first one in
-// an open transaction.
 func TestRecoveryBusyTimeoutOnEveryPooledConnection(t *testing.T) {
 	j := openJournal(t, filepath.Join(t.TempDir(), "state", "state.db"))
 	ctx := context.Background()
@@ -114,8 +109,6 @@ func TestRecoveryEvidenceAndHeartbeatConcurrentStores(t *testing.T) {
 	}
 }
 
-// Concurrent compare-and-swap writers on one revision: exactly one wins and
-// the journal records one event per successful revision.
 func TestRecoveryJournalCompareAndSwapUnderContention(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -149,8 +142,6 @@ func TestRecoveryJournalCompareAndSwapUnderContention(t *testing.T) {
 	}
 }
 
-// An ingested manifest the store's masking hook would rewrite is refused
-// before it is written.
 func TestRecoveryJournalRefusesMaskAlteredValues(t *testing.T) {
 	ctx := context.Background()
 	j := openJournal(t, filepath.Join(t.TempDir(), "state", "state.db"))

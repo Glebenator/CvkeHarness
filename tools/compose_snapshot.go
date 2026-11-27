@@ -9,27 +9,11 @@ import (
 	"strings"
 )
 
-// composeSnapshot is a private copy of the verified bytes of every file
-// docker compose reads by path while it resolves a project: the compose
-// file, the project .env, env_file and label_file entries, include and
-// extends targets. The gate reads each through a held directory, but
-// compose re-opens them by path, following symlinks, so a writer to the
-// project directory could swap .env for ~/.aws/credentials between the
-// check and compose's read. Compose therefore resolves inside the
-// snapshot (--project-directory, --env-file); the resolved spec is
-// rebased onto the real project directory (bind mounts, build contexts,
-// secret and config files keep their real host paths), except the
-// environment and label files compose itself reads again on later
-// commands, which keep pointing into the snapshot. The snapshot lives in
-// the harness state directory (0700) for one Review or Run.
 type composeSnapshot struct {
-	root string // removed by close
-	dir  string // the project directory inside it
+	root string
+	dir  string
 }
 
-// snapshot writes src's verified files below a new private directory whose
-// last component is the project directory's own name, so compose derives
-// the same project name.
 func (t *composeManageTool) snapshot(src *composeSource) (*composeSnapshot, error) {
 	base := filepath.Join(t.stateDir, "compose-snapshots")
 	if err := os.MkdirAll(base, 0o700); err != nil {
@@ -39,7 +23,6 @@ func (t *composeManageTool) snapshot(src *composeSource) (*composeSnapshot, erro
 	if err != nil {
 		return nil, fmt.Errorf("compose_manage: create the resolve snapshot: %w", err)
 	}
-	// Compose reports resolved paths; compare them with the real path.
 	if real, err := filepath.EvalSymlinks(root); err == nil {
 		root = real
 	}
@@ -95,16 +78,8 @@ func (s *composeSnapshot) close() {
 	}
 }
 
-// composeSnapshotToken stands for the snapshot directory in the canonical
-// spec the plan digest binds, so Review and Run (each with its own
-// snapshot) bind the same plan.
 const composeSnapshotToken = "<compose-snapshot>"
 
-// rebase returns the resolved spec compose produced inside the snapshot
-// with every path below it moved back to the real project directory, except
-// services' env_file and label_file entries (which compose reads again and
-// so keep pointing into the snapshot), and the canonical form of that spec
-// (the snapshot directory there replaced by composeSnapshotToken).
 func (s *composeSnapshot) rebase(config []byte, real string) (exec, canon []byte, err error) {
 	if exec, err = s.rewrite(config, real, s.dir); err != nil {
 		return nil, nil, err
@@ -113,8 +88,6 @@ func (s *composeSnapshot) rebase(config []byte, real string) (exec, canon []byte
 	return exec, canon, err
 }
 
-// rewrite moves every string at or below the snapshot directory: to cli in
-// a service's env_file and label_file entries, to real everywhere else.
 func (s *composeSnapshot) rewrite(config []byte, real, cli string) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(config))
 	dec.UseNumber()

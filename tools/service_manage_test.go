@@ -36,10 +36,6 @@ func policyWithServiceLists(t *testing.T, allow, deny []string) securitypolicy.E
 	return p
 }
 
-// testDeadline bounds fake-binary work that a test waits to finish: far
-// longer than any run takes, so machine load cannot turn a slow /bin/sh
-// start into a timeout. A test that must see a timeout uses
-// growingDeadlines instead.
 const testDeadline = 10 * time.Minute
 
 func newManageTool(t *testing.T, cfg ServiceManageConfig) *serviceManageTool {
@@ -66,11 +62,6 @@ func newManageTool(t *testing.T, cfg ServiceManageConfig) *serviceManageTool {
 	return tool.(*serviceManageTool)
 }
 
-// growingDeadlines runs attempt with verification deadlines that grow until
-// it reports that the run observed what the test waits for (for example at
-// least one state poll before the deadline expired). A loaded machine only
-// needs a later, longer attempt; the result never depends on how fast the
-// machine is.
 func growingDeadlines(t *testing.T, attempt func(deadline time.Duration) (observed bool)) {
 	t.Helper()
 	for _, d := range []time.Duration{100 * time.Millisecond, time.Second, 10 * time.Second, time.Minute} {
@@ -103,12 +94,6 @@ func writeFakeBin(t *testing.T, dir, name, body string) string {
 	return p
 }
 
-// makeStatefulSystemctl creates fake systemctl and journalctl scripts in dir.
-// Mutating invocations record their exact argv (one line per call, arguments
-// separated by '|') into logFile and update stateFile so post-action
-// verification observes the transition.
-// fakeUnitID is sh for a fake systemctl show: the Id and Names of the unit
-// named by the last argument (".service" added to a bare name).
 const fakeUnitID = `for a in "$@"; do u=$a; done; case "$u" in *.*) ;; *) u="$u.service";; esac; printf 'Id=%s\nNames=%s\n' "$u" "$u"`
 
 func makeStatefulSystemctl(t *testing.T, dir, logFile, stateFile, journalBody string) {
@@ -170,7 +155,6 @@ func TestServiceManageLinuxArgvAllActionsAndScopes(t *testing.T) {
 		GOOS:        "linux",
 		TrustedPath: []string{binDir},
 	})
-	// Simulate root so system scope invokes systemctl directly without sudo.
 	tool.geteuid = func() int { return 0 }
 
 	cases := []struct {
@@ -276,12 +260,12 @@ func TestServiceManageAllowDenyLists(t *testing.T) {
 	})
 
 	refused := []string{
-		`{"action":"restart","unit":"nginx.service"}`,      // deny beats allow (exact)
-		`{"action":"restart","unit":"nginx"}`,              // bare name canonicalized to nginx.service
-		`{"action":"restart","unit":"app-secret.service"}`, // deny beats allow (prefix)
-		`{"action":"restart","unit":"postgres"}`,           // bare name matches postgres.service in deny
-		`{"action":"restart","unit":"redis.service"}`,      // not in non-empty allow list
-		`{"action":"restart","unit":"worker.timer"}`,       // .timer does not match bare "worker" (.service)
+		`{"action":"restart","unit":"nginx.service"}`,
+		`{"action":"restart","unit":"nginx"}`,
+		`{"action":"restart","unit":"app-secret.service"}`,
+		`{"action":"restart","unit":"postgres"}`,
+		`{"action":"restart","unit":"redis.service"}`,
+		`{"action":"restart","unit":"worker.timer"}`,
 	}
 	for _, raw := range refused {
 		err := tool.Precheck(json.RawMessage(raw))
@@ -320,7 +304,6 @@ func TestServiceManageBuiltinRefusalsIgnoreAllowList(t *testing.T) {
 		GOOS:     "linux",
 	})
 
-	// SSH stop/disable/restart must refuse and direct to the recovery tool.
 	for _, unit := range []string{"ssh.service", "sshd.service", "ssh", "sshd", "sshd@1.service", "ssh.socket"} {
 		for _, act := range []string{"stop", "disable", "restart"} {
 			raw := fmt.Sprintf(`{"action":%q,"unit":%q}`, act, unit)
@@ -330,12 +313,10 @@ func TestServiceManageBuiltinRefusalsIgnoreAllowList(t *testing.T) {
 			}
 		}
 	}
-	// Starting ssh.service is not blocked by the built-in self-lockout rule.
 	if err := tool.Precheck(json.RawMessage(`{"action":"start","unit":"ssh.service"}`)); err != nil {
 		t.Errorf("Precheck(start ssh.service) = %v, want nil", err)
 	}
 
-	// Critical units + configurable SelfUnit refused on stop/disable/restart.
 	for _, unit := range []string{
 		"systemd-logind", "systemd-logind.service",
 		"dbus", "dbus.service", "dbus-broker.service",
@@ -350,7 +331,6 @@ func TestServiceManageBuiltinRefusalsIgnoreAllowList(t *testing.T) {
 		}
 	}
 
-	// Power and recovery targets refused for ALL actions including start.
 	for _, unit := range []string{
 		"emergency.target", "rescue.target", "poweroff.target", "reboot.target", "halt.target",
 		"poweroff", "reboot", "halt", "rescue", "emergency",
@@ -363,7 +343,6 @@ func TestServiceManageBuiltinRefusalsIgnoreAllowList(t *testing.T) {
 		}
 	}
 
-	// Default SelfUnit (cvkeharness.service) is protected when SelfUnit is unset.
 	defTool := newManageTool(t, ServiceManageConfig{
 		Policy: policyWithServiceLists(t, []string{"*"}, nil),
 		GOOS:   "linux",
@@ -389,7 +368,6 @@ func TestServiceManageSudoPathAndPasswordFailure(t *testing.T) {
 	})
 	tool.geteuid = func() int { return 1000 }
 
-	// 1. Effects must declare both service_changes and privilege_escalation for non-root system scope.
 	effs, err := tool.Effects(json.RawMessage(`{"action":"restart","unit":"nginx.service"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -401,7 +379,6 @@ func TestServiceManageSudoPathAndPasswordFailure(t *testing.T) {
 	if !slices.Equal(settings, []string{securitypolicy.SettingServiceChanges, securitypolicy.SettingPrivilegeEscalation}) {
 		t.Fatalf("system scope effects = %v, want service_changes + privilege_escalation", settings)
 	}
-	// User scope must NOT declare privilege_escalation.
 	userEffs, err := tool.Effects(json.RawMessage(`{"action":"restart","unit":"nginx.service","scope":"user"}`))
 	if err != nil || len(userEffs) != 1 || userEffs[0].Setting != securitypolicy.SettingServiceChanges {
 		t.Fatalf("user scope effects = %v, err=%v", userEffs, err)
@@ -421,8 +398,6 @@ func TestServiceManageSudoPathAndPasswordFailure(t *testing.T) {
 		}
 	})
 
-	// 3. Hermetic fake-sudo wrapper (named mock-elevate so proc.checkPrivilege
-	// lets a non-root test script run) verifies -n is passed and maps password errors.
 	sudoLog := filepath.Join(t.TempDir(), "sudo.log")
 	okWrapper := writeFakeBin(t, t.TempDir(), "mock-elevate", `
 printf '%s\n' "$*" > `+sudoLog+`
@@ -445,7 +420,6 @@ exec "$@"
 		t.Errorf("sudo wrapper received %q", string(logged))
 	}
 
-	// 4. Password-required stderr maps to proc.ErrSudoPassword with sudoers hint.
 	pwWrapper := writeFakeBin(t, t.TempDir(), "mock-elevate-pw", `
 echo "sudo: a password is required" >&2
 exit 1
@@ -556,7 +530,7 @@ exit 0
 				t.Fatalf("err = %v, want timeout", err)
 			}
 			if !strings.Contains(err.Error(), "activating (start-pre)") {
-				return false // the deadline expired before the first poll answered
+				return false
 			}
 			if res.Taint != "service_manage:journal:stuck.service" || !strings.Contains(res.Output, "waiting for database") {
 				t.Errorf("timeout result missing tainted journal: taint=%q out=\n%s", res.Taint, res.Output)
@@ -601,7 +575,6 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 	if wantCmd := sysBin + " restart --no-pager --no-ask-password -- nginx.service"; restartCard.Command != wantCmd {
 		t.Errorf("restart Command = %q, want %q", restartCard.Command, wantCmd)
 	}
-	// Replace only the temp-dir binary path with /usr/bin/systemctl for exact byte-for-byte golden comparison at width 80.
 	restartCardNorm := restartCard
 	restartCardNorm.Command = strings.Replace(restartCard.Command, sysBin, "/usr/bin/systemctl", 1)
 	restartRendered := approval.FormatCard(approval.Request{
@@ -692,7 +665,6 @@ func TestServiceManageEffectCardGolden(t *testing.T) {
 		t.Errorf("stop card mismatch.\ngot:\n%s\nwant:\n%s", stopRendered, wantStop)
 	}
 
-	// Verify Tier 2 salient target works when card is escalated (e.g. PROD env).
 	prodCard := stopCard
 	prodCard.Target.Environment = "prod"
 	if got := approval.EffectiveTier(prodCard); got != approval.Tier2 {
@@ -765,7 +737,6 @@ exit 0
 	tool.geteuid = func() int { return 0 }
 	tool.getuid = func() int { return 501 }
 
-	// reload and daemon-reload must be refused on macOS.
 	for _, raw := range []string{`{"action":"reload","unit":"com.example.agent"}`, `{"action":"daemon-reload"}`} {
 		if err := tool.Precheck(json.RawMessage(raw)); !errors.Is(err, ErrNotApprovable) || !strings.Contains(err.Error(), "no launchd equivalent") {
 			t.Errorf("Precheck(%s) = %v, want no launchd equivalent refusal", raw, err)
@@ -804,8 +775,6 @@ exit 0
 		}
 	}
 
-	// enable that leaves the override disabled, or records none, is a
-	// failed verification, never a claimed success.
 	if err := os.WriteFile(stateFile+".disabled", []byte("disabled\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -823,7 +792,6 @@ exit 0
 	}
 	os.Remove(stateFile + ".noop")
 
-	// Unrecognised launchctl print output must fail closed without leaking secrets.
 	res, err = tool.Run(context.Background(), json.RawMessage(`{"action":"restart","unit":"com.example.weird"}`))
 	if err == nil || !strings.Contains(err.Error(), "unrecognised") || strings.Contains(res.Output, "AKIAABCDEFGHIJKLMNOP") {
 		t.Errorf("weird launchctl output: res=%q err=%v, want fail-closed refusal", res.Output, err)
@@ -867,7 +835,7 @@ func TestParseLaunchdDisabled(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"", "garbage\n", "\tdisabled services = {\n\t\t\"x.y\" => maybe\n\t}\n",
-		"\tdisabled services = {\n\t\t\"x.y\" => enabled\n", // unterminated
+		"\tdisabled services = {\n\t\t\"x.y\" => enabled\n",
 		"\tdisabled services = {\n\t\tAPI_KEY=1\n\t}\n",
 	} {
 		if _, err := parseLaunchdDisabled(bad); err == nil {
@@ -882,12 +850,9 @@ func TestServiceManageBuiltinRefusalsAndDenyBreadth(t *testing.T) {
 		GOOS:   "linux", TrustedPath: []string{t.TempDir()},
 	})
 	for _, raw := range []string{
-		// Deny beats allow, and a bare denied name covers every unit type
-		// and a denied template every instance.
 		`{"action":"restart","unit":"nginx.service"}`,
 		`{"action":"stop","unit":"nginx.socket"}`,
 		`{"action":"restart","unit":"app@blue.service"}`,
-		// Units whose loss would cut the operator off.
 		`{"action":"stop","unit":"NetworkManager.service"}`,
 		`{"action":"restart","unit":"systemd-networkd"}`,
 		`{"action":"stop","unit":"tailscaled.service"}`,
@@ -929,8 +894,6 @@ exit 0`)
 	}
 }
 
-// A restart of an active unit is verified only by a valid, new
-// InvocationID; missing evidence is a failure that says so (Q4).
 func TestServiceManageRestartNeedsANewInvocation(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell scripts require POSIX /bin/sh")
@@ -952,8 +915,6 @@ restart) : > `+marker+`;;
 esac
 exit 0`)
 			writeFakeBin(t, bin, "journalctl", `true`)
-			// The failing cases are only decided by polls before the
-			// deadline, so the deadline grows until a poll has answered.
 			growingDeadlines(t, func(deadline time.Duration) bool {
 				_ = os.Remove(marker)
 				tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin},
@@ -973,7 +934,7 @@ exit 0`)
 					t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
 				}
 				if strings.Contains(err.Error(), "last state: systemctl show failed") || strings.Contains(err.Error(), "last state: unknown") {
-					return false // no poll answered before the deadline
+					return false
 				}
 				if !strings.Contains(res.FailDetail+err.Error(), c.want) {
 					t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
@@ -984,16 +945,12 @@ exit 0`)
 	}
 }
 
-// The verification loop has one hard deadline, probes included.
 func TestServiceManageVerifyDeadlineIsHard(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell scripts require POSIX /bin/sh")
 	}
 	bin := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "started")
-	// After the start, every state query hangs for an hour. Only a hard
-	// deadline that kills the probe lets Run return; a soft one would hold
-	// the test until the test binary's timeout, so no clock is read here.
 	writeFakeBin(t, bin, "systemctl", `case "$1" in
 show) [ ! -e `+marker+` ] || /bin/sleep 3600
   printf 'LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nUnitFileState=enabled\n'; `+fakeUnitID+`;;
@@ -1010,8 +967,6 @@ exit 0`)
 	}
 }
 
-// Aliases resolve to the canonical unit before the refusal lists apply;
-// masked, static and template units are refused with the reason (M5, Q4).
 func TestServiceManageCanonicalIdentity(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell scripts require POSIX /bin/sh")
@@ -1058,7 +1013,6 @@ exit 0`)
 			}
 		})
 	}
-	// The card names the canonical unit and the alias it was asked by.
 	bin := t.TempDir()
 	writeFakeBin(t, bin, "systemctl", `printf 'Id=nginx.service\nNames=nginx.service frontend.service\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n'`)
 	tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin}})
@@ -1069,8 +1023,6 @@ exit 0`)
 	}
 }
 
-// realTempDir is a temp dir spelled without symlinks (macOS /var is
-// /private/var), matching the resolved binary paths service_manage runs.
 func realTempDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -1080,8 +1032,6 @@ func realTempDir(t *testing.T) string {
 	return dir
 }
 
-// On macOS a restart must change the PID, and a stop must hold: launchd
-// relaunches a KeepAlive job right after a kill (Q4).
 func TestServiceManageDarwinRestartAndStopEvidence(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell scripts require POSIX /bin/sh")
@@ -1107,7 +1057,7 @@ if [ "$n" = 1 ]; then printf '%s = {\n\tstate = not running\n}\n' "$2"; else pri
 					t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
 				}
 				if !strings.Contains(err.Error(), c.want) && strings.Contains(err.Error(), "timed out") {
-					return false // the deadline expired before the polls that decide it
+					return false
 				}
 				if !strings.Contains(err.Error(), c.want) {
 					t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)

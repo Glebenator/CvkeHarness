@@ -8,8 +8,6 @@ import (
 
 var errReadQuery = errors.New("state: Query and QueryRow require one read statement")
 
-// Row holds the result of QueryRow. Scan and Err report a rejected query
-// the same way they report a database error.
 type Row struct {
 	row *sql.Row
 	err error
@@ -29,8 +27,6 @@ func (r *Row) Err() error {
 	return r.row.Err()
 }
 
-// The driver accepts multiple statements, and WITH can introduce a write.
-// Check the whole statement before passing unmasked read arguments to SQLite.
 func isReadQuery(query string) bool {
 	tokens := sqlTokens(query)
 	first := strings.ToUpper(tokens.next())
@@ -42,7 +38,6 @@ func isReadQuery(query string) bool {
 			}
 			first = strings.ToUpper(tokens.next())
 		}
-		// EXPLAIN may still apply a PRAGMA during preparation.
 		if first != "PRAGMA" {
 			return first != "" && singleStatement(&tokens)
 		}
@@ -121,8 +116,6 @@ func readPragma(tokens *sqlTokens) bool {
 	}
 }
 
-// sqlTokens recognizes comments, quoted tokens, identifiers, and punctuation
-// needed by the read guard. SQLite still parses and validates the statement.
 type sqlTokens string
 
 func (t *sqlTokens) next() string {

@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// Kernel pseudo-files look like single-link regular files (/proc/kmsg even
-// blocks a reader when the ring is empty), so they are refused by
-// filesystem type at the descriptor boundary, before they are opened.
 func TestPseudoFilesystemsRefused(t *testing.T) {
 	f := newFixture(t)
 	for _, p := range []string{"/proc/self/status", "/proc/kmsg", "/proc/self/environ", "/sys/kernel/mm/transparent_hugepage/enabled"} {

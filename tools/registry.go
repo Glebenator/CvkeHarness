@@ -10,20 +10,15 @@ import (
 
 var toolNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-// Registry holds the tools available to a session. It is safe for concurrent
-// use. Registration order does not matter; listings are sorted by name.
 type Registry struct {
 	mu    sync.RWMutex
 	tools map[string]Tool
 }
 
-// NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
 	return &Registry{tools: make(map[string]Tool)}
 }
 
-// Register adds t. It rejects nil tools, invalid names, duplicate names and
-// schemas that are not a JSON object.
 func (r *Registry) Register(t Tool) error {
 	if t == nil {
 		return fmt.Errorf("register tool: nil tool")
@@ -45,7 +40,6 @@ func (r *Registry) Register(t Tool) error {
 	return nil
 }
 
-// Get returns the tool registered under name.
 func (r *Registry) Get(name string) (Tool, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -53,7 +47,6 @@ func (r *Registry) Get(name string) (Tool, bool) {
 	return t, ok
 }
 
-// Names returns the registered tool names in sorted order.
 func (r *Registry) Names() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -65,7 +58,6 @@ func (r *Registry) Names() []string {
 	return names
 }
 
-// Tools returns the registered tools sorted by name.
 func (r *Registry) Tools() []Tool {
 	names := r.Names()
 	r.mu.RLock()

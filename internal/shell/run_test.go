@@ -38,7 +38,6 @@ func (s *recordingSandbox) Prepare(ctx context.Context, spec sandbox.Spec) (*san
 	return &sandbox.Prepared{Cmd: cmd}, nil
 }
 
-// approveOnce is a single-use test approval for exactly digest.
 func approveOnce(digest [32]byte) Approver {
 	var spent atomic.Bool
 	return func(_ context.Context, d [32]byte) (bool, error) {
@@ -61,8 +60,6 @@ func executionEngine(t *testing.T, required ...string) (*Engine, *recordingSandb
 	return &Engine{Options: assessmentOptions(t), Policy: policyFor(t, sp.ProfileReasonable), Sandbox: sb}, sb
 }
 
-// The test sandbox executes the exact argv it sees. It will expose any
-// fallback to an approval shell in the unapproved code path.
 func TestAutoAllowPipelineNeverExecutesShell(t *testing.T) {
 	e, runner := executionEngine(t, "printf", "cat")
 	x, err := e.Preflight(`printf '<%s>' 'a b' "a'b" '*.txt' vanished* 'two
@@ -387,8 +384,6 @@ func TestRunReportsFailedExecutions(t *testing.T) {
 
 func TestOutputTaintRule(t *testing.T) {
 	e, _ := executionEngine(t, "cat", "uname", "ls")
-	// The fixture lives in the OS temp dir; put the ordinary files in a
-	// directory the rule treats as ordinary by pointing it elsewhere.
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no home directory")
@@ -424,7 +419,7 @@ func TestPathTaintTable(t *testing.T) {
 		"/srv/app/current.log":        TaintLog,
 		"/srv/app/current.log.1":      TaintLog,
 		"/srv/app/current.log.gz":     TaintLog,
-		"/opt/logs/x":                 TaintLog, // extra log dir below
+		"/opt/logs/x":                 TaintLog,
 		"/tmp/upload":                 TaintTemp,
 		"/var/tmp/x":                  TaintTemp,
 		"/dev/shm/x":                  TaintTemp,
@@ -490,8 +485,6 @@ func TestPathTaintChecksTempDirectoryPermissions(t *testing.T) {
 
 func TestApprovedShellOutputTaint(t *testing.T) {
 	e, _ := executionEngine(t, "cat", "ssh")
-	// Use a private directory outside the known shared roots even if a
-	// Linux test runner defaults to /tmp.
 	dir, err := os.MkdirTemp(".", ".shell-taint-test-")
 	if err != nil {
 		t.Fatal(err)
@@ -525,7 +518,6 @@ func TestApprovedShellOutputTaint(t *testing.T) {
 		{"sh -c 'printf done'", "shell:approved"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
-			// Network and remote commands are preflighted only.
 			x, err := e.Preflight(tc.command)
 			if err != nil || !x.NeedsApproval() {
 				t.Fatalf("expected approved route: %+v %v", x.Assessment(), err)
@@ -563,8 +555,6 @@ func TestPrivateTempMutationAndTaint(t *testing.T) {
 	}
 }
 
-// I7a: a startup file that stays readable is still never written through a
-// link that hides it, and a read through the link runs.
 func TestPreflightRefusesWritesResolvingToStartupFiles(t *testing.T) {
 	e, _ := executionEngine(t, "cat")
 	units := filepath.Join(e.Options.Home, ".config", "systemd", "user")
@@ -588,9 +578,6 @@ func TestPreflightRefusesWritesResolvingToStartupFiles(t *testing.T) {
 	}
 }
 
-// I7c: echo and printf with output redirects are classified local
-// mutations, and a path the command only writes does not taint its output
-// (an append to a .log returns nothing), while reading it still does.
 func TestEchoRedirectsAreClassifiedAndWriteOnlyTargetsDoNotTaint(t *testing.T) {
 	e, _ := executionEngine(t, "cat", "echo")
 	p := e.Policy
@@ -627,8 +614,6 @@ func TestEchoRedirectsAreClassifiedAndWriteOnlyTargetsDoNotTaint(t *testing.T) {
 			t.Errorf("%q reads a log but its output taint is %q", command, taint)
 		}
 	}
-	// A dynamic target or an unclassified command still taints an
-	// approved run.
 	x, err := e.Preflight("echo A >> \"$TARGET\"")
 	if err == nil && x.NeedsApproval() && x.OutputTaint() == "" {
 		t.Error("an approved write to a run-time target does not taint")

@@ -27,8 +27,6 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// fakeChat is a scripted OpenAI-compatible /chat/completions server: the
-// n-th request gets replies[n] (an SSE body) and is recorded.
 type fakeChat struct {
 	mu      sync.Mutex
 	replies []func(body map[string]any) string
@@ -74,7 +72,6 @@ func sseToolCall(id, name, args string) string {
 	return sseChunk(map[string]any{"role": "assistant", "tool_calls": []any{call}}, "") + sseChunk(map[string]any{}, "tool_calls") + "data: [DONE]\n\n"
 }
 
-// lastToolContent returns the content of the last tool message in body.
 func lastToolContent(body map[string]any) string {
 	msgs, _ := body["messages"].([]any)
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -101,7 +98,6 @@ func (availableRunner) Prepare(ctx context.Context, spec sandbox.Spec) (*sandbox
 
 const runTestKey = "sk-run-test-key-must-never-print-7f3a9c"
 
-// setupRunHome writes a trusted temp-home config pointing at srv.
 func setupRunHome(t *testing.T, srv *httptest.Server, extra string) (home, work string) {
 	t.Helper()
 	home, cfgDir := setupCmdHome(t)
@@ -243,8 +239,6 @@ func TestRunCommandOneShot(t *testing.T) {
 	}
 }
 
-// fakeRestart is a platform-independent mutating tool: every call needs
-// approval, so it exercises broker behaviour the same way on every OS.
 type fakeRestart struct {
 	mu   sync.Mutex
 	runs int
@@ -263,7 +257,6 @@ func (f *fakeRestart) Run(context.Context, json.RawMessage) (tools.Result, error
 	return tools.Result{Output: "restarted"}, nil
 }
 
-// withExtraTools makes runs register tools beside the default set.
 func withExtraTools(t *testing.T, extra ...tools.Tool) {
 	t.Helper()
 	prev := newRegistry
@@ -401,7 +394,6 @@ func TestRunCommandSessionChecks(t *testing.T) {
 	if host, _ := os.Hostname(); host != "" && !strings.Contains(stderr, "host "+host) {
 		t.Fatalf("header names another host: %s", stderr)
 	}
-	// A protected working directory is refused up front.
 	ssh := filepath.Join(home, ".ssh")
 	if err := os.Mkdir(ssh, 0o700); err != nil {
 		t.Fatal(err)
@@ -410,7 +402,6 @@ func TestRunCommandSessionChecks(t *testing.T) {
 	if code != ExitUsage || !strings.Contains(stderr, "protected location") {
 		t.Fatalf("protected workdir: %d %s", code, stderr)
 	}
-	// Errors reaching the root are masked and sanitized.
 	code, _, stderr = runWithStdin(t, "", "run", "--workdir", filepath.Join(work, "nope-"+runTestKey+"\x1b]0;x\x07"), "hello")
 	if code != ExitUsage || strings.Contains(stderr, runTestKey) || strings.ContainsRune(stderr, '\x1b') {
 		t.Fatalf("root error: %d %q", code, stderr)
@@ -555,7 +546,6 @@ func TestRunCommandUsageAndErrors(t *testing.T) {
 			t.Errorf("%v: exit %d, want %d (%s)", args, code, ExitUsage, errOut)
 		}
 	}
-	// Step limit.
 	chat.replies = []func(map[string]any) string{
 		func(map[string]any) string { return sseToolCall("c1", "file_search", `{"pattern":"*.txt"}`) },
 	}

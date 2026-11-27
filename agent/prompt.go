@@ -14,10 +14,8 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// typedReadTools are preferred over the shell for the jobs they cover.
 var typedReadTools = []string{"file_read", "file_search", "log_inspect", "service_inspect"}
 
-// SystemPrompt builds the system prompt from the registered tools.
 func SystemPrompt(reg *tools.Registry, host, workDir string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are CvkeHarness, an operations assistant for the target host %q", oneLine(host, 128))
@@ -50,20 +48,14 @@ Rules:
 	return b.String()
 }
 
-// oneLine masks and sanitizes s to one terminal-safe line of at most max
-// bytes. It masks before and after sanitizing: a secret split by an escape
-// sequence is whole once the sequence is stripped.
 func oneLine(s string, max int) string {
 	return clip(secrets.Mask(termui.SanitizeLine(secrets.Mask(s))), max)
 }
 
-// safeText is oneLine for multi-line text: masked, sanitized (newlines and
-// tabs kept), masked again.
 func safeText(s string) string {
 	return secrets.Mask(termui.Sanitize(secrets.Mask(s)))
 }
 
-// clip cuts s to at most max bytes at a rune boundary, marking the cut.
 func clip(s string, max int) string {
 	if len(s) <= max {
 		return s
@@ -79,11 +71,8 @@ func clip(s string, max int) string {
 	return s[:n] + ellipsis
 }
 
-// truncationMarker is appended when the loop cuts a tool result.
 const truncationMarker = "\n[output truncated by the harness at %d bytes]"
 
-// boundOutput masks out and bounds it to limit bytes (masking first, so a
-// secret straddling the cut is masked whole).
 func boundOutput(out string, limit int) (string, bool) {
 	out = secrets.Mask(out)
 	if len(out) <= limit {
@@ -97,14 +86,8 @@ func boundOutput(out string, limit int) (string, bool) {
 	return out[:n] + marker, true
 }
 
-// markerText matches anything in a tool's output that reads like one of
-// the frame markers, in any case or spacing.
 var markerText = regexp.MustCompile(`(?i)\[(\s*(?:end\s*)?tool_result)`)
 
-// wrapResult frames a tool result for the model. body is already masked and
-// bounded. The random nonce in both markers keeps content from forging an
-// end marker; marker-like text in body is escaped as well, and a fixed line
-// names the result untrusted data and its taint source.
 func wrapResult(tool string, status ToolStatus, taint string, truncated bool, body string) string {
 	nonce := make([]byte, 6)
 	_, _ = rand.Read(nonce)
@@ -125,25 +108,9 @@ func wrapResult(tool string, status ToolStatus, taint string, truncated bool, bo
 	return b.String()
 }
 
-// textStream turns streamed deltas into masked, sanitized chunks, so a
-// secret or an escape sequence split across deltas is masked or stripped
-// whole:
-//
-//   - Text is emitted at line boundaries, and only where masking the
-//     emitted part alone gives the same text as masking everything
-//     buffered (no secret straddles the cut).
-//   - An open "-----BEGIN ...-----" block is held until its END marker, so
-//     a multi-line key is masked as one record. A block still open after
-//     maxHeldBlock bytes, or at the end of the stream, is withheld and
-//     replaced with a marker.
-//   - A line longer than maxPending is cut at its last space before a
-//     holdback margin at least as long as the longest registered secret
-//     (secrets.MaxLiteralLen), so a literal arriving across deltas is never
-//     split. Past maxHeldLine the buffered text is emitted regardless.
 type textStream struct {
-	buf  string
-	emit func(string)
-	// skipping is the label of a withheld block whose END is still awaited.
+	buf      string
+	emit     func(string)
 	skipping string
 }
 
@@ -170,7 +137,6 @@ func (s *textStream) drain(final bool) {
 			end := "-----END " + s.skipping + "-----"
 			i := strings.Index(s.buf, end)
 			if i < 0 {
-				// Keep only what could still begin the END marker.
 				if keep := len(end) - 1; !final && len(s.buf) > keep {
 					s.buf = s.buf[len(s.buf)-keep:]
 				} else if final {
@@ -212,8 +178,6 @@ func (s *textStream) drain(final bool) {
 	}
 }
 
-// openBlock returns the offset and label of the first BEGIN marker in buf
-// whose matching END marker has not arrived, or -1.
 func openBlock(buf string) (int, string) {
 	from := 0
 	for {
@@ -230,8 +194,6 @@ func openBlock(buf string) (int, string) {
 	}
 }
 
-// cut returns how many leading bytes of s.buf[:limit] can be emitted now
-// (0: wait for more).
 func (s *textStream) cut(limit int) int {
 	full := safeText(s.buf)
 	safe := func(c int) bool { return c > 0 && strings.HasPrefix(full, safeText(s.buf[:c])) }

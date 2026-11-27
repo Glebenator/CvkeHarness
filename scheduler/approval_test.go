@@ -186,7 +186,6 @@ func TestExpiredAndChangedPolicyInvalidateWaitingRuns(t *testing.T) {
 				clock.advance(authority.MaxGrantTTL)
 			} else {
 				auth = testAuthority(t, s, sp.ProfileExtraStrict)
-				// The drift a caller can flag before Decide refuses it.
 				if a.PolicyHash() == auth.Policy().Hash {
 					t.Fatal("policy change not visible on the pending card")
 				}
@@ -253,7 +252,6 @@ func TestChangedPlanOrPolicyRequiresNewApprovalOnReplay(t *testing.T) {
 				check(t, selection.SetOverride(sp.SettingFileDelete, string(sp.DecisionDeny)))
 				policy, err := sp.Resolve(selection)
 				check(t, err)
-				// The overwrite still requires approval under the new policy.
 				auth, err = authority.New(ctx, s.db, authority.Options{Policy: policy, Now: s.now})
 				check(t, err)
 			}
@@ -380,7 +378,6 @@ func TestEditedActionResultFailsClosedOnReplay(t *testing.T) {
 	}
 }
 
-// dirTool makes or removes one directory: {"op":"mkdir"} or {"op":"rmdir"}.
 type dirTool struct {
 	countedTool
 	path string
@@ -398,9 +395,6 @@ func (tool dirTool) Run(_ context.Context, args json.RawMessage) (tools.Result, 
 	return tools.Result{Output: in.Op}, os.Remove(tool.path)
 }
 
-// I2: an identical repeated call is never answered from an earlier call's
-// journaled result. mkdir A; rmdir A; mkdir A runs three times on three
-// approvals, and A exists at the end.
 func TestIdenticalRepeatedActionNeedsItsOwnApproval(t *testing.T) {
 	s, _ := setup(t)
 	auth := testAuthority(t, s, sp.ProfileReasonable)
@@ -453,10 +447,6 @@ func TestIdenticalRepeatedActionNeedsItsOwnApproval(t *testing.T) {
 	}
 }
 
-// A policy allow is not an approval while approval.allowed_changes is ask:
-// under minimal (filesystem.overwrite allowed) an unattended job, even one
-// pinned with --allow-mutations, queues the change and runs it only once
-// approved, with its grant consumed.
 func TestAllowedMutationQueuesUnattended(t *testing.T) {
 	s, _ := setup(t)
 	auth := testAuthorityWith(t, s, sp.ProfileMinimal, map[string]string{sp.SettingAllowedChanges: sp.AllowedChangesAsk})

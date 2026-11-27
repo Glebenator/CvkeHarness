@@ -22,16 +22,12 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// DefaultJobsPollInterval is the background polling cadence for JobsView.
 const DefaultJobsPollInterval = 5 * time.Second
 
-// JobItem is one scheduled job as the view renders it: the scheduler's job
-// with PinStatus and Breaker filled in by the backend.
 type JobItem struct {
 	scheduler.Job
 }
 
-// BlockedItem pairs a pending scheduler approval with display metadata.
 type BlockedItem struct {
 	Approval              scheduler.Approval
 	JobName, PolicyReason string
@@ -39,13 +35,11 @@ type BlockedItem struct {
 	PolicyChanged         bool
 }
 
-// RecoveryItem summarizes one recovery journal entry.
 type RecoveryItem struct {
 	Record    recovery.OperationRecord
 	PathCount int
 }
 
-// JobsSnapshot is the read-only state rendered by JobsView.
 type JobsSnapshot struct {
 	DaemonRunning, RecoveryConfigured bool
 	ActiveLeases, QueueDepth          int
@@ -55,25 +49,21 @@ type JobsSnapshot struct {
 	Recovery                          []RecoveryItem
 }
 
-// JobsBackend supplies asynchronous reads and mutations for JobsView.
 type JobsBackend interface {
 	Poll(ctx context.Context) (JobsSnapshot, error)
 	SetEnabled(ctx context.Context, jobID string, enabled bool) error
 	RunNow(ctx context.Context, jobID string) (string, error)
 	DecideApproval(ctx context.Context, approvalID string, decision approval.Decision) error
 	InspectRecovery(ctx context.Context, opID string) (recovery.Operation, error)
-	// RecoverOperation runs an approved recovery; dec is the operator's
-	// approval (its tier is recorded in the audit log).
 	RecoverOperation(ctx context.Context, op recovery.Operation, dec approval.Decision) (recovery.Operation, string, error)
 }
 
-// JobsOptions configures JobsView.
 type JobsOptions struct {
 	Backend      JobsBackend
 	Theme        Theme
 	Now          func() time.Time
 	Context      context.Context
-	PollInterval time.Duration // 0 uses DefaultJobsPollInterval; <0 disables timer.
+	PollInterval time.Duration
 	Target       approval.Target
 }
 
@@ -86,8 +76,6 @@ const (
 )
 
 type (
-	// jobsPollTickMsg and jobsPollResultMsg carry the backend generation
-	// they belong to; messages from a superseded backend are dropped.
 	jobsPollTickMsg   struct{ gen uint64 }
 	jobsPollResultMsg struct {
 		snap JobsSnapshot
@@ -106,32 +94,26 @@ type (
 	}
 )
 
-// JobsView implements tab 3 ("Jobs") and acts as an ApprovalSource.
 type JobsView struct {
-	backend      JobsBackend
-	theme        Theme
-	nowFn        func() time.Time
-	ctx          context.Context
-	pollInterval time.Duration
-	target       approval.Target
-	snap         JobsSnapshot
-	loaded       bool
-	loadErr      string
-	schedulerErr string
-	notice       string
-	section      jobsSection
-	sel          [3]int
-	// One poll loop per backend: gen identifies the current backend,
-	// pollCtx cancels its reads when it is replaced, inFlight keeps one
-	// read outstanding (pollAgain re-reads once it returns), and
-	// needStart asks for the loop to start on the next message.
+	backend                        JobsBackend
+	theme                          Theme
+	nowFn                          func() time.Time
+	ctx                            context.Context
+	pollInterval                   time.Duration
+	target                         approval.Target
+	snap                           JobsSnapshot
+	loaded                         bool
+	loadErr                        string
+	schedulerErr                   string
+	notice                         string
+	section                        jobsSection
+	sel                            [3]int
 	gen                            uint64
 	pollCtx                        context.Context
 	cancelPoll                     context.CancelFunc
 	inFlight, pollAgain, needStart bool
 }
 
-// NewJobsView creates a JobsView bound to opts.
 func NewJobsView(opts JobsOptions) *JobsView {
 	now, ctx, iv := opts.Now, opts.Context, opts.PollInterval
 	if now == nil {
@@ -153,10 +135,6 @@ func (v *JobsView) Title() string       { return "Jobs" }
 func (v *JobsView) Badge() string       { return "" }
 func (v *JobsView) CapturesInput() bool { return false }
 
-// SetBackend swaps the underlying backend (used after first-run onboarding
-// and session rebuilds). Reads of the old backend are cancelled and their
-// results dropped; the poll loop for the new one starts on the next
-// message the view receives (Shell sends SessionChangedMsg).
 func (v *JobsView) SetBackend(b JobsBackend, target approval.Target) {
 	v.cancelPoll()
 	v.backend, v.target = b, target
@@ -174,7 +152,6 @@ func (v *JobsView) SetSchedulerError(err error) {
 
 func (v *JobsView) Init() tea.Cmd { return v.startLoop() }
 
-// startLoop starts the poll loop for the current backend.
 func (v *JobsView) startLoop() tea.Cmd {
 	v.needStart = false
 	if v.backend == nil {
@@ -191,8 +168,6 @@ func (v *JobsView) tickCmd() tea.Cmd {
 	return tea.Tick(v.pollInterval, func(time.Time) tea.Msg { return jobsPollTickMsg{gen} })
 }
 
-// pollCmd reads the backend unless a read is already outstanding, in which
-// case one more read follows it.
 func (v *JobsView) pollCmd() tea.Cmd {
 	if v.backend == nil {
 		return nil
@@ -206,7 +181,6 @@ func (v *JobsView) pollCmd() tea.Cmd {
 	return func() tea.Msg { s, err := b.Poll(ctx); return jobsPollResultMsg{s, err, gen} }
 }
 
-// PendingApprovals implements ApprovalSource from the latest polled snapshot.
 func (v *JobsView) PendingApprovals() []PendingApproval {
 	out := make([]PendingApproval, len(v.snap.Blocked))
 	for i, b := range v.snap.Blocked {
@@ -273,12 +247,12 @@ func (v *JobsView) update(msg tea.Msg) (View, tea.Cmd) {
 		}
 	case jobsPollTickMsg:
 		if m.gen != v.gen {
-			return v, nil // the loop of a replaced backend ends here
+			return v, nil
 		}
 		return v, tea.Batch(v.pollCmd(), v.tickCmd())
 	case jobsPollResultMsg:
 		if m.gen != v.gen {
-			return v, nil // superseded backend
+			return v, nil
 		}
 		v.inFlight = false
 		if m.err != nil {
@@ -444,7 +418,6 @@ func (v *JobsView) View(width, height int) string {
 		if strings.HasPrefix(v.notice, "Error:") {
 			st = v.theme.Err
 		}
-		// Notices carry the fix (a refusal names the command to run).
 		rows = append(rows, wrapRows(" ", st, v.notice, w)...)
 	}
 
@@ -456,7 +429,6 @@ func (v *JobsView) View(width, height int) string {
 		return " " + st.Render(clipDisplay(marker+title+"  ("+hint+")", w))
 	}
 
-	// Scheduled jobs + detail pane.
 	rows = append(rows, secHead(sectionJobs, fmt.Sprintf("Scheduled jobs (%d)", len(v.snap.Jobs)), "add via cvkeharness jobs add"))
 	if len(v.snap.Jobs) == 0 && v.schedulerErr == "" {
 		rows = append(rows, wrapRows("   ", v.theme.Muted, "No scheduled jobs. Create one with `cvkeharness jobs add --name ... --schedule \"every 15m\" --prompt ...`", w)...)
@@ -480,7 +452,6 @@ func (v *JobsView) View(width, height int) string {
 		rows = append(rows, v.renderJobDetail(v.snap.Jobs[v.sel[0]], w)...)
 	}
 
-	// Blocked work.
 	rows = append(rows, secHead(sectionBlocked, fmt.Sprintf("Blocked work (%d)", len(v.snap.Blocked)), "Enter opens Effect Card"))
 	if len(v.snap.Blocked) == 0 && v.schedulerErr == "" {
 		rows = append(rows, wrapRows("   ", v.theme.Muted, "No blocked approvals. When an unattended job needs confirmation, it appears here.", w)...)
@@ -507,7 +478,6 @@ func (v *JobsView) View(width, height int) string {
 		}
 	}
 
-	// Recovery operations.
 	rows = append(rows, secHead(sectionRecovery, fmt.Sprintf("Recovery (%d)", len(v.snap.Recovery)), "i inspect · R recover"))
 	switch {
 	case v.loaded && !v.snap.RecoveryConfigured:
@@ -577,7 +547,6 @@ func (v *JobsView) renderJobDetail(j JobItem, w int) []string {
 	return out
 }
 
-// RecoveryInspectModal displays a read-only manifest summary (digests & sizes only).
 type RecoveryInspectModal struct {
 	op     recovery.Operation
 	theme  Theme
@@ -637,21 +606,16 @@ func (m *RecoveryInspectModal) View(maxWidth, maxHeight int) string {
 	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, w+4)).Render(strings.Join(rows[m.scroll:min(len(rows), m.scroll+vis)], "\n")), maxWidth)
 }
 
-// StoreJobsOptions configures a StoreJobsBackend.
 type StoreJobsOptions struct {
 	DB                 *state.Store
 	Scheduler          *scheduler.Store
 	Recovery           *recovery.Engine
 	RecoveryConfigured bool
 	RecoveryNote       string
-	// LoadPolicyAuth loads the current policy and authority; it is used to
-	// verify job pins and to decide approvals.
-	LoadPolicyAuth func(context.Context) (authority.Authority, sp.EffectivePolicy, error)
-	// BreakerLimits are the configured global probe-breaker caps.
-	BreakerLimits scheduler.BreakerLimits
+	LoadPolicyAuth     func(context.Context) (authority.Authority, sp.EffectivePolicy, error)
+	BreakerLimits      scheduler.BreakerLimits
 }
 
-// StoreJobsBackend adapts scheduler.Store and optional recovery.Engine to JobsBackend.
 type StoreJobsBackend struct {
 	db             *state.Store
 	sched          *scheduler.Store
@@ -704,7 +668,6 @@ func (b *StoreJobsBackend) Poll(ctx context.Context) (JobsSnapshot, error) {
 			if !a.Request.ExpiresAt.IsZero() {
 				item.CreatedAt = a.Request.ExpiresAt.Add(-15 * time.Minute)
 			}
-			// Decide refuses an approval reviewed under another policy.
 			if snap.CurrentPolicyHash != "" && a.PolicyHash() != snap.CurrentPolicyHash {
 				item.PolicyChanged, item.PolicyReason = true, "security policy changed since this card was reviewed"
 			}
@@ -839,8 +802,6 @@ func recoveryToolAction(base string, op recovery.Operation) string {
 	return base
 }
 
-// displayJobState shows a job whose pins no longer verify as needing a
-// repin unless a run is in flight or waiting for the operator.
 func displayJobState(j scheduler.Job) string {
 	switch j.State {
 	case string(scheduler.WaitingApproval), string(scheduler.Running), string(scheduler.Queued):
@@ -852,7 +813,6 @@ func displayJobState(j scheduler.Job) string {
 	return j.State
 }
 
-// formatProbe renders the pinned probe: a fixed argv run with no shell.
 func formatProbe(p scheduler.ProbeSpec) string {
 	args := make([]string, len(p.Argv))
 	for i, a := range p.Argv {

@@ -19,62 +19,27 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// Recovery tool names.
 const (
 	RecoveryManageName = "recovery_manage"
 	RecoveryFleetName  = "recovery_fleet"
 )
 
-// RecoverySession is the execution target of the session the recovery
-// tools serve, supplied by whoever builds the registry from trusted session
-// state (never from model text).
 type RecoverySession struct {
-	// Host is the session's host label. It is shown as the target host on
-	// every recovery card.
-	Host string
-	// Home is the session account's home directory, for the critical-path
-	// rule. WorkDir is the interactive working directory; when it is empty
-	// (the target side of a fleet session, or any caller without one) every
-	// mutated path carries the unknown/critical effect.
+	Host          string
 	Home, WorkDir string
-	// Local reports that the session's active target is this machine, the
-	// one the recovery engine runs on. When false (a remote or ambiguous
-	// target), recovery_manage refuses every mutating action in Precheck:
-	// its journal binds a plan to this executor and cannot know which host
-	// the operator meant. recovery_fleet is the tool for enrolled remote
-	// hosts and is not gated on it.
-	Local bool
+	Local         bool
 }
 
-// RecoveryToolsConfig configures recovery_manage and recovery_fleet.
 type RecoveryToolsConfig struct {
-	// Engine is the local executor/controller. Required.
-	Engine *recovery.Engine
-	// Session is the session's execution target.
-	Session RecoverySession
-	// Authority, when set, receives a recovery.outcome audit event for
-	// every mutation the tools run (the agent loop already audits the
-	// approval itself).
-	Authority authority.Authority
-	// OutputBytes caps the model-facing output; 0 means 256 KiB.
+	Engine      *recovery.Engine
+	Session     RecoverySession
+	Authority   authority.Authority
 	OutputBytes int
-	// RunBudget is the deadline the caller puts on one tool run (the agent
-	// loop's tool timeout); 0 means DefaultRecoveryRunBudget. recovery_fleet
-	// refuses, before approval, a rollout whose soaks and transport
-	// timeouts cannot fit inside it.
-	RunBudget time.Duration
+	RunBudget   time.Duration
 }
 
-// DefaultRecoveryRunBudget is RecoveryToolsConfig.RunBudget's default: the
-// agent loop's default tool timeout.
 const DefaultRecoveryRunBudget = 5 * time.Minute
 
-// NewRecoveryTools returns recovery_manage and recovery_fleet. Both are
-// ordinary tools: the agent loop's dispatcher runs Precheck, evaluates their
-// Effects under the effective policy, asks the approval broker (with the
-// Review card) and mints/consumes a grant before Run. Inside, the engine's
-// own prepare -> apply -> verify -> recover rules still bind every mutation
-// to an exact reviewed digest.
 func NewRecoveryTools(cfg RecoveryToolsConfig) ([]Tool, error) {
 	if cfg.Engine == nil {
 		return nil, errors.New("recovery tools: engine is required")
@@ -90,13 +55,11 @@ func NewRecoveryTools(cfg RecoveryToolsConfig) ([]Tool, error) {
 
 var errRecoveryUnconstructed = errors.New("recovery tool used without NewRecoveryTools; refusing to run without an engine")
 
-// Refusal causes (wrapped with ErrNotApprovable by Precheck).
 var (
 	errRemoteTarget  = errors.New("recovery_manage only changes the machine it runs on")
 	errRecoveryScope = errors.New("outside the operator-configured recovery scope")
 )
 
-// RecoveryManageTool exposes the local recovery executor to the model.
 type RecoveryManageTool struct{ cfg RecoveryToolsConfig }
 
 var (
@@ -107,9 +70,6 @@ var (
 
 func (*RecoveryManageTool) LocalReadOnly() bool { return false }
 
-// ReadOnlyCall implements ReadOnlyCall: listing and inspecting the private
-// recovery journal and the operator's adapter configuration happen in
-// process and change nothing.
 func (*RecoveryManageTool) ReadOnlyCall(raw json.RawMessage) bool {
 	a, err := decodeRecovery(raw)
 	if err != nil {
@@ -134,8 +94,6 @@ func (t *RecoveryManageTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["prepare","list","services","inspect","apply","recover","apply_service","recover_service","reconcile","snapshot_targets","snapshot_prepare","snapshot_restore_prepare","apply_snapshot","recover_snapshot","ssh_services","apply_ssh","recover_ssh","confirm_ssh"]},"id":{"type":"string","pattern":"^[0-9a-f]{32}$"},"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"service":{"type":"string"},"ssh_service":{"type":"string"},"snapshot":{"type":"string"},"changes":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string","enum":["replace","create","delete"]},"path":{"type":"string"},"content":{"type":"string"},"expected_sha256":{"type":"string"},"mode":{"type":"integer"}},"required":["action","path"],"additionalProperties":false}}},"required":["action"],"additionalProperties":false}`)
 }
 
-// RecoveryArguments are recovery_manage's arguments. The operator CLI builds
-// the same value to evaluate the same effects.
 type RecoveryArguments struct {
 	Action     string            `json:"action"`
 	ID         string            `json:"id,omitempty"`
@@ -146,9 +104,6 @@ type RecoveryArguments struct {
 	SSHService string            `json:"ssh_service,omitempty"`
 }
 
-// decodeRecoveryStrict decodes exactly one JSON object into v: duplicate keys (at
-// any depth), unknown fields and trailing data are errors, so the value
-// every check sees is the value the engine runs.
 func decodeRecoveryStrict(raw json.RawMessage, limit int, v any) error {
 	if len(raw) > limit {
 		return fmt.Errorf("request exceeds %d bytes", limit)
@@ -175,8 +130,6 @@ func hexString(s string, n int) bool {
 	return len(s) == n && strings.Trim(s, "0123456789abcdef") == ""
 }
 
-// consumesOperation reports actions that act on one journaled operation
-// and therefore need its exact id and digest.
 func consumesOperation(action string) bool {
 	switch action {
 	case "apply", "recover", "apply_service", "recover_service", "reconcile", "snapshot_restore_prepare", "apply_snapshot", "recover_snapshot", "apply_ssh", "recover_ssh", "confirm_ssh":
@@ -225,8 +178,6 @@ func decodeRecovery(raw json.RawMessage) (RecoveryArguments, error) {
 	return a, nil
 }
 
-// recoveryMutation reports actions that change a target (and therefore are
-// audited and reviewed against the journal).
 func recoveryMutation(action string) bool {
 	switch action {
 	case "apply", "recover", "apply_service", "recover_service", "apply_snapshot", "recover_snapshot", "apply_ssh", "recover_ssh", "confirm_ssh":
@@ -235,8 +186,6 @@ func recoveryMutation(action string) bool {
 	return false
 }
 
-// localOnly reports actions refused when the session targets another host:
-// everything that writes the executor's journal, private store or targets.
 func localOnly(action string) bool {
 	switch action {
 	case "prepare", "snapshot_prepare", "snapshot_restore_prepare", "reconcile":
@@ -247,8 +196,6 @@ func localOnly(action string) bool {
 
 func effect(setting, detail string) sp.Effect { return sp.Effect{Setting: setting, Detail: detail} }
 
-// recoveryArgumentEffects classifies the actions whose effects do not
-// depend on a journaled manifest.
 func recoveryArgumentEffects(action string) []sp.Effect {
 	switch action {
 	case "list", "services", "snapshot_targets", "ssh_services", "inspect":
@@ -261,8 +208,6 @@ func recoveryArgumentEffects(action string) []sp.Effect {
 	return nil
 }
 
-// fileEffect is the policy setting of one manifest entry: what apply does
-// to it, or, for restoration, what undoing that does.
 func fileEffect(en recovery.Entry, restore bool) sp.Effect {
 	type kind struct{ setting, detail string }
 	m := map[string]kind{
@@ -279,40 +224,25 @@ func fileEffect(en recovery.Entry, restore bool) sp.Effect {
 	}
 	k, ok := m[en.Action]
 	if !ok {
-		// An unknown action in a verified manifest cannot occur; classify it
-		// as the most destructive file effect.
 		k = kind{sp.SettingFileDelete, "unrecognized manifest action"}
 	}
 	return sp.Effect{Setting: k.setting, Detail: k.detail, Target: en.Path}
 }
 
-// RecoveryOperationEffects classifies action on the journaled operation op
-// from its verified manifest: one file effect per entry (create, overwrite
-// or delete as the manifest does, inverted for restoration) plus the
-// adapter's service, network or native snapshot effects. The operator CLI
-// evaluates the same effects.
 func RecoveryOperationEffects(action string, op recovery.Operation) []sp.Effect {
 	return withPathEffects(manifestEffects(action, op), func(p string) bool { return shell.CriticalMutation(p, "") })
 }
 
-// recoveryOperationEffects is RecoveryOperationEffects for session: a path
-// that is critical, outside its working directory, or mutated without one
-// carries the unknown/critical effect.
 func recoveryOperationEffects(action string, op recovery.Operation, session RecoverySession) []sp.Effect {
 	return withPathEffects(manifestEffects(action, op), func(p string) bool {
 		return shell.CriticalMutation(p, session.Home) || session.WorkDir == "" || !pathWithin(p, session.WorkDir)
 	})
 }
 
-// RecoverySessionEffects is the effect set the operator CLI and the fleet
-// dispatcher evaluate for action on op in session (the agent's tools
-// evaluate the same through Effects).
 func RecoverySessionEffects(action string, op recovery.Operation, session RecoverySession) []sp.Effect {
 	return recoveryOperationEffects(action, op, session)
 }
 
-// withPathEffects adds one unknown-commands effect per distinct file target
-// flagged reports.
 func withPathEffects(out []sp.Effect, flagged func(string) bool) []sp.Effect {
 	seen := make(map[string]bool)
 	for _, e := range out {
@@ -359,11 +289,6 @@ func manifestEffects(action string, op recovery.Operation) []sp.Effect {
 	return out
 }
 
-// Precheck refuses, before any approval is sought, every call that no
-// approval could let run: a mutating action while the session targets
-// another host, and a preparation outside the operator's roots, budgets,
-// protected paths or service scopes. Malformed arguments are argument
-// errors.
 func (t *RecoveryManageTool) Precheck(raw json.RawMessage) error {
 	a, err := decodeRecovery(raw)
 	if err != nil {
@@ -394,8 +319,6 @@ func (t *RecoveryManageTool) Precheck(raw json.RawMessage) error {
 	return nil
 }
 
-// operation reads and verifies the journaled operation a call acts on,
-// refusing a digest or adapter-kind mismatch.
 func (t *RecoveryManageTool) operation(ctx context.Context, a RecoveryArguments) (recovery.Operation, error) {
 	op, err := t.cfg.Engine.Inspect(ctx, a.ID)
 	if err != nil {
@@ -410,9 +333,6 @@ func (t *RecoveryManageTool) operation(ctx context.Context, a RecoveryArguments)
 	return op, checkRecoveryKind(a, op)
 }
 
-// Effects classifies the call; invalid arguments fail closed. For an
-// action on a journaled operation the effects come from its verified
-// manifest (see RecoveryOperationEffects).
 func (t *RecoveryManageTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
 	a, err := decodeRecovery(raw)
 	if err != nil {
@@ -433,9 +353,6 @@ func (t *RecoveryManageTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
 	return recoveryOperationEffects(a.Action, op, t.cfg.Session), nil
 }
 
-// Review builds the approval card. For actions on an existing operation it
-// re-reads the journaled manifest and refuses a digest or kind mismatch, so
-// the card shows exactly what the engine will execute.
 func (t *RecoveryManageTool) Review(ctx context.Context, raw json.RawMessage) (approval.EffectCard, error) {
 	a, err := decodeRecovery(raw)
 	if err != nil {
@@ -506,12 +423,8 @@ func checkRecoveryKind(a RecoveryArguments, op recovery.Operation) error {
 	return nil
 }
 
-// OperationLabel is the short, digest-bound identifier recovery cards carry
-// ("op-" and the first 8 hex digits of the operation digest), so a Tier 2
-// confirmation can always be typed, whatever the affected paths.
 func OperationLabel(digest string) string { return "op-" + prefix(digest, 8) }
 
-// BatchLabel is OperationLabel for a fleet batch.
 func BatchLabel(digest string) string { return "batch-" + prefix(digest, 8) }
 
 func prefix(s string, n int) string {
@@ -521,11 +434,6 @@ func prefix(s string, n int) string {
 	return s
 }
 
-// RecoveryCard is the minimal honest Effect Card for an action on a
-// journaled operation: a short digest-bound operation identifier (the Tier 2
-// confirmation target), then every file entry with its before/after digests
-// and sizes, plus the service, snapshot or SSH adapter it drives. The agent
-// loop and the operator CLI show the same card. (S2-09 refines these cards.)
 func RecoveryCard(action string, op recovery.Operation) approval.EffectCard {
 	card := approval.EffectCard{Action: RecoveryManageName, Reversibility: approval.Recoverable, Tier: approval.Tier1}
 	restore := strings.HasPrefix(action, "recover")
@@ -623,8 +531,6 @@ func fingerprintLine(f recovery.Fingerprint) string {
 
 func short(s string) string { return prefix(s, 12) }
 
-// operationSucceeded reports whether a mutating action reached its success
-// status.
 func operationSucceeded(action, status string) bool {
 	switch action {
 	case "apply_ssh":
@@ -638,8 +544,6 @@ func operationSucceeded(action, status string) bool {
 	return status == recovery.Committed
 }
 
-// Run executes an authorized call. The persisted status is returned even
-// when execution failed: an error is never proof that nothing changed.
 func (t *RecoveryManageTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
 	if err := t.Precheck(raw); err != nil {
 		return Result{}, err
@@ -673,8 +577,6 @@ func (t *RecoveryManageTool) Run(ctx context.Context, raw json.RawMessage) (Resu
 	case "apply_snapshot":
 		result, err = e.ApplySnapshot(ctx, a.ID, a.Digest)
 	case "recover_snapshot":
-		// The agent loop authorizes every call like apply (policy, approval,
-		// audit), so the model's recover_snapshot may finish forward work.
 		result, err = e.ResumeSnapshot(ctx, a.ID, a.Digest)
 	case "prepare":
 		result, err = e.Prepare(ctx, recovery.Request{Changes: a.Changes, Service: a.Service, SSHService: a.SSHService})
@@ -744,17 +646,8 @@ func (t *RecoveryManageTool) Run(ctx context.Context, raw json.RawMessage) (Resu
 	return withAuditWarning(ctx, out, auditErr), mErr
 }
 
-// recoveryTaintNGINXInclude labels output that carries NGINX include names
-// or fragments.
 const recoveryTaintNGINXInclude = RecoveryManageName + ":nginx_include"
 
-// recoveryTaint is the taint label of what Run shows for action. Plans and
-// journal records show managed file paths, digests and sizes, never file
-// content, and are untainted, with one exception: an NGINX plan lists the
-// files a glob include matched, names anyone who can write that directory
-// chose. An error that quotes an included file (recovery.NGINXIncludeError,
-// already sanitised and bounded) taints too. Mutations and reconcile show
-// only the operation's status, never the plan.
 func recoveryTaint(action string, result any, err error) string {
 	var inc *recovery.NGINXIncludeError
 	if errors.As(err, &inc) {
@@ -775,8 +668,6 @@ func recoveryTaint(action string, result any, err error) string {
 	return ""
 }
 
-// recoveryResult renders result for the model: masked first, then cut to
-// limit, so truncation never splits a secret the mask would have caught.
 func recoveryResult(result any, limit int, runErr error) (Result, error) {
 	b, err := json.Marshal(result)
 	if err != nil {
@@ -793,7 +684,6 @@ func recoveryResult(result any, limit int, runErr error) (Result, error) {
 	return out, runErr
 }
 
-// oneLineDetail is a short, masked, single-line FailDetail.
 func oneLineDetail(s string) string {
 	s = strings.Join(strings.Fields(secrets.Mask(s)), " ")
 	if len(s) > 200 {
@@ -806,10 +696,6 @@ func oneLineDetail(s string) string {
 	return s
 }
 
-// auditRecovery records the journaled outcome of a mutation. A missing
-// Authority (tests, or a caller that audits elsewhere) records nothing.
-// Decision is the last durable status; the execution error, if any, is
-// carried separately in Reason.
 func auditRecovery(ctx context.Context, auth authority.Authority, tool, action, id, status string, runErr error) error {
 	if auth == nil {
 		return nil

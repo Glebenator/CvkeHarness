@@ -11,9 +11,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
-// I2: procfs and sysfs files report as single-link regular files; reading
-// /proc/kmsg blocks while the kernel ring is empty. They are refused by
-// filesystem type with a pointer to the right tools.
 func TestFileReadRefusesKernelPseudoFiles(t *testing.T) {
 	f := newReadFixture(t)
 	tool := newTool(t, NewFileRead, f.cfg)

@@ -8,10 +8,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// New returns a logger that masks each complete JSON record. This includes
-// messages, groups, pre-bound attributes, and structured or error values
-// rendered by slog, including registered secrets in base64-encoded bytes.
-// As with slog.NewJSONHandler, a write error is handled by the logger.
 func New(dst io.Writer, opts *slog.HandlerOptions) *slog.Logger {
 	var options slog.HandlerOptions
 	if opts != nil {
@@ -30,7 +26,6 @@ func New(dst io.Writer, opts *slog.HandlerOptions) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(maskedRecords{dst}, &options))
 }
 
-// slog's JSON handler serializes concurrent calls and writes one record at a time.
 type maskedRecords struct{ dst io.Writer }
 
 func (w maskedRecords) Write(record []byte) (int, error) {

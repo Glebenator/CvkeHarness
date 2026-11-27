@@ -8,8 +8,6 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// OpenSSH options that consume the rest of a short cluster or the next
-// argv word. Arity determines host extraction even for refused options.
 const sshValueOptions = "piloFJbBcDEeILmOPQRSWw"
 
 func (a *analyzer) ssh(args []string, depth int) bool {
@@ -71,8 +69,6 @@ func (a *analyzer) sshOptions(args []string, depth int) (int, bool) {
 					a.add(sp.SettingScriptExecution, "SSH can launch a local program", "")
 					a.sourceDynamic(value, false, depth)
 				case "match":
-					// Match [!]exec "command" runs the command locally while
-					// the configuration is evaluated.
 					for _, command := range sshMatchExec(value) {
 						a.add(sp.SettingScriptExecution, "SSH Match exec launches a local program", "")
 						a.sourceDynamic(command, false, depth)
@@ -102,9 +98,6 @@ func (a *analyzer) sshOptions(args []string, depth int) (int, bool) {
 	return len(args), safe
 }
 
-// sshConfigOption splits a -o argument as OpenSSH does: the keyword ends at
-// the first space, tab or "=", and one "=" may separate it from the value.
-// An "=" inside the value (Match exec "dd of=/dev/x") belongs to the value.
 func sshConfigOption(option string) (string, string) {
 	s := strings.TrimSpace(option)
 	i := strings.IndexAny(s, " \t=")
@@ -118,8 +111,6 @@ func sshConfigOption(option string) (string, string) {
 	return strings.ToLower(key), strings.TrimSpace(rest)
 }
 
-// sshMatchExec returns the commands of the exec and !exec criteria of a
-// Match line, split as ssh splits configuration arguments.
 func sshMatchExec(value string) []string {
 	var tokens []string
 	var b strings.Builder

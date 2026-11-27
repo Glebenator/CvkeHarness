@@ -151,7 +151,6 @@ func TestCrashStagesReconcileWithoutRetryingMutation(t *testing.T) {
 			if !errors.Is(err, crash) {
 				t.Fatalf("fault did not fire: %v", err)
 			}
-			// A fresh executor has no in-memory progress or provider dependency.
 			fresh, err := New(context.Background(), e.journal.store, Options{Roots: []string{root}, Policy: "test-policy"})
 			if err != nil {
 				t.Fatal(err)
@@ -282,7 +281,6 @@ func TestByteBudgetAndPrivateArtifacts(t *testing.T) {
 	}
 }
 
-// A reviewed file that grew before apply is refused with a plain next step.
 func TestGrownFileRefusalSaysWhatToDo(t *testing.T) {
 	e, root := fixture(t)
 	p := filepath.Join(root, "config")

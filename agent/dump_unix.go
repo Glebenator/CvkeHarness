@@ -8,10 +8,6 @@ import (
 	"syscall"
 )
 
-// openPrivateAppend opens path for appending without following a symlink
-// in its last component, creating it 0600. An existing file must be a
-// regular file with one link, owned by the effective user, and readable by
-// nobody else.
 func openPrivateAppend(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {

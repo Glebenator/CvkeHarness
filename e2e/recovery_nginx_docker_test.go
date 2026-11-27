@@ -30,8 +30,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// These scenarios use the real Linux binary and actual NGINX master/workers.
-// No mocked service process, host mounts, host networking or published ports.
 func TestRecoveryDockerNGINX(t *testing.T) {
 	const image = "nginx:stable-alpine@sha256:dc5069ad14f19660b141b21236140b91656bf89bbc3e2417c70ae650cd66104c"
 	docker := func(args ...string) ([]byte, error) {
@@ -67,8 +65,6 @@ func TestRecoveryDockerNGINX(t *testing.T) {
 		if err := os.WriteFile(p, data, 0644); err != nil {
 			t.Fatal(err)
 		}
-		// docker cp preserves the host UID. Create the destination inside the
-		// cap-dropped target so the fixture has the target executor's ownership.
 		must("cp", p, container+":/fixture-input")
 		must("exec", container, "cp", "/fixture-input", path+".fixture")
 		must("exec", container, "mv", path+".fixture", path)
@@ -82,7 +78,6 @@ func TestRecoveryDockerNGINX(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyText("/root/.cvkeharness/config.yaml", configBytes)
-	// v2 loads config.yaml only when it is owner-only (0600).
 	must("exec", container, "chmod", "600", "/root/.cvkeharness/config.yaml")
 	original := `user root;
 worker_processes 1;
@@ -138,8 +133,6 @@ http {
 			t.Fatalf("original worker response not restored: %q", got)
 		}
 	}
-	// No staging file (.pending candidate or .validate copy) may outlive an
-	// operation, whatever its outcome.
 	assertNoStaging := func() {
 		t.Helper()
 		if got := must("exec", container, "find", "/lab", "-name", ".cvkeharness-*"); len(strings.TrimSpace(string(got))) != 0 {
@@ -201,8 +194,6 @@ http {
 		if got := must("exec", container, "wget", "-qO-", "http://127.0.0.1:8080/"); string(got) != "changed" {
 			t.Fatalf("candidate was not served: %q", got)
 		}
-		// The saved adapter is sufficient even when the whole application
-		// configuration (including all provider and service settings) is gone.
 		must("exec", container, "mv", "/root/.cvkeharness/config.yaml", "/root/.cvkeharness/config.saved")
 		restored, out, err := run("", "recover", op.ID, "--confirm", op.Digest)
 		if err != nil || restored.Status != recovery.Recovered {
@@ -259,8 +250,6 @@ http {
 		if got := must("exec", container, "cat", svc.ConfigPath); string(got) != concurrent {
 			t.Fatal("concurrent config changed")
 		}
-		// Explicit fixture/operator conflict resolution, then deterministic
-		// recovery of the original operation. No automatic forced overwrite.
 		copyText(svc.ConfigPath, []byte(changed))
 		if _, out, err := run("", "recover", op.ID, "--confirm", op.Digest); err != nil {
 			t.Fatalf("resolved conflict recovery: %v\n%s", err, out)
@@ -268,8 +257,6 @@ http {
 		assertOriginal()
 	})
 	t.Run("production_reverse_proxy_reload_and_rollback", func(t *testing.T) {
-		// A second, unmanaged NGINX is the application tier: two backends
-		// that echo which one answered and the forwarded scheme.
 		must("exec", container, "mkdir", "-p", "/backend", "/lab/tls", "/lab/snippets")
 		copyText("/backend/nginx.conf", []byte(`user root;
 pid /backend/nginx.pid;
@@ -290,8 +277,6 @@ http {
 		must("exec", container, "cp", "/etc/nginx/mime.types", "/lab/mime.types")
 		snippet := []byte("proxy_http_version 1.1;\nproxy_set_header Connection \"\";\nproxy_set_header Host $host;\nproxy_set_header X-Forwarded-Proto $scheme;\nproxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
 		copyText("/lab/snippets/proxy-headers.conf", snippet)
-		// Relative include and certificate paths resolve against /lab, so the
-		// staged nginx -t must run beside the installed config to pass.
 		const plainHealth = "listen 127.0.0.1:8080;"
 		proxy := func(backend, healthListen, tlsExtra string) string {
 			return `user root;
@@ -361,12 +346,11 @@ http {
 		if redirect != "301 https://proxy.lab:8443/cart" {
 			t.Fatalf("HTTP to HTTPS redirect: %q", redirect)
 		}
-		if got := must("exec", container, "cat", "/var/log/nginx/lab-proxy.log"); !strings.Contains(string(got), `"GET /orders?id=7 HTTP/2.0" 200 upstream=127.0.0.1:9001` /* curl negotiates h2: http2 on took effect */) {
+		if got := must("exec", container, "cat", "/var/log/nginx/lab-proxy.log"); !strings.Contains(string(got), `"GET /orders?id=7 HTTP/2.0" 200 upstream=127.0.0.1:9001`) {
 			t.Fatalf("access log in the allowed log directory: %s", got)
 		}
 		assertNoStaging()
 
-		// A production change: point the upstream at the other backend.
 		toB := prepare(proxyB)
 		if applied, out, err := apply(toB); err != nil || applied.Status != recovery.Committed {
 			t.Fatalf("apply upstream change: %v\n%s", err, out)
@@ -375,16 +359,11 @@ http {
 			t.Fatalf("reload did not take effect: %q", got)
 		}
 
-		// References resolve at prepare: a missing certificate is refused
-		// before any plan exists.
 		missing, _ := json.Marshal(recovery.Request{Service: svc.Name, Changes: []recovery.Change{{Action: "replace", Path: svc.ConfigPath, Content: proxy("9001", plainHealth, "\n  ssl_trusted_certificate tls/missing-chain.pem;")}}})
 		copyText("/request.json", missing)
 		if _, out, err := run("", "prepare", "--request", "/request.json"); err == nil || !strings.Contains(string(out), "does not exist") {
 			t.Fatalf("missing certificate reference prepared: %v\n%s", err, out)
 		}
-		// A reviewed certificate swapped for a symlink out of the prefix
-		// after prepare: the resolved reference no longer matches, so
-		// neither nginx -t nor reload runs.
 		swapped := prepare(proxyA)
 		must("exec", container, "sh", "-c", "mv /lab/tls/cert.pem /lab/tls/cert.pem.saved && ln -s /etc/ssl/cert.pem /lab/tls/cert.pem")
 		_, out, err := apply(swapped)
@@ -397,8 +376,6 @@ http {
 		}
 		assertNoStaging()
 
-		// Passes the grammar and reference checks, fails nginx -t: the
-		// installed config is never touched and the service keeps serving.
 		copyText("/lab/tls/garbage-chain.pem", []byte("not a certificate\n"))
 		badCert := prepare(proxy("9001", plainHealth, "\n  ssl_trusted_certificate tls/garbage-chain.pem;"))
 		_, out, err = apply(badCert)
@@ -416,9 +393,6 @@ http {
 		}
 		assertNoStaging()
 
-		// Passes nginx -t and reloads, then fails the worker health check
-		// (TLS switched on for the health listener, so the plain-HTTP probe
-		// gets 400): automatic rollback to the previous config.
 		lockout := prepare(proxy("9001", "listen 127.0.0.1:8080 ssl;\n  ssl_certificate tls/cert.pem;\n  ssl_certificate_key tls/key.pem;", ""))
 		_, out, err = apply(lockout)
 		if err == nil || !strings.Contains(string(out), "service health did not verify") || !strings.Contains(string(out), "original configuration and worker health restored") {
@@ -438,7 +412,6 @@ http {
 		}
 		assertNoStaging()
 
-		// Blocked directives never reach NGINX; the error names directive and line.
 		for snippet, want := range map[string]string{
 			"include /etc/nginx/nginx.conf;": `directive "include" include /etc/nginx/nginx.conf is outside the service prefix`,
 			"lua_code_cache off;":            `directive "lua_code_cache" is blocked: executes embedded code`,
@@ -453,8 +426,6 @@ http {
 			}
 		}
 
-		// Included files are bound by content: an edit after review refuses
-		// execution until the reviewed bytes are back.
 		backToA := prepare(proxyA)
 		copyText("/lab/snippets/proxy-headers.conf", append(slices.Clone(snippet), []byte("proxy_set_header X-Injected 1;\n")...))
 		if _, out, err := apply(backToA); err == nil || !strings.Contains(string(out), "changed since review") {
@@ -468,7 +439,6 @@ http {
 			t.Fatalf("second reload: %q", got)
 		}
 
-		// Unwind in reverse order to the standalone baseline.
 		for _, op := range []recovery.Operation{backToA, toB, toA} {
 			if restored, out, err := run("", "recover", op.ID, "--confirm", op.Digest); err != nil || restored.Status != recovery.Recovered {
 				t.Fatalf("recover %s: %v\n%s", op.ID, err, out)
@@ -497,7 +467,6 @@ http {
 	})
 }
 
-// selfSignedCertificate returns a PEM certificate and EC key for name.
 func selfSignedCertificate(t *testing.T, name string) ([]byte, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

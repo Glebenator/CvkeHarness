@@ -16,35 +16,26 @@ const (
 	drainBatchLimit             = 32
 )
 
-// TurnRunner executes one conversation turn and exposes session taint.
-// *agent.Agent implements TurnRunner directly.
 type TurnRunner interface {
 	Run(ctx context.Context, userText string) (agent.TurnResult, error)
 	Taint() []approval.TaintSource
 }
 
-// AgentEventsMsg delivers an ordered batch of agent events to Update.
 type AgentEventsMsg struct {
 	Events                      []agent.Event
 	DroppedEvents, DroppedBytes int
 }
 
-// TurnFinishedMsg reports that the active agent turn returned.
 type TurnFinishedMsg struct {
 	Result agent.TurnResult
 	Err    error
 	Taint  []approval.TaintSource
 }
 
-// StatusUpdateMsg updates the shell's persistent top status chrome.
 type StatusUpdateMsg struct{ Status StatusInfo }
 
-// TaintUpdateMsg updates only the taint provenance shown in the top chrome.
 type TaintUpdateMsg struct{ Sources []approval.TaintSource }
 
-// EventBridge forwards synchronous agent.Observer callbacks into Bubble Tea
-// without blocking the agent goroutine or growing memory unboundedly.
-// Consecutive EventText deltas are coalesced into one queued entry.
 type EventBridge struct {
 	maxEvents, maxTextBytes               int
 	mu                                    sync.Mutex
@@ -55,7 +46,6 @@ type EventBridge struct {
 	notify                                chan struct{}
 }
 
-// NewEventBridge creates a bounded EventBridge (zero uses defaults).
 func NewEventBridge(maxEvents, maxTextBytes int) *EventBridge {
 	if maxEvents <= 0 {
 		maxEvents = DefaultEventQueueCap
@@ -66,7 +56,6 @@ func NewEventBridge(maxEvents, maxTextBytes int) *EventBridge {
 	return &EventBridge{maxEvents: maxEvents, maxTextBytes: maxTextBytes, notify: make(chan struct{}, 1)}
 }
 
-// OnEvent implements agent.Observer without blocking or mutating UI state.
 func (b *EventBridge) OnEvent(e agent.Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -149,7 +138,6 @@ func (b *EventBridge) dropOneLocked() {
 	b.queue = append(b.queue[:dropIdx], b.queue[dropIdx+1:]...)
 }
 
-// Finish records turn completion; WaitCmd delivers all prior events first.
 func (b *EventBridge) Finish(res agent.TurnResult, err error, taint []approval.TaintSource) {
 	b.mu.Lock()
 	b.finished = &TurnFinishedMsg{Result: res, Err: err, Taint: taint}
@@ -157,7 +145,6 @@ func (b *EventBridge) Finish(res agent.TurnResult, err error, taint []approval.T
 	b.mu.Unlock()
 }
 
-// Close unblocks any pending WaitCmd and discards subsequent events.
 func (b *EventBridge) Close() {
 	b.mu.Lock()
 	b.closed = true
@@ -165,7 +152,6 @@ func (b *EventBridge) Close() {
 	b.mu.Unlock()
 }
 
-// ResetForTurn clears any previous completion marker before starting a turn.
 func (b *EventBridge) ResetForTurn() {
 	b.mu.Lock()
 	b.finished = nil
@@ -179,7 +165,6 @@ func (b *EventBridge) signalLocked() {
 	}
 }
 
-// WaitCmd waits for the next event batch or turn completion.
 func (b *EventBridge) WaitCmd() tea.Cmd {
 	return func() tea.Msg {
 		for {

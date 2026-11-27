@@ -87,8 +87,6 @@ func (s *Store) Remember(ctx context.Context, req WriteRequest) (WriteResult, er
 		case !existing.MACValid || !existing.Item.valid() || existing.Environment != t.Environment:
 			return errItemInvalid
 		default:
-			// A repeat cannot erase an operator decision or launder tainted
-			// input by submitting the same text from a clean session.
 			if p.Source == Agent && (existing.Trust == Verified || existing.Status == Retired ||
 				(existing.Trust == Untrusted && p.Taint == "")) {
 				out.Inspection, err = s.assess(ctx, existing, t, now)

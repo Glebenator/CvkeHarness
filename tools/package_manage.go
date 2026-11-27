@@ -25,33 +25,17 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// Snapshotter takes a pre-change Btrfs root snapshot and returns its recovery ID.
 type Snapshotter interface {
 	Snapshot(ctx context.Context, label string) (id string, err error)
 }
 
-// PackageManageConfig supplies operator configuration. The zero value uses
-// the local OS, fixed system search path and no snapshot backend.
-//
-// As a non-root user the transaction runs as one of two fixed shapes, so a
-// sudoers rule names the binary sudo really runs:
-//
-//	sudo -n -- /usr/bin/systemd-inhibit --what=shutdown:sleep:idle ... -- /usr/bin/apt-get -y ...
-//	sudo -n -- /usr/bin/apt-get -y ...   (where systemd-inhibit is missing; the card says so)
-//
-// (dnf alike). Non-interactive dpkg behaviour is passed as apt-get -o
-// options. sudo resets the environment, so for debconf and needrestart to
-// stay non-interactive add, for example:
-//
-//	Defaults!/usr/bin/apt-get,/usr/bin/systemd-inhibit env_keep += "DEBIAN_FRONTEND NEEDRESTART_MODE"
 type PackageManageConfig struct {
 	OutputBytes int
 	TrustedPath []string
 	GOOS        string
 	Host        string
 	Snapshotter Snapshotter
-	// SudoArgv optionally supplies a trusted elevation adapter.
-	SudoArgv func(proc.Tier, []string) ([]string, error)
+	SudoArgv    func(proc.Tier, []string) ([]string, error)
 }
 
 type packageManageTool struct {
@@ -197,7 +181,6 @@ func (t *packageManageTool) resolve(name string) (string, error) {
 	if r.SystemOwned {
 		return r.RealPath, nil
 	}
-	// Homebrew's standard installation is managed by its unprivileged owner.
 	if name == "brew" && t.euid() > 0 && (r.Path == "/opt/homebrew/bin/brew" || r.Path == "/usr/local/bin/brew") {
 		return r.Path, nil
 	}
@@ -300,7 +283,6 @@ func validPackageSpec(manager, name string) bool {
 	}
 	if manager == "apt" {
 		base, _, _ := strings.Cut(name, "=")
-		// APT interprets these suffixes as an operation override.
 		return aptPackageSpec.MatchString(name) && !strings.HasSuffix(base, "+") && !strings.HasSuffix(base, "-")
 	}
 	return packageName.MatchString(name)
@@ -391,9 +373,6 @@ func protectedPackage(name string) bool {
 	return false
 }
 
-// Match the running release rather than blocking the RPM manager's normal
-// pruning of older install-only kernels during upgrades. An unversioned
-// RPM selector, or missing running release information, is ambiguous.
 func packageRunningKernel(manager, name, version, arch string) bool {
 	name, _, _ = strings.Cut(name, ":")
 	apt := manager == "apt" && (strings.HasPrefix(name, "linux-image-") || strings.HasPrefix(name, "linux-modules-"))
@@ -513,7 +492,6 @@ func (t *packageManageTool) command(ctx context.Context, argv []string, timeout 
 
 func (a packageOperation) argv(dry bool) []string { return a.argvFor(dry, a.Packages) }
 
-// argvFor is the dry-run or apply argv with pkgs as the package arguments.
 func (a packageOperation) argvFor(dry bool, pkgs []string) []string {
 	argv := []string{a.binary}
 	switch a.Manager {
@@ -522,10 +500,6 @@ func (a packageOperation) argvFor(dry bool, pkgs []string) []string {
 		if dry {
 			argv = append(argv, "-s")
 		} else {
-			// sudo drops the environment, so non-interactive behaviour is
-			// passed as options. DEBIAN_FRONTEND and NEEDRESTART_MODE are set
-			// in the child environment; under sudo they reach apt only with
-			// a sudoers env_keep (see PackageManageConfig).
 			argv = append(argv, "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
 				"-o", "DPkg::Lock::Timeout=120")
 		}
@@ -542,8 +516,6 @@ func (a packageOperation) argvFor(dry bool, pkgs []string) []string {
 		if dry {
 			argv = append(argv, "--cacheonly")
 		} else {
-			// Keep the cached solver inputs while allowing the RPM payloads
-			// to download. DNF4's --cacheonly also blocks RPM downloads.
 			argv = append(argv, "--setopt=metadata_expire=-1", "--setopt=*.metadata_expire=-1",
 				"--setopt=check_config_file_age=False")
 		}
@@ -571,11 +543,6 @@ func (a packageOperation) argvFor(dry bool, pkgs []string) []string {
 	return append(argv, pkgs...)
 }
 
-// exactSpecs pins the requested packages to the versions the reviewed
-// manifest resolved them to, so the transaction cannot pick another
-// version than the operator approved: apt name=version; dnf the exact
-// NEVRA (for an all-package upgrade, every reviewed upgrade). A request the
-// manifest does not resolve (nothing to do) and brew are left as given.
 func (a packageOperation) exactSpecs(m packageManifest) []string {
 	switch {
 	case a.Manager == "dnf" && a.All:
@@ -614,10 +581,6 @@ func (a packageOperation) exactSpecs(m packageManifest) []string {
 
 func dnfNEVRA(name, evr, arch string) string { return name + "-" + evr + "." + arch }
 
-// applyArgv is the exact transaction: one of two fixed shapes, `sudo -n --
-// systemd-inhibit ... -- <manager> ...` or `sudo -n -- <manager> ...`
-// (without sudo when already root, and without systemd-inhibit where it is
-// missing, which inhibited reports). No env or other launcher is nested.
 func (t *packageManageTool) applyArgv(a packageOperation, m packageManifest) (argv []string, inhibited bool, err error) {
 	argv = a.argvFor(false, a.exactSpecs(m))
 	if a.Manager == "brew" {
@@ -769,10 +732,6 @@ func packageRestartWarning(m packageManifest) bool {
 	return false
 }
 
-// result builds the model-facing result. Only the package manager's own
-// transaction output is third-party text (maintainer scripts, repository
-// messages) and taints it; the plan manifest is the tool's structured,
-// field-validated summary.
 func (t *packageManageTool) result(manager, header, body string, truncated bool) Result {
 	res := finish(termui.Sanitize(header), termui.Sanitize(body), truncated, false, t.cfg.OutputBytes)
 	return res
@@ -961,9 +920,6 @@ func (t *packageManageTool) brewInstalledVersions(ctx context.Context, binary st
 
 func trimEpoch0(v string) string { return strings.TrimPrefix(v, "0:") }
 
-// installedVersions reads the package database: apt keys are names (with
-// :arch when the manifest qualifies them), dnf keys name.arch; versions
-// have a zero epoch removed.
 func (t *packageManageTool) installedVersions(ctx context.Context, manager string, m packageManifest) (map[string][]string, error) {
 	out := map[string][]string{}
 	var argv []string
@@ -988,7 +944,6 @@ func (t *packageManageTool) installedVersions(ctx context.Context, manager strin
 		return nil, err
 	}
 	text, ok := packageOutput(r)
-	// dpkg-query exits 1 when a removed package is no longer known.
 	if !ok || (r.ExitCode() != 0 && !(manager == "apt" && r.ExitCode() == 1)) {
 		return nil, errors.New("the package database query failed")
 	}
@@ -1012,8 +967,6 @@ func packageOutput(r *proc.Result) (string, bool) {
 		return "", false
 	}
 	out := string(r.Stdout)
-	// A line-oriented record must be newline terminated. Structured JSON
-	// is self-delimiting and checked independently.
 	return out, (out == "" || strings.HasSuffix(out, "\n")) &&
 		(len(r.Stderr) == 0 || r.Stderr[len(r.Stderr)-1] == '\n')
 }
@@ -1069,8 +1022,6 @@ func (t *packageManageTool) manifest(ctx context.Context, a packageOperation) (p
 	if err != nil {
 		return m, err
 	}
-	// A manifest that means the same thing hashes the same even if the
-	// manager changes the order in which it prints independent packages.
 	slices.SortFunc(m.Packages, func(a, b packageChange) int {
 		return strings.Compare(a.Name+" "+a.Arch+" "+a.Action+" "+a.Before+" "+a.After,
 			b.Name+" "+b.Arch+" "+b.Action+" "+b.Before+" "+b.After)
@@ -1080,9 +1031,6 @@ func (t *packageManageTool) manifest(ctx context.Context, a packageOperation) (p
 
 var packageReasonLine = regexp.MustCompile(`^(?:E: |Error: |No match for argument|Unable to find a match|Problem: )`)
 
-// packageRefused explains a failed dry run with the manager's own error
-// lines (at most three, sanitized, masked and clipped), or, without any,
-// errPackageParse.
 func packageRefused(manager, stderr string) error {
 	var reasons []string
 	for _, line := range strings.Split(stderr, "\n") {
@@ -1459,8 +1407,6 @@ func addDnfRow(m *packageManifest, action string, f []string, size string) bool 
 	}
 	p := packageChange{Name: f[0], Arch: f[1], Action: action, After: f[2], Origin: f[3], Download: size}
 	if action == "replace" {
-		// DNF5 reports the outgoing RPM below the upgrade row even when
-		// this is an ordinary same-name, same-architecture upgrade.
 		for i := len(m.Packages) - 1; i >= 0; i-- {
 			old := &m.Packages[i]
 			if old.Action != "remove" {
@@ -1479,8 +1425,6 @@ func addDnfRow(m *packageManifest, action string, f []string, size string) bool 
 	return true
 }
 
-// DNF4's transaction table omits the old EVR on upgrade rows. Read the
-// installed versions from the RPM database without querying repositories.
 func (t *packageManageTool) dnfBeforeVersions(ctx context.Context, m *packageManifest) error {
 	names := make(map[string]bool)
 	for _, p := range m.Packages {
@@ -1643,7 +1587,6 @@ func parseBrewManifest(out, stderr string, m *packageManifest) error {
 			p.Origin = p.Name[:i]
 		}
 		if prior, ok := seen[p.Name]; ok {
-			// Brew can print an upgrade twice (section and final summary).
 			if prior.Action != p.Action || prior.Before != p.Before || prior.After != p.After ||
 				(prior.Download != "" && p.Download != "" && prior.Download != p.Download) {
 				return errPackageParse
@@ -1688,8 +1631,6 @@ func (t *packageManageTool) restartReport(ctx context.Context, a packageOperatio
 		}
 		units, reboot = parseNeedrestart(out)
 	case "dnf":
-		// DNF4 exits 0 after listing services; DNF5 exits 1 when it lists
-		// any. The reboot query runs either way.
 		argv := []string{a.binary, "needs-restarting"}
 		var serviceNote string
 		r, err := t.command(ctx, append(slices.Clone(argv), "-s"), time.Minute, packagePlanCap)

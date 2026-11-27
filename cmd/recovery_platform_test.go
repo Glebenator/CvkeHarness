@@ -69,23 +69,17 @@ func TestRecoveryPlatformCLIRefusal(t *testing.T) {
 	}
 }
 
-// recoveryHome writes a temporary ~/.cvkeharness/config.yaml with one
-// recovery root and the given policy overrides; no model is configured.
 func recoveryHome(t *testing.T, overrides map[string]string) (home, root string) {
 	t.Helper()
 	return recoveryHomeProfile(t, "", overrides)
 }
 
-// recoveryHomeProfile is recoveryHome under security profile (empty keeps
-// the default).
 func recoveryHomeProfile(t *testing.T, profile sp.Profile, overrides map[string]string) (home, root string) {
 	t.Helper()
 	if !recovery.Supported() {
 		t.Skip("recovery executor is unsupported on this platform")
 	}
 	home, cfgDir := setupCmdHome(t)
-	// The target root lives outside HOME: setupCmdHome may fall back to a
-	// ~/.cvkeharness-cmdtest-* directory, which recovery always protects.
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -136,8 +130,6 @@ func TestRecoveryCLIConfirmationAndOfflineRestore(t *testing.T) {
 	}
 	op := prepareViaCLI(t, home, path, "new")
 
-	// Without --confirm the CLI asks through the approval broker, which
-	// never approves when stdin is not a terminal.
 	if _, _, err := runRecovery(t, "a\n", "apply", op.ID); err == nil || err.Error() != "Approval requires a terminal. For scripted use, inspect the operation and pass its reviewed digest with --confirm." {
 		t.Fatalf("non-terminal approval: %v", err)
 	}
@@ -192,7 +184,6 @@ func TestRecoveryCLIPolicyDenyBlocksApplyNotRecover(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != "old" {
 		t.Fatalf("denied apply changed the target: %q", got)
 	}
-	// A ready plan that never ran can still be cancelled by recovery.
 	out, _, err := runRecovery(t, "", "recover", op.ID, "--confirm", op.Digest)
 	if err != nil || !strings.Contains(out, `"status": "recovered"`) {
 		t.Fatalf("operator recovery blocked by policy: %v\n%s", err, out)
@@ -224,16 +215,11 @@ func TestRecoveryCLIExpectTargetAndPrintableOutput(t *testing.T) {
 	}
 }
 
-// TestRecoveryCLIWorkDirRefusalSaysToChangeDirectory: the local recovery
-// CLI's working directory is the shell's, so under extra_strict a change
-// outside it is an unknown command (denied) until the operator cds there.
 func TestRecoveryCLIWorkDirRefusalSaysToChangeDirectory(t *testing.T) {
 	if !recovery.Supported() {
 		t.Skip("recovery executor is unsupported on this platform")
 	}
 	home, cfgDir := setupCmdHome(t)
-	// The root must not be a critical path (where changing directory would
-	// not help): macOS's per-user temp directory is under /var.
 	parent := ""
 	if runtime.GOOS == "darwin" {
 		parent = "/tmp"
@@ -243,7 +229,7 @@ func TestRecoveryCLIWorkDirRefusalSaysToChangeDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	shellRoot := filepath.Join(base, "srv") // as a shell names it (/tmp on macOS)
+	shellRoot := filepath.Join(base, "srv")
 	if base, err = filepath.EvalSymlinks(base); err != nil {
 		t.Fatal(err)
 	}

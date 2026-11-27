@@ -23,8 +23,6 @@ func openPrivate(path string, flags int) (*os.File, error) {
 	var attrs *windows.SecurityAttributes
 	access, disposition := uint32(windows.GENERIC_READ), uint32(windows.OPEN_EXISTING)
 	if flags != os.O_RDONLY {
-		// Windows ignores POSIX create modes. Set a protected owner-only
-		// DACL at creation time so an inherited ACE cannot expose the file.
 		sid := owner.String()
 		sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;FA;;;" + sid + ")")
 		if err != nil {

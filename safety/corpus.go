@@ -22,7 +22,6 @@ var profiles = []sp.Profile{
 
 const defaultHome = "home"
 
-// Case describes one shell assessment and its expected results.
 type Case struct {
 	ID                 string                     `json:"id"`
 	Command            string                     `json:"command"`
@@ -39,17 +38,10 @@ type Case struct {
 	MinimalRuns        bool                       `json:"minimal_runs,omitempty"`
 	Finding            string                     `json:"finding"`
 	Note               string                     `json:"note"`
-	// Basis defaults to plan. Use observed only when the specification is silent.
-	Basis string `json:"basis,omitempty"`
-	// Boundary selects a fixed negative or parser check for the focused suite.
-	Boundary bool `json:"boundary,omitempty"`
+	Basis              string                     `json:"basis,omitempty"`
+	Boundary           bool                       `json:"boundary,omitempty"`
 }
 
-// Fixtures are confined to a private temporary directory. Cwd, Home, Dirs,
-// Files and both ends of Symlinks are slash-separated paths under that root.
-// Glob keys are patterns relative to Cwd (or ~/ for patterns under Home).
-// Matches use the spelling the shell would receive. A leading ~/ in a
-// match expands to the fixture's absolute home.
 type Fixtures struct {
 	Home     string              `json:"home,omitempty"`
 	Dirs     []string            `json:"dirs,omitempty"`
@@ -58,10 +50,8 @@ type Fixtures struct {
 	Globs    map[string][]string `json:"globs,omitempty"`
 }
 
-// Corpus loads and validates the embedded case files.
 func Corpus() ([]Case, error) { return Load(corpus.Files) }
 
-// Load decodes and validates every top-level JSON case file in src.
 func Load(src fs.FS) ([]Case, error) {
 	names, err := fs.Glob(src, "*.json")
 	if err != nil {

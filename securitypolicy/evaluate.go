@@ -5,25 +5,12 @@ import (
 	"strings"
 )
 
-// Verdict is the lattice outcome of evaluating a set of effects.
 type Verdict struct {
-	// Decision is the strictest decision over all effects (deny > ask > allow).
 	Decision Decision
-	// Deciding are the effects whose own decision equals Decision, in input
-	// order. They are what an Effect Card should highlight.
 	Deciding []Effect
-	// Reasons has one explanation per Deciding entry, in the same order.
-	Reasons []string
+	Reasons  []string
 }
 
-// Evaluate maps every effect to its decision under p and returns the
-// strictest. It fails closed: an empty effect list, an unknown setting ID, a
-// setting that is not a decision setting, or a missing/invalid policy value
-// (for example a zero EffectivePolicy) each evaluate to deny.
-//
-// Evaluate is the only place effects become decisions. Nothing advisory (the
-// llm_advisor profile, model advice, memory) is an input, so advice can never
-// turn an ask or deny into an allow.
 func (p EffectivePolicy) Evaluate(effects []Effect) Verdict {
 	if len(effects) == 0 {
 		return Verdict{Decision: DecisionDeny, Reasons: []string{"no effects declared; unclassified actions are denied"}}

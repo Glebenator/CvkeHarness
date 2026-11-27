@@ -39,14 +39,11 @@ func TestStreamHoldsPrivateKeyBlockUntilEnd(t *testing.T) {
 		t.Fatalf("text: %q", text)
 	}
 
-	// An unclosed block is withheld, not leaked, at the end of the stream.
 	text, _ = collect("before\n-----BEGIN OPENSSH PRIVATE KEY-----\n", testKeyBody[:70]+"\n", testKeyBody[70:140]+"\n")
 	if strings.Contains(text, testKeyBody[:70]) || strings.Contains(text, testKeyBody[70:140]) || !strings.Contains(text, "withheld") || !strings.HasPrefix(text, "before\n") {
 		t.Fatalf("unclosed block: %q", text)
 	}
 
-	// An endless block is withheld once it exceeds the bound, and text
-	// after its END resumes.
 	var big []string
 	big = append(big, "-----BEGIN EC PRIVATE KEY-----\n")
 	for range maxHeldBlock/64 + 8 {
@@ -63,8 +60,6 @@ func TestStreamLongLineKeepsSecretWhole(t *testing.T) {
 	secret := strings.Repeat("Q", 40) + "-stream-holdback-literal-91c2"
 	secrets.RegisterLiteral(secret)
 	filler := strings.Repeat("x", maxPending+10)
-	// The secret arrives split across deltas right after the line passed
-	// maxPending without a space.
 	text, chunks := collect(filler, secret[:20], secret[20:], " tail")
 	if strings.Contains(text, secret[:20]) || strings.Contains(text, secret) || !strings.Contains(text, "REDACTED") {
 		t.Fatalf("secret leaked across chunks: %d chunks", len(chunks))

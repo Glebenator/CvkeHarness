@@ -53,7 +53,6 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := filepath.Join(work, "probe-fixture")
-	// The injected trusted PATH verdict applies to this fixture alone.
 	script := "#!/bin/sh\n[ -z \"$CVKE_RUN_TEST_KEY\" ] || exit 10\n[ -z \"$CVKE_TEST_PROBE_ENV\" ] || exit 11\nif read -r line; then exit 12; fi\nprintf '%s\\n' \"$1\"\nexit \"$2\"\n"
 	if err := os.WriteFile(fixture, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -95,8 +94,6 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	add := func(name, schedule string, argv []string, flags ...string) (int, string, string) {
 		t.Helper()
 		raw, _ := json.Marshal(argv)
-		// The longest probe timeout, so a loaded machine cannot turn a slow
-		// fixture start into a timed-out probe; a later --probe-timeout wins.
 		args := []string{"jobs", "add", "--name", name, "--schedule", schedule, "--prompt", "Inspect service health.",
 			"--tools", "file_read,queued_fixture", "--allow-mutations", "--probe", string(raw),
 			"--probe-timeout", scheduler.MaxProbeTimeout.String()}
@@ -124,8 +121,6 @@ func TestScheduledProbeAvoidsProviderAndTaintsDrift(t *testing.T) {
 	if code, _, errOut := add("Healthy", "at 2000-01-01T00:00:00Z", []string{fixture, "ready", "0"}, "--probe-stdout", "^ready\n$"); code != 0 {
 		t.Fatal(errOut)
 	}
-	// No deadline of its own: waits end on the observed state, and the test
-	// binary's timeout bounds a run that never gets there.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	db, store, err := openJobs(ctx)
@@ -265,7 +260,6 @@ func (r probeSandbox) Prepare(ctx context.Context, spec sandbox.Spec) (*sandbox.
 func TestProbeOutputBounds(t *testing.T) {
 	work := t.TempDir()
 	fixture := filepath.Join(work, "probe-large-output")
-	// Use a small shell fixture whose output exceeds both capture buffers.
 	script := "#!/bin/sh\nprintf '%s' '" + strings.Repeat("x", 20000) + "'\nprintf '%s' '" + strings.Repeat("y", 20000) + "' >&2\n"
 	if err := os.WriteFile(fixture, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

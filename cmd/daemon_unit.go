@@ -50,10 +50,6 @@ func newDaemonUnitCmd() *cobra.Command {
 	return c
 }
 
-// systemdUnit is the user unit for uid. Its LoadCredential= example names
-// the literal path of the unit's credentials directory (%d in the unit,
-// $CREDENTIALS_DIRECTORY in the service): config.yaml cannot expand %d,
-// and config.SecretResolver vouches for exactly that directory.
 func systemdUnit(binary string, uid int) string {
 	return fmt.Sprintf(`# Save as ~/.config/systemd/user/cvkeharness-scheduler.service.
 # systemctl --user daemon-reload
@@ -109,8 +105,6 @@ func launchdUnit(binary, home string) string {
 `, escape(binary), escape(home))
 }
 
-// warnLaunchdEnv tells the operator that launchd starts the daemon without
-// their shell environment, so env:// secret references resolve to nothing.
 func warnLaunchdEnv(c *cobra.Command) {
 	cfg, err := config.Load()
 	if err != nil {

@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// remotePlans writes an original file next to each target's fixture file
-// and returns plans replacing it.
 func remotePlans(t *testing.T, f *fleetFixture, name, content string) ([]FleetPrepareRequest, []string) {
 	t.Helper()
 	var reqs []FleetPrepareRequest
@@ -46,8 +44,6 @@ func TestFleetRemotePrepareBindsTargetPreparedPlans(t *testing.T) {
 	content(t, paths[1], "remote change")
 }
 
-// The target, not the controller, decides what may be prepared, and its
-// refusal is a typed status; the explanation is only a display note.
 func TestFleetRemotePrepareTargetRulesAndRefusal(t *testing.T) {
 	f := makeFleet(t, 1)
 	ctx := context.Background()
@@ -80,8 +76,6 @@ func TestFleetRemotePrepareTargetRulesAndRefusal(t *testing.T) {
 	}
 }
 
-// A target that answers with anything but exactly the reviewed plan (or a
-// digest that does not verify) is never recorded as prepared.
 func TestFleetRemotePrepareVerifiesReviewedPlan(t *testing.T) {
 	for name, tamper := range map[string]func(*Operation){
 		"content":  func(op *Operation) { op.Plan.Entries[0].After.SHA256 = sum([]byte("something else")) },
@@ -146,8 +140,6 @@ func TestFleetDiagnosticsAreTypedAndBounded(t *testing.T) {
 	}
 }
 
-// The controller re-validates every answer: out-of-protocol states are
-// refused and free-form text is masked, stripped and bounded again.
 func TestFleetDiagnosticsRevalidateRemoteAnswers(t *testing.T) {
 	f := makeFleet(t, 1)
 	var answer FleetResponse
@@ -203,9 +195,6 @@ func TestFleetServiceDiagnosticParsing(t *testing.T) {
 	}
 }
 
-// encoding/json keeps the last of two equal keys and matches field names
-// case-insensitively, so a duplicate (in any spelling) could make a check
-// and the engine read different plans. The target refuses the payload.
 func TestFleetServePrepareRefusesDuplicateKeys(t *testing.T) {
 	f := makeFleet(t, 1)
 	e := f.targets[0]
@@ -222,7 +211,7 @@ func TestFleetServePrepareRefusesDuplicateKeys(t *testing.T) {
 		}
 	}
 	ops, err := e.List(context.Background())
-	if err != nil || len(ops) != 1 { // the fixture's own prepared operation
+	if err != nil || len(ops) != 1 {
 		t.Fatalf("a duplicate-key payload was prepared: %d %v", len(ops), err)
 	}
 }
@@ -245,9 +234,6 @@ func TestDecodeStrict(t *testing.T) {
 	}
 }
 
-// systemd grows sub-states and results; an unknown but well-formed one is
-// shown (flagged), while the load and active states the health gate reads
-// stay a closed set.
 func TestFleetServiceDiagnosticUnknownSubStates(t *testing.T) {
 	d, err := parseServiceShow("app.service", []byte("LoadState=loaded\nActiveState=inactive\nSubState=dead-resources-pinned\nResult=success\n"))
 	if err != nil || d.SubState != "dead-resources-pinned" || len(d.Unrecognized) != 0 {
@@ -269,8 +255,6 @@ func TestFleetServiceDiagnosticUnknownSubStates(t *testing.T) {
 	}
 }
 
-// The journal is read as structured records: a multi-line message is one
-// entry, so continuations cannot use up the requested count.
 func TestFleetJournalRecords(t *testing.T) {
 	out := strings.Join([]string{
 		`{"__REALTIME_TIMESTAMP":"1795600800000000","SYSLOG_IDENTIFIER":"app","_PID":"42","MESSAGE":"panic: boom\n\tgoroutine 1\n\tmain.main()"}`,
@@ -291,7 +275,6 @@ func TestFleetJournalRecords(t *testing.T) {
 	if strings.Contains(d.Lines[1], "\x1b") || !strings.Contains(d.Lines[1], "app[42]: hi") {
 		t.Fatalf("binary record %q", d.Lines[1])
 	}
-	// The newest records are kept when there are more than asked for.
 	if d, err = parseJournal("app.service", []byte(out), 1); err != nil || len(d.Lines) != 1 || strings.Contains(d.Lines[0], "ghp_abcdefghijklmnopqrstuvwxyz0123456789") {
 		t.Fatalf("newest record unmasked or missing: %q %v", d.Lines, err)
 	}

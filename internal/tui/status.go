@@ -13,18 +13,15 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// StatusInfo carries the persistent top-chrome security state.
 type StatusInfo struct {
 	Target      approval.Target
 	Sandbox     sandbox.Status
 	SandboxMode config.SandboxMode
 	Taint       []approval.TaintSource
 	Profile     sp.Profile
-	// PolicyHash is the live Authority's policy hash; shown when set.
-	PolicyHash string
-	// Blocked means no session enforces a policy (a rebuild failed).
-	Blocked bool
-	Model   string
+	PolicyHash  string
+	Blocked     bool
+	Model       string
 }
 
 type styledBadge struct {
@@ -35,9 +32,6 @@ type styledBadge struct {
 func (b styledBadge) render() string { return b.style.Render(b.text) }
 func (b styledBadge) width() int     { return ansi.StringWidth(b.text) }
 
-// RenderStatusBar renders the persistent top chrome showing target host & env,
-// sandbox tier, taint state, and active security profile. Narrow terminals
-// (down to 60 columns and below) collapse cleanly onto two lines without garbled wrapping.
 func RenderStatusBar(info StatusInfo, theme Theme, width int) string {
 	if width <= 0 {
 		return ""
@@ -71,8 +65,6 @@ func targetBadge(t approval.Target, theme Theme, compact bool, maxWidth int) sty
 	host := fallback(SafeLine(strings.TrimSpace(t.Host)), "localhost")
 	env := SafeLine(strings.TrimSpace(t.Environment))
 	style := theme.Bold
-	// The verification state is the part that matters: a long hostname is
-	// clipped before it is.
 	var suffix string
 	switch {
 	case t.Verified && env != "":

@@ -15,97 +15,51 @@ import (
 	"time"
 )
 
-// MaxProviderResponseBytes caps every LLM provider response read, streaming
-// or not (plan 2.4). Exceeding it is an error, never silent truncation.
 const MaxProviderResponseBytes = 16 << 20
 
-// ErrResponseTooLarge is returned by readers from LimitReader once the
-// underlying body yields more than the configured cap.
 var ErrResponseTooLarge = errors.New("response exceeds size cap")
 
-// RetryPolicy bounds how a Client retries a request.
 type RetryPolicy struct {
-	// MaxAttempts is the total number of attempts including the first;
-	// values below 1 mean 1 (no retry).
-	MaxAttempts int
-	// BaseDelay is the first backoff delay; later delays double up to
-	// MaxDelay. A small random jitter is added.
-	BaseDelay time.Duration
-	MaxDelay  time.Duration
-	// MaxRetryAfter is the longest server-requested Retry-After the client
-	// will wait. A longer request ends retrying and returns that response.
+	MaxAttempts   int
+	BaseDelay     time.Duration
+	MaxDelay      time.Duration
 	MaxRetryAfter time.Duration
 }
 
-// DefaultRetryPolicy is three attempts with 1s/2s backoff and a 30s
-// Retry-After cap.
 func DefaultRetryPolicy() RetryPolicy {
 	return RetryPolicy{MaxAttempts: 3, BaseDelay: time.Second, MaxDelay: 10 * time.Second, MaxRetryAfter: 30 * time.Second}
 }
 
-// Options configures a Client. The zero value is usable: default retry
-// policy, no overall timeout and a 2 minute response-header timeout.
 type Options struct {
-	// Timeout bounds a whole attempt including reading the body. Leave it 0
-	// for streaming callers and bound them with ctx instead.
-	Timeout time.Duration
-	// ResponseHeaderTimeout bounds the wait for response headers; 0 means
-	// 2 minutes. Ignored when Transport is set.
+	Timeout               time.Duration
 	ResponseHeaderTimeout time.Duration
-	// Retry is the retry policy; the zero value means DefaultRetryPolicy.
-	Retry RetryPolicy
-	// Transport overrides the default transport (tests, proxies).
-	Transport http.RoundTripper
-	// Redirects decides which redirects are followed; the zero value
-	// RedirectNone refuses all of them, so credentials and request bodies
-	// never leave the configured endpoint.
-	Redirects RedirectPolicy
-	// ReplaySafe marks every request sent by this client as safe to send
-	// twice: after an ambiguous failure (the request may have been
-	// processed but no response arrived) or a 5xx response the
-	// request is retried. Leave it false unless a duplicate is harmless;
-	// WithReplaySafe overrides it per request.
-	ReplaySafe bool
+	Retry                 RetryPolicy
+	Transport             http.RoundTripper
+	Redirects             RedirectPolicy
+	ReplaySafe            bool
 }
 
-// RedirectPolicy selects which HTTP redirects a Client follows.
 type RedirectPolicy int
 
 const (
-	// RedirectNone refuses every redirect with ErrRedirectRefused.
 	RedirectNone RedirectPolicy = iota
-	// RedirectSameOrigin follows redirects whose scheme, host and port
-	// match the original request (at most 10) and refuses the rest.
 	RedirectSameOrigin
 )
 
-// ErrRedirectRefused is returned by Do when a response redirects somewhere
-// the client's RedirectPolicy does not allow. The error names only the
-// refused location's origin, never its path or query.
 var ErrRedirectRefused = errors.New("redirect refused")
 
 type replaySafeKey struct{}
 
-// WithReplaySafe returns a context that marks requests made with it as
-// replay-safe (or, with false, not replay-safe), overriding
-// Options.ReplaySafe. See Options.ReplaySafe for what that permits.
 func WithReplaySafe(ctx context.Context, safe bool) context.Context {
 	return context.WithValue(ctx, replaySafeKey{}, safe)
 }
 
-// Client is an http.Client wrapper that retries 429 responses and failed
-// connection attempts with context-aware backoff; failures
-// after which the server may already have processed the request are only
-// retried for replay-safe requests (Options.ReplaySafe). It refuses
-// redirects by default and never logs requests, so credentials in headers
-// cannot leak through it.
 type Client struct {
 	http       *http.Client
 	retry      RetryPolicy
 	replaySafe bool
 }
 
-// New returns a Client configured by opts.
 func New(opts Options) *Client {
 	transport := opts.Transport
 	if transport == nil {
@@ -128,9 +82,6 @@ func New(opts Options) *Client {
 	return &Client{http: hc, retry: retry, replaySafe: opts.ReplaySafe}
 }
 
-// redirectError is the CheckRedirect failure; Do unwraps it from the
-// *url.Error net/http builds, which would otherwise carry the full
-// attacker-chosen Location.
 type redirectError struct{ origin string }
 
 func (e *redirectError) Error() string {
@@ -152,7 +103,6 @@ func checkRedirect(policy RedirectPolicy) func(*http.Request, []*http.Request) e
 	}
 }
 
-// origin renders scheme://host[:port] with the default port omitted.
 func origin(u *url.URL) string {
 	scheme := strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
@@ -171,27 +121,11 @@ func (c *Client) isReplaySafe(req *http.Request) bool {
 	}
 	switch req.Method {
 	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return true // safe methods (RFC 9110 9.2.1) have no side effects to duplicate
+		return true
 	}
 	return c.replaySafe
 }
 
-// Do sends req, retrying retryable failures. A request with a body is only
-// retried when req.GetBody is set (http.NewRequest sets it for bytes,
-// strings and bytes.Buffer readers); each retry sends a fresh copy so the
-// full payload is re-sent.
-//
-// Every request is retried after a failed connection attempt and on 429.
-// 5xx statuses and
-// failures after the request was written (reset, EOF, timeouts) are
-// ambiguous: the work may already be done, so they are retried only when
-// the request is replay-safe — a GET/HEAD/OPTIONS/TRACE, a client with
-// Options.ReplaySafe, or a context from WithReplaySafe.
-//
-// When retries are exhausted on a retryable status the last response is
-// returned unread so the caller can surface its error body. Backoff waits
-// end early with ctx.Err() when req's context is done. A refused redirect
-// fails with an error wrapping ErrRedirectRefused.
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	rewindable := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
@@ -280,11 +214,6 @@ func retryableStatus(status int, replaySafe bool) bool {
 	return false
 }
 
-// retryableError reports whether a transport error is worth retrying.
-// Failed connection attempts (refused, dial timeout, temporary DNS failure)
-// never reached the server and are always retryable. Dropped connections
-// and timeouts after the request was written are ambiguous and retried only
-// when replaySafe. TLS, DNS-not-found and URL errors are never retried.
 func retryableError(err error, replaySafe bool) bool {
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
@@ -304,9 +233,6 @@ func retryableError(err error, replaySafe bool) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
-// parseRetryAfter parses delay-seconds or an HTTP date. Dates in the past
-// yield 0. A delay too large for time.Duration saturates to the maximum so
-// it is always over any cap rather than wrapping around.
 func parseRetryAfter(v string, now time.Time) (time.Duration, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -331,9 +257,6 @@ func drainAndClose(body io.ReadCloser) {
 	_ = body.Close()
 }
 
-// LimitReader returns a reader that yields at most max bytes of r and then
-// fails with ErrResponseTooLarge if r has more. It is built on io.LimitReader
-// reading one byte past the cap to detect overflow.
 func LimitReader(r io.Reader, max int64) io.Reader {
 	return &cappedReader{r: io.LimitReader(r, max+1), max: max}
 }
@@ -356,7 +279,6 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// ReadAll reads r fully, failing with ErrResponseTooLarge beyond max bytes.
 func ReadAll(r io.Reader, max int64) ([]byte, error) {
 	return io.ReadAll(LimitReader(r, max))
 }

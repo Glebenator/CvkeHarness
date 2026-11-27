@@ -16,14 +16,11 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// InventoryRun reports the default tool contracts in one feature configuration.
 type InventoryRun struct {
 	TavilyEnabled bool `json:"tavily_enabled"`
 	Report
 }
 
-// DefaultInventory checks the real default registry with and without the web
-// tools. All authority state and paths are ephemeral and no tool is run.
 func DefaultInventory(ctx context.Context) ([]InventoryRun, error) {
 	var runs []InventoryRun
 	err := visitDefaultRegistries(ctx, false, func(enabled bool, reg *tools.Registry, runner *inventoryRunner) {

@@ -14,8 +14,6 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// systemdShowProperties is the fixed property list for "show". A bare
-// systemctl show would dump Environment= and other secret-bearing settings.
 const systemdShowProperties = "Id,Description,LoadState,ActiveState,SubState,UnitFileState,Result," +
 	"MainPID,ExecMainStatus,NRestarts,ActiveEnterTimestamp,InactiveEnterTimestamp,FragmentPath,Type"
 
@@ -36,10 +34,6 @@ var (
 	_ Reviewer   = (*logInspectTool)(nil)
 )
 
-// NewServiceInspect returns the service_inspect tool: read-only service
-// status through fixed-argv systemctl (Linux) or launchctl (macOS). It
-// fails when no valid home directory is available (one configuration is
-// shared by all typed read tools).
 func NewServiceInspect(cfg ReadConfig) (Tool, error) {
 	env, err := newReadEnv(cfg)
 	if err != nil {
@@ -122,9 +116,6 @@ func (t *serviceInspectTool) Effects(raw json.RawMessage) ([]securitypolicy.Effe
 	return effects, nil
 }
 
-// Precheck refuses a call whose command cannot run confined while the
-// sandbox mode is required, before any approval is sought (see
-// Prechecker).
 func (t *serviceInspectTool) Precheck(raw json.RawMessage) error {
 	if err := t.env.ready(); err != nil {
 		return err
@@ -140,8 +131,6 @@ func (t *serviceInspectTool) Precheck(raw json.RawMessage) error {
 	return nil
 }
 
-// Review previews the exact fixed argv as a confined or UNCONFINED
-// read-only diagnostic.
 func (t *serviceInspectTool) Review(_ context.Context, raw json.RawMessage) (approval.EffectCard, error) {
 	if err := t.Precheck(raw); err != nil {
 		return approval.EffectCard{}, err
@@ -161,7 +150,6 @@ func (t *serviceInspectTool) Review(_ context.Context, raw json.RawMessage) (app
 	return t.env.diagCard(t.Name(), argv[0], argv, effects), nil
 }
 
-// argv builds the fixed command line for the configured OS.
 func (t *serviceInspectTool) argv(a serviceInspectArgs) []string {
 	switch t.env.goos {
 	case "linux":
@@ -231,8 +219,6 @@ func (t *serviceInspectTool) run(ctx context.Context, raw json.RawMessage) (Resu
 			return Result{}, fmt.Errorf("service_inspect: %w", err)
 		}
 	}
-	// is-active exits non-zero for inactive units; that is an answer, not a
-	// failure, so the status is reported alongside the output.
 	body += d.statusLine(argv[0])
 	if d.exitCode != 0 && d.status == "" {
 		body += "\n[a non-zero status here is an answer (for example an inactive or unknown unit), not a tool failure]"
@@ -244,14 +230,11 @@ func (t *serviceInspectTool) run(ctx context.Context, raw json.RawMessage) (Resu
 	}
 	res := d.mark(finish(header, body, d.truncated, false, t.env.outputBytes))
 	if a.Action == "status" {
-		// Both systemctl and launchctl status can carry service-controlled text.
 		res.Taint = "service_inspect:status:" + a.Unit
 	}
 	return res, nil
 }
 
-// launchctl print dumps a job's environment, arguments, sockets and more.
-// Only these top-level fields of a service are ever surfaced.
 var launchdFields = map[string]bool{
 	"state": true, "pid": true, "last exit code": true, "last terminating signal": true,
 	"program": true, "path": true, "type": true, "domain": true, "active count": true,
@@ -267,13 +250,8 @@ var (
 	launchdListRow       = regexp.MustCompile(`^(-|\d{1,10})\t(-|-?\d{1,10})\t([A-Za-z0-9][A-Za-z0-9._-]{0,254})$`)
 )
 
-// errLaunchdShape is the fail-closed refusal for output the parser does not
-// recognise: it is never shown, because it may carry the job's secrets.
 var errLaunchdShape = errors.New("unrecognised launchctl output; refusing to show it (it may contain the job's environment or arguments)")
 
-// launchdView reduces launchctl output to allowlisted content. A non-zero
-// exit (service not found, not permitted) withholds the output and reports
-// only the status.
 func launchdView(a serviceInspectArgs, d diagnostic) (string, error) {
 	if d.exitCode != 0 || d.status != "" {
 		return "[launchctl output withheld]\n", nil
@@ -304,9 +282,6 @@ func launchdView(a serviceInspectArgs, d diagnostic) (string, error) {
 	return b.String(), nil
 }
 
-// launchdBlocks walks launchctl's nested "key = {" ... "}" structure and
-// calls visit for every line with its depth (the header is depth 0). It
-// fails unless the first line matches header and the braces balance.
 func launchdBlocks(lines []string, header *regexp.Regexp, visit func(depth int, line string)) error {
 	if len(lines) == 0 || !header.MatchString(strings.TrimSpace(lines[0])) {
 		return errLaunchdShape
@@ -336,8 +311,6 @@ func launchdBlocks(lines []string, header *regexp.Regexp, visit func(depth int, 
 	return nil
 }
 
-// launchdService keeps the allowlisted top-level fields of launchctl print
-// <domain>/<label>.
 func launchdService(lines []string) ([][2]string, error) {
 	var fields [][2]string
 	err := launchdBlocks(lines, launchdServiceHeader, func(depth int, line string) {
@@ -354,8 +327,6 @@ func launchdService(lines []string) ([][2]string, error) {
 	return fields, nil
 }
 
-// launchdDomainServices keeps only the rows of the "services = {" block of
-// launchctl print system.
 func launchdDomainServices(lines []string) (string, error) {
 	var b strings.Builder
 	inServices, found := false, false
@@ -376,7 +347,6 @@ func launchdDomainServices(lines []string) (string, error) {
 	return "PID\tSTATUS\tLABEL\n" + b.String(), nil
 }
 
-// launchdList validates launchctl list's three-column table.
 func launchdList(lines []string) (string, error) {
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "PID\tStatus\tLabel" {
 		return "", errLaunchdShape

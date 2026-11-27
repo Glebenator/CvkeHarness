@@ -9,55 +9,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Classic seccomp-BPF, hand-assembled (no libseccomp, no cgo). The filter is
-// a short deny list that returns an errno, never kills, and has no notify
-// action (seccomp_unotify is a plan section-1 anti-pattern). It closes the
-// write and socket paths Landlock does not mediate:
-//
-//   - Metadata writes: Landlock (all ABIs to date) does not mediate chmod,
-//     chown, utimes or xattr changes (or file_setattr(2)), so a confined
-//     child could chmod ~/.ssh/id_ed25519 or reset timestamps outside
-//     TMPDIR. Always denied with EPERM, TMPDIR included: utimensat is
-//     denied, so touch(1) fails even on a file in TMPDIR.
-//   - Truncation below Landlock ABI 3 (Debian 12, Ubuntu 22.04, RHEL 9),
-//     where LANDLOCK_ACCESS_FS_TRUNCATE does not exist: truncate(2) by path
-//     is denied with EPERM, and open(O_RDONLY|O_TRUNC) (openat(2) and, on
-//     x86_64, open(2)) with EACCES, because Landlock v1/v2 checks only
-//     READ_FILE for it and the kernel truncates any DAC-writable file it
-//     can read. openat2(2) hides its flags behind a pointer the filter
-//     cannot read, so it fails with ENOSYS there and libc falls back to
-//     openat. Writing opens (O_WRONLY|O_TRUNC) need WRITE_FILE and are left
-//     to Landlock, so "> $TMPDIR/f" keeps working.
-//   - io_uring bypasses seccomp entirely (IORING_OP_SOCKET, xattr ops).
-//     io_uring_setup, io_uring_enter and io_uring_register are always
-//     denied.
-//   - For Spec.Local commands: socket() for all families. Landlock does
-//     not mediate every network protocol. Allow only connected Unix
-//     stream and seqpacket socketpairs, which do not reach another host
-//     or a named socket.
-//
-// Syscalls of a foreign ABI (i386 via int 0x80 on x86_64, x32) are denied
-// with EPERM wholesale so the deny list cannot be sidestepped. Arguments are
-// compared on their low 32 bits (flags, domain and type are C ints).
-
-// seccompArch describes the native syscall ABI; nil when unsupported.
 type seccompArch struct {
 	audit      uint32
-	x32        bool     // reject __X32_SYSCALL_BIT numbers (x86_64 only)
-	deny       []uint32 // always denied (metadata writes, io_uring)
+	x32        bool
+	deny       []uint32
 	truncate   uint32
-	open       uint32 // legacy open(2), 0 where the ABI has none
+	open       uint32
 	openat     uint32
 	openat2    uint32
 	socket     uint32
 	socketpair uint32
 }
 
-// sysFileSetattr is file_setattr(2) (Linux 6.17), numbered from the unified
-// table on every architecture; x/sys/unix does not have it yet.
 const sysFileSetattr = 469
 
-// commonDeny is denied on every supported architecture.
 var commonDeny = []uint32{
 	unix.SYS_FCHMOD, unix.SYS_FCHMODAT, unix.SYS_FCHMODAT2,
 	unix.SYS_FCHOWN, unix.SYS_FCHOWNAT, unix.SYS_UTIMENSAT,
@@ -70,9 +35,9 @@ var commonDeny = []uint32{
 const (
 	seccompDataNr   = 0
 	seccompDataArch = 4
-	seccompDataArgs = 16 // args[i] at 16+8*i; its low 32 bits first (little-endian)
+	seccompDataArgs = 16
 	x32SyscallBit   = 0x40000000
-	sockTypeMask    = 0xf // SOCK_NONBLOCK and SOCK_CLOEXEC live above it
+	sockTypeMask    = 0xf
 )
 
 func seccompArg(i uint32) uint32 { return seccompDataArgs + 8*i }
@@ -83,11 +48,6 @@ func bpfJump(code uint16, k uint32, jt, jf uint8) unix.SockFilter {
 	return unix.SockFilter{Code: code, Jt: jt, Jf: jf, K: k}
 }
 
-// buildFilter assembles the program. The accumulator holds the syscall
-// number between checks; every argument check is a self-contained block
-// that skips itself when the number does not match and reloads the number
-// when it falls through, so blocks can be reordered freely and every jump is
-// short and forward.
 func buildFilter(a *seccompArch, local, belowABI3 bool) []unix.SockFilter {
 	const (
 		ld  = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
@@ -116,7 +76,6 @@ func buildFilter(a *seccompArch, local, belowABI3 bool) []unix.SockFilter {
 	}
 	if belowABI3 {
 		prog = append(prog, bpfJump(jeq, a.openat2, 0, 1), retErrno(unix.ENOSYS))
-		// (flags & (O_TRUNC|O_ACCMODE)) == O_TRUNC: read-only truncating open.
 		readTrunc := func(nr, flagsArg uint32) []unix.SockFilter {
 			return []unix.SockFilter{
 				bpfJump(jeq, nr, 0, 5),
@@ -154,9 +113,6 @@ func buildFilter(a *seccompArch, local, belowABI3 bool) []unix.SockFilter {
 
 var errNoSeccomp = errors.New("seccomp filter not supported on " + runtime.GOARCH)
 
-// installSeccomp installs the Tier A filter on the calling thread (no TSYNC:
-// like Landlock it reaches the target through execve from this thread).
-// no_new_privs must already be set.
 func installSeccomp(abi int, local bool) error {
 	if nativeArch == nil {
 		if local {

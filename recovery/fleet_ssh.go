@@ -54,18 +54,8 @@ func captureFleetHost(h FleetHost) (FleetHostPlan, error) {
 	return p, err
 }
 
-// FleetExitAnswer is the exit status of a dispatcher session that wrote a
-// typed refusal or failure response (0 means FleetOK). Any other status is
-// a transport failure.
 const FleetExitAnswer = 3
 
-// Every session ignores ambient SSH configuration/agents, refuses unknown or
-// changed keys, and uses one operator-owned key. No local command, proxy,
-// forwarding, multiplexing, TOFU or model-supplied shell text is admitted.
-// HostKeyAlias is the enrolled expected executor identity, independent of
-// IP/port. The remote command is one canonical protocol line; the target's
-// authorized_keys entry forces the session into fleet-dispatch whatever is
-// requested, and the dispatcher accepts only that grammar.
 func fleetSSHArguments(h FleetHost, c FleetCommand) ([]string, error) {
 	if c.validate() != nil || (c.Verb != FleetIdentity && c.Target != h.ExpectedTarget) {
 		return nil, fmt.Errorf("invalid remote fleet request")
@@ -74,8 +64,6 @@ func fleetSSHArguments(h FleetHost, c FleetCommand) ([]string, error) {
 	return args, nil
 }
 
-// callFleetSSH sends one request over the pinned transport and decodes the
-// single response. payload, if any, is the request's stdin.
 func callFleetSSH(ctx context.Context, private string, h FleetHostPlan, c FleetCommand, payload []byte) (FleetResponse, error) {
 	current, err := captureFleetHost(h.Config)
 	if err != nil {
@@ -91,10 +79,6 @@ func callFleetSSH(ctx context.Context, private string, h FleetHostPlan, c FleetC
 	if len(payload) > FleetMaxPayload {
 		return FleetResponse{}, fmt.Errorf("fleet request payload exceeds %d bytes", FleetMaxPayload)
 	}
-	// Do not reflect arbitrary remote login banners, secrets or SSH diagnostics
-	// into model-visible records (stderr is discarded). Operators can diagnose
-	// the fixed transport. No agent socket or ambient SSH variable reaches the
-	// child: proc.Env passes only its allowlist.
 	run := fixedCommand{tier: proc.TierB, timeout: time.Duration(h.Config.TimeoutSeconds) * time.Second, private: private, stdoutCap: FleetMaxResponse, extraEnv: []string{"SSH_ASKPASS_REQUIRE=never"}, answerCodes: []int{FleetExitAnswer}}
 	if payload != nil {
 		run.stdin = payload
@@ -107,7 +91,6 @@ func callFleetSSH(ctx context.Context, private string, h FleetHostPlan, c FleetC
 	d := json.NewDecoder(bytes.NewReader(stdout))
 	d.DisallowUnknownFields()
 	if err = d.Decode(&r); err != nil {
-		// The decoder's message can quote remote bytes; keep it fixed.
 		return FleetResponse{}, fmt.Errorf("invalid target executor response")
 	}
 	if err = d.Decode(new(any)); err != io.EOF {

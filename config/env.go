@@ -1,8 +1,5 @@
 package config
 
-// isValidEnvVarName checks POSIX-portable env var identifier syntax for
-// env:// references. Which names may be passed through to children is
-// decided by internal/proc (ValidatePassthrough), not here.
 func isValidEnvVarName(name string) bool {
 	if name == "" {
 		return false

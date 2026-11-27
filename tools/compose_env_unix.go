@@ -14,13 +14,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
-// openEnvAt opens name, an environment file whose name alone made safefs
-// refuse it (see composeEnvNameOnly), relative to the held project
-// directory dir: never through a symlink (O_NOFOLLOW on the final
-// component; dir and its ancestors were walked by safefs), and only a
-// regular, single-link file that is not, by path or by identity, an entry
-// of the protected set. It applies every safefs rule except the
-// credential-name rule, which is what the project's own .env trips.
 func openEnvAt(dir *safefs.Dir, name string, set protected.Set) ([]byte, string, error) {
 	real := dir.ChildPath(name)
 	if _, ok := set.Contains(real); ok {

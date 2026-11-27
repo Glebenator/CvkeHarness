@@ -11,8 +11,6 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 )
 
-// PendingApproval is an approval request awaiting an operator decision, either
-// from the live session or from an external queue (such as the scheduler).
 type PendingApproval struct {
 	ID            string
 	Source        string
@@ -22,25 +20,21 @@ type PendingApproval struct {
 	ResolveCmd    func(approval.Decision, error) tea.Cmd
 }
 
-// ApprovalSource supplies pending approval requests to ApprovalsView.
 type ApprovalSource interface {
 	PendingApprovals() []PendingApproval
 }
 
-// ApprovalRequestMsg delivers a live approval request into Bubble Tea.
 type ApprovalRequestMsg struct {
 	Seq     uint64
 	Pending PendingApproval
 }
 
-// ApprovalWithdrawnMsg notifies the UI that a live request ended externally.
 type ApprovalWithdrawnMsg struct {
 	Seq       uint64
 	RequestID string
 	Reason    string
 }
 
-// OpenApprovalMsg asks Shell to open the Effect Card modal for Pending.
 type OpenApprovalMsg struct{ Pending PendingApproval }
 
 type brokerState int
@@ -56,10 +50,8 @@ type brokerReply struct {
 	err      error
 }
 
-// BrokerOption configures a TUI approval Broker.
 type BrokerOption func(*Broker)
 
-// Broker implements approval.Broker and ApprovalSource for the Bubble Tea TUI.
 type Broker struct {
 	clock         func() time.Time
 	turn, notify  chan struct{}
@@ -72,8 +64,6 @@ type Broker struct {
 	queue         []tea.Msg
 }
 
-// NewBroker constructs a TUI approval Broker. Until Start is called, Decide
-// rejects every promptable request rather than hanging or approving.
 func NewBroker(opts ...BrokerOption) *Broker {
 	b := &Broker{clock: time.Now, turn: make(chan struct{}, 1), notify: make(chan struct{}, 1), closedCh: make(chan struct{})}
 	for _, opt := range opts {
@@ -84,7 +74,6 @@ func NewBroker(opts ...BrokerOption) *Broker {
 	return b
 }
 
-// Start marks the UI as running so Decide can deliver approval modals.
 func (b *Broker) Start() {
 	b.mu.Lock()
 	if b.state == brokerIdle {
@@ -93,7 +82,6 @@ func (b *Broker) Start() {
 	b.mu.Unlock()
 }
 
-// Close shuts down the broker, unblocking all waiters with rejection.
 func (b *Broker) Close() {
 	b.mu.Lock()
 	if b.state != brokerClosed {
@@ -104,7 +92,6 @@ func (b *Broker) Close() {
 	b.mu.Unlock()
 }
 
-// PendingApprovals implements ApprovalSource for the active live request.
 func (b *Broker) PendingApprovals() []PendingApproval {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -114,7 +101,6 @@ func (b *Broker) PendingApprovals() []PendingApproval {
 	return []PendingApproval{*b.activePending}
 }
 
-// WaitCmd waits for the next broker message or returns nil once closed.
 func (b *Broker) WaitCmd() tea.Cmd {
 	return func() tea.Msg {
 		for {
@@ -141,7 +127,6 @@ func (b *Broker) WaitCmd() tea.Cmd {
 	}
 }
 
-// Decide implements approval.Broker.
 func (b *Broker) Decide(ctx context.Context, req approval.Request) (approval.Decision, error) {
 	tier := approval.EffectiveTier(req.Card)
 	reject := func(note string) approval.Decision {

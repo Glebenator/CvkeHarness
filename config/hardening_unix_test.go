@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// I5: systemd LoadCredential= files (root-owned 0400/0440 in the verified
-// $CREDENTIALS_DIRECTORY) are accepted; ordinary files keep the owner-only
-// rule.
 func TestSystemdCredentialsDirectory(t *testing.T) {
 	skipOnWindows(t)
 	const me = 1000
@@ -71,7 +68,6 @@ func TestSystemdCredentialsDirectory(t *testing.T) {
 		t.Fatalf("0440 file without $CREDENTIALS_DIRECTORY = %v, want mode refusal", err)
 	}
 
-	// $CREDENTIALS_DIRECTORY outside /run/credentials/ is not trusted.
 	fake := filepath.Join(base, "fake-creds")
 	mkdirMode(t, fake, 0o700)
 	fakeKey := filepath.Join(fake, "api_key")
@@ -81,8 +77,6 @@ func TestSystemdCredentialsDirectory(t *testing.T) {
 		t.Fatal("accepted 0440 file in a $CREDENTIALS_DIRECTORY outside /run/credentials/")
 	}
 
-	// F2: a systemd user manager's credentials directory, directly under
-	// /run/user/<euid>/credentials/ (injected here), gets the same checks.
 	origUser := userCredentialsRoot
 	userRoot := filepath.Join(base, "run", "user", "1000", "credentials")
 	userCredentialsRoot = func() string { return userRoot }

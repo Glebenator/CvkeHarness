@@ -13,9 +13,6 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// Regression tests for the S1-04 review findings. Each test names the finding
-// it pins.
-
 func skipOnWindows(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -52,8 +49,6 @@ func modeOf(t *testing.T, path string) os.FileMode {
 	return fi.Mode()
 }
 
-// C1: a private config dir beneath a group/other-writable (or sticky) parent
-// must not load: whoever can write the parent can swap the directory.
 func TestLoadRejectsUntrustedAncestor(t *testing.T) {
 	skipOnWindows(t)
 	for _, tc := range []struct {
@@ -87,8 +82,6 @@ func TestLoadRejectsUntrustedAncestor(t *testing.T) {
 	}
 }
 
-// C1: the config dir itself must not be a symlink, and nothing may be
-// chmodded through one: SaveToDir used to chmod the link target first.
 func TestSaveToDirRefusesSymlinkWithoutChmod(t *testing.T) {
 	skipOnWindows(t)
 	base := privateDir(t)
@@ -115,7 +108,6 @@ func TestSaveToDirRefusesSymlinkWithoutChmod(t *testing.T) {
 	}
 }
 
-// C1: a hard-linked config file can be changed through its other name.
 func TestLoadRejectsHardLinkedConfig(t *testing.T) {
 	skipOnWindows(t)
 	dir := writeSecureConfig(t, minimalValidYAML)
@@ -128,9 +120,6 @@ func TestLoadRejectsHardLinkedConfig(t *testing.T) {
 	}
 }
 
-// C1: the loader must not follow a symlinked ancestor that changed between
-// checking and opening; with a symlinked parent of the config dir the real
-// path is what gets verified (and the symlink itself lives in a trusted dir).
 func TestLoadFollowsTrustedAncestorSymlink(t *testing.T) {
 	skipOnWindows(t)
 	base := privateDir(t)
@@ -148,7 +137,6 @@ func TestLoadFollowsTrustedAncestorSymlink(t *testing.T) {
 	}
 }
 
-// I7: the template must not opt unattended runs into "preferred".
 func TestDefaultConfigLeavesSandboxUnset(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Sandbox != "" {
@@ -162,7 +150,6 @@ func TestDefaultConfigLeavesSandboxUnset(t *testing.T) {
 	}
 }
 
-// YAML anchors/aliases (alias bombs) and duplicate keys are rejected.
 func TestDecodeRejectsAliasesAndDuplicateKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want string
@@ -182,8 +169,6 @@ func TestDecodeRejectsAliasesAndDuplicateKeys(t *testing.T) {
 	}
 }
 
-// I4: env_passthrough is judged by internal/proc alone. Daemon selectors and
-// proxies are allowed for Tier B with a warning the UI can show.
 func TestEnvPassthroughDelegatesToProc(t *testing.T) {
 	y := minimalValidYAML + "env_passthrough:\n  - DOCKER_HOST\n  - SSH_AUTH_SOCK\n  - HTTPS_PROXY\n  - AWS_PROFILE\n"
 	cfg, err := LoadFromDir(writeSecureConfig(t, y))
@@ -214,8 +199,6 @@ func TestEnvPassthroughDelegatesToProc(t *testing.T) {
 	}
 }
 
-// M2: EffectiveSecurity is the single accessor and always reflects the
-// current Security selection.
 func TestEffectiveSecurityTracksSelection(t *testing.T) {
 	cfg, err := LoadFromDir(writeSecureConfig(t, minimalValidYAML))
 	if err != nil {
@@ -228,8 +211,6 @@ func TestEffectiveSecurityTracksSelection(t *testing.T) {
 	}
 }
 
-// I6: the normal loader also rejects unsupported versions and extra
-// documents.
 func TestLoadRejectsUnsupportedVersionAndExtraDocuments(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"missing version", strings.TrimPrefix(minimalValidYAML, "version: 2\n"), "unsupported config schema version 0"},

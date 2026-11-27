@@ -174,8 +174,6 @@ func (f fakePackageTools) apt(t *testing.T, fixture string) {
 	f.dpkgAfter(t, fixture)
 }
 
-// dpkgAfter fakes dpkg-query: the essential flags, and the installed
-// versions a correct application of fixture leaves.
 func (f fakePackageTools) dpkgAfter(t *testing.T, fixture string) {
 	t.Helper()
 	var m packageManifest
@@ -332,7 +330,6 @@ func TestPackagePlanListingRemovalsIsTier0(t *testing.T) {
 			t.Fatalf("plan effect %+v is not read-class", e)
 		}
 	}
-	// A plan needs no recorded review and leaves none behind.
 	if len(f.tool.reviews) != 0 {
 		t.Fatalf("plan recorded a review")
 	}
@@ -402,7 +399,6 @@ func TestPackageReviewBinding(t *testing.T) {
 	old := json.RawMessage(`{"action":"upgrade","packages":["nginx"]}`)
 	other := bytes.Clone(old)
 
-	// Run without a prior review of these exact bytes is refused.
 	if _, err := f.tool.Run(ctx, old); !errors.Is(err, errPackageUnreviewed) {
 		t.Fatalf("unreviewed call = %v", err)
 	}
@@ -410,8 +406,6 @@ func TestPackageReviewBinding(t *testing.T) {
 	if _, err := f.tool.Run(ctx, json.RawMessage(`{"action":"upgrade","packages":["nginx"] }`)); !errors.Is(err, errPackageUnreviewed) {
 		t.Fatalf("different argument bytes borrowed a review: %v", err)
 	}
-	// The key is the bytes, not the buffer: an identical copy matches, and
-	// a newer review of the same bytes replaces the older one.
 	f.apt(t, "apt-upgrade.txt")
 	packageReviewFor(t, f.tool, other)
 	f.apt(t, "apt-single.txt")
@@ -425,7 +419,6 @@ func TestPackageReviewBinding(t *testing.T) {
 		t.Fatalf("drift applied: %s", log)
 	}
 
-	// The table is bounded: the oldest pending review is evicted.
 	first := json.RawMessage(`{"action":"upgrade","packages":["nginx"],"manager":"apt"}`)
 	packageReviewFor(t, f.tool, first)
 	for i := range maxPendingPlanReviews {
@@ -439,7 +432,6 @@ func TestPackageReviewBinding(t *testing.T) {
 	}
 	f.tool.reviews = map[[32]byte]planReview{}
 
-	// An expired review is refused.
 	packageReviewFor(t, f.tool, old)
 	key := sha256.Sum256(old)
 	f.tool.reviews[key] = planReview{digest: f.tool.reviews[key].digest, expires: time.Now().Add(-time.Second)}
@@ -448,7 +440,6 @@ func TestPackageReviewBinding(t *testing.T) {
 	}
 	packageReviewFor(t, f.tool, other)
 
-	// Concurrent consumers of one review can apply at most once.
 	var wg sync.WaitGroup
 	var errs [2]error
 	for i := range errs {
@@ -469,8 +460,6 @@ func TestPackageApplyInhibitSudoAndRestart(t *testing.T) {
 	f.tool.euid = func() int { return 501 }
 	inhibit := f.binary(t, "systemd-inhibit", "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"")
 	f.binary(t, "needrestart", fakePackageOutput("NEEDRESTART-VER: 3.6\nNEEDRESTART-KSTA: 3\nNEEDRESTART-SVC: sshd.service\nNEEDRESTART-SVC: nginx.service\n"))
-	// The production elevation adapter must accept both fixed shapes; no
-	// env (or other launcher) is nested inside sudo (I2).
 	f.tool.resolveSudo = proc.SudoArgv
 	a, err := f.tool.operation(json.RawMessage(`{"action":"upgrade","packages":["nginx"]}`))
 	if err != nil {
@@ -499,8 +488,6 @@ func TestPackageApplyInhibitSudoAndRestart(t *testing.T) {
 	}
 	f.binary(t, "systemd-inhibit", "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"")
 
-	// Execution goes through a fake launcher with another basename, so
-	// proc's launcher guard keeps rejecting every fake called "sudo".
 	sudo := f.binary(t, "fake-sudo", "shift 2\nexec \"$@\"")
 	f.tool.resolveSudo = func(tier proc.Tier, argv []string) ([]string, error) {
 		if _, err := proc.SudoArgv(tier, argv); err != nil && !errors.Is(err, proc.ErrSudoDenied) {
@@ -529,7 +516,6 @@ func TestPackageApplyInhibitSudoAndRestart(t *testing.T) {
 	}
 }
 
-// Without systemd-inhibit the card and the result say so (Q5).
 func TestPackageMissingInhibitIsStated(t *testing.T) {
 	f := packageFakes(t, "linux")
 	f.apt(t, "apt-single.txt")
@@ -543,8 +529,6 @@ func TestPackageMissingInhibitIsStated(t *testing.T) {
 	}
 }
 
-// The transaction applies the reviewed versions, and a different installed
-// result is reported as a failure (I1).
 func TestPackageAppliesAndVerifiesReviewedVersions(t *testing.T) {
 	f := packageFakes(t, "linux")
 	f.apt(t, "apt-single.txt")
@@ -636,7 +620,6 @@ esac`)
 			t.Fatalf("card = %+v", card)
 		}
 		res := runPackageTest(t, f.tool, raw)
-		// The fake transaction prints nothing: no third-party text, no taint.
 		if !strings.Contains(res.Output, "Services needing restart: unknown") || res.Taint != "" || res.Failed {
 			t.Fatalf("result = %+v", res)
 		}
@@ -678,7 +661,6 @@ func TestPackageCards(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := packageFakes(t, "linux")
 			f.apt(t, c.fixture)
-			// Keep the binary path and digest deterministic for golden cards.
 			card := packageReviewFor(t, f.tool, json.RawMessage(c.args))
 			cmd, err := f.tool.operation(json.RawMessage(c.args))
 			if err != nil {
@@ -716,8 +698,6 @@ func fmtDigest(digest [32]byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// Run only inside a disposable Debian container with package lists populated.
-// CVKE_PACKAGE_DEBIAN_E2E=1 go test ./tools -run '^TestPackageDebianContainer$' -v
 func TestPackageDebianContainer(t *testing.T) {
 	if os.Getenv("CVKE_PACKAGE_DEBIAN_E2E") != "1" {
 		t.Skip("set CVKE_PACKAGE_DEBIAN_E2E inside a disposable Debian container")
@@ -786,8 +766,6 @@ func TestPackageApplyFailureIsFailed(t *testing.T) {
 	}
 }
 
-// A plan that expires after Run took it must not leave a snapshot behind:
-// expiry is checked before the first side effect, on the dispatcher clock.
 func TestPackageExpiredPlanTakesNoSnapshot(t *testing.T) {
 	f := packageFakes(t, "linux")
 	f.apt(t, "apt-single.txt")
@@ -799,7 +777,6 @@ func TestPackageExpiredPlanTakesNoSnapshot(t *testing.T) {
 	})
 	raw := json.RawMessage(`{"action":"upgrade","packages":["nginx"],"snapshot":true}`)
 	card := packageReviewFor(t, f.tool, raw)
-	// Two reads of the clock are live (binding, take); every later one is past the TTL.
 	reads := 0
 	clock := func() time.Time {
 		reads++
@@ -819,7 +796,6 @@ func TestPackageExpiredPlanTakesNoSnapshot(t *testing.T) {
 
 func TestPackageDnf5Restart(t *testing.T) {
 	f := packageFakes(t, "linux")
-	// DNF5 exits 1 when it lists services.
 	f.binary(t, "dnf", `case "$2" in
 -s) printf 'nginx.service\n'; exit 1;;
 -r) printf 'Reboot is required to fully utilize these updates.\n'; exit 1;;
@@ -831,7 +807,6 @@ esac`)
 	if got := f.tool.restartReport(t.Context(), a); got != "Services needing restart: nginx.service. Reboot required: yes." {
 		t.Fatal(got)
 	}
-	// A failed service check still runs the reboot query.
 	f.binary(t, "dnf", `case "$2" in
 -s) exit 2;;
 -r) printf 'No core libraries or services have been updated since boot-up.\n';;
@@ -841,7 +816,6 @@ esac`)
 	}
 }
 
-// A dry run the manager refuses explains why, bounded and sanitized (M5).
 func TestPackageRefusalReasons(t *testing.T) {
 	f := packageFakes(t, "linux")
 	f.binary(t, "apt-get", "echo \"E: Package 'mail-transport-agent' has no installation candidate\x1b[31m\" >&2\nexit 100")

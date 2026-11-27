@@ -14,9 +14,6 @@ import (
 	"github.com/glebenator/cvkeharness/state"
 )
 
-// OperationRecord is the journal row of one operation. It contains no file
-// contents: private original/candidate files live in the recovery asset
-// directory beside the database. Revision provides compare-and-swap writes.
 type OperationRecord struct {
 	ID        string          `json:"id"`
 	Target    string          `json:"target"`
@@ -29,8 +26,6 @@ type OperationRecord struct {
 	Problem   string          `json:"problem,omitempty"`
 }
 
-// Check stores one bounded executor measurement, separate from the
-// immutable authorization manifest. No file contents or command output.
 type Check struct {
 	Sequence   int64           `json:"sequence"`
 	Revision   int64           `json:"revision"`
@@ -39,16 +34,12 @@ type Check struct {
 	Evidence   json.RawMessage `json:"evidence"`
 }
 
-// BatchRecord separates an immutable reviewed fleet plan from mutable,
-// revisioned dispatch/repair evidence.
 type BatchRecord struct {
-	ID       string          `json:"id"`
-	Target   string          `json:"target"`
-	Policy   string          `json:"policy"`
-	Digest   string          `json:"digest"`
-	Manifest json.RawMessage `json:"manifest"`
-	// Progress is the journaled dispatch/repair evidence: one integer tuple
-	// per entry (see encodeOutcomes).
+	ID        string          `json:"id"`
+	Target    string          `json:"target"`
+	Policy    string          `json:"policy"`
+	Digest    string          `json:"digest"`
+	Manifest  json.RawMessage `json:"manifest"`
 	Progress  json.RawMessage `json:"progress"`
 	Status    string          `json:"status"`
 	Problem   string          `json:"problem,omitempty"`
@@ -56,14 +47,8 @@ type BatchRecord struct {
 	UpdatedAt time.Time       `json:"updated_at"`
 }
 
-// BatchClaim binds a target operation to exactly one batch, so budgets cannot
-// be reset by wrapping the same target operation in another batch.
 type BatchClaim struct{ Target, OperationID string }
 
-// Migration is the recovery domain's schema history (state.Migrate). Steps are
-// append-only. Status and timestamp columns hold integers (status codes and
-// Unix nanoseconds; SQLite keeps them in the TEXT-affinity columns as their
-// decimal text).
 var Migration = state.Migration{Domain: "recovery", Steps: []state.Step{state.SQL(
 	`CREATE TABLE recovery_operations (
 	 id TEXT PRIMARY KEY, target TEXT NOT NULL, policy TEXT NOT NULL,
@@ -115,11 +100,8 @@ func newJournal(ctx context.Context, store *state.Store) (*journal, error) {
 	return &journal{store: store}, nil
 }
 
-// errMasked reports an ingested value that secret masking would alter.
 var errMasked = errors.New("recovery refuses to record this plan or evidence: secret masking would alter its stored form (a path, name or content matches a registered secret); rename it or keep it out of recovery scope")
 
-// stable verifies that the store's write-path masking leaves every text
-// argument byte-identical. It guards ingested values only.
 func stable(args ...any) error {
 	for _, arg := range args {
 		var text string
@@ -147,8 +129,6 @@ func (j *journal) exec(ctx context.Context, tx *state.Tx, query string, args ...
 	return j.store.Exec(ctx, query, args...)
 }
 
-// statusCodes are the journaled forms of the closed set of operation and
-// batch statuses. Codes are append-only.
 var statusCodes = map[string]int64{
 	Preparing: 1, Ready: 2, Applying: 3, Verifying: 4, Committed: 5, Unknown: 6,
 	RollingBack: 7, Recovered: 8, RecoveryFailed: 9, PreparationFailed: 10,
@@ -164,7 +144,6 @@ var statusNames = func() map[int64]string {
 	return out
 }()
 
-// KnownStatus reports whether s is one of the closed set of statuses.
 func KnownStatus(s string) bool { _, ok := statusCodes[s]; return ok }
 
 func statusCode(status string) (int64, error) {
@@ -174,8 +153,6 @@ func statusCode(status string) (int64, error) {
 	return 0, fmt.Errorf("invalid recovery status %q", status)
 }
 
-// parseStatus reads a journaled status column: a code, or a status name in
-// rows written before codes existed.
 func parseStatus(raw string) (string, error) {
 	if code, err := strconv.ParseInt(raw, 10, 64); err == nil {
 		if name, ok := statusNames[code]; ok {
@@ -187,11 +164,8 @@ func parseStatus(raw string) (string, error) {
 	return "", fmt.Errorf("invalid journaled recovery status")
 }
 
-// stampNS is the journaled form of a timestamp.
 func stampNS(t time.Time) int64 { return t.UTC().UnixNano() }
 
-// parseStamp reads a journaled timestamp: Unix nanoseconds, or RFC 3339 in
-// rows written before integer stamps.
 func parseStamp(raw string) (time.Time, error) {
 	if ns, err := strconv.ParseInt(raw, 10, 64); err == nil {
 		return time.Unix(0, ns).UTC(), nil
@@ -256,10 +230,6 @@ func (j *journal) checks(ctx context.Context, id string) ([]Check, error) {
 	return checks, rows.Err()
 }
 
-// save records status/problem for op: an INSERT of the whole immutable row
-// at revision 0, otherwise a compare-and-swap of the status alone. Both
-// append a status event in the same transaction. op changes only when the
-// write is durable, so a caller always holds the last persisted state.
 func (j *journal) save(ctx context.Context, op *OperationRecord, status, problem string) error {
 	code, err := statusCode(status)
 	if err != nil {
@@ -341,9 +311,6 @@ func (j *journal) guardArmed(ctx context.Context, target string) (bool, error) {
 	return n != 0, err
 }
 
-// putGuard writes the watchdog lease. The lease and the pending deadline are
-// separate durable fields: a heartbeat never erases an armed operation,
-// including after restart.
 func (j *journal) putGuard(ctx context.Context, target, name string, lease json.RawMessage) error {
 	if target == "" || name == "" || len(name) > 64 || len(lease) > 16<<10 || !json.Valid(lease) {
 		return fmt.Errorf("invalid recovery guard lease")
@@ -372,10 +339,6 @@ func (j *journal) armGuard(ctx context.Context, target, name string, pending jso
 	return oneRow(result, err, "guard unavailable or already armed")
 }
 
-// clearGuard disarms the pending receipt expected. The receipt is compared
-// here rather than bound into the UPDATE: it was written when the guard was
-// armed, and a secret registered since then must not make restoration
-// unable to disarm it.
 func (j *journal) clearGuard(ctx context.Context, target, name string, expected json.RawMessage) error {
 	if !json.Valid(expected) {
 		return fmt.Errorf("invalid pending guard receipt")
@@ -393,10 +356,6 @@ func (j *journal) clearGuard(ctx context.Context, target, name string, expected 
 	})
 }
 
-// saveBatch records status/problem/progress for b: an INSERT of the whole
-// immutable row and its claims at revision 0, otherwise a compare-and-swap
-// of the typed progress and status. b changes only when the write is
-// durable.
 func (j *journal) saveBatch(ctx context.Context, b *BatchRecord, status, problem string, progress json.RawMessage, claims []BatchClaim) error {
 	code, err := statusCode(status)
 	if err != nil {

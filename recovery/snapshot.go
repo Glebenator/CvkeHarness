@@ -23,8 +23,6 @@ type SnapshotTarget struct {
 	MaxLogicalBytes int64  `json:"max_logical_bytes" yaml:"max_logical_bytes"`
 }
 
-// SnapshotInventory is part of the persisted manifest schema on every platform,
-// even where snapshot execution is unavailable.
 type SnapshotInventory struct {
 	Entries      int    `json:"entries"`
 	LogicalBytes int64  `json:"logical_bytes"`
@@ -53,8 +51,6 @@ type SnapshotPlan struct {
 	Desired      SnapshotInventory `json:"desired"`
 }
 
-// Btrfs allocates synthetic st_dev values when subvolumes are mounted/opened.
-// Use the filesystem's persistent root ID and inode across a guest reboot.
 type SnapshotNamespace struct {
 	Filesystem string `json:"filesystem"`
 	RootID     uint64 `json:"root_id"`
@@ -87,7 +83,6 @@ func (e *Engine) SnapshotTargets() []SnapshotTarget {
 	return out
 }
 
-// validate checks the operator's snapshot target statically.
 func (cfg SnapshotTarget) validate() error {
 	if cfg.Name == "" || len(cfg.Name) > 64 || strings.Trim(cfg.Name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" || !filepath.IsAbs(cfg.Path) || filepath.Clean(cfg.Path) != cfg.Path || cfg.Path == "/" || strings.ContainsAny(cfg.Path, "\x00\n\r") || cfg.Store != filepath.Join(filepath.Dir(cfg.Path), ".cvkeharness-snapshots") || cfg.MaxEntries < 1 || cfg.MaxEntries > 10000 || cfg.MaxLogicalBytes < 1 || cfg.MaxLogicalBytes > 1<<30 {
 		return fmt.Errorf("invalid snapshot target (dedicated subvolume, private sibling store, at most 10000 entries/1 GiB)")
@@ -178,8 +173,6 @@ func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
 	if err != nil || fs != h.identity.Filesystem {
 		return nil, fmt.Errorf("snapshot source is a mount point or crosses a filesystem")
 	}
-	// The sibling store is created relative to the verified parent
-	// descriptor, never by path.
 	h.store, err = childPrivateDirectory(h.parent, filepath.Base(cfg.Store), true)
 	if err != nil {
 		return nil, err
@@ -302,9 +295,6 @@ func (e *Engine) PrepareSnapshotRestore(ctx context.Context, id, digest string) 
 		return Operation{}, fmt.Errorf("checkpoint identity or read-only flag changed")
 	}
 	receipt, err := snapshotReceipt(checkpoint)
-	// Snapshot creation updates the source root item's generation even when
-	// that source is read-only. Pin native identity and the complete supported
-	// tree inventory; generation is diagnostic evidence, not a content hash.
 	if err != nil || bi.UUID != receipt.UUID || bi.Filesystem != receipt.Filesystem {
 		return Operation{}, errors.Join(fmt.Errorf("checkpoint no longer matches its committed native identity"), err)
 	}
@@ -336,43 +326,28 @@ func (e *Engine) PrepareSnapshotRestore(ctx context.Context, id, digest string) 
 	return op, err
 }
 
-// snapshotMode selects what runSnapshot may do.
 type snapshotMode int
 
 const (
-	snapshotApply       snapshotMode = iota // a fresh reviewed plan
-	snapshotResume                          // finish an interrupted action, forward work included
-	snapshotRestoreOnly                     // finish an interrupted action only where no forward mutation remains
+	snapshotApply snapshotMode = iota
+	snapshotResume
+	snapshotRestoreOnly
 )
 
-// ErrForwardWork is returned by RecoverSnapshot when finishing the
-// interrupted operation would perform forward work rather than restore or
-// verify state: creating a checkpoint, or the namespace exchange of a
-// restore that had not happened yet. ResumeSnapshot does that work; callers
-// must authorize it like apply (current policy, approval, audit).
 var ErrForwardWork = errors.New("finishing this snapshot operation would complete forward work (create its checkpoint or exchange the subvolume namespace); resume it under apply authorization instead")
 
 func (e *Engine) ApplySnapshot(ctx context.Context, id, digest string) (Operation, error) {
 	return e.runSnapshot(ctx, id, digest, snapshotApply)
 }
 
-// RecoverSnapshot finishes an interrupted native operation only when what
-// remains restores or verifies state: a restore whose namespace exchange
-// already happened. Anything else is refused with ErrForwardWork and
-// leaves the journal unchanged.
 func (e *Engine) RecoverSnapshot(ctx context.Context, id, digest string) (Operation, error) {
 	return e.runSnapshot(ctx, id, digest, snapshotRestoreOnly)
 }
 
-// ResumeSnapshot finishes an interrupted native operation, completing its
-// forward work if needed (a fresh identity is required).
 func (e *Engine) ResumeSnapshot(ctx context.Context, id, digest string) (Operation, error) {
 	return e.runSnapshot(ctx, id, digest, snapshotResume)
 }
 
-// SnapshotResumeForward reports whether finishing snapshot operation id
-// would perform forward work (see ErrForwardWork). It changes nothing; the
-// answer is re-established under the executor lock by RecoverSnapshot.
 func (e *Engine) SnapshotResumeForward(ctx context.Context, id, digest string) (bool, error) {
 	unlock, err := e.locked()
 	if err != nil {
@@ -401,10 +376,6 @@ func (e *Engine) SnapshotResumeForward(ctx context.Context, id, digest string) (
 	return snapshotForward(p, h), nil
 }
 
-// snapshotForward reports whether finishing p from the current handles
-// would mutate forward: every checkpoint (the source was never changed, so
-// there is nothing to restore), and a restore whose source is still the
-// reviewed original (the exchange has not happened).
 func snapshotForward(p *SnapshotPlan, h *snapshotHandles) bool {
 	return p.Action != "restore" || h.identity.UUID == p.Source.UUID
 }
@@ -561,8 +532,6 @@ func (e *Engine) createCheckpoint(ctx context.Context, op *Operation, h *snapsho
 	if err != nil || inventory != p.Desired {
 		return errors.Join(fmt.Errorf("checkpoint does not match reviewed contents"), err)
 	}
-	// A crash after recording the receipt but before committing the operation
-	// must not consume another evidence slot just to recognize the same clone.
 	for _, check := range op.Checks {
 		if check.Kind == "snapshot_identity" {
 			receipt, err := snapshotReceipt(*op)
@@ -640,8 +609,6 @@ func (e *Engine) restoreSnapshot(ctx context.Context, op *Operation, h *snapshot
 		if err = matchingSnapshotSource(ctx, h, p); err != nil {
 			return err
 		}
-		// Atomic namespace exchange retains the entire old tree. Open file
-		// descriptors held by other programs continue to refer to that tree.
 		if err = nativeExchange(h.parent, filepath.Base(p.Config.Path), h.store, name); err != nil {
 			return err
 		}

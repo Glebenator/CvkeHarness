@@ -15,8 +15,6 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// realEngine runs commands through the platform Tier A runner (Seatbelt on
-// macOS, Landlock on Linux) with a fake home under a temp dir.
 func realEngine(t *testing.T, required ...string) *Engine {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -129,9 +127,6 @@ func TestRealRunnerRefusesFakeHomeCredential(t *testing.T) {
 	}
 }
 
-// TestRealRunnerPipelineStress runs a 4-stage pipeline repeatedly under the
-// platform sandbox. A completed invocation must never fail on post-exit
-// process-group cleanup.
 func TestRealRunnerPipelineStress(t *testing.T) {
 	e := realEngine(t, "cat", "head", "wc")
 	if err := os.WriteFile(filepath.Join(e.Options.Dir, "f"), []byte("a\nb\nc\nd\n"), 0o600); err != nil {
@@ -139,9 +134,6 @@ func TestRealRunnerPipelineStress(t *testing.T) {
 	}
 	iterations := 200
 	if raceEnabled && runtime.GOOS == "darwin" {
-		// The darwin race runtime occasionally crashes or hangs a forked
-		// child before it execs (ThreadSanitizer inside syscall.forkAndExecInChild); keep the exposure
-		// small there. The full count runs in every non-race build.
 		iterations = 25
 	}
 	retries := 0

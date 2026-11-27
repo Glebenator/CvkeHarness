@@ -14,34 +14,17 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// Environment files (the project .env and env_file entries) hold values the
-// operator intends for the containers, often credentials. compose_manage
-// reads one only when it is a regular, single-link file inside the project,
-// reached without a symlink, and not a protected entry; it digests the
-// bytes (so a swap is caught), keeps the variable NAMES for the card and
-// output, and keeps the values only to mask them: no value is ever echoed
-// into tool output, an Effect Card or an error.
-
-// composeEnvName is a variable name compose_manage displays.
 var composeEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,127}$`)
 
-// composeEnvMinMask is the shortest value masked in compose output: shorter
-// values (1, yes, on) are not secrets and would garble every message.
 const composeEnvMinMask = 4
 
-// composeEnvFile is what the gate keeps of one environment file.
 type composeEnvFile struct {
-	rel    string   // path inside the project
-	names  []string // variable names, in file order, unique
-	values []string // values, only ever used to mask them
-	// settings holds the last value of each Compose or engine setting
-	// (composeEnvSetting), checked by composeEnvRefusal; never shown.
+	rel      string
+	names    []string
+	values   []string
 	settings map[string]string
 }
 
-// composeEnvNameOnly reports whether real is refused as a credential only
-// because of its .env-style base name: with the name made neutral, nothing
-// else (a directory such as .ssh, a key extension) marks it.
 func composeEnvNameOnly(real string) bool {
 	base := filepath.Base(real)
 	if base != ".env" && !strings.HasPrefix(base, ".env.") {
@@ -51,10 +34,6 @@ func composeEnvNameOnly(real string) bool {
 	return !secrets.IsCredentialTarget(neutral)
 }
 
-// readComposeEnvFile reads an environment file rel (slash separated,
-// inside dir) through safefs. A file safefs refuses only for its .env name
-// is reopened from its safefs-held directory by openEnvAt, which applies
-// every other safefs rule.
 func readComposeEnvFile(dir *safefs.Dir, rel string, set protected.Set) ([]byte, string, error) {
 	data, real, err := readProjectFile(dir, rel)
 	if err == nil || !errors.Is(err, safefs.ErrProtected) || safefs.ProtectedEntry(err) != "" {
@@ -77,12 +56,6 @@ func readComposeEnvFile(dir *safefs.Dir, rel string, set protected.Set) ([]byte,
 	return openEnvAt(cur, name, set)
 }
 
-// parseComposeEnv reads the variable names and values of a dotenv file as
-// Compose accepts it: blank lines, # comments, an optional "export ",
-// NAME=VALUE or NAME: VALUE (or a bare NAME), values unquoted up to a " #"
-// comment or quoted with ", ' or ` (possibly over several lines). A line
-// that is none of these is refused by its number, never quoted: it may
-// hold a value.
 func parseComposeEnv(rel string, data []byte) (composeEnvFile, error) {
 	out := composeEnvFile{rel: rel}
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
@@ -128,8 +101,6 @@ func parseComposeEnv(rel string, data []byte) (composeEnvFile, error) {
 		if !slices.Contains(out.names, name) {
 			out.names = append(out.names, name)
 		}
-		// The reviewed project name and tuning values are not secrets, and
-		// masking the project name would garble every container name.
 		public := strings.EqualFold(name, "COMPOSE_PROJECT_NAME") || slices.Contains(composeEnvTuning, strings.ToUpper(name))
 		if len(value) >= composeEnvMinMask && !public && !slices.Contains(out.values, value) {
 			out.values = append(out.values, value)
@@ -138,8 +109,6 @@ func parseComposeEnv(rel string, data []byte) (composeEnvFile, error) {
 	return out, nil
 }
 
-// closingQuote is the index in s of the quote q that closes a value, -1 if
-// none: a backslash escapes the next character inside double quotes.
 func closingQuote(s string, q byte) int {
 	for i := 0; i < len(s); i++ {
 		switch {
@@ -152,34 +121,17 @@ func closingQuote(s string, q byte) int {
 	return -1
 }
 
-// composeEnvSettings are the variable prefixes that configure Compose or
-// the engine client rather than the containers (COMPOSE_PROFILES,
-// COMPOSE_PROJECT_NAME, DOCKER_HOST, ...). An interpolation file (.env, an
-// include's env_file) may not set them (composeEnvRefusal): the reviewed
-// project, files, profiles and engine are named by the tool's arguments
-// and the operator's environment, never by a file.
 var composeEnvSettings = []string{"COMPOSE_", "DOCKER_", "BUILDKIT_"}
 
 func composeEnvSetting(name string) bool {
 	return slices.ContainsFunc(composeEnvSettings, func(p string) bool { return strings.HasPrefix(strings.ToUpper(name), p) })
 }
 
-// composeEnvTuning are the settings an interpolation file may set: they
-// change how Compose reports progress or how many operations it runs at
-// once, never which project, files, profiles, engine, credentials or
-// images it uses, nor what it removes (COMPOSE_REMOVE_ORPHANS stays
-// refused).
 var composeEnvTuning = []string{
 	"COMPOSE_ANSI", "COMPOSE_HTTP_TIMEOUT", "COMPOSE_IGNORE_ORPHANS", "COMPOSE_MENU", "COMPOSE_PARALLEL_LIMIT",
 	"COMPOSE_PROGRESS", "COMPOSE_STATUS_STDOUT", "BUILDKIT_PROGRESS", "DOCKER_CLI_HINTS",
 }
 
-// composeEnvRefusal reports whether an interpolation file may not set the
-// Compose or engine setting name to value, for the reviewed project. The
-// project name is accepted when it repeats the reviewed one (Compose
-// projects often pin it in .env); everything that selects the files,
-// profiles, engine (DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, DOCKER_TLS*,
-// DOCKER_CERT_PATH) or platform stays refused.
 func composeEnvRefusal(name, value, project string) bool {
 	switch name = strings.ToUpper(name); {
 	case !composeEnvSetting(name):
@@ -190,8 +142,6 @@ func composeEnvRefusal(name, value, project string) bool {
 	return !slices.Contains(composeEnvTuning, name)
 }
 
-// envSummary is the one-line, value-free description of the environment
-// files the project uses: "uses environment file .env (2 variables: A, B)".
 func envSummary(files []composeEnvFile) string {
 	var parts []string
 	for _, f := range files {
@@ -221,8 +171,6 @@ func envSummary(files []composeEnvFile) string {
 	return "uses environment " + noun + " " + strings.Join(parts, ", ") + "; values are not shown"
 }
 
-// envMasker replaces every environment value, longest first; mask then
-// applies the shared secret mask (for compose's own output).
 type envMasker []string
 
 func newEnvMasker(files []composeEnvFile) envMasker {
@@ -236,7 +184,6 @@ func newEnvMasker(files []composeEnvFile) envMasker {
 
 func (m envMasker) mask(s string) string { return secrets.Mask(m.values(s)) }
 
-// values replaces only the environment values, for the tool's own text.
 func (m envMasker) values(s string) string {
 	for _, v := range m {
 		s = strings.ReplaceAll(s, v, "[env value]")

@@ -34,8 +34,6 @@ func sshClock() (string, int64, error) {
 }
 
 func sshTicksNow() (uint64, error) {
-	// AT_CLKTCK comes from the kernel; do not assume USER_HZ or confuse
-	// CLOCK_BOOTTIME nanoseconds with /proc process-start ticks.
 	b, err := os.ReadFile("/proc/self/auxv")
 	if err != nil {
 		return 0, err
@@ -54,7 +52,6 @@ func sshTicksNow() (uint64, error) {
 	if err != nil || ns < 0 {
 		return 0, fmt.Errorf("Linux process clock unavailable")
 	}
-	// Divide before multiplying, keeping the remainder exact and bounded.
 	return uint64(ns/int64(time.Second))*frequency + uint64(ns%int64(time.Second))*frequency/uint64(time.Second), nil
 }
 

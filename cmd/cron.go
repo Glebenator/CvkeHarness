@@ -52,7 +52,6 @@ func defaultCronOpener(cmd *cobra.Command) (*cronRuntime, error) {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Reading the crontab offline without loading the harness config.")
 		return &cronRuntime{client: client, closeFn: func() {}}, nil
 	}
-	// Reads can skip a broken config; say how.
 	offlineHint := func(err error) error {
 		if cmd.Flags().Lookup("offline") == nil {
 			return err
@@ -214,7 +213,6 @@ func runCronMutation(cmd *cobra.Command, open cronOpener, action, hintName, cmdS
 		}
 	}
 	shellOpts := shell.Options{Dir: rt.workDir, Home: rt.home, Protected: protected.New(rt.home)}
-	// Classify before reading crontab so policy-denied commands refuse without spawning a process.
 	effects, reasons, denyErr := tools.ClassifySystemCron(policy, shellOpts, action, cmp.Or(hintName, "crontab"), cmdStr, rt.isRoot)
 	if denyErr != nil {
 		warnAudit(rt.auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Kind: authority.AuditToolDenied, ActionKind: tools.SystemCronManageName, Target: safeLine(cmp.Or(hintName, "crontab")), Decision: string(sp.DecisionDeny), Reason: safeLine(denyErr.Error())}))

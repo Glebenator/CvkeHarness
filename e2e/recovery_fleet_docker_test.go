@@ -18,13 +18,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Three disposable containers share an owned internal Docker network. They
-// expose no ports, mounts, host credentials or Docker socket. Targets receive
-// only OpenSSH's required setuid/setgid/chroot capabilities, not host privileges.
-// Each target is enrolled with the authorized_keys line "recovery fleet
-// enroll-snippet" generates, so every session is forced into fleet-dispatch;
-// no shell or wrapper runs on a target. This is container evidence for
-// pinned SSH dispatch; reboot remains VM-tested.
 func TestRecoveryDockerFleet(t *testing.T) {
 	const image = "cvkeharness-recovery-vm:alpine323"
 	docker := func(input []byte, args ...string) ([]byte, error) {
@@ -83,7 +76,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 	}
 	must("exec", controller, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/state/client-key")
 	controllerIP := strings.TrimSpace(string(must("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", controller)))
-	// The supported enrolment path: the controller prints the exact line.
 	snippet, err := exec.Command("docker", "exec", controller, "/cvkeharness", "recovery", "fleet", "enroll-snippet", "--from", controllerIP, "--key", "/state/client-key.pub").Output()
 	if err != nil {
 		t.Fatalf("enroll-snippet: %v", err)
@@ -92,9 +84,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 	if want := `restrict,command="/usr/local/bin/cvkeharness recovery fleet-dispatch",from="` + controllerIP + `" ssh-ed25519 `; !strings.HasPrefix(enrolled, want) || strings.Count(enrolled, "\n") != 0 {
 		t.Fatalf("enroll snippet %q", snippet)
 	}
-	// A target applies its own policy to controller requests and delegates
-	// them only with remote.mutations: allow (see README "What enrolling a
-	// controller delegates"); targetYAMLWith builds the variants.
 	targetYAMLWith := func(remoteMutations string) []byte {
 		c := config.DefaultConfig()
 		c.Recovery = &recovery.Config{Roots: []string{"/lab"}}
@@ -107,22 +96,14 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		return b
 	}
 	targetYAML := targetYAMLWith("allow")
-	// The default (reasonable) policy, unchanged: fleet needs no credential
-	// access override.
 	cfg := config.DefaultConfig()
 	cfg.Recovery = &recovery.Config{}
 	cfg.Recovery.Fleet.Limits = recovery.DefaultFleetLimits()
 	for i, c := range containers[1:] {
-		// Reuse only the pinned guest's installed OpenSSH payload in the owned
-		// container; no package downloads or image/host changes are needed.
 		must("exec", c, "sh", "-c", "cp /guest/usr/sbin/sshd /usr/sbin/sshd; cp -a /guest/usr/lib/ssh /usr/lib/; cp /guest/etc/passwd /etc/passwd; cp /guest/etc/group /etc/group; cp /guest/etc/shadow /etc/shadow")
 		write(c, "/state/authorized_keys", []byte(enrolled+"\n"))
 		write(c, "/root/.cvkeharness/config.yaml", targetYAML)
 		must("exec", c, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/state/host-key")
-		// PermitUserEnvironment admits only the lab binary's fault switch, so
-		// a test can make the real dispatcher die after its engine commits
-		// (an actual lost acknowledgement) by adding environment= to the
-		// enrolled line.
 		write(c, "/state/sshd_config", []byte("Port 2222\nListenAddress 0.0.0.0\nHostKey /state/host-key\nPidFile /state/sshd.pid\nAuthorizedKeysFile /state/authorized_keys\nPermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowUsers root\nAllowTcpForwarding no\nX11Forwarding no\nUseDNS no\nPermitUserEnvironment CVKE_RECOVERY_FAULT\n"))
 		must("exec", c, "/usr/sbin/sshd", "-t", "-f", "/state/sshd_config")
 		must("exec", "-d", c, "/usr/sbin/sshd", "-D", "-e", "-f", "/state/sshd_config")
@@ -142,9 +123,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 	}
 	saveConfig := func() { b, _ := yaml.Marshal(cfg); write(controller, "/root/.cvkeharness/config.yaml", b) }
 	saveConfig()
-	// The controller keeps its state in /state (its fleet key and
-	// known-hosts must live in the protected state directory); targets use
-	// the default ~/.cvkeharness/state.db, which is what fleet-dispatch opens.
 	cli := func(container, fault string, args ...string) ([]byte, error) {
 		a := []string{"exec"}
 		if fault != "" {
@@ -157,12 +135,8 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		}
 		return docker(nil, append(a, args...)...)
 	}
-	// sshTarget opens one session to target i with the pinned controller
-	// key and host key, requesting remote (which the enrolled line forces
-	// into fleet-dispatch whatever it is).
 	sshTarget := func(from string, i int, remote string) ([]byte, error) {
 		h := cfg.Recovery.Fleet.Hosts[i]
-		// stdout only: the dispatcher's refusal also writes a line to stderr.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		return exec.CommandContext(ctx, "docker", "exec", from, "/usr/bin/ssh", "-F", "none", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+h.KnownHostsFile, "-o", "HostKeyAlias="+h.ExpectedTarget, "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=5", "-i", "/state/client-key", "-p", "2222", "-l", "root", "--", h.Address, remote).Output()
@@ -177,10 +151,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		}
 		return b, out, err
 	}
-	// writePlans seeds /lab/<name> on every target (lab setup, not a
-	// recovery step) and writes the controller's reviewed host plans. No
-	// target is prepared out of band: each target's own executor prepares
-	// its plan when the controller sends it over the pinned transport.
 	writePlans := func(testName string, rollout ...recovery.FleetRollout) {
 		var plans []recovery.FleetPrepareRequest
 		for i, c := range containers[1:] {
@@ -208,7 +178,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		}
 		return b
 	}
-	// diag runs a typed diagnostic through the controller CLI.
 	diag := func(args ...string) (recovery.FleetDiagnostic, []byte, error) {
 		out, err := exec.Command("docker", append([]string{"exec", controller, "/cvkeharness", "recovery", "--state", "/state/state.db", "fleet"}, args...)...).Output()
 		var d recovery.FleetDiagnostic
@@ -256,7 +225,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		if _, err = docker(nil, "exec", containers[1], "test", "-e", "/lab/owned"); err == nil {
 			t.Fatal("an injected command ran on the target")
 		}
-		// from= binds the key to the controller's address.
 		key := must("exec", controller, "cat", "/state/client-key")
 		write(containers[2], "/state/client-key", key)
 		write(containers[2], cfg.Recovery.Fleet.Hosts[0].KnownHostsFile, must("exec", controller, "cat", cfg.Recovery.Fleet.Hosts[0].KnownHostsFile))
@@ -267,8 +235,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 	})
 	t.Run("disconnect_after_apply_stops_second_target", func(t *testing.T) {
 		b := prepareBatch("disconnect")
-		// The lab binary's dispatcher exits right after its engine commits,
-		// before answering: the controller never sees the acknowledgement.
 		write(containers[1], "/state/authorized_keys", []byte(`environment="CVKE_RECOVERY_FAULT=committed",`+enrolled+"\n"))
 		_, out, err := batchCLI("", "apply", b.ID, "--confirm", b.Digest)
 		if err == nil {
@@ -385,8 +351,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		if d, out, err = diag("diag-fingerprint", "host0", "/etc/shadow"); err == nil || d.Status != recovery.FleetFailed || d.Code != recovery.CodeDiagFailed || d.File != nil {
 			t.Fatalf("fingerprint outside the target's roots %v %s", err, out)
 		}
-		// The lab targets run no systemd: the live answer is the typed
-		// "unsupported" status, never a guess.
 		for _, args := range [][]string{{"diag-service", "host1", "sshd.service"}, {"diag-logs", "host1", "sshd.service", "--lines", "20"}} {
 			if d, out, err = diag(args...); err == nil || d.Status != recovery.FleetRefused || d.Code != recovery.CodeUnsupported || d.Host != "host1" {
 				t.Fatalf("%v on a non-systemd target: %v %s", args, err, out)
@@ -418,7 +382,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 			b, out, err := batchCLI("", "apply", b.ID, "--confirm", b.Digest)
 			done <- result{b, out, err}
 		}()
-		// During host0's soak, another writer changes the applied file.
 		deadline := time.Now().Add(20 * time.Second)
 		for {
 			if got, _ := docker(nil, "exec", containers[1], "cat", "/lab/drift"); string(got) == "changed" {
@@ -442,14 +405,12 @@ func TestRecoveryDockerFleet(t *testing.T) {
 			t.Fatalf("summary %q", b.Summary)
 		}
 		assertFile(1, "drift", "original")
-		// The drifted file is a conflicting writer: recovery preserves it.
 		if _, _, err = batchCLI("", "recover", b.ID, "--confirm", b.Digest); err == nil {
 			t.Fatal("recovery overwrote the drifted file")
 		}
 		assertFile(0, "drift", "drifted")
 	})
 	t.Run("soak_gate_uncertain_service_halts_and_recovers", func(t *testing.T) {
-		// No systemd on the lab targets: the unit probe is uncertain.
 		b := prepareBatch("uncertain", recovery.FleetRollout{SoakSeconds: 1, HealthUnit: "sshd.service"})
 		if _, out, err := batchCLI("", "apply", b.ID, "--confirm", b.Digest); err == nil {
 			t.Fatalf("uncertain health gate passed: %s", out)
@@ -481,7 +442,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 	t.Run("wrong_host_key_and_executor_identity", func(t *testing.T) {
 		entry := prepareBatch("identity").Plan.Entries[0].Operation
 		saved := cfg.Recovery.Fleet.Hosts[0]
-		// Point host0 at host1 but retain host0's exact pinned identity/key.
 		cfg.Recovery.Fleet.Hosts[0].Address = cfg.Recovery.Fleet.Hosts[1].Address
 		saveConfig()
 		if _, _, err := batchCLI("", "prepare", "--request", "/state/batch.json"); err == nil {
@@ -493,8 +453,6 @@ func TestRecoveryDockerFleet(t *testing.T) {
 		if err == nil || !bytes.Contains(out, []byte("executor identity")) {
 			t.Fatalf("target-side identity guard missing %v %s", err, out)
 		}
-		// The dispatcher's guard: a request naming another executor is
-		// refused before the engine acts.
 		out, err = docker(nil, "exec", "-e", "SSH_ORIGINAL_COMMAND=cvke-fleet/1 apply "+cfg.Recovery.Fleet.Hosts[1].ExpectedTarget+" "+entry.ID+" "+entry.Digest, containers[1], "/usr/local/bin/cvkeharness", "recovery", "fleet-dispatch")
 		if err == nil || !bytes.Contains(out, []byte(recovery.CodeTargetMismatch)) {
 			t.Fatalf("dispatcher identity guard missing %v %s", err, out)

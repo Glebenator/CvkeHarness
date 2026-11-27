@@ -13,9 +13,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// Hostile bytes that reach a card through the tools' real inputs (the
-// state the engine, systemd or the package manager reports), not by
-// overwriting fields after review, must render inert (M7).
 const ingressSecret = "s209-ingress-secret-5c1e0d2f"
 
 var ingressHostile = "\x1b[31m\x1b]8;;https://example.com\x1b\\link‮⁧" + ingressSecret
@@ -61,7 +58,6 @@ func TestTypedEffectCardsRealIngress(t *testing.T) {
 		t.Setenv("H", ingressHostile)
 		card := reviewCard(t, t.Context(), tool, json.RawMessage(`{"action":"reload","unit":"nginx.service"}`))
 		checkIngressRender(t, card)
-		// A hostile canonical name is refused, not shown as the subject.
 		writeFakeBin(t, bin, "systemctl", `printf 'Id=%s\nNames=nginx.service\nLoadState=loaded\nActiveState=active\n' "$H"`)
 		if _, err := tool.Review(t.Context(), json.RawMessage(`{"action":"reload","unit":"nginx.service"}`)); err == nil {
 			t.Fatal("a hostile unit Id was accepted")
@@ -78,8 +74,6 @@ func TestTypedEffectCardsRealIngress(t *testing.T) {
 	})
 }
 
-// Every mutating action of the three tools produces a complete card that
-// renders inert.
 func TestTypedEffectCardsEveryMutatingAction(t *testing.T) {
 	for _, args := range []string{`"action":"up"`, `"action":"up","services":["db"],"rollback_stateful":true`,
 		`"action":"restart","services":["web"]`, `"action":"stop"`} {

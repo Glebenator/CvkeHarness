@@ -20,17 +20,10 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// floorCase is a typed mutation the named profile allows outright. Only
-// confined reads and dry runs run on a policy allow alone; each of these
-// must be approved once, at its card's tier, with the grant consumed.
 type floorCase struct {
 	name    string
 	profile sp.Profile
-	// setup registers the tool over fake binaries and returns the steps
-	// before the mutation (zero-prompt reads and dry runs), the mutation's
-	// call builder (given the previous tool result) and a check that the
-	// mutation took effect.
-	setup func(t *testing.T, f *fixture) (tool string, before []string, mutation func(prev string) string, done func() bool)
+	setup   func(t *testing.T, f *fixture) (tool string, before []string, mutation func(prev string) string, done func() bool)
 }
 
 var floorCases = []floorCase{
@@ -167,13 +160,6 @@ func floorFixture(t *testing.T, c floorCase, overrides map[string]string) (*fixt
 
 var askChanges = map[string]string{sp.SettingAllowedChanges: sp.AllowedChangesAsk}
 
-// TestPolicyAllowedMutationsNeedApproval: a policy allow is not an
-// approval while approval.allowed_changes is ask (pinned here, since minimal
-// ships run). Under minimal and less_strict the typed mutations below are
-// allowed by the profile, yet each is put to the operator once, runs only
-// with a consumed single-use grant, and an unattended run queues it instead
-// of running it. Their reads and dry runs (package plan, recovery list and
-// prepare) still run with no prompt.
 func TestPolicyAllowedMutationsNeedApproval(t *testing.T) {
 	for _, c := range floorCases {
 		t.Run(c.name+"/attended", func(t *testing.T) {
@@ -220,9 +206,6 @@ func TestPolicyAllowedMutationsNeedApproval(t *testing.T) {
 	}
 }
 
-// TestVerifiedReadRule pins which allowed calls skip the prompt: only
-// read-class effects from a local read-only tool, a declared read-only
-// call or a dry-run card.
 func TestVerifiedReadRule(t *testing.T) {
 	read := []sp.Effect{{Setting: sp.SettingReadCommands}}
 	for _, tc := range []struct {
@@ -244,9 +227,6 @@ func TestVerifiedReadRule(t *testing.T) {
 	}
 }
 
-// Item 5: the dispatcher keeps a fleet card's own target (the hosts), never
-// verifies it, and a PROD session still forces Tier 2 without lending the
-// targets its badge; any other tool's card names the session host.
 func TestFleetCardKeepsItsTargets(t *testing.T) {
 	f := newFixture(t, fixtureConfig{})
 	f.opts.Host, f.opts.Environment, f.opts.TargetVerified = "controller", "staging", true
@@ -269,8 +249,6 @@ func TestFleetCardKeepsItsTargets(t *testing.T) {
 	}
 }
 
-// I7c: the approval reason of an action whose output would taint a clean
-// unattended run says that approving it locks the rest of the run.
 func TestTaintLockWarningOnFirstTaintingApproval(t *testing.T) {
 	f := newFixture(t, fixtureConfig{})
 	f.opts.Unattended = true

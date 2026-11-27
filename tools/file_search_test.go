@@ -67,8 +67,6 @@ func TestFileSearchSkipsProtectedSilently(t *testing.T) {
 	if !strings.Contains(res.Output, "projects/readme.txt:1:") {
 		t.Errorf("ordinary match missing:\n%s", res.Output)
 	}
-	// ~/.ssh, ~/.cvkeharness, .env and *.key are all skipped by name, and
-	// silently: a count would reveal which directories hold credentials.
 	if strings.Contains(res.Output, "(protected)") || !strings.Contains(res.Output, protectedNote) {
 		t.Errorf("protected entries counted, or the fixed note missing:\n%s", res.Output)
 	}
@@ -117,7 +115,6 @@ func TestFileSearchCaps(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", s, res.Output)
 		}
 	}
-	// Output cap: many matching lines in one file.
 	var b strings.Builder
 	for i := 0; i < 900; i++ {
 		fmt.Fprintf(&b, "listen line %d with some padding to make it longer\n", i)

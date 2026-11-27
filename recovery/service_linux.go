@@ -26,7 +26,7 @@ func processStart(pid int) (string, int, error) {
 		return "", 0, fmt.Errorf("process is unavailable")
 	}
 	parent, err := strconv.Atoi(fields[1])
-	return fields[19], parent, err // /proc stat field 22, measured since boot
+	return fields[19], parent, err
 }
 
 func currentServiceMaster(s NGINXService) (ServiceProcess, error) {
@@ -94,8 +94,6 @@ func serviceWorkers(master ServiceProcess) (map[int]string, error) {
 }
 
 func signalService(p ServicePlan) error {
-	// pidfd binds the signal to this process, avoiding PID-reuse races. Older
-	// kernels that lack pidfd support fail closed rather than falling back.
 	fd, err := unix.PidfdOpen(p.Master.PID, 0)
 	if err != nil {
 		return fmt.Errorf("service adapter requires Linux pidfd support: %w", err)
@@ -116,7 +114,6 @@ func checkServiceCapability(p ServicePlan) error {
 	if err = verifyServiceIdentity(p); err != nil {
 		return err
 	}
-	// Signal 0 performs only kernel existence/permission checks.
 	if err = unix.PidfdSendSignal(fd, 0, nil, 0); err != nil {
 		return fmt.Errorf("service pidfd signaling is unavailable: %w", err)
 	}

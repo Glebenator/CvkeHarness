@@ -17,19 +17,14 @@ const (
 	maxCardAdvice = 1000
 )
 
-// SafeLine returns a single-line, secret-masked, terminal-sanitized string.
-// Masking runs before and after sanitization so a secret split by an escape
-// sequence is recognized once the sequence is stripped.
 func SafeLine(s string) string {
 	return secrets.Mask(termui.SanitizeLine(secrets.Mask(s)))
 }
 
-// SafeText returns a multi-line, secret-masked, terminal-sanitized string.
 func SafeText(s string) string {
 	return secrets.Mask(termui.Sanitize(secrets.Mask(s)))
 }
 
-// clipDisplay truncates plain single-line text to at most maxWidth cells.
 func clipDisplay(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return ""
@@ -43,8 +38,6 @@ func clipDisplay(s string, maxWidth int) string {
 	return ansi.Truncate(s, maxWidth, "…")
 }
 
-// wrapPlain wraps already-sanitized text so no line exceeds width display cells.
-// Tabs expand to 4 spaces; unbroken lines longer than width are hard-broken.
 func wrapPlain(s string, width int) []string {
 	if width <= 0 {
 		return []string{""}
@@ -58,7 +51,6 @@ func wrapPlain(s string, width int) []string {
 	return lines
 }
 
-// clampFrame ensures every physical line has display width <= width.
 func clampFrame(rendered string, width int) string {
 	if width <= 0 {
 		return ""
@@ -72,9 +64,6 @@ func clampFrame(rendered string, width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// cardLine, cardIdent and cardBlock render untrusted Effect Card fields
-// exactly as the CLI card does (approval.CleanLine / CleanIdent / CleanText),
-// capped to maxRunes.
 func cardLine(s string, maxRunes int) string {
 	return approval.CapRunes(approval.CleanLine(s), maxRunes)
 }
@@ -91,8 +80,6 @@ func cardBlock(s string, maxRunes int) string {
 	return approval.CapRunes(m, maxRunes)
 }
 
-// wrapRows wraps already-sanitised text to width w (prefix included) and
-// styles each row, so commands and next steps are never clipped.
 func wrapRows(prefix string, st lipgloss.Style, text string, w int) []string {
 	lines := wrapPlain(text, max(8, w-ansi.StringWidth(prefix)))
 	out := make([]string, len(lines))

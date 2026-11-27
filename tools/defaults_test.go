@@ -122,8 +122,6 @@ func TestDefaultRegistryOutputCapReachesTheShell(t *testing.T) {
 	}
 }
 
-// TestDefaultRegistryGivesRecoveryTheToolTimeout: recovery_fleet sizes the
-// rollouts it accepts to the agent's real per-tool deadline.
 func TestDefaultRegistryGivesRecoveryTheToolTimeout(t *testing.T) {
 	if !recovery.Supported() {
 		t.Skip("recovery is unsupported on this platform")

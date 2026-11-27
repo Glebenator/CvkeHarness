@@ -27,7 +27,7 @@ import (
 
 const (
 	composeManageName = "compose_manage"
-	composeSpecCap    = 512 << 10 // resolved spec cap (plan 2.5)
+	composeSpecCap    = 512 << 10
 	composeReviewTTL  = 15 * time.Minute
 	composeReadTO     = 30 * time.Second
 )
@@ -41,35 +41,28 @@ var (
 	composeFiles      = []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
 )
 
-// ComposeAllowlist names the exact items an operator lets past the safety
-// gate; the recommended policy list ID is given per field.
 type ComposeAllowlist struct {
-	Privileged     []string // compose.allow_privileged: services allowed privileged: true or a confinement-disabling security_opt
-	HostNamespaces []string // compose.allow_host_namespaces: services allowed pid/network_mode/ipc/userns_mode/uts/cgroup: host
-	CapAdd         []string // compose.allow_cap_add: capability names (without CAP_) allowed in cap_add
-	HostMounts     []string // compose.allow_host_mounts: exact host paths allowed as bind, volume-device or secret/config sources
-	Devices        []string // compose.allow_devices: exact host device paths allowed in devices
-	// ProjectRoots (compose.allow_project_roots) are exact project
-	// directories whose project may bind-mount its own subdirectories even
-	// though the directory lies in a system tree such as /opt or /var (where
-	// every other mount source stays host-critical). See projectRoot.
-	ProjectRoots []string
+	Privileged     []string
+	HostNamespaces []string
+	CapAdd         []string
+	HostMounts     []string
+	Devices        []string
+	ProjectRoots   []string
 }
 
-// ComposeManageConfig configures compose_manage.
 type ComposeManageConfig struct {
-	Policy      securitypolicy.EffectivePolicy // supplies limits.output_bytes
-	Authority   authority.Authority            // supplies live allowlists when set
-	Home        string                         // anchors the protected set; default os.UserHomeDir
-	Protected   *protected.Set                 // default protected.New(Home)
-	StateDir    string                         // harness state, never mountable; default Home/.cvkeharness
-	JournalDir  string                         // private dir for digest journals; default StateDir/compose-journal
-	Host        string                         // Effect Card host; default os.Hostname()
-	OutputBytes int                            // default Policy limits.output_bytes
-	WaitTimeout time.Duration                  // up --wait-timeout; default 120s, clamped to [5s, 10m]
-	TrustedPath []string                       // where docker is found, and the child PATH; default proc.TrustedPath()
-	Env         proc.EnvOptions                // Tier B passthrough (DOCKER_HOST, DOCKER_CONTEXT, ...)
-	GOOS        string                         // default runtime.GOOS
+	Policy      securitypolicy.EffectivePolicy
+	Authority   authority.Authority
+	Home        string
+	Protected   *protected.Set
+	StateDir    string
+	JournalDir  string
+	Host        string
+	OutputBytes int
+	WaitTimeout time.Duration
+	TrustedPath []string
+	Env         proc.EnvOptions
+	GOOS        string
 	Allow       ComposeAllowlist
 }
 
@@ -90,12 +83,12 @@ type composeManageArgs struct {
 }
 
 type composeManageTool struct {
-	*readEnv                   // home, protected set, safefs, output cap, trusted PATH, GOOS
+	*readEnv
 	stateDir, journalDir, host string
 	envOpts                    proc.EnvOptions
 	wait                       time.Duration
 	allow                      func() ComposeAllowlist
-	trees, rootTrees           []string // composeTrees and composeRootTrees; a test may add one
+	trees, rootTrees           []string
 	planReviews
 	apply chan struct{}
 }
@@ -106,10 +99,6 @@ var (
 	_ Prechecker = (*composeManageTool)(nil)
 )
 
-// NewComposeManage builds compose_manage: Docker Compose v2 through fixed
-// argv, gated on the resolved spec, with digest-pinned updates, a journal of
-// prior digests, automatic rollback of stateless services and
-// halt-and-notify for stateful ones.
 func NewComposeManage(cfg ComposeManageConfig) (Tool, error) {
 	out := cmp.Or(cfg.OutputBytes, cfg.Policy.Int(securitypolicy.SettingMaxOutputBytes))
 	tp := cfg.TrustedPath
@@ -132,7 +121,7 @@ func NewComposeManage(cfg ComposeManageConfig) (Tool, error) {
 		apply: make(chan struct{}, 1)}
 	t.journalDir = cmp.Or(cfg.JournalDir, filepath.Join(t.stateDir, "compose-journal"))
 	if real, err := filepath.EvalSymlinks(t.stateDir); err == nil {
-		t.stateDir = real // compared with resolved project and mount paths
+		t.stateDir = real
 	}
 	if !filepath.IsAbs(t.stateDir) || !filepath.IsAbs(t.journalDir) {
 		return nil, errors.New("compose_manage: state and journal directories must be absolute")
@@ -197,11 +186,6 @@ func (t *composeManageTool) parse(raw json.RawMessage) (composeManageArgs, error
 	return a, nil
 }
 
-// Effects declares, from the arguments alone, a container change per named
-// service (or the project), named <directory project>/<service>,
-// plus, for up, the registry traffic of digest resolution and pulls. plan
-// reads the engine through its credentialed socket and asks registries for
-// digests: declared as such, never DryRun or Confined.
 func (t *composeManageTool) Effects(raw json.RawMessage) ([]securitypolicy.Effect, error) {
 	a, err := t.parse(raw)
 	if err != nil {
@@ -234,9 +218,6 @@ type composeFileRef struct {
 	File string `json:"file"`
 }
 
-// composeSpec is what the tool reads of `docker compose config --format
-// json`; environment values (which may come from .env or an env_file) are
-// never decoded.
 type composeSpec struct {
 	Name     string                    `json:"name"`
 	Services map[string]composeService `json:"services"`
@@ -247,17 +228,15 @@ type composeSpec struct {
 	Configs map[string]composeFileRef `json:"configs"`
 }
 
-// composeServicePlan is one service's part of the plan; the exported fields
-// are bound into the plan digest.
 type composeServicePlan struct {
 	Name        string
 	State       string
 	ContainerID string
-	Action      string // create, update, adopt, start, restart, stop, unchanged
-	Prior       string // repo@sha256 the container runs ("" if none or unknown)
-	Target      string // repo@sha256 compose will run (up, plan)
-	Changing    bool   // the image digest changes
-	Stateful    bool   // changing, with a writable named volume or bind mount
+	Action      string
+	Prior       string
+	Target      string
+	Changing    bool
+	Stateful    bool
 	Writable    []string
 	health      bool
 }
@@ -265,10 +244,10 @@ type composeServicePlan struct {
 type composePlan struct {
 	a                       composeManageArgs
 	bin, dir, file, project string
-	envFile                 string           // the project .env the spec was resolved with, "" for none
-	snap                    *composeSnapshot // the private copy compose resolves from; close removes it
-	envs                    []composeEnvFile // every environment file the spec used (names for display)
-	mask                    envMasker        // masks their values in compose output and errors
+	envFile                 string
+	snap                    *composeSnapshot
+	envs                    []composeEnvFile
+	mask                    envMasker
 	spec                    composeSpec
 	targets                 []string
 	services                []composeServicePlan
@@ -276,7 +255,6 @@ type composePlan struct {
 	config                  []byte
 }
 
-// compose builds `docker compose --project-directory D -f F [-f extra] args`.
 func (p *composePlan) compose(extra string, args ...string) []string {
 	argv := []string{p.bin, "compose", "--project-directory", p.dir, "-f", p.file}
 	if extra != "" {
@@ -285,17 +263,12 @@ func (p *composePlan) compose(extra string, args ...string) []string {
 	return append(argv, args...)
 }
 
-// resolvedCompose uses the exact config the plan hashed and safety-checked.
-// The config is already interpolated, so no env file applies.
 func (p *composePlan) resolvedCompose(extra string, args ...string) []string {
 	argv := p.compose(extra, args...)
 	argv[5] = "-"
 	return append(append(slices.Clone(argv[:4]), "--env-file", os.DevNull), argv[4:]...)
 }
 
-// resolveArgv resolves the inspected compose bytes (on stdin) inside the
-// snapshot of the verified files, with its copy of the project .env, or
-// none (see composeSnapshot).
 func (p *composePlan) resolveArgv() []string {
 	argv := p.resolvedCompose("", "config", "--format", "json")
 	if p.snap != nil {
@@ -310,7 +283,6 @@ func (p *composePlan) resolveArgv() []string {
 	return argv
 }
 
-// close removes the plan's resolve snapshot; p may be nil.
 func (p *composePlan) close() {
 	if p != nil {
 		p.snap.close()
@@ -321,10 +293,6 @@ func (p *composePlan) affected() []composeServicePlan {
 	return slices.DeleteFunc(slices.Clone(p.services), func(s composeServicePlan) bool { return s.Action == "unchanged" })
 }
 
-// load validates the arguments, reads the project locally (source), then
-// resolves it with compose itself, from a snapshot of the exact bytes
-// inspected, and applies the gate. Only Review and Run reach it: both run
-// after the policy decision. The caller closes the returned plan.
 func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (p *composePlan, err error) {
 	a, err := t.parse(raw)
 	if err != nil {
@@ -356,7 +324,6 @@ func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (p *c
 	case pr.StdoutTruncated || len(pr.Stdout) > composeSpecCap:
 		return nil, composeRefusal(p.file, "the resolved compose spec is larger than 512 KB", errComposeRefused)
 	case pr.ExitCode() != 0:
-		// Every file compose could read was opened and checked by source.
 		return nil, fmt.Errorf("compose_manage: docker compose config failed (exit %d): %s", pr.ExitCode(), clipHead(p.mask.mask(string(pr.Stderr)), 1024))
 	case json.Unmarshal(pr.Stdout, &p.spec) != nil || !composeProject.MatchString(p.spec.Name) || len(p.spec.Services) == 0:
 		return nil, fmt.Errorf("compose_manage: the resolved spec is not valid JSON with a project name and services")
@@ -386,8 +353,6 @@ func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (p *c
 	return p, t.gate(p)
 }
 
-// plan resolves what the action does to each target service and the digest
-// that binds Review to Run. The caller closes the returned plan.
 func (t *composeManageTool) plan(ctx context.Context, raw json.RawMessage) (_ *composePlan, err error) {
 	p, err := t.load(ctx, raw)
 	if err != nil {
@@ -437,7 +402,7 @@ func (t *composeManageTool) plan(ctx context.Context, raw json.RawMessage) (_ *c
 			case sp.Changing:
 				sp.Action = "update"
 			case cur.Image != sp.Target:
-				sp.Action = "adopt" // same digest, now pinned by digest: compose recreates the container
+				sp.Action = "adopt"
 			case !running:
 				sp.Action = "start"
 			default:
@@ -451,8 +416,6 @@ func (t *composeManageTool) plan(ctx context.Context, raw json.RawMessage) (_ *c
 	return p, nil
 }
 
-// Compare the running container against the reviewed spec with its current
-// image reference substituted. This isolates non-image configuration drift.
 func (t *composeManageTool) checkComposeConfig(ctx context.Context, p *composePlan, service string, cur composeState) error {
 	refuse := func(reason string) error {
 		return composeRefusal(p.project+"/"+service, reason+"; only image changes can be applied by this tool", errComposeRefused)
@@ -482,8 +445,6 @@ func composeConfigWithImage(config []byte, service, image string) ([]byte, error
 	return composeConfigWithImages(config, map[string]string{service: image})
 }
 
-// composeConfigWithImages returns config with the image of each named
-// service replaced; nothing else changes.
 func composeConfigWithImages(config []byte, images map[string]string) ([]byte, error) {
 	var spec, services map[string]json.RawMessage
 	if err := json.Unmarshal(config, &spec); err != nil {
@@ -506,13 +467,10 @@ func composeConfigWithImages(config []byte, images map[string]string) ([]byte, e
 
 type composeState struct {
 	ID, Service, Image, State, Health string
-	prior                             string   // repo@sha256 the container runs, "" if unknown
-	running                           []string // sha256 digests of the image the container actually runs
+	prior                             string
+	running                           []string
 }
 
-// states reads `docker compose ps --all --format json` (NDJSON or an array)
-// and the digest each container runs: docker inspect gives the image ID,
-// whose RepoDigests give repo@sha256.
 func (t *composeManageTool) states(ctx context.Context, p *composePlan) (map[string]composeState, error) {
 	pr, err := t.dockerInput(ctx, composeReadTO, composeSpecCap, p.config, p.resolvedCompose("", "ps", "--all", "--format", "json")...)
 	if err == nil && pr.ExitCode() != 0 {
@@ -535,8 +493,6 @@ func (t *composeManageTool) states(ctx context.Context, p *composePlan) (map[str
 		}
 	}
 	for svc, c := range m {
-		// The image the container really runs (its ID), not the reference
-		// compose was given: verification compares this.
 		var refs []string
 		if pr, err := t.docker(ctx, composeReadTO, 4096, p.bin, "inspect", "--format", "{{.Image}}", "--", c.ID); err == nil && pr.ExitCode() == 0 {
 			if img := strings.TrimSpace(string(pr.Stdout)); composeDigest.MatchString(img) {
@@ -555,7 +511,6 @@ func (t *composeManageTool) states(ctx context.Context, p *composePlan) (map[str
 	return m, nil
 }
 
-// repoDigests returns a local image's repo@sha256 RepoDigests entries.
 func (t *composeManageTool) repoDigests(ctx context.Context, bin, image string) []string {
 	var digests []string
 	pr, err := t.docker(ctx, composeReadTO, 1<<16, bin, "image", "inspect", "--format", "{{json .RepoDigests}}", "--", image)
@@ -565,7 +520,6 @@ func (t *composeManageTool) repoDigests(ctx context.Context, bin, image string) 
 	return slices.DeleteFunc(digests, func(d string) bool { return digestOf(d) == "" })
 }
 
-// preferRepo picks the entry of refs in the repository of want, else the first.
 func preferRepo(refs []string, want string) string {
 	if i := slices.IndexFunc(refs, func(d string) bool { return imageRepo(d) == imageRepo(want) }); i >= 0 {
 		return refs[i]
@@ -575,11 +529,6 @@ func preferRepo(refs []string, want string) string {
 	return ""
 }
 
-// resolveDigest pins image to repo@sha256. A reference with a digest is
-// kept; otherwise the registry is asked, read-only, with `docker buildx
-// imagetools inspect`, falling back to the local RepoDigests on hosts
-// without buildx or registry access. up runs exactly this reference, so what
-// the card shows is what compose pulls and starts.
 func (t *composeManageTool) resolveDigest(ctx context.Context, bin, image string) (string, error) {
 	if digestOf(image) != "" {
 		return image, nil
@@ -601,7 +550,6 @@ func digestOf(ref string) string {
 	return ""
 }
 
-// imageRepo strips the tag and digest from an image reference.
 func imageRepo(ref string) string {
 	ref, _, _ = strings.Cut(ref, "@")
 	if i := strings.LastIndexByte(ref, ':'); i > strings.LastIndexByte(ref, '/') {
@@ -610,10 +558,6 @@ func imageRepo(ref string) string {
 	return ref
 }
 
-// Precheck is local: it validates the arguments, reads the project through
-// safefs and inspects the compose file and every file it references. It
-// starts no process; compose itself runs only in Review and Run, after the
-// policy decision.
 func (t *composeManageTool) Precheck(raw json.RawMessage) error {
 	a, err := t.parse(raw)
 	if err != nil {
@@ -628,8 +572,6 @@ func (t *composeManageTool) Precheck(raw json.RawMessage) error {
 	return nil
 }
 
-// Review builds the Effect Card and binds the plan digest to the hash of the
-// exact argument bytes for Run.
 func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (approval.EffectCard, error) {
 	p, err := t.plan(ctx, raw)
 	if err != nil {
@@ -742,8 +684,6 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	return card, nil
 }
 
-// mutationArgv is the exact command Run executes for p (for plan, the read
-// that resolves it). up and named services act on the affected services only.
 func (t *composeManageTool) mutationArgv(p *composePlan) []string {
 	var svcs []string
 	if p.a.Action != "stop" || len(p.a.Services) > 0 {
@@ -767,8 +707,6 @@ func (t *composeManageTool) journalPath(p *composePlan, kind string) string {
 	return filepath.Join(t.journalDir, fmt.Sprintf("%s-%s.%s.json", p.project, hex.EncodeToString(p.digest[:6]), kind))
 }
 
-// Run takes the single-use review for these exact argument bytes, re-resolves
-// the plan and refuses when it differs; then it applies and verifies it.
 func (t *composeManageTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
 	if t == nil {
 		return Result{}, errNotConstructed
@@ -810,7 +748,6 @@ func (t *composeManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 	case len(p.affected()) == 0:
 		return t.result(p, header+"nothing to do", "", ""), nil
 	}
-	// Retention is maintenance of the mutating path: plan is a read.
 	if err := t.pruneComposeJournal(); err != nil {
 		return Result{}, err
 	}
@@ -828,17 +765,11 @@ func (t *composeManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 	return t.result(p, header+"verified", out, ""), nil
 }
 
-// composeExpect is the state verification requires of one service after a
-// command: running (on digest, when set; healthy where a health check
-// exists), stopped, or absent (no container at all).
 type composeExpect struct {
 	name, state, digest string
 	health              bool
 }
 
-// exec runs one mutating compose command with config on standard input,
-// then verifies want with compose ps and the image each container really
-// runs. It returns the command output and "" or why it failed.
 func (t *composeManageTool) exec(ctx context.Context, p *composePlan, argv []string, config []byte, label string, want []composeExpect) (string, string) {
 	pr, err := t.dockerInput(ctx, t.wait+3*time.Minute, t.outputBytes+maskSlack, config, argv...)
 	if err != nil {
@@ -875,14 +806,6 @@ func (t *composeManageTool) exec(ctx context.Context, p *composePlan, argv []str
 	return out, ""
 }
 
-// up journals the prior state of every affected service, runs compose with
-// the reviewed config, every image pinned to its digest, on standard input,
-// and verifies that each service runs the reviewed digest. On failure it
-// compensates on its own bounded context (the apply may have failed because
-// the call ran out of time): changed stateless (and opted-in stateful)
-// services go back to their journaled digests, new containers are removed,
-// newly started ones stopped; stateful services halt with the exact manual
-// rollback command.
 func (t *composeManageTool) up(ctx context.Context, p *composePlan, header string) (Result, error) {
 	pinned, prior, actions := map[string]string{}, map[string]any{}, map[string]any{}
 	for _, s := range p.affected() {
@@ -1038,8 +961,6 @@ func (t *composeManageTool) pruneComposeJournal() error {
 	return nil
 }
 
-// writePrivate atomically writes v as JSON, mode 0600, in the private
-// (0700) journal directory.
 func (t *composeManageTool) writePrivate(path string, v any) error {
 	if err := os.MkdirAll(t.journalDir, 0o700); err != nil {
 		return err
@@ -1085,10 +1006,6 @@ func planText(p *composePlan) string {
 	return b.String()
 }
 
-// result masks and caps the output. The header is the tool's own
-// structured summary; compose's output (registry and engine messages) is
-// third-party text, delimited, and taints the result when present. A
-// non-empty failure marks it Failed.
 func (t *composeManageTool) result(p *composePlan, header, body, failure string) Result {
 	if body = strings.TrimSpace(p.mask.mask(body)); body != "" {
 		body = untrustedHeader("docker compose") + body + untrustedFooter + "\n"
@@ -1101,10 +1018,6 @@ func (t *composeManageTool) result(p *composePlan, header, body, failure string)
 	return res
 }
 
-// docker runs one fixed argv (argv[0] is the resolved docker binary) under
-// proc Tier B: sanitized environment plus the operator's passthrough, the
-// trusted PATH, cwd /, no stdin, capped output, group kill on timeout. On
-// error the returned result is an empty, failed one.
 func (t *composeManageTool) docker(ctx context.Context, timeout time.Duration, capBytes int, argv ...string) (*proc.Result, error) {
 	return t.dockerInput(ctx, timeout, capBytes, nil, argv...)
 }
@@ -1126,8 +1039,6 @@ func (t *composeManageTool) dockerInput(ctx context.Context, timeout time.Durati
 	return pr, nil
 }
 
-// shellJoin renders argv for display and copy-paste, single-quoting every
-// argument that is not plainly safe.
 func shellJoin(argv []string) string {
 	out := slices.Clone(argv)
 	for i, s := range out {

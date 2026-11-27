@@ -11,40 +11,12 @@ import (
 	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
-// Ancestor trust rule (plan 2.4, review finding C1).
-//
-// Whoever can write a directory can replace anything inside it, so a private
-// 0700 directory is only private if every directory above it is too. Before
-// the config directory, the secrets directory, a file:// secret or an
-// exec:// helper is used, every directory from the filesystem root down to
-// it must be owned by root or the current uid and must not be group- or
-// other-writable. Shared sticky directories such as /tmp fail this rule on
-// purpose: the sticky bit stops other users deleting entries, not creating
-// look-alikes before you do. The home directory chain normally passes.
-//
-// The walk is descriptor-relative (internal/safefs with RefuseSymlinks):
-// each component is examined through the already-verified parent, so once a
-// directory has passed, nobody but root or the operator can change what its
-// entries point to. Symlinks above the target are resolved first and the
-// resulting real path is walked; the target directory itself, and the files
-// opened in it, must not be symlinks.
-//
-// On Windows ownership and mode are not checked (there are no POSIX modes);
-// safefs still refuses every reparse point on the path.
-
-// trustedRoots is a test seam: directories at or above one of these paths
-// are not ownership/mode checked (the shared system temp dir in tests).
-// Production code leaves it nil, so the whole chain is checked.
 var trustedRoots []string
 
-// trustedDir is a verified, open directory.
 type trustedDir struct {
 	*safefs.Dir
-	// path is the real path that was verified.
-	path string
-	// info describes the directory itself, read through its verified parent.
-	info fs.FileInfo
-	// chain holds the open ancestors (Windows pins them against renames).
+	path  string
+	info  fs.FileInfo
 	chain []*safefs.Dir
 }
 
@@ -62,7 +34,6 @@ func (t *trustedDir) Close() error {
 	return err
 }
 
-// coveredByTrustedRoot reports whether p is a trusted root or above one.
 func coveredByTrustedRoot(p string) bool {
 	for _, root := range trustedRoots {
 		if p == root || strings.HasPrefix(root, strings.TrimSuffix(p, string(filepath.Separator))+string(filepath.Separator)) {
@@ -72,11 +43,6 @@ func coveredByTrustedRoot(p string) bool {
 	return false
 }
 
-// openTrustedDir resolves dir's ancestors, verifies every directory above
-// dir with checkAncestorDir, and opens dir itself without following a
-// symlink. It does not judge dir's own owner or mode: callers apply the
-// rule that fits (0700 for the config dir, the ancestor rule for a secret's
-// directory). Errors keep fs.ErrNotExist and safefs.ErrSymlink in the chain.
 func openTrustedDir(dir string) (*trustedDir, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, fmt.Errorf("%s must be an absolute path", dir)
@@ -87,8 +53,6 @@ func openTrustedDir(dir string) (*trustedDir, error) {
 		return nil, fmt.Errorf("%s is the filesystem root; use a dedicated directory", dir)
 	}
 
-	// Resolve symlinks strictly above dir. Whatever this finds is re-walked
-	// below with symlinks refused, so a swap in between fails closed.
 	resolver, err := safefsUnguarded(false).OpenDir(parent)
 	if err != nil {
 		return nil, err
@@ -161,13 +125,8 @@ func openTrustedDir(dir string) (*trustedDir, error) {
 	return td, nil
 }
 
-// untrustedAncestorHint is appended to every ancestor-rule failure.
 const untrustedAncestorHint = "every directory above the CvkeHarness config, its secrets and exec:// helpers must be owned by you or root and not writable by group or others (shared or sticky directories such as /tmp are not allowed)"
 
-// openTrustedFile opens path for reading after verifying its directory with
-// openTrustedDir and the ancestor rule, refusing a symlink, a non-regular
-// file and a file with more than one hard link. what names the file in
-// errors ("secret file", "config file").
 func openTrustedFile(path, what string) (*safefs.File, *trustedDir, error) {
 	td, err := openTrustedDir(filepath.Dir(path))
 	if err != nil {
@@ -187,7 +146,6 @@ func openTrustedFile(path, what string) (*safefs.File, *trustedDir, error) {
 	return f, td, nil
 }
 
-// describeOpenError turns safefs and walk errors into operator guidance.
 func describeOpenError(what, path string, err error) error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

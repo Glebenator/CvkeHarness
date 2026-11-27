@@ -15,10 +15,6 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// TestServiceManageSystemdE2E exercises service_manage against a real running
-// systemd PID 1 instance using a throwaway unit. It is build-tagged with "e2e"
-// and gated on CVKE_SYSTEMD_E2E=1 so it never touches a host's real services
-// during ordinary test runs.
 func TestServiceManageSystemdE2E(t *testing.T) {
 	if os.Getenv("CVKE_SYSTEMD_E2E") != "1" {
 		t.Skip("set CVKE_SYSTEMD_E2E=1 inside a systemd container to run")
@@ -73,19 +69,16 @@ WantedBy=multi-user.target
 	}
 	ctx := context.Background()
 
-	// 1. daemon-reload so systemd sees the throwaway unit.
 	res, err := tool.Run(ctx, json.RawMessage(`{"action":"daemon-reload"}`))
 	if err != nil {
 		t.Fatalf("daemon-reload: %v (out=%s)", err, res.Output)
 	}
 
-	// 2. start -> verified active (running).
 	res, err = tool.Run(ctx, json.RawMessage(`{"action":"start","unit":"`+unit+`"}`))
 	if err != nil || !strings.Contains(res.Output, "verified: active (running)") {
 		t.Fatalf("start: err=%v out=%s", err, res.Output)
 	}
 
-	// 3. Review before restart shows live active state.
 	card, err := tool.(Reviewer).Review(ctx, json.RawMessage(`{"action":"restart","unit":"`+unit+`"}`))
 	if err != nil {
 		t.Fatalf("Review(restart): %v", err)
@@ -94,31 +87,26 @@ WantedBy=multi-user.target
 		t.Errorf("Review before state = %+v, want active (running)", card.Changes)
 	}
 
-	// 4. restart -> verified active (running).
 	res, err = tool.Run(ctx, json.RawMessage(`{"action":"restart","unit":"`+unit+`"}`))
 	if err != nil || !strings.Contains(res.Output, "verified: active (running)") {
 		t.Fatalf("restart: err=%v out=%s", err, res.Output)
 	}
 
-	// 5. enable -> verified enabled.
 	res, err = tool.Run(ctx, json.RawMessage(`{"action":"enable","unit":"`+unit+`"}`))
 	if err != nil || !strings.Contains(res.Output, "enabled") {
 		t.Fatalf("enable: err=%v out=%s", err, res.Output)
 	}
 
-	// 6. disable -> verified disabled.
 	res, err = tool.Run(ctx, json.RawMessage(`{"action":"disable","unit":"`+unit+`"}`))
 	if err != nil || !strings.Contains(res.Output, "disabled") {
 		t.Fatalf("disable: err=%v out=%s", err, res.Output)
 	}
 
-	// 7. stop -> verified inactive (dead).
 	res, err = tool.Run(ctx, json.RawMessage(`{"action":"stop","unit":"`+unit+`"}`))
 	if err != nil || !strings.Contains(res.Output, "verified: inactive (dead)") {
 		t.Fatalf("stop: err=%v out=%s", err, res.Output)
 	}
 
-	// 8. Failing unit -> Run returns error + failed state (and journal tail when journald is running).
 	const failUnit = "cvkeharness-e2e-fail.service"
 	failPath := filepath.Join("/etc/systemd/system", failUnit)
 	failContent := `[Unit]

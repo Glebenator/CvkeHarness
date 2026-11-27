@@ -2,8 +2,6 @@
 
 package proc
 
-// Compile-verified only: this file has not been run on Windows.
-
 import (
 	"errors"
 	"fmt"
@@ -19,10 +17,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// platform holds the Job Object that owns the child and its descendants and
-// a handle to the child. Access is serialized by Process.mu, except that
-// waitExit reads h, which is set before Start returns and closed only by
-// release after waitExit.
 type platform struct {
 	job windows.Handle
 	h   windows.Handle
@@ -34,13 +28,9 @@ func hardenAttr(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	// CREATE_SUSPENDED: the child runs no instruction until attach has put
-	// it in the job, so it cannot spawn a descendant outside it.
 	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_SUSPENDED
 }
 
-// attach puts the suspended child in a fresh KILL_ON_JOB_CLOSE job and then
-// resumes it. On failure the child is terminated before any of its code ran.
 func (pl *platform) attach(p *os.Process) (err error) {
 	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|
 		windows.PROCESS_SUSPEND_RESUME|windows.SYNCHRONIZE, false, uint32(p.Pid))
@@ -81,9 +71,6 @@ func (pl *platform) attach(p *os.Process) (err error) {
 	return nil
 }
 
-// waitExit blocks until the child's process handle is signaled. The handle
-// keeps the process object (and pid) alive, so the job kill that follows
-// cannot hit a recycled process.
 func (pl *platform) waitExit(*os.Process) bool {
 	if pl.h == 0 {
 		return false
@@ -94,7 +81,7 @@ func (pl *platform) waitExit(*os.Process) bool {
 
 func (pl *platform) release() {
 	if pl.job != 0 {
-		_ = windows.CloseHandle(pl.job) // KILL_ON_JOB_CLOSE ends stragglers
+		_ = windows.CloseHandle(pl.job)
 		pl.job = 0
 	}
 	if pl.h != 0 {
@@ -105,7 +92,6 @@ func (pl *platform) release() {
 
 func exitSignal(*os.ProcessState) string { return "" }
 
-// killExited is kill: a Job Object has no exiting-member EPERM case.
 func (pl *platform) killExited(p *os.Process) error { return pl.kill(p) }
 
 func (pl *platform) kill(p *os.Process) error {
@@ -123,8 +109,6 @@ func (pl *platform) kill(p *os.Process) error {
 	return nil
 }
 
-// checkEnvPlatform requires an explicit SYSTEMROOT: without one, os/exec
-// copies the parent's value into the child.
 func checkEnvPlatform(env []string) error {
 	for _, kv := range env {
 		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "SYSTEMROOT") && v != "" {
@@ -164,14 +148,10 @@ var (
 	identityNames = []string{"USERPROFILE", "USERNAME"}
 )
 
-// Windows variable names are case-insensitive.
 func envKey(name string) string { return strings.ToUpper(name) }
 
 const envNameExtra = "()"
 
-// fixedVars sets the system variables from the OS rather than the parent
-// environment (GetSystemWindowsDirectory is the shared Windows directory
-// even under Terminal Services).
 func fixedVars() ([][2]string, error) {
 	win, err := windows.GetSystemWindowsDirectory()
 	if err != nil {
@@ -203,8 +183,6 @@ func identityVars() [][2]string {
 	return out
 }
 
-// candidates tries the name as given and with .exe/.com; .bat/.cmd are
-// excluded because they run through cmd.exe.
 func candidates(path string) []string {
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext == ".exe" || ext == ".com" {
@@ -218,12 +196,8 @@ func isExecutable(path string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// systemOwned is not implemented on Windows (it would need owner-SID and
-// DACL checks on every path component); it fails closed.
 func systemOwned(string) bool { return false }
 
-// checkCallerTempDir requires a real directory (not a symlink, junction or
-// other reparse point). Privacy relies on the per-user TEMP ACL.
 func checkCallerTempDir(dir string) error {
 	fi, err := os.Lstat(dir)
 	if err != nil {
@@ -235,6 +209,4 @@ func checkCallerTempDir(dir string) error {
 	return nil
 }
 
-// checkTempRoot requires a plain directory; privacy relies on the per-user
-// TEMP directory's ACL, which is not inspected here.
 func checkTempRoot(dir string) error { return checkCallerTempDir(dir) }

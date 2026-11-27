@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// The protection rules apply to what was actually opened, not only to the
-// spelling: a parent handle that is (or lies inside) a protected asset
-// directory is refused whatever path it was reached by.
 func TestOpenedHandleIsCheckedAgainstProtectedIdentities(t *testing.T) {
 	e, root := fixture(t)
 	ids := e.protectedIDs()
@@ -21,8 +18,6 @@ func TestOpenedHandleIsCheckedAgainstProtectedIdentities(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer state.Close()
-	// The spelled path is an ordinary reviewed path inside the root; the
-	// handle is the state directory.
 	if err := e.verifyHandle(ids, state, filepath.Join(root, "config"), Fingerprint{}); err == nil || !strings.Contains(err.Error(), "protected") {
 		t.Fatalf("state directory handle accepted: %v", err)
 	}
@@ -42,8 +37,6 @@ func TestOpenedHandleIsCheckedAgainstProtectedIdentities(t *testing.T) {
 	if err := e.verifyHandle(ids, target, filepath.Join(root, "config"), Fingerprint{}); err != nil {
 		t.Fatalf("ordinary target refused: %v", err)
 	}
-	// A target file whose identity is the running executable is refused
-	// even when its path differs.
 	exe := filepath.Join(root, "cvkeharness")
 	put(t, exe, "fixture executable")
 	e.executable = filepath.Join(root, "elsewhere", "cvkeharness")
@@ -62,9 +55,6 @@ func TestOpenedHandleIsCheckedAgainstProtectedIdentities(t *testing.T) {
 	}
 }
 
-// On a case-insensitive volume a case variant reaches the running
-// executable while its spelling differs from the recorded path; the
-// identity check refuses it.
 func TestExecutableCaseVariantRefused(t *testing.T) {
 	e, root := fixture(t)
 	dir := filepath.Join(root, "bin")
@@ -84,8 +74,6 @@ func TestExecutableCaseVariantRefused(t *testing.T) {
 	content(t, exe, "fixture executable")
 }
 
-// Private directories descend from a state directory nobody else can
-// write; otherwise another principal could rename entries mid-creation.
 func TestPrivateDirectoriesRequireSecureStateDirectory(t *testing.T) {
 	e, _ := fixture(t)
 	state := filepath.Dir(e.assets)
@@ -98,8 +86,6 @@ func TestPrivateDirectoriesRequireSecureStateDirectory(t *testing.T) {
 	}
 }
 
-// A symlink planted as a private directory is never followed, and nothing
-// is created where it points.
 func TestPrivateDirectoryCreationNeverFollowsSymlinks(t *testing.T) {
 	e, root := fixture(t)
 	elsewhere := t.TempDir()
@@ -119,8 +105,6 @@ func TestPrivateDirectoryCreationNeverFollowsSymlinks(t *testing.T) {
 	}
 }
 
-// Offline recovery restores within the scope reviewed at preparation even
-// after the operator narrows the allowed roots (apply is refused).
 func TestRecoveryKeepsOriginalScopeAfterRootsNarrowed(t *testing.T) {
 	e, root := fixture(t)
 	ctx := context.Background()

@@ -12,7 +12,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// uniqueLiteral returns a fresh literal no other test can contain.
 func uniqueLiteral(t *testing.T) string {
 	t.Helper()
 	b := make([]byte, 8)
@@ -22,11 +21,6 @@ func uniqueLiteral(t *testing.T) string {
 	return "zqmask" + hex.EncodeToString(b)
 }
 
-// A secret resolved after an operation was prepared can match one of its
-// reviewed paths. The process-wide registry then masks that path in every
-// later write, but the immutable manifest was stored once at preparation
-// and no status transition may depend on it: an interrupted apply must
-// still reconcile and recover.
 func TestLaterSecretCannotBlockReconcileOrRecovery(t *testing.T) {
 	e, root := fixture(t)
 	marker := uniqueLiteral(t)
@@ -80,9 +74,6 @@ func TestLaterSecretCannotBlockReconcileOrRecovery(t *testing.T) {
 
 }
 
-// Preparation is the ingestion point: a plan whose stored form masking
-// would alter is refused there, with a clear message, before any asset or
-// journal row exists.
 func TestPrepareRefusesPlanMaskingWouldAlter(t *testing.T) {
 	e, root := fixture(t)
 	marker := uniqueLiteral(t)
@@ -98,9 +89,6 @@ func TestPrepareRefusesPlanMaskingWouldAlter(t *testing.T) {
 	}
 }
 
-// The same holds for a fleet batch: its immutable plan was stored when it
-// was prepared, and dispatch/repair evidence is written in a typed form
-// that a later registration cannot alter.
 func TestLaterSecretCannotBlockFleetRecovery(t *testing.T) {
 	f := makeFleet(t, 2)
 	b := f.prepare(t)
@@ -117,8 +105,6 @@ func TestLaterSecretCannotBlockFleetRecovery(t *testing.T) {
 	}
 	f.controller.fault = nil
 	content(t, f.paths[0], "changed")
-	// Every path of this test (targets and remote manifests) contains the
-	// per-test temporary directory name.
 	marker := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(f.paths[0]))))
 	if !secrets.RegisterLiteral(b.ID[:12]) || secrets.Mask(b.ID) == b.ID || !secrets.RegisterLiteral(marker) || secrets.Mask(f.paths[0]) == f.paths[0] {
 		t.Fatalf("literal %q not registered", marker)

@@ -225,7 +225,6 @@ func TestIntervalsMissedSlotsAndRunNow(t *testing.T) {
 		t.Fatal("queued a paused job")
 	}
 
-	// Simulate an invalid schedule already present in the database.
 	check(t, s.SetEnabled(ctx, j.ID, true, auth))
 	_, err = s.db.Exec(ctx, `UPDATE scheduler_jobs SET schedule='every 5s',next_run_at=? WHERE id=?`, clock.now().UnixNano(), j.ID)
 	check(t, err)
@@ -300,13 +299,11 @@ func TestBackoffHonoursCancellation(t *testing.T) {
 	select {
 	case err := <-done:
 		check(t, err)
-	case <-time.After(time.Minute): // the backoff is an hour
+	case <-time.After(time.Minute):
 		t.Fatal("worker waited out its backoff")
 	}
 }
 
-// TestIdleDaemonReportsRunning: a daemon with no job to lease is still
-// running; its own heartbeat says so until it stops or the heartbeat lapses.
 func TestIdleDaemonReportsRunning(t *testing.T) {
 	s, clock := setup(t)
 	status, err := s.Status(t.Context())
@@ -314,8 +311,6 @@ func TestIdleDaemonReportsRunning(t *testing.T) {
 	if status.DaemonRunning() {
 		t.Fatalf("no daemon yet: %+v", status.Daemons)
 	}
-	// A heartbeat that is not renewed in time no longer counts, and the
-	// next beat of any daemon prunes it.
 	check(t, s.beatDaemon(t.Context(), "stalled", "h", time.Minute))
 	clock.advance(2 * time.Minute)
 	status, err = s.Status(t.Context())
@@ -323,7 +318,6 @@ func TestIdleDaemonReportsRunning(t *testing.T) {
 	if status.DaemonRunning() {
 		t.Fatalf("lapsed heartbeat counted as running: %+v", status.Daemons)
 	}
-	// The stalled daemon's next beat brings it back.
 	check(t, s.beatDaemon(t.Context(), "stalled", "h", time.Minute))
 	status, err = s.Status(t.Context())
 	check(t, err)

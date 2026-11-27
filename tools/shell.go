@@ -27,11 +27,8 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// ShellActionKind is the Authority action kind of every shell grant.
 const ShellActionKind = "shell"
 
-// ShellConfig comes from the agent's resolved policy and operator settings.
-// In particular, use Config.EffectiveSandboxMode for the invocation's context.
 type ShellConfig struct {
 	Mode          config.SandboxMode
 	Sandbox       sandbox.Runner
@@ -39,57 +36,12 @@ type ShellConfig struct {
 	Protected     *protected.Set
 	ReadRoots     []string
 	Env           proc.EnvOptions
-	// Authority consumes the grant that authorizes each execution needing
-	// approval. Required.
-	Authority authority.Authority
-	// Principal is the identity grants are bound to (GrantScope.Principal).
-	// Empty means the current OS user name.
-	Principal string
-	// Host labels local approvals and their grant scopes. Empty uses localhost.
-	Host string
-	// OutputBytes, when positive, caps Result.Output below the policy's
-	// own output limit.
-	OutputBytes int
+	Authority     authority.Authority
+	Principal     string
+	Host          string
+	OutputBytes   int
 }
 
-// ShellTool runs shell commands under the operator's policy.
-//
-// # Contract with the agent loop
-//
-// For one model tool call with argument bytes args (pass the same bytes to
-// every step; GrantScope.Payload is those exact bytes):
-//
-//  1. Preflight(args) (or Precheck/Effects/Review, which call it). An error
-//     wrapping ErrNotApprovable (a *RefusalError) is a final refusal:
-//     report it to the model and never show an approval card. Any other
-//     error is an argument error, reported the same way.
-//  2. If ShellReview.NeedsApproval is false and the caller's own decision
-//     is allow, call Run(ctx, args): it is a confined read the policy
-//     allows outright (Card.Tier is Tier 0). When the caller's decision is
-//     ask anyway (a taint lock escalated it), approve and mint as in steps
-//     3-4 and call Run(WithGrantRequired(ctx), args): Run then consumes a
-//     grant for its fresh scope whatever its own preflight says.
-//  3. Otherwise show ShellReview.Card with GrantDigest set to
-//     Authority.ScopeDigest(ctx, ShellReview.Scope) and ask the broker. The
-//     card's Tier is at least Tier 1 whenever approval is needed.
-//  4. Only after the broker approves, Authority.MintGrant(ctx,
-//     ShellReview.Scope, ttl), then call Run(ctx, args).
-//  5. Run preflights args again, rebuilds the scope from that fresh
-//     preflight and consumes the matching grant exactly once
-//     (Authority.ConsumeGrant); only a consumed grant lets it execute. If
-//     anything the digest binds changed between review and run (the
-//     filesystem a path resolves through, the sandbox mode, the policy, the
-//     working directory or the bytes of args), the scope differs, nothing
-//     is consumed and Run returns shell.ErrApprovalRequired: start again at
-//     step 1 with a fresh review. A grant is single-use: a second Run, or a
-//     concurrent one, finds it spent and gets shell.ErrApprovalRequired.
-//
-// Nothing the model controls can supply or alter an approval: Run accepts
-// only a grant the Authority minted for the scope it derives itself.
-//
-// The effective policy is read from Authority.Policy() at every step, so a
-// reload changes decisions, limits and path protections immediately (and,
-// through the digest, invalidates grants minted under the old policy).
 type ShellTool struct {
 	engine    shell.Engine
 	authority authority.Authority
@@ -102,9 +54,6 @@ var _ Tool = (*ShellTool)(nil)
 var _ Reviewer = (*ShellTool)(nil)
 var _ Prechecker = (*ShellTool)(nil)
 
-// NewShellTool builds the shell tool. It refuses a configuration without an
-// Authority or whose protected set has no home directory (the set would
-// silently lack ~/.ssh, ~/.aws and the harness state).
 func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 	if cfg.Authority == nil {
 		return nil, errors.New("shell tool requires an Authority to consume approval grants")
@@ -118,7 +67,6 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 	if !filepath.IsAbs(cfg.WorkDir) {
 		return nil, errors.New("shell tool requires an absolute working directory")
 	}
-	// The classifier compares paths with these roots lexically.
 	cfg.WorkDir = filepath.Clean(cfg.WorkDir)
 	if cfg.Home != "" {
 		cfg.Home = filepath.Clean(cfg.Home)
@@ -161,15 +109,6 @@ func (*ShellTool) Name() string { return ShellActionKind }
 
 type grantRequiredKey struct{}
 
-// WithGrantRequired marks ctx so that ShellTool.Run consumes an Authority
-// grant for the scope of its fresh preflight even when that preflight says
-// no approval is needed. The agent loop sets it whenever its final decision
-// for the call was ask. The marker can only make Run stricter: without it
-// Run still consumes a grant whenever its own preflight needs approval.
-//
-// The typed read tools (log_inspect, service_inspect) also read it: a
-// diagnostic command that would run unconfined runs only when the call was
-// approved (see ReadConfig.Mode).
 func WithGrantRequired(ctx context.Context) context.Context {
 	return context.WithValue(ctx, grantRequiredKey{}, true)
 }
@@ -185,13 +124,11 @@ func allowedChange(ctx context.Context) [32]byte {
 	return v
 }
 
-// grantRequired reports whether ctx carries WithGrantRequired.
 func grantRequired(ctx context.Context) bool {
 	v, _ := ctx.Value(grantRequiredKey{}).(bool)
 	return v
 }
 
-// preflight runs the engine under the Authority's current policy.
 func (t *ShellTool) preflight(command string) (*shell.Execution, error) {
 	engine := t.engine
 	engine.Policy = t.authority.Policy()
@@ -235,30 +172,16 @@ func shellCommand(raw json.RawMessage) (string, error) {
 	return command, nil
 }
 
-// ShellReview binds the effects and card the agent reviews to the grant
-// scope Run will consume.
 type ShellReview struct {
-	Assessment shell.Assessment
-	Card       approval.EffectCard
-	// ExecutionDigest binds command bytes, expanded argv, execution mode,
-	// policy and resolved host paths; Scope.EffectDigest is its hex form.
+	Assessment      shell.Assessment
+	Card            approval.EffectCard
 	ExecutionDigest [32]byte
 	NeedsApproval   bool
-	// Scope is the Authority grant scope an approval must be minted for.
-	// It is meaningful whenever Preflight returned no error: an approval is
-	// needed when NeedsApproval is set, or when the caller marks Run with
-	// WithGrantRequired.
-	Scope authority.GrantScope
-	// Interpreter is the shell that interprets the approved bytes, or ""
-	// when the command is executed directly (no shell) or through sudo.
-	Interpreter string
-	// Taint is the taint label the command's output will carry once it
-	// runs as prepared ("" for none).
-	Taint string
+	Scope           authority.GrantScope
+	Interpreter     string
+	Taint           string
 }
 
-// Preflight classifies args against the host and builds the card and grant
-// scope. It never runs anything. See ShellTool for the full contract.
 func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
 	command, err := shellCommand(args)
 	if err != nil {
@@ -276,9 +199,6 @@ func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
 	return review, refusal(err)
 }
 
-// GrantScope returns the Authority scope an approval of args must be minted
-// for: the agent loop shows Authority.ScopeDigest(scope) on the card and
-// calls Authority.MintGrant(scope) once the operator approves.
 func (t *ShellTool) GrantScope(args json.RawMessage) (authority.GrantScope, error) {
 	review, err := t.Preflight(args)
 	if err != nil {
@@ -306,10 +226,6 @@ func (t *ShellTool) targetHost(analyzed string) string {
 	return analyzed
 }
 
-// refusal turns a preflight failure into the final, never-approvable
-// refusal the agent loop must not put on an approval card: policy denial
-// or hard stop, unavailable required sandbox, command missing from the
-// trusted PATH, refused privilege launcher, unavailable shell dialect.
 func refusal(err error) error {
 	if err == nil {
 		return nil
@@ -317,15 +233,11 @@ func refusal(err error) error {
 	return &RefusalError{Tool: ShellActionKind, Reason: secrets.Mask(err.Error()), Cause: err}
 }
 
-// Precheck implements Prechecker: a non-nil error wrapping ErrNotApprovable
-// is a refusal no approval can lift.
 func (t *ShellTool) Precheck(args json.RawMessage) error {
 	_, err := t.Preflight(args)
 	return err
 }
 
-// Effects returns the classified effects. A refusal is returned as a
-// *RefusalError (see Precheck) together with the effects that caused it.
 func (t *ShellTool) Effects(args json.RawMessage) ([]sp.Effect, error) {
 	review, err := t.Preflight(args)
 	return review.Assessment.Effects, err
@@ -367,8 +279,6 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, reso
 		if action != "" {
 			change := approval.Change{Kind: kind, Subject: t.subject(effect, kind, a.Host, card.Target.Host), Action: action}
 			if real, ok := resolved[effect.Target]; ok && kind == approval.ChangeFile && a.Host == "localhost" {
-				// A symlink: the card names what is really changed, and
-				// the spelling the command uses.
 				change.Via, change.Subject = change.Subject, shortPath(real, t.engine.Options.Dir)
 			}
 			card.Changes = append(card.Changes, change)
@@ -377,9 +287,6 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, reso
 	if readOnly {
 		card.Reversibility = approval.Reversible
 	}
-	// The card spells each local path once, the way its Change does
-	// (./x, or the real path behind a symlink), so Changes and Effects
-	// name one target and the re-type rule ranks the real location.
 	if a.Host == "localhost" {
 		card.Effects = slices.Clone(a.Effects)
 		for i, effect := range card.Effects {
@@ -396,21 +303,13 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, reso
 	card.SalientTarget = approval.SalientTarget(card)
 	card.Tier = approval.MinimumTier(card)
 	if review.NeedsApproval && card.Tier < approval.Tier1 {
-		// An execution that needs approval must never be auto-approved by
-		// a broker, whatever its confinement evidence says.
 		card.Tier = approval.Tier1
 	}
 	return card
 }
 
-// maxSubjectBytes matches the broker's limit on a Tier 2 re-type target.
 const maxSubjectBytes = 64
 
-// subject names what a change affects in a form the operator can re-type:
-// a working-directory-relative path ("./name") or a shortened absolute path
-// for files, the working directory for repository-wide changes without a
-// path, the classified unit/package/container name otherwise, and the host
-// only when nothing better exists.
 func (t *ShellTool) subject(effect sp.Effect, kind approval.ChangeKind, host, maskedHost string) string {
 	target := effect.Target
 	if kind == approval.ChangeFile && host == "localhost" {
@@ -428,11 +327,6 @@ func (t *ShellTool) subject(effect sp.Effect, kind approval.ChangeKind, host, ma
 	return maskedHost
 }
 
-// shortPath spells an absolute local path within maxSubjectBytes when it
-// can: relative to dir ("./x"), as is, for a path under a system root as
-// that root, "/.../" and its final components ("/etc/.../conf.d/x", so the
-// Tier 2 re-type rule still sees the root), as ".../" plus its final
-// components, or just its base name.
 func shortPath(p, dir string) string {
 	if dir != "" {
 		if rel, err := filepath.Rel(dir, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -462,7 +356,6 @@ func shortPath(p, dir string) string {
 		if rooted := "/" + parts[1] + "/.../" + tail; len(rooted) <= maxSubjectBytes {
 			return rooted
 		}
-		// Drop leading components of tail until the rooted form fits.
 		for t := tail; strings.Contains(t, "/"); {
 			t = t[strings.IndexByte(t, '/')+1:]
 			if rooted := "/" + parts[1] + "/.../" + t; len(rooted) <= maxSubjectBytes {
@@ -508,12 +401,6 @@ func changeFromEffect(effect sp.Effect) (approval.ChangeKind, string) {
 	}
 }
 
-// Run executes args. An execution that needs approval (or any execution,
-// under WithGrantRequired) runs only after it consumes, exactly once, the
-// Authority grant for the scope rebuilt from a fresh preflight of args
-// (see ShellTool). A refusal is a *RefusalError; a
-// missing, mismatched or spent grant is shell.ErrApprovalRequired; a sudo
-// that wanted a password is proc.ErrSudoPassword.
 func (t *ShellTool) Run(ctx context.Context, args json.RawMessage) (Result, error) {
 	command, err := shellCommand(args)
 	if err != nil {

@@ -4,8 +4,6 @@ import "strings"
 
 const maxOperationTargets = 16
 
-// ContainerStorageDeletion is a file-deletion effect on a container
-// resource. The approval card uses its target as a container name.
 const ContainerStorageDeletion = "container storage deletion"
 
 func (a *analyzer) operationEffects(setting, detail string, targets []string) {
@@ -51,7 +49,6 @@ func serviceTargets(command string, args []string) []string {
 			"status", "show", "cat", "reset-failed", "is-active", "is-enabled", "is-failed", "edit", "kill":
 			return operands[1:]
 		case "set-property":
-			// Later operands to set-property are assignments.
 			return firstTarget(operands[1:])
 		}
 	case "launchctl":
@@ -75,7 +72,6 @@ func serviceTargets(command string, args []string) []string {
 			return operands[1:]
 		}
 	case "service":
-		// The service name precedes the action. Options alone name no service.
 		if len(args) >= 2 && !strings.HasPrefix(args[0], "-") && !strings.HasPrefix(args[1], "-") {
 			return args[:1]
 		}
@@ -186,7 +182,6 @@ var kubectlOptions = valueOptions("nlfkopcsv",
 	"image", "generator", "port", "target-port", "tcp", "from-file", "from-literal", "from-env-file")
 
 func clusterTargets(args []string) []string {
-	// The words after -- may be an exec payload or a generated command.
 	for i, arg := range args {
 		if arg == "--" {
 			args = args[:i]
@@ -223,7 +218,6 @@ func clusterTargets(args []string) []string {
 		if strings.Contains(operands[0], "/") {
 			return firstTarget(operands)
 		}
-		// A bare target for these verbs defaults to a pod name.
 		return []string{"pod/" + operands[0]}
 	default:
 		return nil

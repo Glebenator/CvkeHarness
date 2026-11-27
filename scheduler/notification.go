@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// Notification is a closed scheduler event. Its fields can only be populated
-// by the scheduler so HTTP callers cannot put arbitrary text in a payload.
 type Notification struct {
 	jobID  string
 	status RunStatus
@@ -18,7 +16,6 @@ type Notification struct {
 
 var generatedJobID = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
-// TripwireNotification has no job ID because it applies to the daemon.
 func TripwireNotification(at time.Time) Notification {
 	return Notification{status: Failed, reason: CodePolicy, at: at}
 }

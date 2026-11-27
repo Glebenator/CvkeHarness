@@ -32,9 +32,6 @@ import (
 
 func init() { rootCmd.AddCommand(newRecoveryCommand()) }
 
-// recoveryCLI is the shared state of one recovery invocation. Recovery
-// deliberately initializes no provider, model or agent: it stays usable when
-// login, model configuration or the conversation is broken.
 type recoveryCLI struct {
 	statePath, expectedTarget string
 	roots                     []string
@@ -47,9 +44,6 @@ type recoveryCLI struct {
 	auth   authority.Authority
 }
 
-// open loads configuration and opens the executor. An explicit --state is the
-// escape hatch for a damaged or absent config.yaml: the defaults are used,
-// but a configured state path is never silently changed.
 func (r *recoveryCLI) open(cmd *cobra.Command) (*recovery.Engine, error) {
 	if !recovery.Supported() {
 		return nil, recovery.ErrUnsupportedPlatform
@@ -99,7 +93,6 @@ func (r *recoveryCLI) close() {
 	}
 }
 
-// authority opens the audit/grant seam lazily: only mutating commands need it.
 func (r *recoveryCLI) authority(ctx context.Context) (authority.Authority, error) {
 	if r.auth != nil {
 		return r.auth, nil
@@ -112,10 +105,6 @@ func (r *recoveryCLI) authority(ctx context.Context) (authority.Authority, error
 	return auth, nil
 }
 
-// manageTool and fleetTool are the recovery tools whose Effects the CLI
-// evaluates and whose cards it shows, bound to the opened engine. The
-// operator CLI always runs on the executor it changes, in the operator's
-// working directory.
 func (r *recoveryCLI) manageTool(e *recovery.Engine) tools.Tool {
 	return r.recoveryTool(e, operatorSession(), 0)
 }
@@ -126,28 +115,20 @@ func (r *recoveryCLI) fleetTool(e *recovery.Engine) tools.Tool {
 func (r *recoveryCLI) recoveryTool(e *recovery.Engine, session tools.RecoverySession, i int) tools.Tool {
 	list, err := tools.NewRecoveryTools(tools.RecoveryToolsConfig{Engine: e, Session: session})
 	if err != nil {
-		panic(err) // unreachable: e is non-nil
+		panic(err)
 	}
 	return list[i]
 }
 
-// operatorSession is the local operator's session: this host, the
-// account's home and the current directory.
 func operatorSession() tools.RecoverySession {
 	s := dispatchSession()
 	s.WorkDir, _ = os.Getwd()
-	// Manifest paths are resolved, so compare against the resolved
-	// directory: on macOS "cd /tmp/x" is /private/tmp/x.
 	if real, err := filepath.EvalSymlinks(s.WorkDir); err == nil && s.WorkDir != "" {
 		s.WorkDir = real
 	}
 	return s
 }
 
-// workDirAdvice explains a deny that only the working-directory rule
-// caused: the local CLI uses the shell's current directory as its working
-// directory, so a change outside it counts as an unknown command (denied
-// under extra_strict) until the operator changes directory or the policy.
 func workDirAdvice(policy sp.EffectivePolicy, effects []sp.Effect) string {
 	wd := operatorSession().WorkDir
 	if wd == "" {
@@ -171,43 +152,24 @@ func workDirAdvice(policy sp.EffectivePolicy, effects []sp.Effect) string {
 		strings.Join(outside, ", "), wd, sp.SettingUnknownCommands)
 }
 
-// dispatchSession is the target side of a fleet session: this host and the
-// account's home, and no interactive working directory, so every mutated
-// path carries the unknown/critical effect.
 func dispatchSession() tools.RecoverySession {
 	host, _ := os.Hostname()
 	home, _ := osroot.Home()
 	return tools.RecoverySession{Host: host, Home: home, Local: true}
 }
 
-// approvalNoTerminal is the CLI broker's note for a request it could not
-// show because stdin is not a terminal.
 const approvalNoTerminal = "input is not a terminal"
 
-// authorization describes one mutating CLI action.
 type authorization struct {
-	tool tools.Tool
-	args any
-	card approval.EffectCard
-	// digest is the exact reviewed digest the action will execute.
-	digest string
-	// confirm is the operator's --confirm value; empty asks interactively.
-	confirm string
-	// checkPolicy refuses an action the effective policy denies, and
-	// auditRequired refuses it when its approval cannot be audited (as the
-	// agent loop does). Both hold for forward work: apply, SSH
-	// confirmation, and a recover that would finish forward work (see
-	// forwardRecovery). Restoring prior state skips the policy gate beyond
-	// the operator's confirmation and only warns about a failed audit write,
-	// so operator recovery stays available.
+	tool          tools.Tool
+	args          any
+	card          approval.EffectCard
+	digest        string
+	confirm       string
 	checkPolicy   bool
 	auditRequired bool
 }
 
-// authorize is the CLI's human confirmation: either --confirm with the exact
-// reviewed digest (non-interactive, used by scripts and fleet dispatch) or an
-// Effect Card answered through the CLI approval broker on a terminal. A
-// --confirm digest is human authorization, never a policy-deny bypass.
 func (r *recoveryCLI) authorize(cmd *cobra.Command, a authorization) error {
 	ctx := cmd.Context()
 	raw, err := json.Marshal(a.args)
@@ -276,8 +238,6 @@ func (r *recoveryCLI) authorize(cmd *cobra.Command, a authorization) error {
 	return r.audit(cmd, a.auditRequired, authority.AuditEvent{Kind: authority.AuditApprovalDecided, ActionKind: a.tool.Name(), Target: a.digest, Decision: string(decision), Reason: "operator recovery CLI (" + channel + ")"})
 }
 
-// audit records event. When required, a failure is returned; otherwise it is
-// reported on stderr and the command continues.
 func (r *recoveryCLI) audit(cmd *cobra.Command, required bool, event authority.AuditEvent) error {
 	event.Time = time.Now()
 	auth, err := r.authority(cmd.Context())
@@ -294,7 +254,6 @@ func (r *recoveryCLI) audit(cmd *cobra.Command, required bool, event authority.A
 	return nil
 }
 
-// outcome audits the journaled status a mutation ended in.
 func (r *recoveryCLI) outcome(cmd *cobra.Command, tool, action, id, status string, runErr error) {
 	reason := action + " (operator recovery CLI)"
 	if runErr != nil {
@@ -303,10 +262,6 @@ func (r *recoveryCLI) outcome(cmd *cobra.Command, tool, action, id, status strin
 	_ = r.audit(cmd, false, authority.AuditEvent{Kind: authority.AuditRecoveryOutcome, ActionKind: tool, Target: id, Decision: status, Reason: reason})
 }
 
-// print writes v as indented JSON, then returns err. Non-ASCII and DEL are
-// emitted as \u escapes, so the output is printable ASCII (terminal safe)
-// while decoding it, as the fleet controller does with a target executor's
-// output, still yields the exact journaled strings.
 func printRecovery(cmd *cobra.Command, v any, err error) error {
 	v = maskDiagnostics(v)
 	if v != nil {
@@ -322,10 +277,6 @@ func printRecovery(cmd *cobra.Command, v any, err error) error {
 	return displayError(err)
 }
 
-// maskDiagnostics masks the free-form problem text of journaled records at
-// this output boundary. The journal stores the engine's own diagnostics as
-// written; manifests and digests are printed exactly, since the fleet
-// controller verifies them.
 func maskDiagnostics(v any) any {
 	switch r := v.(type) {
 	case recovery.Operation:
@@ -373,8 +324,6 @@ func utf16Pair(r rune) (rune, rune) {
 	return 0xd800 + (r>>10)&0x3ff, 0xdc00 + r&0x3ff
 }
 
-// displayErr keeps errors.Is/As working while the printed text is masked and
-// stripped of terminal controls.
 type displayErr struct{ err error }
 
 func (e displayErr) Error() string { return termui.SanitizeLine(secrets.Mask(e.err.Error())) }
@@ -387,7 +336,6 @@ func displayError(err error) error {
 	return displayErr{err}
 }
 
-// decodeFile strictly decodes one JSON value from path, bounded to limit.
 func decodeFile(path string, limit int64, v any) error {
 	if path == "" {
 		return fmt.Errorf("--request is required")
@@ -416,7 +364,6 @@ func newRecoveryCLICommand(r *recoveryCLI) *cobra.Command {
 	root.PersistentFlags().StringVar(&r.statePath, "state", "", "State database path (defaults to ~/.cvkeharness/state.db)")
 	root.PersistentFlags().StringVar(&r.expectedTarget, "expect-target", "", "Refuse actions unless this executor identity matches")
 	root.PersistentFlags().StringSliceVar(&r.roots, "root", nil, "Operator-authorized file root; repeat for multiple roots (replaces recovery.roots)")
-	// run opens the engine, runs fn and closes the store.
 	run := func(fn func(*cobra.Command, []string, *recovery.Engine) error) func(*cobra.Command, []string) error {
 		return func(cmd *cobra.Command, args []string) error {
 			e, err := r.open(cmd)
@@ -447,7 +394,6 @@ func newRecoveryCLICommand(r *recoveryCLI) *cobra.Command {
 				if errors.Is(err, recovery.ErrProtectedPath) {
 					err = fmt.Errorf("Preparation refused. This path is protected: %w", err)
 				}
-				// Operation JSON only when an operation exists.
 				var v any
 				if op.ID != "" {
 					v = op
@@ -513,10 +459,6 @@ func newRecoveryCLICommand(r *recoveryCLI) *cobra.Command {
 	return root
 }
 
-// forwardRecovery reports whether action on op performs forward work and
-// therefore needs apply's rules. apply always does. recover restores prior
-// state, except recover_snapshot, which can finish an interrupted
-// checkpoint or a namespace exchange that had not happened yet.
 func forwardRecovery(ctx context.Context, e *recovery.Engine, action, kind string, op recovery.Operation) (bool, error) {
 	switch {
 	case action == "apply":
@@ -527,7 +469,6 @@ func forwardRecovery(ctx context.Context, e *recovery.Engine, action, kind strin
 	return false, nil
 }
 
-// toolAction names the recovery_manage action for an operation's kind.
 func toolAction(base string, op recovery.Operation) string {
 	switch {
 	case op.Plan.SSH != nil:
@@ -575,8 +516,6 @@ func (r *recoveryCLI) applyOrRecover(cmd *cobra.Command, e *recovery.Engine, act
 		if forward {
 			op, err = e.ResumeSnapshot(ctx, id, digest)
 		} else {
-			// Refuses (ErrForwardWork) if the operation moved on since it
-			// was classified; nothing forward runs under restoration rules.
 			op, err = e.RecoverSnapshot(ctx, id, digest)
 		}
 	case "recover_service":

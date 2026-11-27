@@ -8,8 +8,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// version is overridden at release time with
-// -ldflags "-X github.com/glebenator/cvkeharness/cmd.version=v2.x.y".
 var version = "2.0.0-dev"
 
 func init() {
@@ -31,8 +29,6 @@ func newVersionCmd() *cobra.Command {
 	}
 }
 
-// vcsSuffix reports the embedded VCS revision when the binary was built from
-// a checkout.
 func vcsSuffix() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {

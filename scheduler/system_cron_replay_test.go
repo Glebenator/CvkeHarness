@@ -21,8 +21,6 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// cronQueue is a fake crontab (a script on an injected trusted PATH, backed
-// by a file in a temp home) for queued system_cron_manage runs.
 type cronQueue struct {
 	home, work, bin, store string
 }
@@ -58,9 +56,6 @@ func (q *cronQueue) content(t *testing.T) string {
 	return string(b)
 }
 
-// attempt runs one claimed attempt of a job whose model asks for one
-// system_cron_manage call, with a tool built for this attempt (as a fresh
-// daemon process would build it: no state survives between attempts).
 func (q *cronQueue) attempt(t *testing.T, s *Store, c Claim, auth authority.Authority, args string) error {
 	t.Helper()
 	broker, bound := s.NewBroker(c, auth)
@@ -84,10 +79,6 @@ func (q *cronQueue) attempt(t *testing.T, s *Store, c Claim, auth authority.Auth
 	return err
 }
 
-// C3 probes: a queued add, update and remove each resume and apply after a
-// Tier 2 approval when the crontab is unchanged; when PATH= and BASH_ENV=
-// were prepended after the approval, the run re-defers with a card that
-// shows them, and nothing is applied until that new card is approved.
 func TestQueuedCrontabChangesResumeOnlyOnTheReviewedCrontab(t *testing.T) {
 	const attack = "PATH=/tmp/attacker:/usr/bin\nBASH_ENV=/tmp/pwn.sh\n"
 	initial := "0 1 * * * echo keep\n# cvkeharness:v2 begin id=aaaaaaaaaaaa name=target-job\n*/5 * * * * echo before\n# cvkeharness:v2 end id=aaaaaaaaaaaa\n"

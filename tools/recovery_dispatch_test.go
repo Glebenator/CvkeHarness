@@ -19,7 +19,6 @@ import (
 	"github.com/glebenator/cvkeharness/state"
 )
 
-// scriptedBroker answers approval requests from a script and records them.
 type scriptedBroker struct {
 	t        *testing.T
 	outcomes []approval.Outcome
@@ -33,26 +32,19 @@ func (b *scriptedBroker) Decide(_ context.Context, req approval.Request) (approv
 	}
 	out := b.outcomes[0]
 	b.outcomes = b.outcomes[1:]
-	// An interactive Tier 2 approval re-types the salient target; without
-	// one the request could not be approved at a prompt at all.
 	if req.Card.Tier == approval.Tier2 && approval.SalientTarget(req.Card) == "" {
 		return approval.Decision{Outcome: approval.Rejected, Tier: req.Card.Tier, Channel: "script"}, errors.New("no confirmable target on a Tier 2 card")
 	}
 	return approval.Decision{Outcome: out, Tier: req.Card.Tier, Channel: "script"}, nil
 }
 
-// dispatchOutcome is what the dispatcher would report.
 type dispatchOutcome struct {
-	status string // refused, error, denied, rejected, ok
+	status string
 	result Result
 	err    error
 	card   approval.EffectCard
 }
 
-// dispatchRecovery drives tool the way the agent loop's dispatcher does
-// (agent/dispatch.go): Precheck, Effects, the policy verdict, then for ask
-// Review -> broker -> audited approval -> MintGrant -> Effects again ->
-// ConsumeGrant of the re-derived scope -> Run.
 func dispatchRecovery(t *testing.T, auth authority.Authority, broker approval.Broker, tool Tool, args json.RawMessage) dispatchOutcome {
 	t.Helper()
 	ctx := context.Background()
@@ -146,8 +138,6 @@ func newDispatchFixture(t *testing.T) dispatchFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	// The default policy allows filesystem.create outright; asking for it
-	// makes every step of the journey reach the broker.
 	policy := policyWith(t, map[string]string{sp.SettingFileCreate: "ask"})
 	auth, err := authority.New(context.Background(), store, authority.Options{Policy: policy})
 	if err != nil {
@@ -181,10 +171,6 @@ func preparedFrom(t *testing.T, out dispatchOutcome) (id, digest string) {
 	return op.ID, op.Digest
 }
 
-// The model-to-approval journey through recovery_manage, as the agent loop
-// will run it: prepare, an approved apply, an approval refusal that changes
-// nothing, a Tier 2 restoration confirmed by the short operation label, and
-// the refusal of every mutation while the session targets another host.
 func TestRecoveryManageDispatcherJourney(t *testing.T) {
 	f := newDispatchFixture(t)
 	tool := f.tools(t, RecoverySession{Host: "lab-host", Local: true, WorkDir: filepath.Dir(f.root) + "/elsewhere"})
@@ -194,7 +180,6 @@ func TestRecoveryManageDispatcherJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// prepare -> approved apply.
 	broker.outcomes = []approval.Outcome{approval.Approved}
 	id, digest := preparedFrom(t, dispatchRecovery(t, f.auth, broker, tool, mustJSON(t, RecoveryArguments{Action: "prepare", Changes: []recovery.Change{{Action: "replace", Path: conf, Content: "new"}}})))
 	out := dispatchRecovery(t, f.auth, broker, tool, mustJSON(t, RecoveryArguments{Action: "apply", ID: id, Digest: digest}))
@@ -208,7 +193,6 @@ func TestRecoveryManageDispatcherJourney(t *testing.T) {
 		t.Fatalf("applied content %q", got)
 	}
 
-	// A rejected approval runs nothing and leaves no usable grant.
 	created := filepath.Join(f.root, strings.Repeat("nested-directory-", 3), "created-by-the-model.conf")
 	if err := os.MkdirAll(filepath.Dir(created), 0o700); err != nil {
 		t.Fatal(err)
@@ -226,8 +210,6 @@ func TestRecoveryManageDispatcherJourney(t *testing.T) {
 		t.Fatalf("pure create card is %s", out.card.Tier)
 	}
 
-	// Approved this time; undoing the create is a delete (Tier 2), which the
-	// operator confirms by the short label although the path is long.
 	broker.outcomes = []approval.Outcome{approval.Approved, approval.Approved}
 	if out = dispatchRecovery(t, f.auth, broker, tool, applyCreate); out.status != "ok" || out.err != nil || out.result.Failed {
 		t.Fatalf("apply create: %+v", out)
@@ -243,7 +225,6 @@ func TestRecoveryManageDispatcherJourney(t *testing.T) {
 		t.Fatalf("recover left the created file: %v", err)
 	}
 
-	// A remote session target: every mutation is refused before any card.
 	remote := f.tools(t, RecoverySession{Host: "db-7.example", Local: false})
 	requests := len(broker.requests)
 	for _, args := range []RecoveryArguments{

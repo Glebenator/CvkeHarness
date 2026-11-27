@@ -17,7 +17,6 @@ import (
 	"github.com/glebenator/cvkeharness/provider"
 )
 
-// Options configures a Shell instance.
 type Options struct {
 	Runner          TurnRunner
 	Events          *EventBridge
@@ -38,8 +37,6 @@ type Options struct {
 	OnConfigReady   func(*config.Config) (TurnRunner, StatusInfo, []string, error)
 }
 
-// Shell is the top-level Bubble Tea model hosting the persistent status bar,
-// 4-tab view switcher, active workspace view, footer, and modal stack.
 type Shell struct {
 	opts                Options
 	theme               Theme
@@ -59,12 +56,9 @@ type Shell struct {
 	width, height       int
 	running, cancelling bool
 	turnCancel          context.CancelFunc
-	// sessionBlocked, when set, is why Chat refuses turns: the session
-	// could not be rebuilt for the configuration now on disk.
-	sessionBlocked string
+	sessionBlocked      string
 }
 
-// New constructs a Shell ready for tea.NewProgram or direct test driving.
 func New(opts Options) *Shell {
 	theme := NewTheme(opts.Plain || PlainEnvironment(), nil)
 	if opts.Theme != nil {
@@ -117,7 +111,6 @@ func New(opts Options) *Shell {
 	return s
 }
 
-// SetView replaces or registers a workspace tab view (used by S3-08 / S3-09).
 func (s *Shell) SetView(v View) {
 	if v == nil {
 		return
@@ -145,8 +138,6 @@ func (s *Shell) PushModal(m Modal) {
 	}
 }
 
-// busyReason says why the session cannot be replaced right now (a turn is
-// running or an approval is waiting), or "" when it can.
 func (s *Shell) busyReason() string {
 	if s.running {
 		return "a turn is running; wait for it to finish or press Esc to cancel it"
@@ -162,10 +153,6 @@ func (s *Shell) busyReason() string {
 	return ""
 }
 
-// rebuildSession replaces the agent session for cfg so the policy shown is
-// the policy enforced. Nothing from the old session continues: a running
-// turn is cancelled and open session cards are rejected first. If the
-// rebuild fails, Chat stays blocked rather than running the old policy.
 func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
 	if s.running {
 		s.cancelTurn()
@@ -194,16 +181,11 @@ func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
 	if why != "" {
 		s.chat.AppendNotice(fmt.Sprintf("%s: profile %s (policy %s) is now enforced.", why, SafeLine(string(st.Profile)), fallback(shortID(st.PolicyHash), "unknown")))
 	}
-	// Views holding session-bound state (the Jobs poll loop) pick up the
-	// new session from this message.
 	return func() tea.Msg { return SessionChangedMsg{} }
 }
 
-// sessionBlockedFix follows the cause when Chat is blocked.
 const sessionBlockedFix = "After fixing it, run the setup wizard (Config, w) or restart cvkeharness tui."
 
-// SessionChangedMsg is broadcast to views after the agent session was
-// rebuilt for a new configuration.
 type SessionChangedMsg struct{}
 
 func (s *Shell) PopModal() {
@@ -212,8 +194,6 @@ func (s *Shell) PopModal() {
 	}
 }
 
-// Close cancels any running turn, shuts down the approval broker, and closes
-// the event bridge.
 func (s *Shell) Close() {
 	if s.turnCancel != nil {
 		s.turnCancel()
@@ -418,8 +398,6 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 	case "alt+1", "alt+2", "alt+3", "alt+4":
 		return true, s.switchView(s.viewOrder[int(ks[len(ks)-1]-'1')])
 	case "f1":
-		// F1 opens help everywhere, even while typing a draft ("?" is a
-		// character there).
 		s.PushModal(NewHelpModal(s.theme))
 		return true, nil
 	}
@@ -447,7 +425,6 @@ func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
 	}
 	s.chat.AppendUser(prompt)
 	if s.sessionBlocked != "" {
-		// The cause was shown once when the session failed to rebuild.
 		s.chat.AppendError("Chat is blocked (see above). " + sessionBlockedFix)
 		return s, nil
 	}
@@ -549,8 +526,6 @@ func approvalOutcomeText(dec approval.Decision, err error) string {
 	}
 }
 
-// Cancel notices: Ctrl+C is mentioned only when Ctrl+C started the cancel,
-// since only then does pressing it "again" quit.
 const (
 	cancelNotice   = "Cancelling turn."
 	cancelQuitHint = "Cancelling turn. Press Ctrl+C again to quit."

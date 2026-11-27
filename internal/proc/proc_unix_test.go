@@ -19,13 +19,8 @@ import (
 	"time"
 )
 
-// waitDead polls until pid is gone or a zombie (an orphaned grandchild is
-// a zombie until init reaps it, which never happens in a container without
-// an init). It never signals the pid.
 func waitDead(t *testing.T, pid int) {
 	t.Helper()
-	// Returns as soon as the kill lands; the long bound only decides when a
-	// process that survived is reported.
 	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		if exists, zombie := procState(pid); !exists || zombie {
@@ -36,8 +31,6 @@ func waitDead(t *testing.T, pid int) {
 	t.Fatalf("process %d still running", pid)
 }
 
-// assertReaped checks that our own child pid is fully gone: not running and
-// not left as an unreaped zombie.
 func assertReaped(t *testing.T, pid int) {
 	t.Helper()
 	if exists, zombie := procState(pid); exists {
@@ -56,7 +49,7 @@ func openFDs(t *testing.T) int {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	names, err := f.Readdirnames(-1) // no lstat: ReadDir fails on /dev/fd
+	names, err := f.Readdirnames(-1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +76,6 @@ func TestHardenSetsidOnly(t *testing.T) {
 }
 
 func TestSetsidNoEPERM(t *testing.T) {
-	// Direct child of the test binary.
 	p := Harden(TierA, helperCmd(context.Background(), t, "emit", "x", "0"))
 	if err := p.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -91,8 +83,6 @@ func TestSetsidNoEPERM(t *testing.T) {
 	if err := p.Wait(); err != nil {
 		t.Fatalf("Wait: %v", err)
 	}
-	// The helper below is itself a session leader (Setsid) and hardens its
-	// own child: setsid from a session leader's child must still work.
 	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: testDeadline},
 		helperCmd(context.Background(), t, "nested"))
 	if err != nil {
@@ -101,7 +91,6 @@ func TestSetsidNoEPERM(t *testing.T) {
 	if string(res.Stdout) != "nested-inner" || res.ExitCode() != 0 {
 		t.Fatalf("nested: %q exit %d stderr %q", res.Stdout, res.ExitCode(), res.Stderr)
 	}
-	// The child really is a session leader.
 	c := helperCmd(context.Background(), t, "sleep")
 	p = Harden(TierA, c)
 	if err := p.Start(); err != nil {
@@ -142,13 +131,10 @@ func TestGrandchildKilledOnCancel(t *testing.T) {
 	gc := grandchildPID(t, []byte(line))
 	cancel()
 	_ = p.Wait()
-	// The grandchild sleeps for an hour: only the group kill ends it.
 	waitDead(t, gc)
 }
 
 func TestGrandchildKilledOnTimeout(t *testing.T) {
-	// The timeout must expire after the helper printed its grandchild's
-	// pid; on a loaded machine that needs a longer timeout, so it grows.
 	var res *Result
 	for _, timeout := range []time.Duration{300 * time.Millisecond, 2 * time.Second, 10 * time.Second, time.Minute} {
 		var err error
@@ -164,14 +150,10 @@ func TestGrandchildKilledOnTimeout(t *testing.T) {
 	if !res.TimedOut || res.Canceled || res.ExitCode() != -1 {
 		t.Fatalf("res = %+v", res)
 	}
-	// The grandchild sleeps for an hour: only the group kill ends it.
 	waitDead(t, grandchildPID(t, res.Stdout))
 }
 
 func TestGroupKilledWhenLeaderExits(t *testing.T) {
-	// The grandchild holds stdout open. Killing the group as soon as the
-	// leader exits (before reaping it) ends the grandchild too, so Wait
-	// does not sit out WaitDelay.
 	res, err := Run(context.Background(), Options{Tier: TierA, Timeout: testDeadline},
 		helperCmd(context.Background(), t, "fork", "exit"))
 	if err != nil {
@@ -181,8 +163,6 @@ func TestGroupKilledWhenLeaderExits(t *testing.T) {
 		t.Fatalf("res = %+v", res)
 	}
 	if preReapKill {
-		// Had the grandchild kept stdout open, Wait would have given up
-		// after WaitDelay with ErrWaitDelay as the stage error.
 		if res.Stages[0].Err != nil {
 			t.Fatalf("group outlived its leader: stage %+v", res.Stages[0])
 		}
@@ -219,7 +199,6 @@ func TestKillGroupErrors(t *testing.T) {
 			t.Errorf("killGroup(%d) accepted", pg)
 		}
 	}
-	// A gone group is success.
 	p := Harden(TierA, helperCmd(context.Background(), t, "emit", "x", "0"))
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
@@ -232,7 +211,6 @@ func TestKillGroupErrors(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root may signal any group")
 	}
-	// A root-owned group (signal 0 only) yields EPERM, which is surfaced.
 	for _, pg := range rootGroupLeaders(t) {
 		if err := killGroup(pg, 0); errors.Is(err, syscall.EPERM) {
 			return
@@ -243,7 +221,6 @@ func TestKillGroupErrors(t *testing.T) {
 	t.Skip("no root-owned process group found")
 }
 
-// rootGroupLeaders lists pids > 1 that lead their own group and run as root.
 func rootGroupLeaders(t *testing.T) []int {
 	var out []int
 	if ents, err := os.ReadDir("/proc"); err == nil && runtime.GOOS == "linux" {
@@ -258,7 +235,7 @@ func rootGroupLeaders(t *testing.T) []int {
 				continue
 			}
 			i := strings.LastIndexByte(string(b), ')')
-			f := strings.Fields(string(b)[i+1:]) // state ppid pgrp ...
+			f := strings.Fields(string(b)[i+1:])
 			if len(f) > 2 && f[2] == e.Name() && fi.Sys().(*syscall.Stat_t).Uid == 0 {
 				out = append(out, pid)
 			}
@@ -332,8 +309,6 @@ func TestPipelineKilledAsUnit(t *testing.T) {
 	deadline := 400 * time.Millisecond
 	for attempt := 0; ; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), deadline)
-		// fork writes the grandchild pid into the pipe; cat stages never
-		// see EOF because the grandchild holds the write end.
 		var err error
 		res, err = Run(ctx, Options{Tier: TierA},
 			helperCmd(context.Background(), t, "fork"),
@@ -344,8 +319,6 @@ func TestPipelineKilledAsUnit(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(res.Stdout) == 0 && deadline < time.Minute {
-			// Cancelled before fork printed its grandchild's pid: a loaded
-			// machine needs a longer deadline.
 			deadline *= 5
 			continue
 		}
@@ -362,14 +335,11 @@ func TestPipelineKilledAsUnit(t *testing.T) {
 			t.Errorf("stage %d exit %d, want killed", i, s.ExitCode)
 		}
 	}
-	// The grandchild sleeps for an hour: only the group kill ends it.
 	waitDead(t, grandchildPID(t, res.Stdout))
 }
 
 func TestStartFailureCleansUp(t *testing.T) {
 	ctx := context.Background()
-	// Warm up so lazily created runtime descriptors (netpoller) exist
-	// before counting.
 	if _, err := Run(ctx, Options{Tier: TierA, Stdin: strings.NewReader("x")},
 		helperCmd(ctx, t, "cat"), helperCmd(ctx, t, "cat")); err != nil {
 		t.Fatal(err)
@@ -518,7 +488,6 @@ func TestCleanupDoesNotFollowSymlinks(t *testing.T) {
 	}
 	root := t.TempDir()
 
-	// A child plants a symlink inside its TMPDIR.
 	env, err := Env(TierA, EnvOptions{TempRoot: root})
 	if err != nil {
 		t.Fatal(err)
@@ -533,7 +502,6 @@ func TestCleanupDoesNotFollowSymlinks(t *testing.T) {
 		t.Fatalf("cleanup followed a symlink inside TMPDIR: %v", err)
 	}
 
-	// The TMPDIR itself is replaced by a symlink.
 	env, err = Env(TierA, EnvOptions{TempRoot: root})
 	if err != nil {
 		t.Fatal(err)
@@ -562,7 +530,6 @@ func TestTrustedPathAndLookPath(t *testing.T) {
 			t.Errorf("homebrew must follow system dirs: %v", tp)
 		}
 	}
-	// A planted executable in cwd or a relative PATH entry is never used.
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "cvke-planted"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -597,8 +564,6 @@ func TestResolveTrust(t *testing.T) {
 	if !ls.SystemOwned || !filepath.IsAbs(ls.RealPath) {
 		t.Errorf("Resolve(ls) = %+v, want SystemOwned", ls)
 	}
-	// An executable in a user (or /tmp-rooted) directory is found when
-	// named absolutely, but is not system-owned.
 	dir := t.TempDir()
 	planted := filepath.Join(dir, "tool")
 	if err := os.WriteFile(planted, []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -607,8 +572,6 @@ func TestResolveTrust(t *testing.T) {
 	if r, err := Resolve(planted); err != nil || r.SystemOwned || r.Path != planted {
 		t.Errorf("Resolve(planted) = %+v, %v", r, err)
 	}
-	// A symlink to a system binary: Path is the link, RealPath the target,
-	// and the verdict is about the target.
 	link := filepath.Join(dir, "ls-link")
 	if err := os.Symlink(ls.RealPath, link); err != nil {
 		t.Fatal(err)
@@ -617,7 +580,6 @@ func TestResolveTrust(t *testing.T) {
 	if err != nil || r.Path != link || r.RealPath != ls.RealPath || !r.SystemOwned {
 		t.Errorf("Resolve(link) = %+v, %v", r, err)
 	}
-	// A symlink from a system location to a user file is not system-owned.
 	evil := filepath.Join(dir, "evil-link")
 	if err := os.Symlink(planted, evil); err != nil {
 		t.Fatal(err)
@@ -625,14 +587,12 @@ func TestResolveTrust(t *testing.T) {
 	if r, err := Resolve(evil); err != nil || r.SystemOwned {
 		t.Errorf("Resolve(evil) = %+v, %v", r, err)
 	}
-	// A group/other-writable file is never system-owned, even if found.
 	if err := os.Chmod(planted, 0o777); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := Resolve(planted); r.SystemOwned {
 		t.Error("writable file judged system-owned")
 	}
-	// Homebrew prefixes are on the PATH but are user-owned.
 	if runtime.GOOS == "darwin" {
 		ents, _ := os.ReadDir("/opt/homebrew/bin")
 		for _, e := range ents {
@@ -647,8 +607,6 @@ func TestResolveTrust(t *testing.T) {
 	}
 }
 
-// fakeSudo writes a stand-in sudo that only accepts exactly
-// "-n WANT" and otherwise reports its argv, and pins it.
 func fakeSudo(t *testing.T, want string) string {
 	t.Helper()
 	fake := filepath.Join(t.TempDir(), "sudo")
@@ -685,7 +643,7 @@ func TestSudoArgv(t *testing.T) {
 		name string
 		tier Tier
 		in   []string
-		want []string // nil: denied
+		want []string
 	}{
 		{"not a launcher", TierA, []string{"/bin/ls", "-S"}, []string{"/bin/ls", "-S"}},
 		{"bare sudo, bare command", TierB, []string{"sudo", "ls", "-l"}, []string{pin, "-n", ls, "-l"}},
@@ -754,8 +712,6 @@ func TestSudoArgv(t *testing.T) {
 			}
 		})
 	}
-	// Launchers other than sudo are refused with ErrPrivilegeDenied, not as
-	// a sudo grammar violation.
 	if _, err := SudoArgv(TierB, []string{"doas", "/bin/ls"}); errors.Is(err, ErrSudoDenied) {
 		t.Errorf("doas reported as a sudo grammar error: %v", err)
 	}
@@ -803,8 +759,6 @@ func TestLaunchRefusesPrivilegeLaunchers(t *testing.T) {
 }
 
 func TestSudoPasswordIsCleanError(t *testing.T) {
-	// A fake pinned sudo that behaves like sudo -n without NOPASSWD, but
-	// only for exactly the argv SudoArgv must produce.
 	ls, err := LookPath("ls")
 	if err != nil {
 		t.Fatal(err)

@@ -8,12 +8,8 @@ import (
 	"os"
 )
 
-// ownershipChecks reports whether POSIX owner and mode rules apply. On
-// Windows privacy relies on the per-user profile ACL; internal/safefs still
-// refuses reparse points on every path.
 const ownershipChecks = false
 
-// currentUID mirrors the Unix test seam; os.Geteuid returns -1 here.
 var currentUID = os.Geteuid
 
 func checkAncestorDir(string, fs.FileInfo) error { return nil }
@@ -36,8 +32,6 @@ func checkSecretFileInfo(path string, fi fs.FileInfo, _ bool) error {
 	return nil
 }
 
-// checkHelperFile fails closed: without an ACL check nothing establishes
-// who can replace a helper binary on Windows.
 func checkHelperFile(path string, _ fs.FileInfo) error {
 	return fmt.Errorf("%s cannot be verified on this platform (no owner/ACL check is implemented); use env:// instead of exec://", path)
 }

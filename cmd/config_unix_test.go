@@ -8,9 +8,6 @@ import (
 	"syscall"
 )
 
-// chainIsPrivate mirrors config's ancestor rule: every directory from dir up
-// to the root is owned by root or the current uid and is not group- or
-// other-writable.
 func chainIsPrivate(dir string) bool {
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {

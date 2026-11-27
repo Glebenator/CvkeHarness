@@ -8,7 +8,6 @@ import (
 	"strconv"
 )
 
-// procState reads /proc/PID/stat: the state letter follows the last ')'.
 func procState(pid int) (exists, zombie bool) {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {

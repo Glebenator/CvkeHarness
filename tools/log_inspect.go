@@ -15,11 +15,6 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// Argument patterns for the command-backed read tools. Every model value
-// must match one of these in full (Go's $ is end of text, so a newline can
-// never slip through), and none may begin with "-"; values are also passed
-// as --opt=value or after "--" so even a matching value cannot be parsed as
-// an option.
 var (
 	unitPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,254}$`)
 	launchdPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
@@ -48,18 +43,12 @@ type logInspectArgs struct {
 
 type logPlan struct {
 	args logInspectArgs
-	path string // source=file: clean absolute path under LogDir
+	path string
 	argv []string
 }
 
 type logInspectTool struct{ env *readEnv }
 
-// NewLogInspect returns the log_inspect tool: bounded systemd journal reads
-// through fixed-argv journalctl (the system journal by default, the
-// caller's user journal on request), or the tail of a file under /var/log
-// read through safefs. Output is untrusted telemetry and carries
-// Result.Taint. It fails when no valid home directory (and so no complete
-// deny list) is available.
 func NewLogInspect(cfg ReadConfig) (Tool, error) {
 	env, err := newReadEnv(cfg)
 	if err != nil {
@@ -156,7 +145,6 @@ func (t *logInspectTool) parse(raw json.RawMessage) (logPlan, error) {
 	return plan, nil
 }
 
-// within reports whether p is strictly beneath dir (both clean, absolute).
 func within(dir, p string) bool {
 	rel, err := filepath.Rel(filepath.Clean(dir), p)
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
@@ -176,14 +164,11 @@ func (t *logInspectTool) Effects(raw json.RawMessage) ([]securitypolicy.Effect, 
 	}
 	effects := []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands, Detail: "read " + plan.args.Scope + " systemd journal", Target: target}}
 	if t.env.goos != "linux" {
-		return effects, nil // answered with a notice; nothing runs
+		return effects, nil
 	}
 	return t.env.diagEffects(t.Name(), "journalctl", effects)
 }
 
-// Precheck refuses a lexically protected log file, or a journal read that
-// cannot run confined in required mode, before any approval is sought
-// (see Prechecker).
 func (t *logInspectTool) Precheck(raw json.RawMessage) error {
 	if err := t.env.ready(); err != nil {
 		return err
@@ -202,8 +187,6 @@ func (t *logInspectTool) Precheck(raw json.RawMessage) error {
 	return t.env.refuseProtected(t.Name(), plan.path)
 }
 
-// Review previews the call: a confined or UNCONFINED journalctl run, or an
-// in-process log file read.
 func (t *logInspectTool) Review(_ context.Context, raw json.RawMessage) (approval.EffectCard, error) {
 	if err := t.Precheck(raw); err != nil {
 		return approval.EffectCard{}, err
@@ -272,8 +255,6 @@ func (t *logInspectTool) runFile(ctx context.Context, plan logPlan) (Result, err
 	if err := t.env.refuseResolved(t.Name(), plan.path, f.RealPath()); err != nil {
 		return Result{}, err
 	}
-	// The lexical check in parse is not enough: a symlink under /var/log
-	// could point anywhere, so the real path must stay under the real root.
 	if !within(logRoot, f.RealPath()) {
 		return Result{}, fmt.Errorf("log_inspect refused: %s resolves outside %s", plan.path, logRoot)
 	}
@@ -292,16 +273,12 @@ func (t *logInspectTool) runFile(ctx context.Context, plan logPlan) (Result, err
 	}
 	header := untrustedHeader(fmt.Sprintf("%s, %s", f.RealPath(), body.span))
 	res := finish(header, escapeFooter(body.text)+untrustedFooter, body.truncated, true, t.env.outputBytes)
-	// Every log file is tainted; the shared rule (shell.PathTaint) agrees for
-	// anything under the log root.
 	res.Taint = "log_inspect:file:" + f.RealPath()
 	return res, nil
 }
 
 const untrustedFooter = "\n[end of untrusted log output]"
 
-// escapeFooter defuses copies of the framing markers inside log content,
-// so a log line cannot close (or reopen) the untrusted-output frame early.
 func escapeFooter(body string) string {
 	r := strings.NewReplacer(
 		"[end of untrusted log output]", "[log text: end of untrusted log output]",

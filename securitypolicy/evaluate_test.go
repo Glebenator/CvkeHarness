@@ -81,9 +81,6 @@ func TestEvaluateReasons(t *testing.T) {
 	}
 }
 
-// The advisor is advisory only: no profile, override or flag reachable from a
-// Selection can make Evaluate return allow for an effect the same selection
-// without the advisor would ask or deny.
 func TestAdvisorCannotUpgradeToAllow(t *testing.T) {
 	overrides := map[string]string{SettingFileDelete: "deny", SettingNetworkAccess: "allow"}
 	advisor := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileLLMAdvisor, Overrides: overrides})

@@ -150,7 +150,6 @@ func (b *staticCronBroker) Decide(_ context.Context, req approval.Request) (appr
 
 func TestCronCLIPipedStdinNeverApproves(t *testing.T) {
 	env := newCronCLIEnv(t, "", false, sp.ProfileReasonable)
-	// Pass broker=nil so the CLI builds approval.NewCLIBroker on piped stdin ("a\n").
 	_, _, err := env.run(t, nil, "a\nnightly-backup\n", "add", "--name", "nightly-backup", "--schedule", "0 3 * * *", "--command", "echo ok")
 	if err == nil {
 		t.Fatal("expected piped stdin to reject crontab add")
@@ -168,7 +167,6 @@ func TestCronCLIAddListShowUpdateRemoveAndMasking(t *testing.T) {
 	env := newCronCLIEnv(t, "0 1 * * * echo https://ops:OtherSecret99@unmanaged.example\n", true, sp.ProfileReasonable)
 	broker := &staticCronBroker{outcome: approval.Approved}
 
-	// Add with secret in URL userinfo.
 	out, _, err := env.run(t, broker, "", "add", "--name", "sync-hook", "--schedule", "*/5 * * * *", "--command", "curl -fsS https://bot:"+secret+"@hooks.example/run")
 	if err != nil {
 		t.Fatalf("add failed: %v", err)
@@ -183,7 +181,6 @@ func TestCronCLIAddListShowUpdateRemoveAndMasking(t *testing.T) {
 		t.Fatalf("audit leaked secret or missing applied event:\n%s", audit)
 	}
 
-	// List --json hides unmanaged by default and masks secret.
 	listOut, _, err := env.run(t, broker, "", "list", "--json")
 	if err != nil {
 		t.Fatalf("list --json failed: %v", err)
@@ -206,7 +203,6 @@ func TestCronCLIAddListShowUpdateRemoveAndMasking(t *testing.T) {
 	}
 	id := listData.Entries[0].ID
 
-	// Show --json by ID masks secret.
 	showOut, _, err := env.run(t, broker, "", "show", "--id", id, "--json")
 	if err != nil {
 		t.Fatalf("show --json failed: %v", err)
@@ -215,7 +211,6 @@ func TestCronCLIAddListShowUpdateRemoveAndMasking(t *testing.T) {
 		t.Fatalf("show --json did not mask secret:\n%s", showOut)
 	}
 
-	// Update by ID succeeds.
 	if _, _, err := env.run(t, broker, "", "update", "--id", id, "--schedule", "0 4 * * *", "--command", "echo updated"); err != nil {
 		t.Fatalf("update failed: %v", err)
 	}
@@ -223,7 +218,6 @@ func TestCronCLIAddListShowUpdateRemoveAndMasking(t *testing.T) {
 		t.Fatalf("update did not persist:\n%s", env.store(t))
 	}
 
-	// Denied command under policy refuses and audits tool.denied.
 	if _, _, err := env.run(t, broker, "", "add", "--name", "bad-wipe", "--schedule", "0 4 * * *", "--command", "dd if=/dev/zero of=/dev/sda"); err == nil {
 		t.Fatal("expected policy-denied command to fail")
 	}
@@ -231,7 +225,6 @@ func TestCronCLIAddListShowUpdateRemoveAndMasking(t *testing.T) {
 		t.Fatalf("expected tool.denied audit event, got:\n%s", audit)
 	}
 
-	// Remove by ID succeeds and leaves unmanaged line byte-for-byte intact.
 	if _, _, err := env.run(t, broker, "", "remove", "--id", id); err != nil {
 		t.Fatalf("remove failed: %v", err)
 	}
@@ -271,7 +264,6 @@ func TestCronAddRejectsBrokenConfig(t *testing.T) {
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		want := configErr.Error()
 		if args[1] != "add" {
-			// Reads say how to skip the broken config.
 			want += "; or read without it: cvkeharness cron " + args[1] + " --offline"
 		}
 		if err := cmd.Execute(); err == nil || err.Error() != want {

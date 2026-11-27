@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// A target executor's status is checked against the protocol's closed set
-// before it becomes batch evidence.
 func TestFleetRefusesRemoteStatusOutsideProtocol(t *testing.T) {
 	f := makeFleet(t, 1)
 	b := f.prepare(t)
@@ -29,8 +27,6 @@ func TestFleetRefusesRemoteStatusOutsideProtocol(t *testing.T) {
 	}
 }
 
-// Free-form remote diagnostics are never persisted in the saved plan; a
-// bounded, sanitised copy is returned for display only.
 func TestFleetKeepsRemoteDiagnosticsOutOfSavedPlan(t *testing.T) {
 	f := makeFleet(t, 1)
 	call := f.controller.fleetCall

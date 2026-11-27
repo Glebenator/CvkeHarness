@@ -11,25 +11,16 @@ import (
 )
 
 const (
-	// DefaultTokensPerRun caps the reservation for each model attempt
-	// (scheduler.tokens_per_run). Input is re-sent on every request, so a
-	// run of a few tool calls already spends tens of thousands.
 	DefaultTokensPerRun = 100_000
-	// MinModelBudget is the smallest useful model allowance.
-	MinModelBudget = 256
+	MinModelBudget      = 256
 )
 
-// BreakerLimits apply per job within a UTC clock hour; TokensPerRun bounds
-// each run. RunsPerHour counts probe-triggered runs only; TokensPerHour
-// bounds every job. A zero job override inherits the global cap. A lowered
-// global cap also bounds existing jobs.
 type BreakerLimits struct {
 	RunsPerHour   int `json:"runs_per_hour,omitempty"`
 	TokensPerHour int `json:"tokens_per_hour,omitempty"`
 	TokensPerRun  int `json:"tokens_per_run,omitempty"`
 }
 
-// RunCap is the per-run token cap after defaults.
 func (g BreakerLimits) RunCap() int {
 	if g.TokensPerRun > 0 {
 		return g.TokensPerRun
@@ -72,7 +63,6 @@ func readBreaker(ctx context.Context, db rowReader, id string, since time.Time, 
 	return b, err
 }
 
-// ProbeBreaker reads durable counters for the job's current UTC hour.
 func (s *Store) ProbeBreaker(ctx context.Context, job Job, global BreakerLimits) (BreakerState, error) {
 	return readBreaker(ctx, s.db, job.ID, probeHour(s.now()), global.effective(job.Probe))
 }
@@ -98,7 +88,6 @@ func (c Claim) notifyBreaker(now time.Time) {
 	}
 }
 
-// RecordProbe persists an observation under the claim's lease.
 func (s *Store) RecordProbe(ctx context.Context, c Claim, result ProbeResult) error {
 	return s.db.InTx(ctx, func(tx *state.Tx) error {
 		now := s.now().UnixNano()
@@ -109,8 +98,6 @@ func (s *Store) RecordProbe(ctx context.Context, c Claim, result ProbeResult) er
 	})
 }
 
-// ReserveModelBudget charges an attempt before the first model request.
-// An unreconciled reservation survives a crash or lease loss.
 func (s *Store) ReserveModelBudget(ctx context.Context, c Claim, global BreakerLimits) (int, error) {
 	var opened bool
 	var at time.Time
@@ -185,8 +172,6 @@ func reconcileModelBudget(ctx context.Context, tx *state.Tx, c Claim, r executio
 
 var ErrProbeSandboxUnavailable error = runRefusal{CodeSandbox, "Probe requires the Tier A sandbox. No probe was run."}
 
-// TokenBudgetError reports a run that spent its reserved budget, naming the
-// setting that set it: the hourly cap when it left less than a full run.
 func TokenBudgetError(budget int, limits BreakerLimits) error {
 	setting := "scheduler.tokens_per_run"
 	if budget < limits.RunCap() {

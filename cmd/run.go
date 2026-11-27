@@ -27,20 +27,15 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// Exit codes of cvkeharness run.
 const (
-	ExitOK    = 0
-	ExitError = 1
-	ExitUsage = 2
-	// ExitPolicyTripwire is reserved for the policy-change tripwire
-	// (plan 2.6, S3-02): a daemon exits with it until the operator acks
-	// the new policy hash.
+	ExitOK             = 0
+	ExitError          = 1
+	ExitUsage          = 2
 	ExitPolicyTripwire = 78
 )
 
 const maxPromptBytes = 1 << 20
 
-// exitError carries a process exit code through cobra.
 type exitError struct {
 	code int
 	err  error
@@ -105,7 +100,6 @@ the prompt with "cvkeharness jobs add".`,
 	return c
 }
 
-// resetFlags restores defaults so a reused command tree (tests) starts clean.
 func resetFlags(fs *pflag.FlagSet) {
 	fs.VisitAll(func(f *pflag.Flag) {
 		_ = f.Value.Set(f.DefValue)
@@ -203,12 +197,8 @@ func readCapped(path string) (string, error) {
 	return string(data), nil
 }
 
-// errExit means the operator asked to leave with a second Ctrl-C.
 var errExit = errors.New("interrupted")
 
-// runTurn runs one turn; the first Ctrl-C cancels it, a second one returns
-// errExit without waiting longer than a moment for the turn to unwind.
-// The turn goroutine is tracked, so closing the session waits for it.
 func (s *session) runTurn(parent context.Context, prompt string, sig <-chan os.Signal, r *renderer) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -238,7 +228,6 @@ func (s *session) runTurn(parent context.Context, prompt string, sig <-chan os.S
 	}
 }
 
-// turnError turns a loop error into what the operator should do next.
 func turnError(err error, maxSteps int) error {
 	var apiErr *provider.APIError
 	var netErr *net.OpError
@@ -270,9 +259,6 @@ func turnError(err error, maxSteps int) error {
 	}
 }
 
-// providerError explains a provider's error response without dumping its
-// body: the status, whether it was retried, a short server message unless
-// it is markup, and a setup hint only for credential or endpoint errors.
 func providerError(e *provider.APIError) error {
 	var b strings.Builder
 	if e.Status == 0 {
@@ -350,8 +336,6 @@ func runREPL(ctx context.Context, s *session, in io.Reader, out io.Writer, sig <
 	}
 }
 
-// session is everything one run needs, opened in order and closed in
-// reverse.
 func (s *session) reportAuditFailures(r *renderer) {
 	for _, msg := range s.collectAuditFailures() {
 		r.notice(msg)

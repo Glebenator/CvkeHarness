@@ -7,9 +7,6 @@ import (
 	"os"
 )
 
-// openPrivateAppend opens path for appending, creating it. Windows has no
-// O_NOFOLLOW: an existing path must not be a symlink or reparse point and
-// must be a regular file. Its ACL is the user profile's default.
 func openPrivateAppend(path string) (*os.File, error) {
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)

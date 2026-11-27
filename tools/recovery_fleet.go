@@ -17,8 +17,6 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// RecoveryFleetTool is the controller for operator-enrolled remote
-// executors. It never applies a change locally.
 type RecoveryFleetTool struct{ cfg RecoveryToolsConfig }
 
 var (
@@ -29,9 +27,6 @@ var (
 
 func (*RecoveryFleetTool) LocalReadOnly() bool { return false }
 
-// ReadOnlyCall implements ReadOnlyCall: the enrolled hosts and the saved
-// batch evidence are read in process; every call that opens an SSH session
-// is not a verified read.
 func (*RecoveryFleetTool) ReadOnlyCall(raw json.RawMessage) bool {
 	a, err := decodeFleet(raw)
 	if err != nil {
@@ -52,7 +47,6 @@ func (t *RecoveryFleetTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["hosts","list","prepare","inspect","apply","recover","reconcile","diag_service","diag_logs","diag_fingerprint"]},"id":{"type":"string","pattern":"^[0-9a-f]{32}$"},"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"operations":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","properties":{"host":{"type":"string"},"id":{"type":"string"},"digest":{"type":"string"}},"required":["host","id","digest"],"additionalProperties":false}},"requests":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","properties":{"host":{"type":"string"},"service":{"type":"string"},"changes":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string","enum":["replace","create","delete"]},"path":{"type":"string"},"content":{"type":"string"},"expected_sha256":{"type":"string"},"mode":{"type":"integer"}},"required":["action","path"],"additionalProperties":false}}},"required":["host","changes"],"additionalProperties":false}},"host":{"type":"string","description":"diag_*: enrolled host name"},"unit":{"type":"string","description":"diag_service/diag_logs: systemd unit"},"lines":{"type":"integer","minimum":1,"maximum":200},"path":{"type":"string","description":"diag_fingerprint: absolute path inside the target's recovery roots"},"rollout":{"type":"object","description":"prepare: inter-host gate covered by the batch digest","properties":{"soak_seconds":{"type":"integer","minimum":0,"maximum":1800},"health_unit":{"type":"string"},"health_files":{"type":"boolean"}},"additionalProperties":false}},"required":["action"],"additionalProperties":false}`)
 }
 
-// FleetArguments are recovery_fleet's arguments.
 type FleetArguments struct {
 	Action     string                         `json:"action"`
 	ID         string                         `json:"id,omitempty"`
@@ -63,19 +57,15 @@ type FleetArguments struct {
 	Unit       string                         `json:"unit,omitempty"`
 	Lines      int                            `json:"lines,omitempty"`
 	Path       string                         `json:"path,omitempty"`
-	// Rollout is prepare's reviewed inter-host gate.
-	Rollout recovery.FleetRollout `json:"rollout,omitzero"`
+	Rollout    recovery.FleetRollout          `json:"rollout,omitzero"`
 }
 
-// fleetDiagVerbs maps the diagnostic actions to their protocol verbs.
 var fleetDiagVerbs = map[string]string{"diag_service": recovery.FleetDiagService, "diag_logs": recovery.FleetDiagLogs, "diag_fingerprint": recovery.FleetDiagFingerprint}
 
-// diagnostic is the protocol request of a diag_* call.
 func (a FleetArguments) diagnostic() recovery.FleetCommand {
 	return recovery.FleetCommand{Verb: fleetDiagVerbs[a.Action], Unit: a.Unit, Lines: a.Lines, Path: a.Path}
 }
 
-// fleetHostsNamed are the hosts a call names in its arguments.
 func (a FleetArguments) hosts() []string {
 	var out []string
 	for _, ref := range a.Operations {
@@ -147,14 +137,10 @@ func decodeFleet(raw json.RawMessage) (FleetArguments, error) {
 	return a, nil
 }
 
-// errFleetHost is the refusal cause for a host that is not enrolled.
 var errFleetHost = errors.New("not an operator-enrolled fleet host")
 
-// errFleetBudget is the refusal cause for a rollout longer than one tool run.
 var errFleetBudget = errors.New("rollout cannot finish inside the tool deadline")
 
-// checkBudget refuses a rollout across hosts that cannot finish inside one
-// tool run. The operator CLI has no such deadline.
 func (t *RecoveryFleetTool) checkBudget(r recovery.FleetRollout, hosts []recovery.FleetHost) error {
 	budget := t.cfg.RunBudget
 	if budget <= 0 {
@@ -168,8 +154,6 @@ func (t *RecoveryFleetTool) checkBudget(r recovery.FleetRollout, hosts []recover
 		Reason: fmt.Sprintf("this rollout needs up to %s (soaks between %d host(s) plus one transport timeout per host), longer than the %s tool deadline. Shorten soak_seconds or split the batch, or have the operator run it from a terminal with \"cvkeharness recovery fleet apply <batch-id>\", which has no tool deadline", need, len(hosts), budget)}
 }
 
-// batchHostConfigs are the saved transport configurations of b's hosts, in
-// rollout order.
 func batchHostConfigs(b recovery.FleetBatch) []recovery.FleetHost {
 	var out []recovery.FleetHost
 	for _, en := range b.Plan.Entries {
@@ -178,9 +162,6 @@ func batchHostConfigs(b recovery.FleetBatch) []recovery.FleetHost {
 	return out
 }
 
-// Precheck refuses malformed arguments, and (as a final refusal no
-// approval could change) a host the operator has not enrolled, before any
-// approval is sought.
 func (t *RecoveryFleetTool) Precheck(raw json.RawMessage) error {
 	a, err := decodeFleet(raw)
 	if err != nil {
@@ -212,7 +193,6 @@ func (t *RecoveryFleetTool) Precheck(raw json.RawMessage) error {
 		}
 		return t.checkBudget(a.Rollout, hosts)
 	case "apply":
-		// An unreadable batch is refused by Effects and Review.
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if b, err := t.batch(ctx, a); err == nil {
@@ -222,14 +202,6 @@ func (t *RecoveryFleetTool) Precheck(raw json.RawMessage) error {
 	return nil
 }
 
-// recoveryFleetEffects classifies a call. Local reads of saved evidence are
-// commands.read. Every call that opens an SSH session declares one remote
-// effect per host it contacts, with the host as target: remote.read when
-// it only reads target journals, remote.mutations when it changes target
-// state. remote.* covers the SSH connection itself (no network.outbound),
-// and the operator-configured SSH identity is used by path, never read
-// into output, so no credential-access effect applies. Local batch
-// evidence is filesystem.create.
 func recoveryFleetEffects(action string, hosts []string) []sp.Effect {
 	var out []sp.Effect
 	remote := func(setting, detail string) {
@@ -258,8 +230,6 @@ func recoveryFleetEffects(action string, hosts []string) []sp.Effect {
 	return out
 }
 
-// Effects classifies the call; invalid arguments fail closed. For an
-// action on a saved batch the hosts come from its verified manifest.
 func (t *RecoveryFleetTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
 	a, err := decodeFleet(raw)
 	if err != nil {
@@ -288,7 +258,6 @@ func (t *RecoveryFleetTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
 	return recoveryFleetEffects(kind, hosts), nil
 }
 
-// batch reads the saved batch a call acts on, refusing a digest mismatch.
 func (t *RecoveryFleetTool) batch(ctx context.Context, a FleetArguments) (recovery.FleetBatch, error) {
 	b, err := t.cfg.Engine.InspectBatch(ctx, a.ID)
 	if err == nil && a.Digest != b.Digest {
@@ -297,8 +266,6 @@ func (t *RecoveryFleetTool) batch(ctx context.Context, a FleetArguments) (recove
 	return b, err
 }
 
-// Review builds the approval card from the saved batch for apply/recover,
-// refusing a digest mismatch.
 func (t *RecoveryFleetTool) Review(ctx context.Context, raw json.RawMessage) (approval.EffectCard, error) {
 	a, err := decodeFleet(raw)
 	if err != nil {
@@ -335,12 +302,6 @@ func (t *RecoveryFleetTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	return card, nil
 }
 
-// fleetTarget is the card target of a call: the session host for a local
-// read of saved evidence; for a call that reaches fleet hosts (a remote.*
-// effect per host), the hosts themselves, never the controller. Such a
-// target is never verified (the controller's enrollment says nothing about
-// the targets) and is PROD when a host's name or pinned expected target
-// names a production environment (fleet hosts carry no environment label).
 func (t *RecoveryFleetTool) fleetTarget(effects []sp.Effect) approval.Target {
 	var hosts []string
 	for _, e := range effects {
@@ -368,8 +329,6 @@ func (t *RecoveryFleetTool) fleetTarget(effects []sp.Effect) approval.Target {
 	return target
 }
 
-// fleetHeader names up to three hosts and how many there are, within the
-// 64 bytes a card header shows.
 func fleetHeader(hosts []string) string {
 	shown := hosts[:min(3, len(hosts))]
 	head := "fleet " + strings.Join(shown, ", ")
@@ -392,8 +351,6 @@ func fleetHeader(hosts []string) string {
 	return fmt.Sprintf("%s (%d %s)", head, len(hosts), noun)
 }
 
-// FleetPrepareCard is the card for preparing reviewed plans on their
-// targets: every host, path, action and candidate content digest.
 func FleetPrepareCard(reqs []recovery.FleetPrepareRequest) approval.EffectCard {
 	files := 0
 	for _, r := range reqs {
@@ -414,9 +371,6 @@ func FleetPrepareCard(reqs []recovery.FleetPrepareRequest) approval.EffectCard {
 
 func sha256Hex(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
-// FleetCard is the minimal honest card for dispatching a saved batch: a
-// short digest-bound batch identifier (the Tier 2 confirmation target), then
-// each host and the files and services its operation changes.
 func FleetCard(action string, b recovery.FleetBatch) approval.EffectCard {
 	label := BatchLabel(b.Digest)
 	card := approval.EffectCard{
@@ -458,8 +412,6 @@ func FleetCard(action string, b recovery.FleetBatch) approval.EffectCard {
 	return card
 }
 
-// fleetOrder states how the action visits the hosts: apply follows the
-// reviewed rollout gate, recover visits dispatched hosts in reverse order.
 func fleetOrder(action string, b recovery.FleetBatch) string {
 	if action == "recover" {
 		return "restore dispatched hosts in reverse order"
@@ -467,8 +419,6 @@ func fleetOrder(action string, b recovery.FleetBatch) string {
 	return b.Plan.Rollout.Describe(len(b.Plan.Entries))
 }
 
-// fleetTaint labels output that carries remote-derived text: the hosts
-// whose executors supplied manifests, statuses or diagnostics.
 func fleetTaint(hosts []string) string {
 	seen := map[string]bool{}
 	var names []string
@@ -503,10 +453,6 @@ func batchHosts(b recovery.FleetBatch) []string {
 	return hosts
 }
 
-// Run executes an authorized call. Output is masked, then bounded. Output
-// that carries text target executors supplied (their manifests, statuses or
-// diagnostics, in a batch or the saved batch list) is tainted with the
-// hosts it came from.
 func (t *RecoveryFleetTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
 	if err := t.Precheck(raw); err != nil {
 		return Result{}, err
@@ -543,8 +489,6 @@ func (t *RecoveryFleetTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 	}
 	failed, detail := err != nil, ""
 	var auditErr error
-	// remote reports whether the output carries text a target executor
-	// supplied, and from which hosts.
 	remote, hosts := false, []string(nil)
 	if list, ok := result.([]recovery.BatchRecord); ok && len(list) > 0 {
 		remote = true

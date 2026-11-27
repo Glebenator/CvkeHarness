@@ -116,7 +116,7 @@ func TestDaemonPolicyTripwireAndTerminalAcknowledgment(t *testing.T) {
 		t.Fatal(err)
 	}
 	term = startREPL(t, "daemon", "run", "--workdir", work)
-	deadline := time.NewTimer(2 * time.Minute) // a hang guard: the loop ends on the observed run
+	deadline := time.NewTimer(2 * time.Minute)
 	defer deadline.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()

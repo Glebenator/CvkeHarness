@@ -20,8 +20,6 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// Search caps. The model may lower max_depth and max_matches; the rest are
-// fixed so a search is bounded however it is called.
 const (
 	searchMaxFiles      = 5000
 	searchMaxDepth      = 16
@@ -35,14 +33,8 @@ const (
 	searchMaxPattern    = 512
 )
 
-// searchMaxEntries is the invocation-wide budget of directory entries a
-// search may visit: every file, directory, skipped and unreadable entry is
-// charged, so a wide tree with no matching files still ends. A variable so
-// tests can lower it.
 var searchMaxEntries = 50000
 
-// protectedNote is printed by every search, whatever it met, so the output
-// never reveals whether a directory holds protected entries.
 const protectedNote = "protected and credential paths, shell startup files and .git internals are never searched"
 
 type fileSearchArgs struct {
@@ -57,10 +49,6 @@ type fileSearchArgs struct {
 
 type fileSearchTool struct{ env *readEnv }
 
-// NewFileSearch returns the file_search tool: an in-process, bounded literal
-// or RE2 search under a root that never follows symlinks and silently skips
-// protected paths (without counting them). It fails when no valid home
-// directory (and so no complete deny list) is available.
 func NewFileSearch(cfg ReadConfig) (Tool, error) {
 	env, err := newReadEnv(cfg)
 	if err != nil {
@@ -157,8 +145,6 @@ func (t *fileSearchTool) Effects(raw json.RawMessage) ([]securitypolicy.Effect, 
 	return t.env.readEffects("search files", plan.root), nil
 }
 
-// Precheck refuses a lexically protected search root before any approval
-// is sought (see Prechecker).
 func (t *fileSearchTool) Precheck(raw json.RawMessage) error {
 	if err := t.env.ready(); err != nil {
 		return err
@@ -170,7 +156,6 @@ func (t *fileSearchTool) Precheck(raw json.RawMessage) error {
 	return t.env.refuseProtected(t.Name(), plan.root)
 }
 
-// searchRun accumulates one search.
 type searchRun struct {
 	ctx     context.Context
 	plan    searchPlan
@@ -185,8 +170,6 @@ type searchRun struct {
 	budget  time.Duration
 	stopped string
 	skipped map[string]int
-	// taint is the label of the first file whose matched lines are shown
-	// and that the shared taint rule marks.
 	taint   string
 	tainter *shell.PathTainter
 	env     *readEnv
@@ -227,8 +210,6 @@ func (s *searchRun) stop(reason string) {
 	}
 }
 
-// charge counts one visited entry against the invocation-wide budgets
-// (entries and wall clock) and reports whether the walk may go on.
 func (s *searchRun) charge() bool {
 	if s.stopped != "" {
 		return false
@@ -249,9 +230,6 @@ func (s *searchRun) charge() bool {
 	return true
 }
 
-// walk searches dir (rel is its path below the root) depth-first in name
-// order. Children are opened through dir, so a symlink is never followed and
-// safefs applies the deny list to every directory and file.
 func (s *searchRun) walk(dir *safefs.Dir, rel string, depth int) {
 	if !s.charge() {
 		return
@@ -276,9 +254,6 @@ func (s *searchRun) walk(dir *safefs.Dir, rel string, depth int) {
 		}
 		name := entry.Name()
 		childRel := path.Join(rel, name)
-		// Skip protected entries by name before touching them, without a
-		// trace in the output; safefs re-checks by real path, handle path
-		// and identity when a child is opened.
 		if _, denied := s.env.denied(dir.ChildPath(name)); denied {
 			continue
 		}
@@ -309,7 +284,6 @@ func (s *searchRun) walk(dir *safefs.Dir, rel string, depth int) {
 		}
 	}
 	if more && limit < searchMaxDirEntries {
-		// The directory had more entries than the budget left.
 		s.stop(fmt.Sprintf("visited %d entries", searchMaxEntries))
 	}
 }
@@ -317,7 +291,6 @@ func (s *searchRun) walk(dir *safefs.Dir, rel string, depth int) {
 func (s *searchRun) countError(err error) {
 	switch {
 	case errors.Is(err, safefs.ErrProtected):
-		// Silent: see protectedNote.
 	case errors.Is(err, safefs.ErrPseudoFS):
 		s.skipped["kernel pseudo-filesystem"]++
 	case errors.Is(err, safefs.ErrSymlink):
@@ -375,8 +348,6 @@ func (s *searchRun) searchFile(dir *safefs.Dir, name, rel string) {
 		return
 	}
 	raw := strings.Split(string(data), "\n")
-	// Cheap pre-filter on the raw text; the matches that count are found on
-	// the masked text, so a pattern cannot probe a secret's characters.
 	hit := false
 	for _, line := range raw {
 		if s.plan.re.MatchString(line) {

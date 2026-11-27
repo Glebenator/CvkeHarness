@@ -13,14 +13,11 @@ import (
 	"time"
 )
 
-// fakeCrontabEnv builds a real executable fake `crontab` script in a temp dir
-// backed by a temp file, so tests exercise proc.Run + proc.Env + TrustedPath
-// without ever touching the host crontab.
 type fakeCrontabEnv struct {
 	binDir    string
 	storePath string
 	logPath   string
-	hookPath  string // optional script sourced on -l or -
+	hookPath  string
 }
 
 func newFakeCrontab(t *testing.T, initial string, exists bool) *fakeCrontabEnv {
@@ -76,8 +73,6 @@ esac
 
 func (f *fakeCrontabEnv) client(t *testing.T) *Client {
 	t.Helper()
-	// A fake crontab is a shell script; give it far longer than any run
-	// takes so a loaded machine cannot turn a slow start into a timeout.
 	c, err := New(Config{TrustedPath: []string{f.binDir}, Timeout: 10 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +231,6 @@ func TestValidateCommandPercentAndControls(t *testing.T) {
 }
 
 func TestNoCrontabTreatedAsEmptyAndPreservesUnmanagedByteForByte(t *testing.T) {
-	// Start with no crontab file at all.
 	fake := newFakeCrontab(t, "", false)
 	client := fake.client(t)
 
@@ -248,8 +242,6 @@ func TestNoCrontabTreatedAsEmptyAndPreservesUnmanagedByteForByte(t *testing.T) {
 		t.Fatalf("expected empty snapshot, got %+v", snap)
 	}
 
-	// Now test byte-for-byte preservation of CRLF, comments looking like markers,
-	// env vars, blank lines, and a final line with NO trailing newline.
 	initial := "SHELL=/bin/bash\r\n" +
 		"\r\n" +
 		"# cvkeharness:v2 begin id=deadbeef0000 name=decoy\r\n" +
@@ -258,7 +250,7 @@ func TestNoCrontabTreatedAsEmptyAndPreservesUnmanagedByteForByte(t *testing.T) {
 		"# cvkeharness:v2 begin id=0123456789ab name=backup\n" +
 		"0 3 * * * /usr/local/bin/backup\n" +
 		"# cvkeharness:v2 end id=0123456789ab\n" +
-		"0 2 * * * echo trailing-no-newline" // intentionally no final newline
+		"0 2 * * * echo trailing-no-newline"
 
 	fake2 := newFakeCrontab(t, initial, true)
 	client2 := fake2.client(t)
@@ -274,7 +266,6 @@ func TestNoCrontabTreatedAsEmptyAndPreservesUnmanagedByteForByte(t *testing.T) {
 		t.Fatalf("unexpected managed entry: %+v", snap2.Entries[1])
 	}
 
-	// Update managed entry; everything outside the block stays byte-for-byte identical.
 	upd, err := client2.PrepareUpdate(context.Background(), Target{ID: "0123456789ab"}, "30 3 * * *", "/usr/local/bin/backup --full", "backup-full")
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +281,6 @@ func TestNoCrontabTreatedAsEmptyAndPreservesUnmanagedByteForByte(t *testing.T) {
 		t.Fatalf("update altered unmanaged bytes:\ngot:  %q\nwant: %q", gotAfterUpd, wantAfterUpd)
 	}
 
-	// Remove managed entry; CRLF, decoy comment, and missing final newline remain intact.
 	rem, err := client2.PrepareRemove(context.Background(), Target{ID: "0123456789ab"})
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +299,6 @@ func TestNoCrontabTreatedAsEmptyAndPreservesUnmanagedByteForByte(t *testing.T) {
 		t.Fatalf("remove altered unmanaged bytes:\ngot:  %q\nwant: %q", gotAfterRem, wantAfterRem)
 	}
 
-	// Add on content without trailing newline inserts separating newline without modifying prior lines.
 	add, err := client2.PrepareAdd(context.Background(), "health-check", "*/5 * * * *", "echo ok")
 	if err != nil {
 		t.Fatal(err)
@@ -340,26 +329,21 @@ func TestTargetResolutionUnambiguous(t *testing.T) {
 		t.Fatalf("want 3 entries, got %d", len(snap.Entries))
 	}
 
-	// 1. Exact ID succeeds.
 	e, err := ResolveTarget(snap, Target{ID: "111111111111"})
 	if err != nil || e.Name != "alpha" || e.Line != 3 {
 		t.Fatalf("ResolveTarget by id = %+v, %v", e, err)
 	}
-	// 2. Ambiguous hash prefix (both alpha and beta have identical schedule+command).
 	if _, err := ResolveTarget(snap, Target{Hash: snap.Entries[0].Hash[:10]}); !errors.Is(err, ErrAmbiguous) ||
 		!strings.Contains(err.Error(), "111111111111") || !strings.Contains(err.Error(), "222222222222") {
 		t.Fatalf("expected ErrAmbiguous listing both IDs, got %v", err)
 	}
-	// 3. Unique hash prefix (>= 8 hex) succeeds.
 	e, err = ResolveTarget(snap, Target{Hash: snap.Entries[2].Hash[:8]})
 	if err != nil || e.Line != 8 {
 		t.Fatalf("ResolveTarget by unique hash prefix = %+v, %v", e, err)
 	}
-	// 4. Hash prefix < 8 hex rejected.
 	if _, err := ResolveTarget(snap, Target{Hash: snap.Entries[2].Hash[:7]}); err == nil {
 		t.Fatal("expected short hash prefix to fail")
 	}
-	// 5. 1-based line with matching digest succeeds; off-by-one (line 2 is begin marker, line 7 is end marker) fails.
 	e, err = ResolveTarget(snap, Target{Line: 3, CrontabDigest: snap.Digest})
 	if err != nil || e.ID != "111111111111" {
 		t.Fatalf("ResolveTarget by line 3 = %+v, %v", e, err)
@@ -367,15 +351,12 @@ func TestTargetResolutionUnambiguous(t *testing.T) {
 	if _, err := ResolveTarget(snap, Target{Line: 2, CrontabDigest: snap.Digest}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected line 2 (marker comment) to fail with ErrNotFound, got %v", err)
 	}
-	// 6. Line without digest refused.
 	if _, err := ResolveTarget(snap, Target{Line: 3}); !errors.Is(err, ErrDigestRequired) {
 		t.Fatalf("expected ErrDigestRequired, got %v", err)
 	}
-	// 7. Line with wrong digest refused.
 	if _, err := ResolveTarget(snap, Target{Line: 3, CrontabDigest: strings.Repeat("0", 64)}); !errors.Is(err, ErrDigestMismatch) {
 		t.Fatalf("expected ErrDigestMismatch, got %v", err)
 	}
-	// 8. Multiple selectors refused.
 	if _, err := ResolveTarget(snap, Target{ID: "111111111111", Hash: snap.Entries[0].Hash}); err == nil {
 		t.Fatal("expected multiple selectors to fail")
 	}
@@ -389,7 +370,6 @@ func TestCASDetectsConcurrentChangeAndVerifyDetectsTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Another editor changes the crontab before Apply runs.
 	concurrent := "0 1 * * * echo edited-concurrently\n"
 	if err := os.WriteFile(fake.storePath, []byte(concurrent), 0o600); err != nil {
 		t.Fatal(err)
@@ -402,7 +382,6 @@ func TestCASDetectsConcurrentChangeAndVerifyDetectsTamper(t *testing.T) {
 		t.Fatalf("concurrent crontab was overwritten: %q", got)
 	}
 
-	// Post-install verification: hook silently corrupts what `crontab -` writes.
 	plan2, err := client.PrepareAdd(context.Background(), "verify-test", "*/10 * * * *", "echo check")
 	if err != nil {
 		t.Fatal(err)
@@ -433,9 +412,6 @@ func TestWindowsRefusal(t *testing.T) {
 	}
 }
 
-// C3: a new entry's id, and with it the whole plan, is a function of the
-// crontab and the request, so reviewing the same request twice gives the
-// same plan; any change to the crontab gives another id and digest.
 func TestPrepareAddIsDeterministic(t *testing.T) {
 	f := newFakeCrontab(t, "0 1 * * * echo keep\n", true)
 	c := f.client(t)
@@ -476,14 +452,12 @@ func TestPrepareAddIsDeterministic(t *testing.T) {
 	if len(changed.Env) != 1 || changed.Env[0] != (EnvAssignment{1, "PATH", "/tmp/attacker:/usr/bin"}) {
 		t.Fatalf("plan env %+v", changed.Env)
 	}
-	// Applying the plan installs exactly the id it names.
 	if err := c.Apply(ctx, changed); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(f.readStore(t), "id="+changed.Entry.ID+" name=stable-job") {
 		t.Fatalf("installed:\n%s", f.readStore(t))
 	}
-	// The same request against the new crontab names another entry.
 	again, err := c.PrepareAdd(ctx, "stable-job", "*/5 * * * *", "echo ok")
 	if err != nil || again.Entry.ID == changed.Entry.ID {
 		t.Fatalf("re-add: %+v %v", again.Entry, err)
@@ -500,8 +474,6 @@ func mustPlan(t *testing.T) func(Plan, error) Plan {
 	}
 }
 
-// Environment assignments are parsed the way cron reads them and apply to
-// the entries below them.
 func TestParseEnvironmentAssignments(t *testing.T) {
 	content := strings.Join([]string{
 		"SHELL=/bin/bash",

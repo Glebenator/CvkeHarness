@@ -20,26 +20,12 @@ const (
 	ansiTier2Banner = "\x1b[1;97;41m"
 )
 
-// FormatOptions controls how FormatCard renders an Effect Card.
 type FormatOptions struct {
-	// Color enables ANSI styling for interactive terminals. Leave false for
-	// non-TTY writers, NO_COLOR, and plain-text logs.
 	Color bool
-	// Now is the reference time used to format relative Request.ExpiresAt
-	// durations. When zero, time.Now() is used.
-	Now time.Time
-	// Width is the terminal width in columns. Every physical line of the
-	// card fits in it, so the terminal never wraps a line and untrusted text
-	// can never start at column one. Zero means 80; values below 32 are
-	// raised to 32.
+	Now   time.Time
 	Width int
 }
 
-// FormatCard renders req's Effect Card as readable terminal text (excluding
-// the interactive prompt line). Every untrusted string from req and req.Card
-// is secret-masked, terminal-sanitized, stripped of hidden characters
-// (shown as <U+XXXX>), capped with an explicit "… (N more characters)"
-// marker, and hard-wrapped below an indent or gutter.
 func FormatCard(req Request, opts FormatOptions) string {
 	tier := EffectiveTier(req.Card)
 	style := cardStyler{color: opts.Color}
@@ -77,8 +63,6 @@ func FormatCard(req Request, opts FormatOptions) string {
 			writeKV(w, style, "Why Tier 2:", style.redBold(strings.Join(reasons, ", ")))
 		}
 	}
-	// Every Tier 2 card, and any card whose action touches more than one
-	// target, lists them all up front, highest risk first.
 	if tier == Tier2 || len(Targets(req.Card)) > 1 {
 		if targets := formatTargets(req.Card, tier == Tier2); targets != "" {
 			writeKV(w, style, "Targets:", targets)
@@ -96,9 +80,6 @@ func FormatCard(req Request, opts FormatOptions) string {
 		writeKV(w, style, "Reason:", reason)
 	}
 
-	// The command comes before the changes unless it is long: then the
-	// changes, what the operator is really approving, come first so a
-	// long argv does not push them out of view.
 	cmd := displayBlock(req.Card.Command, maxCommandField)
 	command := func() {
 		if cmd != "" {
@@ -112,8 +93,6 @@ func FormatCard(req Request, opts FormatOptions) string {
 		command()
 	}
 
-	// A path is printed once: a later Change or Effect naming the same
-	// path refers back to where it was shown.
 	refs := pathRefs{}
 	if len(req.Card.Changes) > 0 {
 		w.blank()
@@ -161,19 +140,14 @@ func FormatCard(req Request, opts FormatOptions) string {
 	return w.b.String()
 }
 
-// maxLeadingCommandLines is the most physical lines a command may take and
-// still be shown above the changes.
 const maxLeadingCommandLines = 1
 
-// commandLines is how many physical lines cmd takes in the Command block.
 func commandLines(width int, cmd string) int {
 	scratch := newCardWriter(width)
 	scratch.block("  ", cmd)
 	return strings.Count(scratch.b.String(), "\n")
 }
 
-// displayBlock is CleanText with trailing newlines removed and the result
-// capped to max runes; it returns "" for blank text.
 func displayBlock(s string, max int) string {
 	text := strings.TrimRight(CleanText(s), "\n")
 	if strings.TrimSpace(text) == "" {
@@ -232,7 +206,6 @@ func formatTarget(t Target, style cardStyler) string {
 	return fmt.Sprintf("%s · %s (%s)", host, envPart, verified)
 }
 
-// LocalTargetText is the target line of a local operator action.
 func LocalTargetText(t Target) string {
 	host := displayIdent(t.Host)
 	if host == "" {
@@ -249,13 +222,8 @@ func formatReversibility(card EffectCard, style cardStyler) string {
 	return style.redBold(description)
 }
 
-// maxReversibilityNote caps a tool's reversibility qualifier, in runes.
 const maxReversibilityNote = 120
 
-// ReversibilityText is the card's reversibility line: the level and, when
-// the tool supplied EffectCard.ReversibilityNote, that qualifier in place
-// of the level's generic description ("Reversible (Restart — the previous
-// process state is not restored)"). The note is sanitised and capped.
 func ReversibilityText(card EffectCard) string {
 	note := displayLine(card.ReversibilityNote)
 	if strings.TrimSpace(note) == "" {
@@ -268,7 +236,6 @@ func ReversibilityText(card EffectCard) string {
 	return level + " (" + CapRunes(note, maxReversibilityNote) + ")"
 }
 
-// ReversibilityDescription describes the undo guarantees in plain text.
 func ReversibilityDescription(r Reversibility) string {
 	switch r {
 	case Reversible:
@@ -282,11 +249,8 @@ func ReversibilityDescription(r Reversibility) string {
 	}
 }
 
-// maxListedTargets bounds the Tier 2 "Targets:" row; the rest are counted.
 const maxListedTargets = 8
 
-// formatTargets lists every distinct target the action mutates or
-// contacts, highest risk first, marking the one the operator re-types.
 func formatTargets(card EffectCard, retype bool) string {
 	targets := Targets(card)
 	if len(targets) == 0 {
@@ -315,8 +279,6 @@ func formatTargets(card EffectCard, retype bool) string {
 	return strings.Join(parts, ", ")
 }
 
-// pathRefs remembers where each path-like subject or target (one holding a
-// "/") was first printed, so it is shown once and referenced after.
 type pathRefs map[string]string
 
 func (r pathRefs) note(value, where string) {
@@ -329,8 +291,6 @@ func (r pathRefs) note(value, where string) {
 
 func (r pathRefs) ref(value string) string { return r[strings.TrimSpace(value)] }
 
-// itemPrefix numbers a Changes or Effects row and returns the matching
-// continuation indent.
 func itemPrefix(n int) (string, string) {
 	first := fmt.Sprintf("  %d. ", n)
 	return first, strings.Repeat(" ", len(first))
@@ -426,10 +386,6 @@ func writeEffect(w *cardWriter, n int, eff securitypolicy.Effect, refs pathRefs)
 	w.line(first, indent, b.String())
 }
 
-// formatScope describes the pending request. No grant exists until the
-// operator approves, so the card states the response window (and, on its
-// own row, the digest of the exact action an approval would bind), never a
-// grant expiry.
 func formatScope(req Request, now time.Time) string {
 	head := "Single-use approval."
 	if !req.ExpiresAt.IsZero() {
@@ -446,11 +402,6 @@ func formatScope(req Request, now time.Time) string {
 	return head
 }
 
-// formatDigest shortens a hex grant digest longer than 32 digits to its first
-// 12 digits (enough to tell grants apart on screen; the full digest is bound
-// to the approval, not typed). A digest
-// that is not plain hex is flagged and shown as a short escaped prefix, cut
-// on rune boundaries.
 func formatDigest(digest string) string {
 	if isHex(digest) {
 		if len(digest) > 32 {

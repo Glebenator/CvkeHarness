@@ -15,9 +15,6 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// An approval given late in the approval window still runs: the reviewed
-// plan is bound after the decision, on the loop's clock, so it cannot expire
-// between the grant check and the tool's first side effect.
 func TestReviewedPlanBoundAfterApproval(t *testing.T) {
 	f := typedFixture(t)
 	var mu sync.Mutex
@@ -26,13 +23,13 @@ func TestReviewedPlanBoundAfterApproval(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if approved {
-			now = now.Add(5 * time.Second) // every later reading: the run takes time too
+			now = now.Add(5 * time.Second)
 		}
 		return now
 	}
 	f.broker.decide = func(approval.Request) approval.Outcome {
 		mu.Lock()
-		now, approved = now.Add(14*time.Minute+50*time.Second), true // just before the window closes
+		now, approved = now.Add(14*time.Minute+50*time.Second), true
 		mu.Unlock()
 		return approval.Approved
 	}

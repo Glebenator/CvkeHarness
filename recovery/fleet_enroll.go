@@ -10,20 +10,8 @@ import (
 	"strings"
 )
 
-// DefaultFleetDispatcher is the target executor path enroll snippets name.
 const DefaultFleetDispatcher = "/usr/local/bin/cvkeharness"
 
-// FleetEnrollLine returns the authorized_keys line that enrols the
-// controller key publicKey (one OpenSSH public-key line) on a target:
-//
-//	restrict,command="<dispatcher> recovery fleet-dispatch",from="<from>" <type> <key> [comment]
-//
-// restrict disables PTY allocation and all forwarding; command= forces
-// every session into fleet-dispatch whatever the client asks for; from=
-// limits the key to the controller's literal addresses or CIDR blocks.
-// dispatcher must be a clean absolute path of literal characters (sshd runs
-// the forced command through the account's shell, so nothing in it may be
-// shell syntax). Private keys are refused.
 func FleetEnrollLine(dispatcher string, from []string, publicKey []byte) (string, error) {
 	if dispatcher == "" {
 		dispatcher = DefaultFleetDispatcher
@@ -42,8 +30,6 @@ func FleetEnrollLine(dispatcher string, from []string, publicKey []byte) (string
 	return fmt.Sprintf(`restrict,command="%s recovery fleet-dispatch",from="%s" %s`, dispatcher, strings.Join(sources, ","), key), nil
 }
 
-// fleetSources validates from= entries: literal IP addresses or CIDR blocks
-// (in canonical masked form), never host names, wildcards or negations.
 func fleetSources(from []string) ([]string, error) {
 	if len(from) == 0 || len(from) > 16 {
 		return nil, fmt.Errorf("--from needs 1..16 controller addresses or CIDR blocks")
@@ -74,15 +60,12 @@ func fleetSources(from []string) ([]string, error) {
 	return out, nil
 }
 
-// publicKeyTypes are the key algorithms accepted for enrolment.
 var publicKeyTypes = map[string]bool{
 	"ssh-ed25519": true, "sk-ssh-ed25519@openssh.com": true,
 	"ecdsa-sha2-nistp256": true, "ecdsa-sha2-nistp384": true, "ecdsa-sha2-nistp521": true,
 	"sk-ecdsa-sha2-nistp256@openssh.com": true, "ssh-rsa": true,
 }
 
-// parsePublicKeyLine checks one "<type> <base64> [comment]" line by decoding
-// its SSH wire encoding completely, and returns it normalised.
 func parsePublicKeyLine(b []byte) (string, error) {
 	if bytes.Contains(b, []byte("PRIVATE KEY")) || bytes.HasPrefix(bytes.TrimSpace(b), []byte("-----BEGIN")) || bytes.HasPrefix(b, []byte("PuTTY-User-Key-File")) {
 		return "", fmt.Errorf("refusing a private key: pass the controller's public key (the .pub file)")
@@ -112,8 +95,6 @@ func parsePublicKeyLine(b []byte) (string, error) {
 	return out, nil
 }
 
-// checkKeyBlob decodes the wire form of a public key of type t and requires
-// it to be well formed and fully consumed.
 func checkKeyBlob(t string, blob []byte) error {
 	r := wireReader{b: blob}
 	if r.text() != t {
@@ -129,7 +110,7 @@ func checkKeyBlob(t string, blob []byte) error {
 		if e.Sign() <= 0 || e.Bit(0) == 0 || e.BitLen() > 64 || n.BitLen() < 2048 || n.BitLen() > 16384 || n.Bit(0) == 0 {
 			return fmt.Errorf("invalid RSA public key or modulus below 2048 bits")
 		}
-	default: // ECDSA
+	default:
 		curve := strings.TrimSuffix(t[strings.LastIndexByte(t, '-')+1:], "@openssh.com")
 		var point []byte
 		if r.text() == curve {
@@ -148,8 +129,6 @@ func checkKeyBlob(t string, blob []byte) error {
 	return nil
 }
 
-// wireReader reads SSH wire-format length-prefixed strings; any overrun
-// sets bad.
 type wireReader struct {
 	b   []byte
 	bad bool
@@ -172,7 +151,6 @@ func (w *wireReader) bytes() []byte {
 
 func (w *wireReader) text() string { return string(w.bytes()) }
 
-// mpint reads a non-negative multiple-precision integer in minimal form.
 func (w *wireReader) mpint() []byte {
 	b := w.bytes()
 	if len(b) == 0 || b[0]&0x80 != 0 || (len(b) > 1 && b[0] == 0 && b[1]&0x80 == 0) {

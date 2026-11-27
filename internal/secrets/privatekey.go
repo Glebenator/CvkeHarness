@@ -10,9 +10,6 @@ var (
 	base64Line       = regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
 )
 
-// The visitor receives each complete or partial key span and whether it
-// carries enough evidence for a policy decision. A new header bounds the
-// previous span so one truncated key cannot swallow a later key block.
 func walkPrivateKeys(s string, visit func(start, end int, confident bool) bool) {
 	var start, body int
 	var kind string
@@ -55,9 +52,7 @@ func privateKeyRun(s string, start int, pgp bool) (end int, confident bool) {
 			end = offset + len(strings.TrimRight(line, "\r"))
 			confident = confident || len(strings.TrimRight(payload, "=")) >= 40
 		case end == start && privateKeyMetadata(payload, pgp):
-			// ASCII armor can place metadata before its payload.
 		case pgp && end > start && strings.HasPrefix(payload, "=") && base64Line.MatchString(payload[1:]):
-			// Optional armor checksum.
 			return offset + len(strings.TrimRight(line, "\r")), confident
 		default:
 			return end, confident

@@ -212,8 +212,6 @@ func TestDaemonUnitDirectives(t *testing.T) {
 	}
 }
 
-// TestDaemonStatusReportsIdleDaemon: a running daemon with nothing to lease
-// is reported as running by its heartbeat, and as stopped once it exits.
 func TestDaemonStatusReportsIdleDaemon(t *testing.T) {
 	setupCmdHome(t)
 	if code, _, errOut := runRootCmd(t, "config", "init"); code != 0 {
@@ -263,8 +261,6 @@ func TestDaemonStatusReportsIdleDaemon(t *testing.T) {
 	}
 }
 
-// TestJobsShowFlagsMutatingPins: a pinned tool outside the local read-only
-// set (for example one pinned before it left that set) is called out.
 func TestJobsShowFlagsMutatingPins(t *testing.T) {
 	setupCmdHome(t)
 	if code, _, errOut := runRootCmd(t, "config", "init"); code != 0 {
@@ -294,7 +290,6 @@ func TestJobsShowFlagsMutatingPins(t *testing.T) {
 	}
 }
 
-// sseWithUsage appends an OpenAI usage chunk to a scripted stream body.
 func sseWithUsage(body string, prompt, completion int) string {
 	usage, _ := json.Marshal(map[string]any{"id": "c", "object": "chat.completion.chunk", "model": "test-model",
 		"choices": []any{}, "usage": map[string]any{"prompt_tokens": prompt, "completion_tokens": completion}})
@@ -306,7 +301,6 @@ func TestScheduledJobWithSmallToolCallsFitsDefaultBudget(t *testing.T) {
 	for i := range 4 {
 		name := fmt.Sprintf("f%d.txt", i)
 		replies = append(replies, func(map[string]any) string {
-			// Input is re-sent each request: roughly 3k tokens of context.
 			return sseWithUsage(sseToolCall(fmt.Sprintf("read-%d", i), "file_read", `{"path":"`+name+`"}`), 3000+200*i, 40)
 		})
 	}
@@ -383,8 +377,6 @@ func TestScheduledTokenBudgetErrorNamesItsSetting(t *testing.T) {
 	}
 }
 
-// n1, n5: run-now refuses a job that needs repin instead of queueing a run
-// that would block jobs repin; pause, resume and remove say what they did.
 func TestJobsRunNowRefusesStalePinsAndTogglesReport(t *testing.T) {
 	home, _ := setupCmdHome(t)
 	if code, _, errOut := runRootCmd(t, "config", "init"); code != 0 {
@@ -427,8 +419,6 @@ func TestJobsRunNowRefusesStalePinsAndTogglesReport(t *testing.T) {
 	}
 }
 
-// n6: launchd does not inherit the shell environment; daemon unit says so
-// for every env:// key, on stderr so the plist on stdout stays clean.
 func TestDaemonUnitWarnsLaunchdDropsEnvKeys(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("launchd unit is macOS-only")

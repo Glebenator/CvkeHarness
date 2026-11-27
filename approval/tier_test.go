@@ -308,7 +308,6 @@ func TestEffectiveTierNeverLowers(t *testing.T) {
 		t.Errorf("EffectiveTier failed to raise PROD card to Tier2, got %v", got)
 	}
 
-	// Out-of-range proposed tiers clamp safely without lowering below floor.
 	prodCard.Tier = -5
 	if got := EffectiveTier(prodCard); got != Tier2 {
 		t.Errorf("EffectiveTier with negative proposed tier = %v, want Tier2", got)
@@ -550,13 +549,13 @@ func TestEnvironmentNormalization(t *testing.T) {
 		{"us-east-1.prod", Tier2},
 		{"euprod", Tier2},
 		{"live", Tier2},
-		{"pr\u200bod", Tier2},               // zero-width space
-		{"pro\u00add", Tier2},               // soft hyphen
-		{"\ufeffstaging", Tier2},            // BOM: changes under normalization
-		{"stag\u0131ng", Tier2},             // dotless i: non-ASCII confusable
-		{"\uff50\uff52\uff4f\uff44", Tier2}, // fullwidth "prod"
-		{"\u0440rod", Tier2},                // Cyrillic er
-		{"stag\x1b[0ming", Tier2},           // escape sequence
+		{"pr\u200bod", Tier2},
+		{"pro\u00add", Tier2},
+		{"\ufeffstaging", Tier2},
+		{"stag\u0131ng", Tier2},
+		{"\uff50\uff52\uff4f\uff44", Tier2},
+		{"\u0440rod", Tier2},
+		{"stag\x1b[0ming", Tier2},
 		{"stag\ting", Tier2},
 	}
 	for _, tc := range tests {
@@ -580,7 +579,6 @@ func TestDryRunEvidenceBeatsListedRemovals(t *testing.T) {
 	if got := MinimumTier(card); got != Tier0 {
 		t.Fatalf("dry-run preview listing removals = %v, want Tier0", got)
 	}
-	// Everything else about Tier 0 stays strict.
 	for name, mutate := range map[string]func(*EffectCard){
 		"mutating effect": func(c *EffectCard) {
 			c.Effects = append(c.Effects, securitypolicy.Effect{Setting: securitypolicy.SettingPackageChanges})

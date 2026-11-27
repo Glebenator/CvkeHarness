@@ -15,14 +15,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The compiled binary prepares, applies and restores a temporary fixture
-// through the model-independent recovery CLI. No connection or model is
-// configured, and HOME is a temporary directory: the operator's real
-// ~/.cvkeharness is never read or written.
-//
-// v1 drove the apply half through the Console after a model tool call; the
-// v2 agent run does not register recovery_manage yet (see the S2-01 report),
-// so this journey covers the CLI confirmation and offline restore.
 func TestRecoveryCLIJourneyWithoutModel(t *testing.T) {
 	binary := buildBinary(t, "")
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -71,7 +63,6 @@ func TestRecoveryCLIJourneyWithoutModel(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &op); err != nil || op.Status != recovery.Ready {
 		t.Fatalf("prepare output: %v\n%s", err, out)
 	}
-	// Piped input is never an approval.
 	if out, err := cli("a\n", "apply", op.ID); err == nil {
 		t.Fatalf("non-terminal input approved an apply: %s", out)
 	}
@@ -84,7 +75,6 @@ func TestRecoveryCLIJourneyWithoutModel(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != "new" {
 		t.Fatalf("actual target was not changed: %s", got)
 	}
-	// Restoration does not need config.yaml at all: the plan carries it.
 	if err := os.Rename(filepath.Join(cfgDir, config.FileName), filepath.Join(cfgDir, "config.saved")); err != nil {
 		t.Fatal(err)
 	}

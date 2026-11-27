@@ -82,7 +82,7 @@ func TestTamperedSQLiteFields(t *testing.T) {
 		{"updated_at", int64(2)},
 		{"expires_at", time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()},
 		{"digest", strings.Repeat("f", 64)},
-		{"mac", nil}, // Authentic MAC from a different row.
+		{"mac", nil},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			f := setup(t)
@@ -136,8 +136,6 @@ func TestPointOfUseRechecksRow(t *testing.T) {
 	if reason != "item MAC verification failed" {
 		t.Fatalf("point-of-use check: %q", reason)
 	}
-	// Even a correctly signed record with an enum from a different
-	// implementation must fail closed.
 	a.Trust = "future-value"
 	a.MAC, err = f.sign(f.ctx, itemDomain, a.Item.fields())
 	check(t, err)
@@ -338,8 +336,6 @@ func TestCapsAndPruning(t *testing.T) {
 
 func TestTotalCap(t *testing.T) {
 	f := setup(t)
-	// Seed signed rows in one transaction to exercise the actual total cap
-	// without paying for thousands of independent disk commits.
 	check(t, f.db.InTx(f.ctx, func(tx *state.Tx) error {
 		for n := range MaxItems {
 			target := Target{ID: fmt.Sprintf("host-%d", n/MaxItemsPerTarget), Environment: "prod", Label: "fleet"}
@@ -437,7 +433,6 @@ func TestTargetSealRejectsRollbackAndDeletion(t *testing.T) {
 	if r.Prompt != "" || !strings.Contains(r.Reason, "failed its integrity check") {
 		t.Errorf("rollback recall = %+v", r)
 	}
-	// Test deletion on its own by restoring the authentic retired row.
 	_, err = f.raw.Exec("UPDATE memory_items SET status=?, updated_at=?, mac=? WHERE id=?",
 		retired.Status, millis(retired.UpdatedAt), retired.MAC, a.ID)
 	check(t, err)

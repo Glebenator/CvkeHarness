@@ -7,27 +7,6 @@ import (
 	"strings"
 )
 
-// The fleet wire protocol. A controller reaches a target only through one
-// SSH session per request, and the target's authorized_keys entry forces
-// every session into "cvkeharness recovery fleet-dispatch" (see
-// FleetEnrollLine). The dispatcher reads the client's requested command
-// from SSH_ORIGINAL_COMMAND and accepts it only when it is, byte for byte,
-// one line of this closed grammar:
-//
-//	cvke-fleet/1 identity
-//	cvke-fleet/1 prepare <target>                       (plan JSON on stdin)
-//	cvke-fleet/1 inspect|apply|recover <target> <id> <digest>
-//	cvke-fleet/1 diag-service <target> <unit>
-//	cvke-fleet/1 diag-logs <target> <unit> <lines>
-//	cvke-fleet/1 diag-fingerprint <target> <path>
-//
-// Fields are separated by exactly one ASCII space. <target> is the 64-hex
-// executor identity the controller expects (the target refuses any other),
-// <id> 32 hex, <digest> 64 hex (lowercase), <unit> a systemd unit name,
-// <lines> a decimal 1..FleetMaxLogLines without leading zeros, <path> a clean
-// absolute path of literal characters. No quoting, escaping, globbing or
-// variable exists in the grammar, nothing in it is ever given to a shell,
-// and a command parses only if formatting the result reproduces it exactly.
 const (
 	FleetProtocol = "cvke-fleet/1"
 
@@ -40,17 +19,12 @@ const (
 	FleetDiagLogs        = "diag-logs"
 	FleetDiagFingerprint = "diag-fingerprint"
 
-	// FleetMaxCommand bounds SSH_ORIGINAL_COMMAND.
-	FleetMaxCommand = 1280
-	// FleetMaxPayload bounds the prepare plan read from stdin.
-	FleetMaxPayload = 8 << 20
-	// FleetMaxResponse bounds the single JSON response a target writes.
+	FleetMaxCommand  = 1280
+	FleetMaxPayload  = 8 << 20
 	FleetMaxResponse = 16 << 20
-	// FleetMaxLogLines bounds diag-logs.
 	FleetMaxLogLines = 200
 )
 
-// FleetCommand is one parsed request. Unused fields are empty.
 type FleetCommand struct {
 	Verb   string
 	Target string
@@ -61,7 +35,6 @@ type FleetCommand struct {
 	Path   string
 }
 
-// fleetArity is the number of fields after the verb.
 var fleetArity = map[string]int{
 	FleetIdentity: 0, FleetPrepare: 1, FleetInspect: 3, FleetApply: 3, FleetRecover: 3,
 	FleetDiagService: 2, FleetDiagLogs: 3, FleetDiagFingerprint: 2,
@@ -69,7 +42,6 @@ var fleetArity = map[string]int{
 
 var errFleetCommand = fmt.Errorf("not a fleet protocol command")
 
-// ParseFleetCommand accepts exactly the grammar above and nothing else.
 func ParseFleetCommand(s string) (FleetCommand, error) {
 	if len(s) == 0 || len(s) > FleetMaxCommand {
 		return FleetCommand{}, errFleetCommand
@@ -113,7 +85,6 @@ func ParseFleetCommand(s string) (FleetCommand, error) {
 	return c, nil
 }
 
-// validate checks every field against its class.
 func (c FleetCommand) validate() error {
 	n, ok := fleetArity[c.Verb]
 	if !ok || (n > 0) != hexID(c.Target, 64) || (n == 0 && c.Target != "") {
@@ -134,7 +105,6 @@ func (c FleetCommand) validate() error {
 	return nil
 }
 
-// String formats c in the grammar's single canonical spelling.
 func (c FleetCommand) String() string {
 	f := []string{FleetProtocol, c.Verb}
 	if c.Target != "" {
@@ -151,9 +121,6 @@ func (c FleetCommand) String() string {
 	return strings.Join(f, " ")
 }
 
-// fleetUnit is the systemd unit-name class (the same one the local typed
-// read tools use): it never begins with "-" and is passed as --unit=/after
-// "--", so it can never be read as an option.
 func fleetUnit(s string) bool {
 	if len(s) < 1 || len(s) > 255 || !alnum(s[0]) {
 		return false
@@ -168,14 +135,12 @@ func fleetUnit(s string) bool {
 
 func alnum(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' }
 
-// Response statuses and codes: the closed sets a controller accepts.
 const (
 	FleetOK      = "ok"
 	FleetRefused = "refused"
 	FleetFailed  = "failed"
 )
 
-// Fleet response codes.
 const (
 	CodeNoCommand       = "no_command"
 	CodeBadCommand      = "bad_command"
@@ -192,24 +157,14 @@ const (
 	CodeUnsupported     = "unsupported"
 	CodeDiagFailed      = "diagnostic_failed"
 	CodeOutputLimit     = "output_limit"
-	// CodePolicyDenied: the target's own security policy denies the change.
-	CodePolicyDenied = "policy_denied"
-	// CodeLocalApproval: the target's policy asks for approval and no
-	// operator is present on the target. The target delegates fleet changes
-	// only with remote.mutations: allow; otherwise its operator confirms
-	// locally ("recovery apply|recover <id> --confirm <digest>").
-	CodeLocalApproval = "local_approval_required"
+	CodePolicyDenied    = "policy_denied"
+	CodeLocalApproval   = "local_approval_required"
 )
 
-// FleetAuthError is a FleetAuthorizer's typed refusal: Code
-// (CodePolicyDenied or CodeLocalApproval) goes on the wire; Reason is a
-// bounded display note.
 type FleetAuthError struct{ Code, Reason string }
 
 func (e *FleetAuthError) Error() string { return e.Reason }
 
-// fleetAuthHint explains an authorization code for the controller's
-// operator. It is derived from the typed code only, never from remote text.
 func fleetAuthHint(code string) string {
 	switch code {
 	case CodePolicyDenied:
@@ -220,8 +175,6 @@ func fleetAuthHint(code string) string {
 	return ""
 }
 
-// FleetCodeError is a target's typed refusal or failure of one verb, as
-// the controller reports it.
 type FleetCodeError struct{ Status, Verb, Code string }
 
 func (e *FleetCodeError) Error() string {
@@ -232,8 +185,6 @@ func (e *FleetCodeError) Error() string {
 	return msg
 }
 
-// authRefusal reports a target refusing before it ran anything because its
-// own policy did not authorize the request.
 func authRefusal(err error) bool {
 	var ce *FleetCodeError
 	return errors.As(err, &ce) && ce.Status == FleetRefused && (ce.Code == CodePolicyDenied || ce.Code == CodeLocalApproval)
@@ -246,13 +197,10 @@ var fleetCodes = map[string]bool{
 	CodeUnsupported: true, CodeDiagFailed: true, CodeOutputLimit: true, CodePolicyDenied: true, CodeLocalApproval: true,
 }
 
-// FleetResponse is the one JSON value a target writes per session.
 type FleetResponse struct {
-	Protocol string `json:"protocol"`
-	Status   string `json:"status"`
-	Code     string `json:"code,omitempty"`
-	// Detail is the target engine's own bounded, masked explanation of a
-	// refusal or failure. Display only: never persisted by a controller.
+	Protocol  string             `json:"protocol"`
+	Status    string             `json:"status"`
+	Code      string             `json:"code,omitempty"`
 	Detail    string             `json:"detail,omitempty"`
 	Target    string             `json:"target,omitempty"`
 	Operation *Operation         `json:"operation,omitempty"`
@@ -261,12 +209,10 @@ type FleetResponse struct {
 	File      *FileDiagnostic    `json:"file,omitempty"`
 }
 
-// FleetRefusal is a response carrying only a fixed status and code.
 func FleetRefusal(status, code string) FleetResponse {
 	return FleetResponse{Protocol: FleetProtocol, Status: status, Code: code}
 }
 
-// checkEnvelope validates the parts of a response every verb shares.
 func (r FleetResponse) checkEnvelope() error {
 	if r.Protocol != FleetProtocol {
 		return fmt.Errorf("target answered outside the fleet protocol")

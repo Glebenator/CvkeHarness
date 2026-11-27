@@ -29,27 +29,15 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// AnalyzerVersion should be pinned in Authority grants.
 const AnalyzerVersion = "shell-ast-v2"
 
-// Options is the host snapshot used in assessment. Dir and Home should be
-// absolute. Callers normally construct Protected once with protected.Host.
 type Options struct {
 	Dir, Home string
 	Protected protected.Set
-	// Glob returns matches in the spelling the command should receive (relative
-	// to dir for relative patterns). Nil uses bounded filesystem globbing,
-	// which refuses to read any protected directory. A caller-supplied Glob
-	// is checked on its pattern's literal prefix and on every result.
-	Glob func(dir, pattern string) ([]string, error)
-	// GOOS is the platform the command will run on; empty means
-	// runtime.GOOS.
-	GOOS string
+	Glob      func(dir, pattern string) ([]string, error)
+	GOOS      string
 }
 
-// cleaned returns o with Dir and Home in canonical spelling: every home,
-// working-directory and protected-path rule compares lexically, so a
-// trailing slash or "//" in $HOME must not weaken them.
 func (o Options) cleaned() Options {
 	if filepath.IsAbs(o.Dir) {
 		o.Dir = filepath.Clean(o.Dir)
@@ -85,28 +73,21 @@ type Plan struct {
 }
 
 type Assessment struct {
-	// Plan is the expanded read subset, before runtime trust and confinement
-	// checks. Nil means approval-only or blocked. Remote plans are Tier B.
-	Plan    *Plan
-	Effects []sp.Effect
-	Verdict sp.Verdict
-	// Decision additionally applies mandatory approval and hard stops.
+	Plan     *Plan
+	Effects  []sp.Effect
+	Verdict  sp.Verdict
 	Decision sp.Decision
 	Reasons  []string
 	Host     string
 	Blocked  bool
 
-	bashOnly       bool
-	sudo           []string
-	paths          []string
-	localPrivilege bool
-	executables    []string
-	// localMutationFloor identifies a classified local mutation whose
-	// policy still receives the non-direct-execution approval effect.
+	bashOnly           bool
+	sudo               []string
+	paths              []string
+	localPrivilege     bool
+	executables        []string
 	localMutationFloor bool
-	// pathUse records, per local path operand (as in paths), whether the
-	// command reads it (pathRead) or only changes it (pathWrite).
-	pathUse map[string]pathUse
+	pathUse            map[string]pathUse
 }
 
 type pathUse uint8
@@ -116,20 +97,10 @@ const (
 	pathWrite
 )
 
-// writeOnly reports a local path operand the command only writes,
-// appends to or removes: its content never reaches the output.
 func (a Assessment) writeOnly(operand string) bool { return a.pathUse[operand] == pathWrite }
 
-// Executables returns the local commands the command would invoke, as
-// spelled in their argv[0], including those reached through wrappers (env,
-// nohup, exec, timeout, ...) and shells (sh -c). A command whose name is
-// only known at run time is not listed; it adds an unknown-command effect
-// instead.
 func (a Assessment) Executables() []string { return slices.Clone(a.executables) }
 
-// AssessShellCommand computes the effects of exact command bytes under policy.
-// Even when a rule permits an effect, a command outside the read subset still
-// needs explicit approval.
 func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options) Assessment {
 	a := analyzer{opts: opts.cleaned(), policy: policy, seen: make(map[sp.Effect]bool)}
 	a.result.Host = "localhost"
@@ -170,37 +141,25 @@ func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options)
 	return r
 }
 
-// maxDepth bounds nested shells, wrappers and launchers; maxWork bounds the
-// commands classified for one assessment, which over-approximation (both
-// parse readings, watch's two readings, xargs items) can multiply.
 const (
 	maxDepth = 6
 	maxWork  = 4096
 )
 
 type analyzer struct {
-	opts     Options
-	policy   sp.EffectivePolicy
-	result   Assessment
-	seen     map[sp.Effect]bool
-	segments int
-	expanded int
-	work     int
-	// stdin is what the command being classified reads on standard input.
-	stdin stdinInfo
-	// writing marks the path pathEffect is inspecting as one the command
-	// changes (see Assessment.pathUse).
-	writing bool
-	// vars are prefix and env assignments visible to the command being
-	// classified and the code it runs.
+	opts               Options
+	policy             sp.EffectivePolicy
+	result             Assessment
+	seen               map[sp.Effect]bool
+	segments           int
+	expanded           int
+	work               int
+	stdin              stdinInfo
+	writing            bool
 	vars               map[string]string
 	stableTopLevelCall bool
 }
 
-// stdinInfo describes a command's standard input: literal texts known
-// statically (a here-document, a here-string, the arguments of an echo or
-// printf piped into it) and whether other, unknown data may arrive. The
-// zero value is inherited input, which is unknown.
 type stdinInfo struct {
 	texts  []string
 	opaque bool
@@ -216,7 +175,6 @@ func (a *analyzer) add(setting, detail, target string) {
 	}
 }
 
-// shown renders dynMark for effect cards and reasons.
 func shown(s string) string { return strings.ReplaceAll(s, dynMark, "*") }
 
 func (a *analyzer) unknown(reason string) {
@@ -254,10 +212,6 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 	}
 	bash, bashErr := parse(command, syntax.LangBash)
 	posix, posixErr := parse(command, syntax.LangPOSIX)
-	// files are the readings whose effects count. Where Bash and POSIX
-	// disagree, the shell that runs the text decides which applies, so both
-	// are classified (a nested sh reads ((cat - x)) as two subshells, Bash
-	// as arithmetic).
 	var files []*syntax.File
 	portable := false
 	switch {
@@ -269,8 +223,6 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 		}
 		return nil
 	case bashErr != nil:
-		// Never run directly, but a POSIX sh would run it, so its effects
-		// still count.
 		if depth == 0 {
 			a.block("command parses only as POSIX shell")
 		} else {
@@ -295,8 +247,6 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 		files = []*syntax.File{bash}
 	}
 
-	// Walk compound syntax for effects even when it is unsuitable for direct
-	// execution. The separate subset visitor below admits only known nodes.
 	before := a.segments
 	calls := make(map[*syntax.CallExpr]Stage)
 	redirs := make(map[*syntax.Redirect]Redirect)
@@ -342,10 +292,6 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 	return plan
 }
 
-// walk classifies every simple command, redirection and assignment of one
-// reading. primary is false for the second reading of a parse differential,
-// which neither counts segments again nor contributes plan stages. It
-// reports false when the segment limit stopped the walk.
 func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 	calls map[*syntax.CallExpr]Stage, redirs map[*syntax.Redirect]Redirect, sshStages map[*syntax.CallExpr]bool) bool {
 	inputs := a.stdinMap(file)
@@ -379,10 +325,6 @@ func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 	return ok
 }
 
-// stdinMap records the standard input of every simple command in file:
-// redirected input, here-documents and here-strings, and the output of the
-// left side of a pipe. Compound commands pass their input to every command
-// inside them.
 func (a *analyzer) stdinMap(file *syntax.File) map[*syntax.CallExpr]stdinInfo {
 	m := make(map[*syntax.CallExpr]stdinInfo)
 	mark := func(node syntax.Node, in stdinInfo) {
@@ -443,9 +385,6 @@ func (a *analyzer) redirectedInput(redirs []*syntax.Redirect) (stdinInfo, bool) 
 	return in, found
 }
 
-// pipeOutput is what the left side of a pipe writes: the arguments of a
-// plain echo or printf (each one, all of them joined, and for printf the
-// arguments after the format joined), or unknown data.
 func (a *analyzer) pipeOutput(stmt *syntax.Stmt) stdinInfo {
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
 	if !ok || len(call.Args) == 0 {
@@ -469,8 +408,6 @@ func (a *analyzer) pipeOutput(stmt *syntax.Stmt) stdinInfo {
 	return in
 }
 
-// tildeText is the inspection text of a decoded word with a leading ~ or ~/
-// replaced by the operator's home.
 func (a *analyzer) tildeText(d decodedWord) string {
 	if d.tilde && a.opts.Home != "" && (d.text == "~" || strings.HasPrefix(d.text, "~/")) {
 		return a.opts.Home + d.text[1:]
@@ -478,8 +415,6 @@ func (a *analyzer) tildeText(d decodedWord) string {
 	return d.text
 }
 
-// assignment inspects an assignment's value (with Bash's tilde expansion)
-// as a possible path: X=/dev/disk0 sh -c 'dd of="$X"' writes the device.
 func (a *analyzer) assignment(as *syntax.Assign, remote bool) {
 	var words []*syntax.Word
 	if as.Value != nil {
@@ -537,10 +472,6 @@ func plainCall(stmt *syntax.Stmt) bool {
 	return ok && !hasStatementControl(stmt) && len(stmt.Redirs) == 0
 }
 
-// plainRedirectedCall is a plain call whose redirections only read a file
-// or send its output to one (<, >, >>, &>, &>> on stdin, stdout or
-// stderr): the classifier turned each into a file effect, so a classified
-// command with them (echo A >> notes) is still a classified local mutation.
 func plainRedirectedCall(stmt *syntax.Stmt) bool {
 	if _, ok := stmt.Cmd.(*syntax.CallExpr); !ok || hasStatementControl(stmt) {
 		return false
@@ -559,7 +490,6 @@ func plainRedirectedCall(stmt *syntax.Stmt) bool {
 }
 
 func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinInfo) (Stage, bool, bool) {
-	// Prefix assignments are visible to the command and to code it runs.
 	savedVars, savedIn := a.vars, a.stdin
 	defer func() { a.vars, a.stdin = savedVars, savedIn }()
 	a.stdin = in
@@ -581,7 +511,6 @@ func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinI
 	var expanded []bool
 	safe := len(call.Assigns) == 0
 	for i, w := range call.Args {
-		// Bash expands braces, a POSIX sh does not: classify both readings.
 		words := []*syntax.Word{w}
 		if alts, braced := braceWords(w); braced {
 			safe = false
@@ -624,16 +553,10 @@ func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinI
 	return Stage{Argv: argv}, safe && read, ssh
 }
 
-// pathLike reports whether an unclassified word looks like a path.
 func pathLike(s string) bool {
 	return strings.ContainsAny(s, `/\`) || strings.HasPrefix(s, "~") || strings.HasPrefix(s, ".")
 }
 
-// Bare names are resolved against TrustedPath at preflight. A qualified
-// spelling qualifies from the pure seam only in a root-owned system
-// directory; /usr/local and the Homebrew prefixes are usually writable by the
-// operator, so commands there keep their effects but always need the
-// preflight's SystemOwned check, which this seam cannot make.
 func trustedSpelling(arg string) bool {
 	if filepath.Base(arg) == arg {
 		return true
@@ -651,7 +574,6 @@ func userWritablePrefix(dir string) bool {
 func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {
 	switch r.Op {
 	case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
-		// The body is data; a shell reading it is classified by its stdin.
 		a.add(sp.SettingScriptExecution, "here-document or here-string", "")
 		return ""
 	}
@@ -667,7 +589,6 @@ func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {
 		case r.Op == syntax.RdrOut && w.text == "/dev/null" && (n == "" || n == "1"):
 			return StdoutNull
 		case r.Op == syntax.RdrOut && w.text == "/dev/null" && n == "2":
-			// Harmless descriptor plumbing outside the specified subset.
 			return ""
 		}
 	}
@@ -687,7 +608,6 @@ func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {
 			a.pathEffect(sp.SettingFileOverwrite, "input/output redirection", value, remote)
 			a.pathEffect(sp.SettingFileCreate, "input/output redirection may create a file", value, remote)
 		default:
-			// Includes >&file, the Bash shorthand for redirecting both streams.
 			a.pathEffect(sp.SettingFileOverwrite, "output redirection may overwrite", value, remote)
 			a.pathEffect(sp.SettingFileCreate, "output redirection may create a file", value, remote)
 		}
@@ -735,7 +655,6 @@ func (a *analyzer) expand(w decodedWord, allow bool, remote bool) ([]string, boo
 	}
 	matches, err := a.glob(w.pattern)
 	if errors.Is(err, errProtectedGlob) {
-		// The pattern, never a match, names what was refused.
 		a.add(sp.SettingCredentialAccess, "glob expansion would enumerate a protected directory", cleanTarget(a.opts.Dir, w.text, false))
 		return []string{w.text}, false
 	}
@@ -760,10 +679,6 @@ func (a *analyzer) expand(w decodedWord, allow bool, remote bool) ([]string, boo
 	return matches, true
 }
 
-// glob expands pattern in the working directory without ever opening or
-// statting a protected or credential-bearing directory or name (also through
-// a symlink, for the default walker). Protected names therefore never reach
-// argv, effect targets or reasons.
 func (a *analyzer) glob(pattern string) ([]string, error) {
 	if a.opts.Glob == nil {
 		return globChecked(a.opts.Dir, pattern, func(name string) bool { return a.globDenied(name, true) })

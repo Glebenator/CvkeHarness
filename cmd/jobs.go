@@ -142,7 +142,6 @@ func addJob(c *cobra.Command, _ []string) error {
 
 func jobToggle(name, help string, enabled bool) *cobra.Command {
 	return jobAction(name, help, func(c *cobra.Command, db *state.Store, s *scheduler.Store, id string) error {
-		// Record MACs use the authority key independently of the policy.
 		auth, err := jobAuthority(c.Context(), db, config.DefaultConfig())
 		if err != nil {
 			return err
@@ -435,7 +434,6 @@ func approvalAction(name, help string, reject bool) *cobra.Command {
 			}
 		}
 		if decision.Outcome == approval.Approved {
-			// Reload after the operator has had time to read the card.
 			latest, err := loadJobConfig()
 			if err != nil {
 				return err

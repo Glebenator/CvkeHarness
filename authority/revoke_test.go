@@ -21,7 +21,6 @@ func TestRevokeGrantMakesItUnconsumable(t *testing.T) {
 	if !a.spent.contains(grant.ID) {
 		t.Fatal("revoked grant not in the in-memory spent set")
 	}
-	// The row was re-signed in its consumed state, so the MAC still verifies.
 	var consumed int
 	var mac string
 	if err := store.QueryRow(context.Background(), `SELECT consumed, mac FROM authority_grants WHERE id = ?`, grant.ID).Scan(&consumed, &mac); err != nil {
@@ -32,7 +31,6 @@ func TestRevokeGrantMakesItUnconsumable(t *testing.T) {
 		t.Fatalf("revoked row: consumed=%d mac ok=%v", consumed, mac == a.grantMAC(grant.Digest, row))
 	}
 
-	// Revoking again, a consumed grant, an unknown one: no-ops, no error.
 	if err := a.RevokeGrant(context.Background(), grant.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +47,6 @@ func TestRevokeGrantMakesItUnconsumable(t *testing.T) {
 	if err := a.RevokeGrant(context.Background(), "not-a-grant-id"); err == nil {
 		t.Fatal("malformed grant id accepted")
 	}
-	// A cancelled caller still revokes: revocation only ever tightens.
 	third := mint(t, a, scope, time.Minute)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

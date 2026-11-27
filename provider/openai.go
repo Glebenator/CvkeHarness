@@ -14,41 +14,23 @@ import (
 	"github.com/glebenator/cvkeharness/internal/httputil"
 )
 
-// DefaultOpenAIBaseURL is used when OpenAIConfig.BaseURL is empty.
 const DefaultOpenAIBaseURL = "https://api.openai.com/v1"
 
-// OpenAIConfig configures an OpenAI-compatible chat-completions backend
-// (OpenAI, OpenRouter, LM Studio, vLLM, llama.cpp, Ollama, ...).
 type OpenAIConfig struct {
-	// Name labels the backend in errors and doctor output; default "openai".
-	Name string
-	// BaseURL is the API root that /chat/completions is appended to.
-	BaseURL string
-	// APIKey is the resolved bearer token; empty sends no Authorization
-	// header (local servers).
-	APIKey string
-	// Headers are extra request headers (for example OpenRouter's
-	// HTTP-Referer / X-Title).
-	Headers map[string]string
-	// Client overrides the HTTP client; nil uses a default httputil.Client.
-	Client *httputil.Client
-	// AllowMissingDone accepts a stream that ends right after a chunk with
-	// finish_reason but without the "data: [DONE]" terminator. Some local
-	// servers omit it; leave it false for hosted APIs, where a missing
-	// terminator means a truncated stream (and usually lost usage).
+	Name             string
+	BaseURL          string
+	APIKey           string
+	Headers          map[string]string
+	Client           *httputil.Client
 	AllowMissingDone bool
 }
 
-// OpenAI is a chat-completions Provider.
 type OpenAI struct {
-	ep endpoint
-	// completionTokensField is true for api.openai.com, whose current
-	// models reject max_tokens in favour of max_completion_tokens.
+	ep                    endpoint
 	completionTokensField bool
 	allowMissingDone      bool
 }
 
-// NewOpenAI returns a chat-completions provider.
 func NewOpenAI(cfg OpenAIConfig) *OpenAI {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
@@ -77,7 +59,6 @@ func NewOpenAI(cfg OpenAIConfig) *OpenAI {
 	}
 }
 
-// Name implements Provider.
 func (p *OpenAI) Name() string { return p.ep.name }
 
 type oaMessage struct {
@@ -154,7 +135,6 @@ type oaResponse struct {
 	Error json.RawMessage `json:"error"`
 }
 
-// Chat implements Provider.
 func (p *OpenAI) Chat(ctx context.Context, req Request, onEvent func(Event)) (Response, error) {
 	wire, err := p.request(req, onEvent != nil)
 	if err != nil {
@@ -270,7 +250,6 @@ func (p *OpenAI) stream(body io.Reader, onEvent func(Event)) (Response, error) {
 		}
 		for _, c := range chunk.Choices {
 			d := c.Delta
-			// Servers use one of two field names; some send both copies.
 			if r := cmp.Or(d.ReasoningContent, d.Reasoning); r != "" {
 				onEvent(Event{Kind: EventReasoning, Text: r})
 			}
@@ -307,9 +286,6 @@ func (p *OpenAI) stream(body io.Reader, onEvent func(Event)) (Response, error) {
 	return out, nil
 }
 
-// accumulator finds the call a streamed fragment belongs to. Fragments are
-// keyed by index; a fragment with a new id at a used index, or an unindexed
-// fragment with an id, starts a new call (seen from some compatible servers).
 func accumulator(calls *[]*callAcc, byIndex map[int]*callAcc, tc oaToolCall) *callAcc {
 	var acc *callAcc
 	if tc.Index != nil {
@@ -347,8 +323,6 @@ func schemaOrEmpty(s json.RawMessage) json.RawMessage {
 	return s
 }
 
-// streamErr prefixes a stream failure with the provider name; *APIError
-// already carries it.
 func streamErr(name string, err error) error {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {

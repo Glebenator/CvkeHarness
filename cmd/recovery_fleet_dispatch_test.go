@@ -19,8 +19,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// recordingServer stands in for the engine and records every request that
-// reached it.
 type recordingServer struct{ served []recovery.FleetCommand }
 
 func (s *recordingServer) ServeFleet(_ context.Context, c recovery.FleetCommand, _ io.Reader, _ recovery.FleetAuthorizer) recovery.FleetResponse {
@@ -28,9 +26,6 @@ func (s *recordingServer) ServeFleet(_ context.Context, c recovery.FleetCommand,
 	return recovery.FleetResponse{Protocol: recovery.FleetProtocol, Status: recovery.FleetOK}
 }
 
-// dispatchWith runs the dispatcher for one SSH_ORIGINAL_COMMAND (set when
-// present) and reports whether the engine was opened, what it served, the
-// audited refusal code and the response.
 func dispatchWith(t *testing.T, original string, present bool) (opened bool, server *recordingServer, refused string, resp recovery.FleetResponse, err error) {
 	t.Helper()
 	server = &recordingServer{}
@@ -116,7 +111,6 @@ func TestFleetDispatchServesExactCommand(t *testing.T) {
 	}
 }
 
-// Only inputs that are exactly a table line reach the engine.
 func FuzzFleetDispatch(f *testing.F) {
 	for _, s := range hostileDispatchCommands() {
 		f.Add(s)
@@ -136,11 +130,7 @@ func FuzzFleetDispatch(f *testing.F) {
 	})
 }
 
-// The real command against a real executor: an exact request is served,
-// a hostile one is refused with an audit event, a wrong expected identity
-// never opens the engine, and an interactive session is refused.
 func TestFleetDispatchCommandAgainstExecutor(t *testing.T) {
-	// This target delegates fleet changes to enrolled controllers.
 	home, root := recoveryHome(t, map[string]string{sp.SettingRemoteMutation: "allow"})
 	path := filepath.Join(root, "app.conf")
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
@@ -194,8 +184,6 @@ func TestFleetDispatchCommandAgainstExecutor(t *testing.T) {
 	if err != nil || resp.Operation == nil || resp.Operation.Status != recovery.Recovered {
 		t.Fatalf("recover %+v %v", resp, err)
 	}
-	// Remote prepare: the plan arrives on stdin and is validated by this
-	// executor's own rules.
 	plan, _ := json.Marshal(recovery.Request{Changes: []recovery.Change{{Action: "replace", Path: path, Content: "remote"}}})
 	resp, err = runIn("cvke-fleet/1 prepare "+op.Target, string(plan))
 	if err != nil || resp.Operation == nil || resp.Operation.Status != recovery.Ready || resp.Operation.Plan.Entries[0].Path != path {
@@ -241,7 +229,6 @@ func fileSHA(t *testing.T, path string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// dispatchAs runs one fleet-dispatch session with stdin as its payload.
 func dispatchAs(t *testing.T, original, stdin string) (recovery.FleetResponse, error) {
 	t.Helper()
 	t.Setenv("SSH_ORIGINAL_COMMAND", original)
@@ -253,25 +240,17 @@ func dispatchAs(t *testing.T, original, stdin string) (recovery.FleetResponse, e
 	return resp, err
 }
 
-// The target's own policy decides a controller's prepare, apply and
-// recover: deny is a typed refusal, and ask (no operator is present on the
-// target) is a typed refusal naming remote.mutations: allow or a local
-// confirmation. Nothing changes on the target either way.
 func TestFleetDispatchEnforcesTargetPolicy(t *testing.T) {
 	cases := []struct {
 		name      string
 		profile   sp.Profile
 		overrides map[string]string
-		prepare   string // refusal code for a controller's prepare
-		apply     string // refusal code for apply of a locally prepared plan
+		prepare   string
+		apply     string
 	}{
 		{"reasonable default asks", "", nil, recovery.CodeLocalApproval, recovery.CodeLocalApproval},
 		{"remote.mutations deny", "", map[string]string{sp.SettingRemoteMutation: "deny"}, recovery.CodePolicyDenied, recovery.CodePolicyDenied},
 		{"extra_strict", sp.ProfileExtraStrict, nil, recovery.CodePolicyDenied, recovery.CodePolicyDenied},
-		// Delegation does not lift a denial: with no interactive working
-		// directory every target path is an unknown/critical effect, which
-		// extra_strict denies. Prepare already evaluates the requested
-		// changes' effects.
 		{"extra_strict delegating", sp.ProfileExtraStrict, map[string]string{sp.SettingRemoteMutation: "allow"}, recovery.CodePolicyDenied, recovery.CodePolicyDenied},
 		{"file overwrite denied", "", map[string]string{sp.SettingRemoteMutation: "allow", sp.SettingFileOverwrite: "deny"}, recovery.CodePolicyDenied, recovery.CodePolicyDenied},
 	}
@@ -314,8 +293,6 @@ func TestFleetDispatchEnforcesTargetPolicy(t *testing.T) {
 	}
 }
 
-// Restoration over the fleet is gated like apply: under the default policy
-// the controller cannot recover either, while the local operator can.
 func TestFleetDispatchRecoverNeedsDelegation(t *testing.T) {
 	home, root := recoveryHome(t, nil)
 	path := filepath.Join(root, "app.conf")

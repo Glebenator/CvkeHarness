@@ -15,15 +15,12 @@ import (
 	"time"
 )
 
-// platform needs no state on Unix: the group id is the child's pid.
 type platform struct{}
 
 func hardenAttr(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	// Setsid alone: adding Setpgid makes the child a group leader first and
-	// setsid(2) then fails with EPERM. Setctty would need a TTY we never give.
 	cmd.SysProcAttr.Setsid = true
 	cmd.SysProcAttr.Setpgid = false
 	cmd.SysProcAttr.Pgid = 0
@@ -35,8 +32,6 @@ func (platform) attach(*os.Process) error { return nil }
 
 func (platform) release() {}
 
-// kill sends SIGKILL to the child's whole group. ESRCH (every member
-// already gone) is success; any other failure is returned.
 func (platform) kill(p *os.Process) error {
 	if p == nil {
 		return nil
@@ -44,12 +39,6 @@ func (platform) kill(p *os.Process) error {
 	return killGroup(p.Pid, syscall.SIGKILL)
 }
 
-// killExited kills the group of a leader whose exit has already been
-// observed. A member may still be exiting then: XNU's killpg skips
-// processes that are past exit1 but not yet zombies and returns EPERM when
-// it signalled nobody. EPERM is re-checked briefly and then accepted: what
-// is left is exiting or runs under an identity the harness may not signal
-// (see "Kill contract"), and neither makes the finished stage a failure.
 func (platform) killExited(p *os.Process) error {
 	if p == nil {
 		return nil
@@ -57,8 +46,6 @@ func (platform) killExited(p *os.Process) error {
 	return killExitedGroup(p.Pid)
 }
 
-// exitedGroupGrace bounds how long killExitedGroup re-checks a group that
-// answers EPERM after its leader exited.
 const exitedGroupGrace = 50 * time.Millisecond
 
 func killExitedGroup(pgid int) error {
@@ -77,8 +64,6 @@ func killExitedGroup(pgid int) error {
 
 func killGroup(pgid int, sig syscall.Signal) error {
 	if pgid <= 1 {
-		// kill(-1) would signal every process we may signal; kill(0) our
-		// own group. Neither is ever a child's group.
 		return fmt.Errorf("proc: refusing to signal process group %d", pgid)
 	}
 	err := syscall.Kill(-pgid, sig)
@@ -112,26 +97,19 @@ func trustedPath() []string {
 	return unixSystemPath
 }
 
-// tempVars receive the private temp dir; inheritVars are copied from the
-// parent when set. HOME and USER come from the launch identity instead.
 var (
-	tempVars    = []string{"TMPDIR"}
-	inheritVars = []string{"LANG", "LC_ALL", "TERM", "TZ"}
-	// fixedNames are set by the harness on every platform-specific path
-	// (none on Unix beyond PATH, temp and identity vars).
+	tempVars      = []string{"TMPDIR"}
+	inheritVars   = []string{"LANG", "LC_ALL", "TERM", "TZ"}
 	fixedNames    []string
 	identityNames = []string{"HOME", "USER"}
 )
 
-// Unix variable names are case-sensitive.
 func envKey(name string) string { return name }
 
 const envNameExtra = ""
 
 func fixedVars() ([][2]string, error) { return nil, nil }
 
-// identityVars describes the user the child runs as (the harness's own
-// uid), from the user database rather than the parent environment.
 func identityVars() [][2]string {
 	u, err := user.Current()
 	if err != nil {
@@ -154,8 +132,6 @@ func isExecutable(path string) bool {
 	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
 }
 
-// systemOwned reports whether real (a symlink-free absolute path) and every
-// directory above it are owned by root and writable by nobody else.
 func systemOwned(real string) bool {
 	fi, err := os.Lstat(real)
 	if err != nil || !fi.Mode().IsRegular() || !rootOnly(fi) {
@@ -185,8 +161,6 @@ func ownerUID(fi fs.FileInfo) (int, bool) {
 	return int(st.Uid), true
 }
 
-// checkCallerTempDir requires a caller-supplied TMPDIR to be a real
-// directory (not a symlink), owned by the current uid, mode 0700.
 func checkCallerTempDir(dir string) error {
 	fi, err := os.Lstat(dir)
 	if err != nil {
@@ -204,9 +178,6 @@ func checkCallerTempDir(dir string) error {
 	return nil
 }
 
-// checkTempRoot requires the parent of a created TMPDIR to be a directory
-// that nobody else can rename entries in: owned by the current uid and not
-// group/other-writable, or sticky and owned by root or us (like /tmp).
 func checkTempRoot(dir string) error {
 	fi, err := os.Lstat(dir)
 	if err != nil {
@@ -216,8 +187,6 @@ func checkTempRoot(dir string) error {
 		return errors.New("not a directory")
 	}
 	uid, ok := ownerUID(fi)
-	// A sticky directory stops other users renaming our entry, but not its
-	// owner, so the owner must be root or us.
 	if ok && fi.Mode()&fs.ModeSticky != 0 && (uid == 0 || uid == os.Getuid()) {
 		return nil
 	}

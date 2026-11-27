@@ -26,12 +26,6 @@ var (
 	idDB    = "sha256:" + strings.Repeat("b", 64)
 )
 
-// composeFake is a fake docker binary on an injected trusted PATH. It logs
-// every argv, keeps a copy of every override file it is handed, and answers
-// from a rules file: "phase|pattern|exit|output|next-phase", first match
-// wins, where pattern is an sh case pattern over "$*", an output starting
-// with "!" goes to stderr and "sleepN" sleeps N seconds (after the phase
-// moves on).
 type composeFake struct {
 	t                     *testing.T
 	bin, proj, real, home string
@@ -124,7 +118,6 @@ func (f *composeFake) write(path, body string) {
 	}
 }
 
-// rule adds a higher-priority rule ahead of the defaults.
 func (f *composeFake) rule(r string) {
 	f.overrides = append(f.overrides, r)
 	f.flush()
@@ -145,7 +138,6 @@ func (f *composeFake) flush() {
 		"*|compose * config --hash db|0|hash-db|",
 		"*|inspect --format {{.Image}} -- c0ffee00web1|0|id-web|",
 		"*|inspect --format {{.Image}} -- c0ffee000db1|0|id-db|",
-		// After a successful up (phase 1) the containers run the new digests.
 		"1|image inspect --format {{json .RepoDigests}} -- "+idWeb+"|0|rd-web-new|",
 		"1|image inspect --format {{json .RepoDigests}} -- "+idDB+"|0|rd-db-new|",
 		"*|image inspect --format {{json .RepoDigests}} -- "+idWeb+"|0|rd-web|",
@@ -184,7 +176,6 @@ func (f *composeFake) calls() string {
 	return string(b)
 }
 
-// upConfig is the config compose up was handed on stdin in phase.
 func (f *composeFake) upConfig(phase string) map[string]any {
 	f.t.Helper()
 	var doc map[string]any
@@ -270,7 +261,7 @@ func TestComposeManageRejectsInjectionBeforeAnyProcess(t *testing.T) {
 }
 
 func TestComposeManageGate(t *testing.T) {
-	stateDir := "" // filled per fake: <home>/.cvkeharness
+	stateDir := ""
 	for _, c := range []struct {
 		name  string
 		edit  func(f *composeFake)
@@ -460,7 +451,6 @@ func TestComposeManagePrunesJournals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// plan is a read: it must not delete rollback records (Q2).
 	if _, err := tool.Run(t.Context(), f.args(`"action":"plan"`)); err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +568,6 @@ func TestComposeManageUpPinsDigestsAndJournals(t *testing.T) {
 	if !strings.Contains(f.calls(), wantUp+"\n") || card.Command != realComposeBinary(t, f)+" "+wantUp {
 		t.Fatalf("up argv missing\nwant %s\ncalls:\n%s\ncard: %s", wantUp, f.calls(), card.Command)
 	}
-	// The digests are pinned in the reviewed config itself, on stdin.
 	pinned := f.upConfig("0")
 	if overrideImage(pinned, "web") != "nginx@"+dWebNew || overrideImage(pinned, "db") != "postgres@"+dDBNew || pinned["name"] != "shop" {
 		t.Fatalf("pinned config = %v", pinned)
@@ -793,8 +782,6 @@ func TestComposeManagePlanRunsNothing(t *testing.T) {
 	}
 }
 
-// psWith writes a compose ps answer: one container per "service=image=state"
-// item (the IDs the other fake rules know).
 func (f *composeFake) psWith(name string, items ...string) {
 	var lines []string
 	for _, it := range items {
@@ -806,8 +793,6 @@ func (f *composeFake) psWith(name string, items ...string) {
 	f.write(filepath.Join(f.bin, name), strings.Join(lines, "\n")+"\n")
 }
 
-// Compensation runs on its own bounded context: a deadline that ends the
-// apply does not leave a stateless service on the failed deployment (Q1).
 func TestComposeManageRollbackAfterTheCallTimedOut(t *testing.T) {
 	f := newComposeFake(t)
 	f.rule("0|compose * up *|0|sleep5|1")
@@ -830,8 +815,6 @@ func TestComposeManageRollbackAfterTheCallTimedOut(t *testing.T) {
 	}
 }
 
-// A container the failed update created is removed (volumes kept), one it
-// started is stopped again.
 func TestComposeManageUndoesCreatesAndStarts(t *testing.T) {
 	t.Run("create", func(t *testing.T) {
 		f := newComposeFake(t)
@@ -869,8 +852,6 @@ func TestComposeManageUndoesCreatesAndStarts(t *testing.T) {
 	})
 }
 
-// Verification compares the image the container really runs, not the
-// reference compose was handed.
 func TestComposeManageVerifiesTheRunningDigest(t *testing.T) {
 	f := newComposeFake(t)
 	f.rule("1|image inspect --format {{json .RepoDigests}} -- " + idWeb + "|0|rd-web|")
@@ -883,8 +864,6 @@ func TestComposeManageVerifiesTheRunningDigest(t *testing.T) {
 	}
 }
 
-// Pinning a tag-deployed container by its unchanged digest recreates it:
-// the card says so as an explicit adoption step.
 func TestComposeManageAdoptionIsExplicit(t *testing.T) {
 	f := newComposeFake(t)
 	f.write(filepath.Join(f.bin, "reg-db"), `"`+dDBOld+`"`+"\n")
@@ -900,7 +879,6 @@ func TestComposeManageAdoptionIsExplicit(t *testing.T) {
 	}
 }
 
-// The tool's own structured summary is not third-party text.
 func TestComposeManageTaintsOnlyComposeOutput(t *testing.T) {
 	f := newComposeFake(t)
 	res, err := f.tool(ComposeAllowlist{}).Run(t.Context(), f.args(`"action":"plan"`))

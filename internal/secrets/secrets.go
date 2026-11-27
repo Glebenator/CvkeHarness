@@ -9,8 +9,6 @@ import (
 
 const redacted = "REDACTED"
 
-// Provider prefixes and minimum payload lengths carry more evidence than
-// a generic field name, bare URL userinfo, or an opaque header value.
 const providerLiteral = `((?:AKIA|ASIA)[A-Z0-9]{16}\b|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox(?:[aboprs]|e(?:\.xox[aboprs])?)-[A-Za-z0-9-]{12,}|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{35,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|sk-(?:or-v1-)?[A-Za-z0-9_-]{20,}|tvly-[A-Za-z0-9_-]{16,})`
 
 var (
@@ -21,9 +19,6 @@ var (
 	cookieHeader         = regexp.MustCompile(`(?i)\bset-cookie[ \t]*:[ \t]*([^\r\n]+)`)
 )
 
-// Mask redacts recognized secrets in one complete text record. Use it at
-// the UI rendering boundary, after terminal sanitization, so secrets split
-// by terminal escape sequences can be recognized once those are removed.
 func Mask(s string) string {
 	snapshot := literals.Load()
 	if looksLikeJSON(s) {
@@ -35,9 +30,6 @@ func Mask(s string) string {
 	return maskText(s, snapshot)
 }
 
-// PolicyTrigger reports whether s contains a high-confidence literal secret
-// that must escalate policy (data.credential_access). Generic assignments,
-// URL userinfo and opaque authorization headers are only masked.
 func PolicyTrigger(s string) bool {
 	if strings.Contains(s, "-----BEGIN ") {
 		var confident bool
@@ -97,12 +89,6 @@ func redactCapture(s string, pattern *regexp.Regexp) string {
 	return out.finish(s)
 }
 
-// IsCredentialTarget reports whether a path names a credential store. It
-// accepts local or remote path syntax and does no filesystem IO. Names are
-// compared in their FoldName form and absolute paths with PathKey's macOS
-// aliases removed, so a spelling a case-insensitive volume opens as the same
-// file matches too. Callers should also check the symlink-resolved path when
-// available.
 func IsCredentialTarget(target string) bool {
 	normalized := FoldName(strings.ReplaceAll(target, `\`, "/"))
 	drive := len(normalized) >= 2 && normalized[0] >= 'a' && normalized[0] <= 'z' && normalized[1] == ':'

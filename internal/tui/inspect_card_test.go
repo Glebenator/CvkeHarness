@@ -8,9 +8,6 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// TestInspectCardMatchesApprovalExports pins the TUI card metadata to the
-// approval package's own display helpers, so the modal can never explain a
-// Tier 2 card differently from the CLI card.
 func TestInspectCardMatchesApprovalExports(t *testing.T) {
 	cards := map[string]approval.EffectCard{
 		"tier1": {
@@ -58,8 +55,6 @@ func TestInspectCardMatchesApprovalExports(t *testing.T) {
 	}
 }
 
-// TestCardFieldsUseApprovalSanitizers checks the TUI field renderers are the
-// approval package's, including the hidden-character and confusable reveal.
 func TestCardFieldsUseApprovalSanitizers(t *testing.T) {
 	for _, in := range []string{"plain", "a​b", "\x1b[31mred\x1b[0m", "раypal", "tab\there", strings.Repeat("x", 300)} {
 		if got, want := cardLine(in, 240), approval.CapRunes(approval.CleanLine(in), 240); got != want {

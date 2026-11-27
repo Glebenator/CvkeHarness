@@ -10,23 +10,10 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// protectedIDs are the identities of the protected assets that exist right
-// now: directories no target may lie inside, files no target may be, and
-// every directory containing a protected asset (a snapshot source may not
-// be one of those).
 type protectedIDs struct {
 	dirs, files, containers map[fileKey]string
 }
 
-// protectedIDs snapshots the identities behind recovery's protection rules:
-// the state and private recovery directories, kernel pseudo-filesystems,
-// the running executable, the account databases, the project-wide system
-// protected set (privilege files, host keys, certificate stores, engine
-// sockets), the executor's own credential directories, and the binaries,
-// keys and PID files of configured services, SSH instances and fleet
-// transports. The lexical rules (checkPath) still apply; these catch an
-// alias the spelling does not show (a case variant, a firmlink or bind
-// mount, another name for the same directory).
 func (e *Engine) protectedIDs() protectedIDs {
 	ids := protectedIDs{dirs: map[fileKey]string{}, files: map[fileKey]string{}, containers: map[fileKey]string{}}
 	add := func(p string) {
@@ -94,10 +81,6 @@ func (e *Engine) protectedIDs() protectedIDs {
 	return ids
 }
 
-// verifyHandle applies the protection rules to what was actually opened for
-// path: the kernel-reported location of the parent handle (the lexical
-// rules again, on the on-disk spelling), the identity of that directory and
-// of every directory above it, and the identity of the existing file fp.
 func (e *Engine) verifyHandle(ids protectedIDs, parent *safefs.Dir, path string, fp Fingerprint) error {
 	if real := handleRealPath(parent); real != "" {
 		if err := e.protectedPath(filepath.Join(real, filepath.Base(path))); err != nil {
@@ -122,7 +105,6 @@ func (e *Engine) verifyHandle(ids protectedIDs, parent *safefs.Dir, path string,
 	return nil
 }
 
-// verifyEntry opens the bound parent of en and verifies the handle.
 func (e *Engine) verifyEntry(ids protectedIDs, en Entry) error {
 	p, err := e.entryParent(en)
 	if err != nil {
@@ -132,9 +114,6 @@ func (e *Engine) verifyEntry(ids protectedIDs, en Entry) error {
 	return e.verifyHandle(ids, p, en.Path, en.Before)
 }
 
-// verifySnapshotSource applies the snapshot rules to the opened source: its
-// kernel-reported location, and by identity that it neither lies inside nor
-// contains a protected asset.
 func (e *Engine) verifySnapshotSource(ids protectedIDs, source *safefs.Dir) error {
 	if real := handleRealPath(source); real != "" {
 		if err := protectedSnapshotEntry(real); err != nil {

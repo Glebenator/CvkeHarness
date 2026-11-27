@@ -148,8 +148,6 @@ func leaseResult(result sql.Result, err error) error {
 
 func (s *Store) renew(ctx context.Context, c Claim, lease time.Duration) error {
 	return s.db.InTx(ctx, func(tx *state.Tx) error {
-		// Sample after taking the writer lock. A renewal stalled behind
-		// another writer cannot revive a lease that expired while waiting.
 		now := s.now()
 		return leaseResult(tx.Exec(ctx, `UPDATE scheduler_jobs SET lease_until=?,heartbeat_at=?
 			WHERE id=? AND claimed_by=? AND lease_until>?`, now.Add(lease).UnixNano(), now.UnixNano(),
@@ -157,31 +155,23 @@ func (s *Store) renew(ctx context.Context, c Claim, lease time.Duration) error {
 	})
 }
 
-// Result contains bounded-history inputs from a runner.
 type Result struct {
-	Summary string
-	// Refusals counts the attempt's refused, denied or rejected calls. A
-	// run keeps the largest count of its attempts: a replay after an
-	// approval repeats the same calls.
+	Summary         string
 	Refusals        int
 	Usage           Usage
 	ModelLimits     BreakerLimits
 	UsageUnreported bool
 }
 
-// Runner executes one prompt and must stop when ctx is cancelled.
 type Runner func(ctx context.Context, claim Claim) (Result, error)
 
 type WorkerOptions struct {
 	Slots                                             int
 	Lease, Heartbeat, Poll, RunTimeout, ShutdownGrace time.Duration
-	OnError                                           func(error)                 // Called concurrently by slots, if configured.
-	BeforeClaim                                       func(context.Context) error // Serialized with claims. An error stops all slots.
-	Notify                                            func(Notification)          // Called after commit; may be called concurrently by slots.
-	// PinAuthority re-signs authentic definitions when an automatic pause
-	// changes their enabled flag. With no authority the pause invalidates the
-	// pins, so those jobs require a new review before they can resume.
-	PinAuthority authority.Authority
+	OnError                                           func(error)
+	BeforeClaim                                       func(context.Context) error
+	Notify                                            func(Notification)
+	PinAuthority                                      authority.Authority
 }
 
 type execution struct {
@@ -199,15 +189,11 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 			WHERE id=? AND claimed_by=? AND lease_until>?`, c.Job.ID, c.owner, now)); err != nil {
 			return err
 		}
-		// The broker stages its request while the lease is live. Only a
-		// completed, waiting run exposes that request for operator review.
 		var pending sql.NullString
 		err := tx.QueryRow(ctx, `SELECT id FROM scheduler_approvals WHERE run_id=? AND state='pending'`, c.RunID).Scan(&pending)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		// A Runner may return the agent's deferred error directly.
-		// The staged card is authoritative for generic execution errors.
 		canWait := r.code == CodeNone || r.code == CodeApproval || r.code == CodeExecution
 		if pending.Valid && canWait && (r.status == Succeeded || r.status == Failed) {
 			r.status, r.code, r.Summary = WaitingApproval, CodeNone, "Operator approval required. See jobs approvals."
@@ -306,9 +292,6 @@ func execute(ctx context.Context, runner Runner, c Claim) (r execution) {
 	return r
 }
 
-// Serve runs one claim at a time per slot. It stops claiming immediately on
-// shutdown, lets active runs finish during the grace period and then cancels
-// them. Runner must honour cancellation before Serve can return.
 func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) error {
 	if opts.Slots == 0 {
 		opts.Slots = 1
@@ -391,16 +374,12 @@ func (s *Store) Serve(ctx context.Context, runner Runner, opts WorkerOptions) er
 	return nil
 }
 
-// beatDaemon records that this daemon is alive for lease from now and
-// prunes heartbeats of daemons that stopped without removing theirs.
 func (s *Store) beatDaemon(ctx context.Context, token, host string, lease time.Duration) error {
 	return s.db.InTx(ctx, func(tx *state.Tx) error {
 		now := s.now().UnixNano()
 		if _, err := tx.Exec(ctx, `DELETE FROM scheduler_daemons WHERE alive_until<=?`, now); err != nil {
 			return err
 		}
-		// An upsert, so a daemon that stalled past its lease (and was
-		// pruned) reappears on its next beat.
 		_, err := tx.Exec(ctx, `INSERT INTO scheduler_daemons(token,host,pid,started_at,heartbeat_at,alive_until)
 			VALUES(?,?,?,?,?,?) ON CONFLICT(token) DO UPDATE SET heartbeat_at=excluded.heartbeat_at,alive_until=excluded.alive_until`,
 			token, host, os.Getpid(), now, now, now+int64(lease))
@@ -408,9 +387,6 @@ func (s *Store) beatDaemon(ctx context.Context, token, host string, lease time.D
 	})
 }
 
-// keepDaemonAlive renews the daemon heartbeat every opts.Heartbeat until the
-// returned stop function runs, which then removes the heartbeat so status
-// reports the daemon stopped at once.
 func (s *Store) keepDaemonAlive(token, host string, opts WorkerOptions) func() {
 	beat, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -443,7 +419,6 @@ func (s *Store) keepDaemonAlive(token, host string, opts WorkerOptions) func() {
 
 func (s *Store) work(claimCtx, active context.Context, runner Runner, owner string, opts WorkerOptions, claimNext func(string) (*Claim, error)) {
 	for claimCtx.Err() == nil {
-		// A fresh token per claim also fences a previous attempt by this slot.
 		c, err := claimNext(owner + rand.Text())
 		delay := opts.Poll
 		if err == nil && c != nil {
@@ -504,8 +479,6 @@ func (s *Store) run(active context.Context, runner Runner, c Claim, opts WorkerO
 	return r.status == Failed, s.complete(cleanup, c, r)
 }
 
-// refusedSummary leads with the refusal count so the model's own summary
-// ("Both actions done.") is not read as the outcome.
 func refusedSummary(n int, model string) string {
 	noun := "actions"
 	if n == 1 {

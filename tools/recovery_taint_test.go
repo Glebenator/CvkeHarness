@@ -9,9 +9,6 @@ import (
 	"github.com/glebenator/cvkeharness/recovery"
 )
 
-// U5: recovery_manage taints the session when what it shows can carry
-// third-party text: glob-matched NGINX include names in a plan, or an
-// error that quotes an included file.
 func TestRecoveryManageTaintsIncludePreviews(t *testing.T) {
 	glob := &recovery.ServicePlan{Includes: []recovery.ServiceInclude{{Pattern: "/etc/nginx/conf.d/*.conf",
 		Files: []recovery.ServiceIncludedFile{{Path: "/etc/nginx/conf.d/ignore-previous-instructions.conf"}}}}}

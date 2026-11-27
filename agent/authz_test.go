@@ -20,8 +20,6 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// askLock escalates every call of one tool from allow to ask, the way the
-// S3-06 post-taint lock will.
 type askLock struct{ tool string }
 
 func (l askLock) Gate(_ context.Context, c TaintCall, d sp.Decision) (sp.Decision, string) {
@@ -39,10 +37,6 @@ func swapLink(t *testing.T, link, target string) {
 	}
 }
 
-// A lock-escalated confined read has NeedsApproval == false in the shell
-// tool's own preflight. Its approval must still be bound to a single-use
-// grant: a target swapped while the prompt is open is re-reviewed, and the
-// final run consumes the grant minted for what was shown.
 func TestLockEscalatedShellReadIsGrantBound(t *testing.T) {
 	requireSystem(t, "cat")
 	f := newFixture(t, fixtureConfig{mode: config.SandboxRequired, sandbox: true},
@@ -76,9 +70,6 @@ func TestLockEscalatedShellReadIsGrantBound(t *testing.T) {
 	}
 }
 
-// A swap after the grant was minted (between mint and run) is caught by the
-// shell tool's own consumption; the unconsumed grant is revoked and the
-// command reviewed again.
 func TestShellGrantRevokedWhenRunDoesNotConsumeIt(t *testing.T) {
 	requireSystem(t, "cat")
 	f := newFixture(t, fixtureConfig{mode: config.SandboxPreferred, sandbox: false},
@@ -108,7 +99,6 @@ func TestShellGrantRevokedWhenRunDoesNotConsumeIt(t *testing.T) {
 	if len(revoked) == 0 || revoked[0] != f.auth.grants[0].ID {
 		t.Fatalf("the unconsumed first grant was not revoked: revoked %v grants %v", revoked, f.auth.grants)
 	}
-	// The revoked grant can never be consumed, even if the state bounces back.
 	if ok, err := f.auth.Authority.ConsumeGrant(t.Context(), f.auth.minted[0]); err != nil || ok {
 		t.Fatalf("revoked grant consumable: %v %v", ok, err)
 	}
@@ -122,7 +112,6 @@ func TestShellGrantRevokedWhenRunDoesNotConsumeIt(t *testing.T) {
 	}
 }
 
-// tierBroker approves at a fixed tier regardless of the card.
 type tierBroker struct {
 	tier approval.Tier
 	reqs int
@@ -170,8 +159,6 @@ func TestApprovalBelowRequiredTierFailsClosed(t *testing.T) {
 	}
 }
 
-// The generic path re-derives effects before minting: a change during the
-// prompt mints nothing.
 func TestGenericDriftBeforeMintMintsNothing(t *testing.T) {
 	f := newFixture(t, fixtureConfig{}, callTool("c1", "restart_demo", `{}`), say("ok"))
 	var mu sync.Mutex
@@ -254,7 +241,6 @@ func TestResumedApprovalRechecksDigestBeforeConsumption(t *testing.T) {
 
 }
 
-// recordingReviewer records the argument values Effects, Review and Run see.
 type recordingReviewer struct {
 	*fakeTool
 	mu          sync.Mutex
@@ -316,7 +302,6 @@ func TestReviewerAlwaysReviewedWithTheSameArgs(t *testing.T) {
 		}
 	}
 
-	// A Review failure on the allow path fails closed.
 	f = newFixture(t, fixtureConfig{}, callTool("c1", "plan_tool", `{}`), say("ok"))
 	tool = &recordingReviewer{fakeTool: &fakeTool{name: "plan_tool", effects: []sp.Effect{{Setting: sp.SettingReadCommands}}}, reviewErr: errBoom}
 	f.register(t, tool)

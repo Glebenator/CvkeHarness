@@ -17,9 +17,6 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// ptyPair opens a pseudo-terminal. The returned tty mimics os.Stdin: it is a
-// blocking descriptor that is not registered with the Go poller, so
-// SetReadDeadline does not work on it.
 func ptyPair(t *testing.T) (master *os.File, tty *os.File) {
 	t.Helper()
 	m, s, err := pty.Open()
@@ -36,7 +33,6 @@ func ptyPair(t *testing.T) (master *os.File, tty *os.File) {
 		_ = s.Close()
 		_ = m.Close()
 	})
-	// Drain echo so the pty never blocks on a full output queue.
 	go func() { _, _ = io.Copy(io.Discard, m) }()
 	return m, tty
 }
@@ -63,7 +59,6 @@ type decideResult struct {
 	err error
 }
 
-// decideOnPTY runs Decide in the background.
 func decideOnPTY(t *testing.T, ctx context.Context, b *CLIBroker, req Request) <-chan decideResult {
 	t.Helper()
 	done := make(chan decideResult, 1)
@@ -108,7 +103,7 @@ func TestPTYQueuedInputNeverApproves(t *testing.T) {
 		if _, err := master.WriteString("a"); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(50 * time.Millisecond) // let the byte reach the tty input queue
+		time.Sleep(50 * time.Millisecond)
 		active := make(chan struct{}, 1)
 		var out syncWriter
 		done := decideOnPTY(t, context.Background(), newPTYBroker(tty, &out, active), sampleTier1Request())
@@ -197,7 +192,7 @@ func TestPTYCancelledReadDoesNotLeakIntoNextPrompt(t *testing.T) {
 		var out syncWriter
 		b := newPTYBroker(tty, &out, active)
 		cancelFirst(t, b, active)
-		_, _ = master.WriteString("a") // late key for the cancelled prompt
+		_, _ = master.WriteString("a")
 		time.Sleep(50 * time.Millisecond)
 
 		done := decideOnPTY(t, context.Background(), b, sampleTier1Request())
@@ -220,7 +215,6 @@ func TestPTYTier0NeverReads(t *testing.T) {
 	}
 }
 
-// assertCanonical fails if tty was left in raw mode.
 func assertCanonical(t *testing.T, tty *os.File) {
 	t.Helper()
 	tio, err := unix.IoctlGetTermios(int(tty.Fd()), ioctlGetTermios)

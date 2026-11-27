@@ -21,12 +21,8 @@ for mutations.`,
 	},
 }
 
-// Execute runs the command tree and returns the process exit code: 0, 1,
-// or the code an error carries through an ExitCode() int method.
 func Execute() int {
 	if err := rootCmd.Execute(); err != nil {
-		// Errors can carry model, provider or file text: they go through
-		// the same masking and sanitizing as everything else printed.
 		fmt.Fprintln(rootCmd.ErrOrStderr(), "Error:", safeText(err.Error()))
 		var coded interface{ ExitCode() int }
 		if errors.As(err, &coded) {

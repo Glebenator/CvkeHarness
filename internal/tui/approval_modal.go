@@ -13,19 +13,12 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 )
 
-// DefaultInputGuard is the minimum time an approval modal must be rendered
-// before keypresses are accepted, preventing type-ahead approval.
 const DefaultInputGuard = 150 * time.Millisecond
 
 const (
-	// minReviewBodyLines is the smallest body viewport the approval modal
-	// accepts approval with (the whole body when it is shorter).
 	minReviewBodyLines = 5
-	// minReviewWidth is the narrowest modal area, in cells, that can review
-	// a card.
-	minReviewWidth = 40
-	// maxTopReasonLines caps the "Why Tier 2" rows in the fixed header.
-	maxTopReasonLines = 2
+	minReviewWidth     = 40
+	maxTopReasonLines  = 2
 )
 
 type approvalTickMsg struct {
@@ -43,8 +36,6 @@ type cardMeta struct {
 	otherTargets  int
 }
 
-// inspectCard derives the display metadata from the same approval helpers
-// FormatCard uses, so the TUI and CLI cards cannot disagree.
 func inspectCard(card approval.EffectCard) cardMeta {
 	tier, salient, targets := approval.EffectiveTier(card), approval.SalientTarget(card), approval.Targets(card)
 	others := 0
@@ -65,7 +56,6 @@ func inspectCard(card approval.EffectCard) cardMeta {
 	return meta
 }
 
-// ApprovalModal renders a structured Effect Card for Tier 1 or Tier 2 approval.
 type ApprovalModal struct {
 	seq                                    uint64
 	pending                                PendingApproval
@@ -75,28 +65,20 @@ type ApprovalModal struct {
 	guard                                  time.Duration
 	onResolve                              func(approval.Decision, error) tea.Cmd
 	rendered, effectsExpanded, scrollToEnd bool
-	// taintExpanded shows every taint source instead of the first few.
-	taintExpanded bool
-	// pasteRefused is set by a refused paste until the next key.
-	pasteRefused      bool
-	resolved          bool
-	renderedAt        time.Time
-	input             string
-	scroll, lastBodyH int
+	taintExpanded                          bool
+	pasteRefused                           bool
+	resolved                               bool
+	renderedAt                             time.Time
+	input                                  string
+	scroll, lastBodyH                      int
 
-	// tooSmall is set by View when the modal area cannot show the header, a
-	// minReviewBodyLines viewport and the whole prompt; needW×needH is the
-	// terminal size that would. chromeW/chromeH are the terminal cells
-	// outside the modal area (set by Shell) so the size is the terminal's.
 	tooSmall         bool
 	needW, needH     int
 	chromeW, chromeH int
-	// seenLines tracks which body lines (in the seenLayout wrap) have been
-	// on screen; seenAll latches once every line has been.
-	seenLayout string
-	seenLines  []bool
-	unseen     int
-	seenAll    bool
+	seenLayout       string
+	seenLines        []bool
+	unseen           int
+	seenAll          bool
 }
 
 func newApprovalModalCmd(pending PendingApproval, seq uint64, theme Theme, now func() time.Time, guard time.Duration, onResolve func(approval.Decision, error) tea.Cmd) *ApprovalModal {
@@ -122,12 +104,8 @@ func (m *ApprovalModal) inputReady() bool {
 	return m.rendered && m.nowFn().Sub(m.renderedAt) >= m.guard
 }
 
-// setChrome tells the modal how many terminal columns and rows surround its
-// area, so the "too small" banner can name the terminal size needed.
 func (m *ApprovalModal) setChrome(w, h int) { m.chromeW, m.chromeH = max(0, w), max(0, h) }
 
-// reviewed reports whether the operator has had the whole card on screen:
-// always true at Tier 1, and at Tier 2 once every body line has been shown.
 func (m *ApprovalModal) reviewed() bool { return m.meta.tier != approval.Tier2 || m.seenAll }
 func (m *ApprovalModal) expired() bool {
 	exp := m.pending.Request.ExpiresAt
@@ -146,13 +124,9 @@ func (m *ApprovalModal) tickCmd() tea.Cmd {
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return approvalTickMsg{seq: seq, id: id} })
 }
 
-// collapsedTaintSources is how many taint sources a card lists before
-// "+N more"; the [TAINTED BY] badge above already names the first.
 const collapsedTaintSources = 3
 
 func (m *ApprovalModal) Hints() []KeyHint {
-	// "Esc cancel turn" comes right after the decision keys so a narrow
-	// footer drops the scroll hints, not the way out.
 	esc, nav := KeyHint{Key: "Esc", Label: "cancel turn"}, []KeyHint{{Key: "↑↓/PgUp/Dn", Label: "scroll"}, {Key: "Ctrl+E", Label: "effects"}}
 	switch {
 	case m.tooSmall:
@@ -202,14 +176,11 @@ func (m *ApprovalModal) handleKey(k tea.KeyMsg) (Modal, bool, tea.Cmd) {
 	}
 	ks := k.String()
 	if m.tooSmall {
-		// The card cannot be reviewed at this size: nothing approves, but
-		// rejecting and cancelling still work.
 		switch ks {
 		case "esc", "ctrl+c":
 			return m.finish(approval.Decision{Outcome: approval.Cancelled, Note: "operator cancelled"}, approval.ErrOperatorCancelled)
 		case "r", "n", "ctrl+r":
 			if ks != "ctrl+r" && m.meta.tier == approval.Tier2 && m.meta.salient != "" && !m.expired() && !m.blocked() {
-				// r and n are letters of the name being re-typed here.
 				return m, false, nil
 			}
 			note := "terminal too small to review"
@@ -291,7 +262,6 @@ func (m *ApprovalModal) handleKey(k tea.KeyMsg) (Modal, bool, tea.Cmd) {
 		}
 	case tea.KeyRunes:
 		if k.Paste {
-			// The name must be re-typed, not pasted; say so.
 			m.pasteRefused = true
 			return m, false, nil
 		}
@@ -321,8 +291,6 @@ func (m *ApprovalModal) View(maxWidth, maxHeight int) string {
 	frameW, innerW := approvalFrame(maxWidth)
 	top, body, nBottom := m.sections(innerW)
 	if maxWidth < minReviewWidth || reviewHeight(len(top), len(body), nBottom) > maxHeight {
-		// Too small to show the header, a body viewport and the whole
-		// prompt: approval is disabled (handleKey) until it is enlarged.
 		m.tooSmall = true
 		needW := max(minReviewWidth, maxWidth)
 		_, needInner := approvalFrame(needW)
@@ -331,7 +299,6 @@ func (m *ApprovalModal) View(maxWidth, maxHeight int) string {
 		return m.renderTooSmall(maxWidth, maxHeight)
 	}
 	if m.tooSmall {
-		// Re-arm the input guard: the card has only just become reviewable.
 		m.tooSmall, m.renderedAt = false, m.nowFn()
 	}
 
@@ -352,8 +319,6 @@ func (m *ApprovalModal) View(maxWidth, maxHeight int) string {
 	return clampFrame(border.Width(frameW).Render(strings.Join(rows, "\n")), maxWidth)
 }
 
-// approvalFrame returns the modal frame width (border excluded) and the
-// usable inner width for a modal area maxWidth cells wide.
 func approvalFrame(maxWidth int) (frameW, innerW int) {
 	frameW = min(max(24, maxWidth-2), 92)
 	if frameW+2 > maxWidth {
@@ -362,23 +327,15 @@ func approvalFrame(maxWidth int) (frameW, innerW int) {
 	return frameW, max(16, frameW-2)
 }
 
-// reviewHeight is the modal height (borders included) needed to show the
-// fixed header, the divider, a minReviewBodyLines viewport (or the whole
-// body when shorter) and the complete prompt.
 func reviewHeight(top, body, bottom int) int {
 	return 2 + top + 1 + min(minReviewBodyLines, body) + bottom
 }
 
-// sections renders the fixed header, the scrollable body (header fields too
-// long for the header first) and the prompt's line count at width w.
 func (m *ApprovalModal) sections(w int) (top, body []string, nBottom int) {
 	top, overflow := m.renderTop(w)
 	return top, append(overflow, m.renderBody(w)...), len(m.renderBottom(w))
 }
 
-// markSeen records which body lines have been on screen. Approval at Tier 2
-// requires every line to have been shown at least once; a re-wrap (resize,
-// effects toggle) restarts the count unless the whole card was already seen.
 func (m *ApprovalModal) markSeen(layout string, total, from, shown int) {
 	if layout != m.seenLayout {
 		m.seenLayout = layout
@@ -427,10 +384,6 @@ func (m *ApprovalModal) renderTooSmall(maxWidth, maxHeight int) string {
 	return clampFrame(border.Width(maxWidth-2).Render(strings.Join(rows, "\n")), maxWidth)
 }
 
-// renderTop renders the fixed (unscrollable) header. Every part is bounded:
-// a field too long for its row is clipped there and shown in full at the
-// top of the body (overflow), and the taint provenance takes at most two
-// rows (first source, "+N more", and the warning).
 func (m *ApprovalModal) renderTop(w int) (rows, overflow []string) {
 	card := m.pending.Request.Card
 	hdr := m.theme.Accent.Render("APPROVAL REQUIRED — Approve once (Tier 1)")
@@ -502,7 +455,6 @@ func (m *ApprovalModal) renderTop(w int) (rows, overflow []string) {
 	return rows, overflow
 }
 
-// clipStyled clips a styled row to w cells with an ellipsis.
 func clipStyled(s string, w int) string {
 	if ansi.StringWidth(s) <= w {
 		return s
@@ -544,7 +496,6 @@ func (m *ApprovalModal) renderBody(w int) []string {
 	addKV("Reason", cardLine(req.Reason, maxCardLine), m.theme.Muted)
 
 	if n := len(m.meta.targets); n > 0 && (m.meta.tier == approval.Tier2 || n > 1) {
-		// Every target, highest risk first (approval.Targets order).
 		head := fmt.Sprintf("Targets (%d, highest risk first):", n)
 		if n == 1 {
 			head = "Target:"
@@ -677,9 +628,6 @@ func (m *ApprovalModal) renderChange(n int, ch approval.Change, w int) []string 
 	return out
 }
 
-// renderBottom renders the prompt. It always restates the action being
-// approved next to the confirmation, and its key help wraps rather than
-// clips so "Esc cancels turn" stays readable at narrow widths.
 func (m *ApprovalModal) renderBottom(w int) []string {
 	rows := []string{m.theme.Subtle.Render(strings.Repeat("─", w))}
 	add := func(st lipgloss.Style, text string) {
@@ -734,9 +682,6 @@ func (m *ApprovalModal) renderBottom(w int) []string {
 		cleanIn = "…" + string(rs)
 	}
 	rows = append(rows, clampFrame(m.theme.Bold.Render("> "+cleanIn+"_")+"  "+fbStyle.Render(fbText), w))
-	// The help line changes as the card is reviewed; it is padded to its
-	// tallest variant so the prompt's height (which View reserves before
-	// knowing the review state) never grows.
 	ready, unseenHelp, scrollHelp := "Enter confirms · Ctrl+R rejects · Esc cancels turn",
 		fmt.Sprintf("%d line(s) not shown yet — scroll over them to confirm · Ctrl+R rejects", max(m.unseen, len(m.seenLines), 100)),
 		"Scroll to the end to enable confirmation · Ctrl+R rejects"
@@ -756,7 +701,6 @@ func (m *ApprovalModal) renderBottom(w int) []string {
 	return rows
 }
 
-// actionText is the card's action and summary on one sanitised line.
 func (m *ApprovalModal) actionText() string {
 	card := m.pending.Request.Card
 	act, sum := cardLine(card.Action, maxCardLine), cardLine(card.Summary, maxCardLine)

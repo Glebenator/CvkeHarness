@@ -14,12 +14,9 @@ const maxPendingPlanReviews = 64
 type planReview struct {
 	digest  [sha256.Size]byte
 	expires time.Time
-	now     func() time.Time // the clock expires was computed with; nil means time.Now
+	now     func() time.Time
 }
 
-// live reports whether the review may still authorize a side effect. Tools
-// call it immediately before each one (a journal write, a snapshot, the
-// transaction itself), never only once at the start of Run.
 func (r planReview) live() bool {
 	now := r.now
 	if now == nil {
@@ -28,8 +25,6 @@ func (r planReview) live() bool {
 	return !r.expires.IsZero() && now().Before(r.expires)
 }
 
-// planReviews supports direct Review/Run callers. The agent always passes
-// the exact approved digest with WithReviewedPlan, bypassing the table.
 type planReviews struct {
 	mu      sync.Mutex
 	reviews map[[sha256.Size]byte]planReview
@@ -61,11 +56,6 @@ type reviewedPlan struct {
 	planReview
 }
 
-// WithReviewedPlan carries the digest that the dispatcher reviewed, and the
-// operator approved, for these exact arguments. The dispatcher calls it only
-// after the approval (or the allow decision): the plan is valid for ttl from
-// that moment on the dispatcher's clock now, which the tool also uses to
-// check it before every side effect.
 func WithReviewedPlan(ctx context.Context, raw json.RawMessage, digest string, now func() time.Time, ttl time.Duration) context.Context {
 	if now == nil {
 		now = time.Now
@@ -78,9 +68,6 @@ func WithReviewedPlan(ctx context.Context, raw json.RawMessage, digest string, n
 	return context.WithValue(ctx, reviewedPlanKey{}, bound)
 }
 
-// takeReview consumes the review of raw: the dispatcher-bound one when ctx
-// carries it, otherwise the table entry Review recorded. Either way the
-// table entry is deleted, so a review is single use.
 func (r *planReviews) takeReview(ctx context.Context, raw json.RawMessage) (planReview, bool) {
 	key := sha256.Sum256(raw)
 	r.mu.Lock()

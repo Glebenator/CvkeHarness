@@ -23,9 +23,6 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// fakePurge is a tool whose only effect is a file delete: allowed under
-// less_strict with filesystem.delete: allow (and, not being a verified
-// read, still put to the operator), denied under extra_strict.
 type fakePurge struct {
 	mu   sync.Mutex
 	runs int
@@ -49,9 +46,6 @@ func (f *fakePurge) count() int {
 	return f.runs
 }
 
-// pumpTurn submits prompt and feeds the shell every message its commands
-// produce until the turn finishes. A non-empty confirm is typed (and
-// entered) once when an approval card asks for it.
 func pumpTurn(t *testing.T, shell *tui.Shell, prompt, confirm string) {
 	t.Helper()
 	msgs := make(chan tea.Msg, 256)
@@ -80,8 +74,8 @@ func pumpTurn(t *testing.T, shell *tui.Shell, prompt, confirm string) {
 				}
 				run(next)
 				if confirm != "" && strings.Contains(shell.View(), "Type to confirm: "+confirm) {
-					time.Sleep(tui.DefaultInputGuard + 100*time.Millisecond) // the card ignores keys this long
-					for _, r := range confirm {                              // typed, not pasted
+					time.Sleep(tui.DefaultInputGuard + 100*time.Millisecond)
+					for _, r := range confirm {
 						_, typed := shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 						run(typed)
 					}
@@ -96,11 +90,6 @@ func pumpTurn(t *testing.T, shell *tui.Shell, prompt, confirm string) {
 	}
 }
 
-// TestTUIProfileChangeIsEnforcedNextTurn is C4/QC1 end to end: after the
-// profile changes from less_strict + filesystem.delete: allow to
-// extra_strict, the live session denies outright the delete the old policy
-// allowed (once the operator approved it: an allow is not an approval), and
-// the status bar shows the live Authority's profile and hash.
 func TestTUIProfileChangeIsEnforcedNextTurn(t *testing.T) {
 	chat := &fakeChat{}
 	srv := httptest.NewServer(chat)
@@ -178,9 +167,6 @@ func TestTUIProfileChangeIsEnforcedNextTurn(t *testing.T) {
 	}
 }
 
-// TestSessionTargetVerifiedOnlyWhenEnrolled is M1: the session target is
-// verified exactly when the configured target is enrolled with that ID and
-// environment and its record's MAC verifies.
 func TestSessionTargetVerifiedOnlyWhenEnrolled(t *testing.T) {
 	chat := &fakeChat{}
 	srv := httptest.NewServer(chat)

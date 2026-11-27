@@ -10,8 +10,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
-// RootSnapshotAvailable reports whether the active root is a writable Btrfs
-// subvolume and recovery state is on the same filesystem.
 func (e *Engine) RootSnapshotAvailable() bool {
 	root, err := e.openSnapshotRoot()
 	if err != nil {
@@ -42,8 +40,6 @@ func (e *Engine) openSnapshotRoot() (*safefs.Dir, error) {
 	return nil, fmt.Errorf("snapshot unavailable: a writable Btrfs root subvolume and same-filesystem recovery store are required")
 }
 
-// Snapshot creates a read-only pre-package snapshot in the private recovery
-// store and returns its path. Root restoration is an operator operation.
 func (e *Engine) Snapshot(ctx context.Context, _ string) (string, error) {
 	unlock, err := e.locked()
 	if err != nil {
@@ -78,7 +74,6 @@ func (e *Engine) Snapshot(ctx context.Context, _ string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	// Use a locally generated name even if a caller supplies a label.
 	name := "package-" + hex.EncodeToString(id)
 	if err := nativeSnapshot(source, parent, name, true); err != nil {
 		return "", err

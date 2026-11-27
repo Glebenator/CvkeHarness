@@ -11,8 +11,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/shell"
 )
 
-// The local half of the gate inspects the raw compose file and every file
-// it would make compose read, before any process runs.
 func TestComposeManageRawSources(t *testing.T) {
 	for _, c := range []struct {
 		name, compose, want string
@@ -39,7 +37,6 @@ func TestComposeManageRawSources(t *testing.T) {
 			setup: func(f *composeFake) {
 				f.write(filepath.Join(f.proj, ".env"), "TAG=1\nexport COMPOSE_PROFILES=s3cr3t\n")
 			}},
-		// I7b: the reviewed project name and tuning variables are accepted.
 		{name: ".env repeating the project name and tuning compose is used", compose: "services: {web: {image: nginx}}\n",
 			setup: func(f *composeFake) {
 				f.write(filepath.Join(f.proj, ".env"), "COMPOSE_PROJECT_NAME=shop\nCOMPOSE_PARALLEL_LIMIT=2\nexport COMPOSE_ANSI=never\nBUILDKIT_PROGRESS=plain\n")
@@ -166,7 +163,6 @@ func TestComposeManageRawSources(t *testing.T) {
 	}
 }
 
-// What compose reads after the check must be what was checked.
 func TestComposeManageReferencedFileSwapped(t *testing.T) {
 	f := newComposeFake(t)
 	env := filepath.Join(f.proj, "web.env")
@@ -187,8 +183,6 @@ func TestComposeManageReferencedFileSwapped(t *testing.T) {
 	}
 }
 
-// The resolved project name must be the one the effects and the operator's
-// confirmation name (M2): a model-chosen name: cannot steer the prefix.
 func TestComposeManageProjectName(t *testing.T) {
 	f := newComposeFake(t)
 	f.config["name"] = "prod"
@@ -202,7 +196,6 @@ func TestComposeManageProjectName(t *testing.T) {
 		!strings.Contains(err.Error(), `resolved project name "prod", but the reviewed project is "shop"`) {
 		t.Fatalf("Review = %v", err)
 	}
-	// A compose file may repeat the directory's name but not choose another.
 	f.write(filepath.Join(f.proj, "compose.yaml"), "name: shop\nservices: {}\n")
 	if err := tl.Precheck(f.args(`"action":"restart","services":["web"]`)); err != nil {
 		t.Fatal(err)
@@ -237,8 +230,6 @@ func TestComposeResolveExisting(t *testing.T) {
 	}
 }
 
-// Every startup entry of the shared list (shell.StartupEntries) is a
-// host-critical mount in any home, at, beneath or above it.
 func TestComposeStartupMountsUseTheSharedList(t *testing.T) {
 	f := newComposeFake(t)
 	tl := f.tool(ComposeAllowlist{})
@@ -254,8 +245,6 @@ func TestComposeStartupMountsUseTheSharedList(t *testing.T) {
 	}
 }
 
-// The capabilities cap_add may re-add unreviewed are exactly those both
-// engines grant by default (U14): never one only Docker grants.
 func TestComposeSafeCapsAreTheSharedEngineDefaults(t *testing.T) {
 	docker := []string{"CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP",
 		"SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE"}

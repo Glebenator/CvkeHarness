@@ -5,12 +5,8 @@ import (
 	"io"
 )
 
-// inputPort is the broker's view of operator input. Callers hold the
-// broker's prompt turn, so implementations need no locking of their own.
 type inputPort interface {
 	begin()
-	// read reads up to len(p) bytes, returning early with ctx.Err() when ctx
-	// is done.
 	read(ctx context.Context, p []byte) (int, error)
 }
 

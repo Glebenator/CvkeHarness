@@ -23,40 +23,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// NGINXService is operator configuration, never supplied by a model. The
-// adapter manages an already-running NGINX master started as
-// `binary -p prefix -c config_path`, whose configuration passes the grammar
-// in nginx_config.go (production reverse proxies and static sites; no
-// modules or embedded code). A fixed health location must expose
-// X-Cvke-Worker: $pid.
-//
-// The directory lists say where the configuration may point NGINX. The
-// engine never reads or writes anything in them:
-//   - certificate_directories: certificates, keys, password and htpasswd
-//     files outside the prefix, e.g. /etc/letsencrypt/live (read by NGINX).
-//   - content_directories: document roots for root/alias.
-//   - log_directories: access/error log directories, under /var/log.
-//   - upstream_sockets: exact unix sockets proxy_pass/fastcgi_pass/upstream
-//     servers may use; container engine sockets are always refused.
-//
-// Each reference is also resolved through symlinks when a plan is prepared
-// and again before nginx -t and reload (see resolveReference): it must stay
-// inside the resolved directories of its list, every directory from there
-// down must be owned by root or the executor and not group- or
-// world-writable, and certificate files must not be group- or
-// world-writable. Let's Encrypt's live/ entries are symlinks into
-// archive/, so list both (or /etc/letsencrypt itself).
-//
-// trusted_owners names up to 8 further accounts (user names or numeric
-// uids) that may own the directories of upstream_sockets and
-// content_directories, for the common setups where the web or application
-// user owns them: php-fpm's /run/php is owned by www-data, a deploy user
-// owns /srv/www. Such an owner can rename or replace entries in its
-// directories, so list only accounts whose sockets and content NGINX is
-// meant to serve. It never applies to certificate or log directories, and
-// a group- or world-writable directory is still refused. Names are looked
-// up each time a plan is prepared and verified (a uid always resolves; a
-// name the host cannot resolve refuses the reference).
 type NGINXService struct {
 	ResourceLimits NGINXResourceLimits `json:"resource_limits,omitzero" yaml:"resource_limits,omitempty"`
 	Name           string              `json:"name" yaml:"name"`
@@ -76,8 +42,6 @@ type NGINXService struct {
 	TrustedOwners          []string `json:"trusted_owners,omitempty" yaml:"trusted_owners,omitempty"`
 }
 
-// same compares two service configurations as they are bound into plans
-// (nil and empty lists are the same configuration).
 func (s NGINXService) same(o NGINXService) bool {
 	a, errA := json.Marshal(s)
 	b, errB := json.Marshal(o)
@@ -98,9 +62,7 @@ type ServicePlan struct {
 	Master      ServiceProcess     `json:"master"`
 	Directories []ServiceDirectory `json:"directories"`
 	Includes    []ServiceInclude   `json:"includes,omitempty"`
-	// References are the resolved certificate, content, log and socket
-	// references of both configs, rechecked before validation and reload.
-	References []ServiceReference `json:"references,omitempty"`
+	References  []ServiceReference `json:"references,omitempty"`
 }
 
 type ServiceDirectory struct {
@@ -173,13 +135,6 @@ func (s NGINXService) validate() error {
 	return s.validateReferences()
 }
 
-// validateReferences checks the operator's NGINX reference lists. They are
-// trusted configuration, but never so wide that the grammar's containment
-// checks would admit a protected location: no list may overlap a private
-// key, privilege file or engine socket (certificate_directories may sit in
-// /etc/letsencrypt, which exists to be referenced), document roots may not
-// overlap the prefix, certificates or logs, and logs live under /var/log,
-// away from anything NGINX parses as configuration.
 func (s NGINXService) validateReferences() error {
 	if recoveryProtected.Overlaps(s.Prefix) || hasCredentialComponent(s.Prefix) {
 		return fmt.Errorf("service prefix overlaps a protected location")
@@ -250,11 +205,8 @@ func (s NGINXService) validateReferences() error {
 	return nil
 }
 
-// trustedOwnerName is a POSIX-style user name or a decimal uid.
 var trustedOwnerName = regexp.MustCompile(`^([a-z_][a-z0-9_.-]{0,31}\$?|[0-9]{1,10})$`)
 
-// engineSocket recognizes container engine API sockets, which grant root on
-// the host to whoever can write to them.
 func engineSocket(p string) bool {
 	if _, ok := recoveryProtected.Contains(p); ok {
 		return true
@@ -358,8 +310,6 @@ func (e *Engine) servicePreflight(ctx context.Context, op *Operation) error {
 	if err := e.checkServiceResources(ctx, op); err != nil {
 		return err
 	}
-	// Validation can open NGINX runtime files. It happens only under the
-	// explicit service approval, with a durable record preceding execution.
 	if err := e.save(ctx, op, Validating, ""); err != nil {
 		return err
 	}
@@ -427,9 +377,6 @@ func verifyServiceIdentity(p ServicePlan) error {
 	return nil
 }
 
-// verifyIncludes resolves every reviewed include pattern again: NGINX must
-// read exactly the files, in the order and with the content, that were
-// validated when the plan was prepared.
 func verifyIncludes(includes []ServiceInclude) error {
 	for _, inc := range includes {
 		files, err := readNGINXInclude(inc.Pattern)
@@ -445,19 +392,12 @@ func verifyIncludes(includes []ServiceInclude) error {
 	return nil
 }
 
-// ListsGlobIncludes reports whether a preview of p names files a glob
-// include matched (ServiceInclude.Files of a pattern with * or ?): names
-// whoever can write that directory chose, so a tool showing the plan must
-// taint the session. Included content is only ever shown as a digest.
 func (p *ServicePlan) ListsGlobIncludes() bool {
 	return p != nil && slices.ContainsFunc(p.Includes, func(inc ServiceInclude) bool { return strings.ContainsAny(inc.Pattern, "*?") })
 }
 
-// ListsGlobIncludes reports whether m's service plan lists glob matches.
 func (m Manifest) ListsGlobIncludes() bool { return m.Service.ListsGlobIncludes() }
 
-// ListsGlobIncludes reports whether the record's manifest lists glob
-// matches; a manifest that does not decode counts as listing them.
 func (r OperationRecord) ListsGlobIncludes() bool {
 	if len(r.Manifest) == 0 {
 		return false
@@ -469,11 +409,6 @@ func (r OperationRecord) ListsGlobIncludes() bool {
 	return m.ListsGlobIncludes()
 }
 
-// readNGINXInclude is the production nginxIncluder: it lists and reads the
-// include target through the descriptor walk (no symlinks anywhere), with
-// glob(3) semantics for * and ? in the file name (no leading-dot matches,
-// byte-order sort). Non-ASCII names in a globbed directory are refused so
-// the match never differs from the C library's byte-wise one.
 func readNGINXInclude(pattern string) ([]nginxIncludedFile, error) {
 	dir, base := filepath.Split(pattern)
 	d, err := openDirectory(filepath.Clean(dir))
@@ -521,14 +456,8 @@ func readNGINXInclude(pattern string) ([]nginxIncludedFile, error) {
 	return out, nil
 }
 
-// validateName is the copy of a candidate config that validateStaged
-// places beside the installed one.
 func validateName(id string) string { return ".cvkeharness-" + id + ".validate" }
 
-// validateStaged runs nginx -t on the reviewed candidate staged beside the
-// installed config: NGINX resolves relative include, certificate and
-// htpasswd paths against the directory of the -c file, so only there do
-// they resolve as they will after the rename. The copy is always removed.
 func (e *Engine) validateStaged(ctx context.Context, op Operation) error {
 	p, en := *op.Plan.Service, op.Plan.Entries[0]
 	b, err := e.artifact(op, en.Candidate, en.After.SHA256)
@@ -552,8 +481,6 @@ func (e *Engine) validateServiceConfig(ctx context.Context, p ServicePlan, path 
 	if err := verifyServiceIdentity(p); err != nil {
 		return err
 	}
-	// NGINX diagnostics can include raw configuration. Never return or persist
-	// them, and never accumulate unbounded child output in memory.
 	run := e.command(proc.TierB, time.Duration(p.Config.TimeoutSeconds)*time.Second)
 	run.dir = p.Config.Prefix
 	if _, err := run.run(ctx, p.Config.Binary, "-t", "-e", "stderr", "-p", p.Config.Prefix, "-c", path); err != nil {
@@ -564,8 +491,6 @@ func (e *Engine) validateServiceConfig(ctx context.Context, p ServicePlan, path 
 
 func (e *Engine) reloadService(ctx context.Context, op Operation) error {
 	p := *op.Plan.Service
-	// Validate the actual destination again: staged validation alone is not
-	// evidence that the installed file is still valid.
 	if err := e.validateServiceConfig(ctx, p, p.Config.ConfigPath); err != nil {
 		return err
 	}
@@ -587,8 +512,6 @@ func (e *Engine) reloadService(ctx context.Context, op Operation) error {
 	return e.checkpoint("service_healthy", -1)
 }
 
-// At most one automatic repair. A caller disconnect cannot cancel the bounded
-// rollback; process death still requires the provider-independent recovery CLI.
 func (e *Engine) serviceFailure(ctx context.Context, op Operation, cause error) (Operation, error) {
 	recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(op.Plan.Service.Config.TimeoutSeconds*3+5)*time.Second)
 	defer cancel()

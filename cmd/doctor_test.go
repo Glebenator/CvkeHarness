@@ -113,7 +113,6 @@ sandbox: preferred
 		t.Fatalf("doctor non-color output contained ANSI escape codes:\n%s", got)
 	}
 
-	// The home directory is shown as ~, so the golden needs no temp path.
 	normalized := got
 	want := strings.Join([]string{
 		"CvkeHarness Doctor (darwin/arm64)",
@@ -151,7 +150,6 @@ sandbox: preferred
 		t.Fatalf("golden all-ok mismatch:\n--- GOT ---\n%s--- WANT ---\n%s", normalized, want)
 	}
 
-	// Verify --json shape and absence of secret material.
 	rawJSON, err := FormatDoctorJSON(report)
 	if err != nil {
 		t.Fatalf("FormatDoctorJSON: %v", err)
@@ -218,7 +216,6 @@ env_passthrough:
   - HTTPS_PROXY
 `, 0o700, 0o600)
 
-	// Bad mode on authority.key (0644 instead of 0600).
 	if err := os.WriteFile(filepath.Join(cfgDir, "authority.key"), []byte("keydata"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +312,6 @@ env_passthrough:
 		t.Fatalf("golden problems mismatch:\n--- GOT ---\n%s--- WANT ---\n%s", normalized, want)
 	}
 
-	// Verify JSON contains every non-OK check with a non-empty next_step.
 	rawJSON, err := FormatDoctorJSON(report)
 	if err != nil {
 		t.Fatalf("FormatDoctorJSON: %v", err)
@@ -392,7 +388,6 @@ sandbox: preferred
 		}
 	})
 
-	// All checks should pass with exit code 0 (warnings allowed, 0 problems).
 	code, out, errOut := runRootCmd(t, "doctor")
 	if code != 0 {
 		t.Fatalf("doctor exited %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
@@ -410,7 +405,6 @@ sandbox: preferred
 		t.Fatalf("doctor CLI emitted ANSI escapes despite NO_COLOR/non-TTY:\n%s", out)
 	}
 
-	// --json produces valid JSON and exit code 0.
 	code, out, errOut = runRootCmd(t, "doctor", "--json")
 	if code != 0 {
 		t.Fatalf("doctor --json exited %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
@@ -423,7 +417,6 @@ sandbox: preferred
 		t.Fatalf("expected 0 problems, got %+v", parsed.Summary)
 	}
 
-	// Unset the secret env var -> problem -> exit code 1, JSON still valid on stdout.
 	t.Setenv("DOCTOR_TEST_API_KEY", "")
 	code, out, _ = runRootCmd(t, "doctor", "--json")
 	if code != 1 {
@@ -437,7 +430,6 @@ sandbox: preferred
 		t.Fatalf("expected >=1 problem when secret fails to resolve, got %+v", parsedErr.Summary)
 	}
 
-	// --no-resolve skips resolution, so the broken secret is not a problem.
 	code, out, _ = runRootCmd(t, "doctor", "--json=false", "--no-resolve")
 	if code != 0 || !strings.Contains(out, "env://DOCTOR_TEST_API_KEY not checked (--no-resolve)") ||
 		!strings.Contains(out, "Note: secret_refs are not resolved (--no-resolve)") ||
@@ -532,8 +524,6 @@ func TestDoctorMissingConfigShowsBadDirectory(t *testing.T) {
 	}
 }
 
-// doctorV1Config is a v1-format config.yaml with 15 top-level fields v2
-// does not know, carrying values that must never be printed.
 const doctorV1Config = `api_keys:
   openrouter: sk-or-v1-doctorv1fixturesecret000000001
   tavily: tvly-doctorv1fixturesecret0003
@@ -614,7 +604,6 @@ models:
 		t.Fatalf("config.file = %+v", c)
 	}
 
-	// An old schema version is a v1 file too.
 	writeDoctorFixtureConfig(t, cfgDir, strings.Replace(body, "version: 2\ncolour: blue\n", "version: 1\n", 1), 0o700, 0o600)
 	c = findDoctorCheck(t, RunDoctor(context.Background(), doctorTestOptions(home, cfgDir)), "config.file")
 	if !strings.Contains(c.Message, "version: unsupported config schema version 1") {
@@ -700,8 +689,6 @@ models:
 `, 0o700, 0o600)
 
 	opts := doctorTestOptions(home, cfgDir)
-	// The helper starts a shell; on a loaded machine that can take longer
-	// than the product's five-second helper limit.
 	opts.Resolver = config.NewResolver().WithExecTimeout(10 * time.Minute)
 	opts.NoResolve = true
 	report := RunDoctor(context.Background(), opts)
@@ -716,8 +703,6 @@ models:
 		t.Fatalf("unexpected header:\n%s", got)
 	}
 
-	// Control: without --no-resolve the helper runs and only "resolves" is
-	// printed, never the value or its length.
 	opts.NoResolve = false
 	report = RunDoctor(context.Background(), opts)
 	got = FormatDoctorText(report, false)
@@ -738,7 +723,6 @@ models:
 	}
 }
 
-// doctorDarwinWarnings mirrors the macOS runner's Status().Warnings.
 var doctorDarwinWarnings = []string{
 	"Tier A on macOS can see other processes' command lines: Seatbelt does not mediate sysctl(KERN_PROCARGS2), so a confined program can read the arguments of other processes of the same user (pgrep and pkill are blocked because their sysmond lookup is denied)",
 	"ps, top and lsof are unavailable in Tier A on macOS: setuid binaries cannot be executed and other processes' file and task information is denied",
@@ -747,7 +731,6 @@ var doctorDarwinWarnings = []string{
 
 func TestDoctorSurfacesDarwinSandboxWarnings(t *testing.T) {
 	if runtime.GOOS == "darwin" {
-		// Keep the fixture in step with the real runner.
 		if real := sandbox.Default().Status(); real.Available && strings.Join(real.Warnings, "\n") != strings.Join(doctorDarwinWarnings, "\n") {
 			t.Fatalf("macOS runner warnings changed; update doctorDarwinWarnings:\n%q", real.Warnings)
 		}
@@ -777,8 +760,6 @@ func TestDoctorSurfacesDarwinSandboxWarnings(t *testing.T) {
 	if caveat.Name != "Tier A caveat" || !strings.HasPrefix(caveat.Message, "ps, top and lsof cannot run in Tier A") {
 		t.Fatalf("caveat = %+v", caveat)
 	}
-	// launchctl cannot run under Seatbelt, so scheduled jobs cannot inspect
-	// services on macOS; doctor says so and how to check services instead.
 	svc := findDoctorCheck(t, report, "sandbox.unattended_services")
 	if svc.Group != "Sandbox" || svc.Status != DoctorOK || !strings.Contains(svc.Message, "service_inspect is refused in scheduled jobs") || svc.NextStep == "" {
 		t.Fatalf("unattended service_inspect check = %+v", svc)
@@ -870,8 +851,6 @@ func TestDoctorWindowsReportsProfileACL(t *testing.T) {
 	}
 }
 
-// CI uses the live status probe so a test runner cannot pass by skipping all
-// sandbox tests when its expected confinement mechanism is missing.
 func TestRequiredPlatformSandbox(t *testing.T) {
 	if os.Getenv("CVKE_REQUIRE_SANDBOX") != "1" {
 		return

@@ -2,8 +2,6 @@ package sandbox
 
 import "golang.org/x/sys/unix"
 
-// arm64 uses the generic syscall table: no legacy open, chmod, chown or
-// utime(s).
 var nativeArch = &seccompArch{
 	audit:      unix.AUDIT_ARCH_AARCH64,
 	deny:       commonDeny,

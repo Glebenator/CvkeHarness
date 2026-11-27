@@ -22,9 +22,6 @@ var readCtors = map[string]func(ReadConfig) (Tool, error){
 	"log_inspect": NewLogInspect, "service_inspect": NewServiceInspect,
 }
 
-// I1: without a valid home the home-relative deny entries (~/.ssh,
-// ~/Library/Keychains, the harness state) silently vanish, so the typed
-// read tools must refuse to exist rather than run with a partial list.
 func TestReadToolsRequireHomeAndGuard(t *testing.T) {
 	f := newReadFixture(t)
 	noHome := protected.New("")
@@ -48,13 +45,11 @@ func TestReadToolsRequireHomeAndGuard(t *testing.T) {
 			t.Errorf("%s constructed with home discovery failing", tool)
 		}
 	}
-	// The zero tool value is not usable either.
 	if _, err := (&fileReadTool{}).Run(context.Background(), json.RawMessage(`{"path":"/etc/hosts"}`)); err == nil {
 		t.Error("unconstructed file_read ran")
 	}
 }
 
-// I2: reads honour ctx; a cancelled call never starts reading.
 func TestFileReadHonoursContext(t *testing.T) {
 	f := newReadFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -67,13 +62,11 @@ func TestFileReadHonoursContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	// Nothing is ever written, so returning at all shows the deadline
-	// ended the read.
 	ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	_, err = readWithContext(ctx, r, func(rd ctxReader) (int, error) {
 		buf := make([]byte, 1)
-		return rd.Read(buf) // blocks: nothing is ever written
+		return rd.Read(buf)
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want the deadline", err)
@@ -98,7 +91,6 @@ func assertNoPayload(t *testing.T, out string, payload []string) {
 	}
 }
 
-// I3: masking must see complete records before any cut.
 func TestMaskingBeforeCuts(t *testing.T) {
 	f := newReadFixture(t)
 	key := "AKIAABCDEFGHIJKLMNOP"
@@ -155,7 +147,6 @@ func TestMaskingBeforeCuts(t *testing.T) {
 		}
 	})
 	t.Run("tail window starting inside a key block", func(t *testing.T) {
-		// The window is the last tailScanBytes; the header lies before it.
 		big, bigPayload := pemBlock(tailScanBytes/65 + 2000)
 		writeFile(t, filepath.Join(f.work, "hugekey.txt"), strings.Repeat("filler line\n", 1000)+big+"done\n")
 		res, err := newTool(t, NewFileRead, f.cfg).Run(context.Background(), args(t, map[string]any{"path": "hugekey.txt", "tail_lines": 5}))
@@ -169,7 +160,6 @@ func TestMaskingBeforeCuts(t *testing.T) {
 	})
 }
 
-// I4: one cap on the complete result, on every path.
 func TestOutputCapCoversEveryPath(t *testing.T) {
 	f := newReadFixture(t)
 	f.cfg.OutputBytes = 512
@@ -206,7 +196,6 @@ func TestFileSearchEntryBudget(t *testing.T) {
 			writeFile(t, filepath.Join(dir, fmt.Sprintf("f%d.txt", j)), "x\n")
 		}
 	}
-	// No file matches the glob: before the budget, nothing was charged.
 	res := runSearch(t, f.cfg, map[string]any{"root": ".", "pattern": "x", "glob": "*.none"})
 	if !strings.Contains(res.Output, "stopped early: visited 50 entries") {
 		t.Errorf("entry budget not enforced:\n%s", res.Output)
@@ -223,8 +212,6 @@ func TestFileSearchEntryBudget(t *testing.T) {
 	}
 }
 
-// M1: ".." after a symlink is resolved against the real directory, as the
-// OS would, not lexically.
 func TestDotDotAfterSymlinkFollowsOS(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on Windows")
@@ -249,8 +236,6 @@ func TestDotDotAfterSymlinkFollowsOS(t *testing.T) {
 	}
 }
 
-// M2: search output must not reveal whether a directory holds protected
-// entries.
 func TestFileSearchHidesProtectedEntries(t *testing.T) {
 	f := newReadFixture(t)
 	empty := filepath.Join(f.work, "empty")
@@ -267,7 +252,6 @@ func TestFileSearchHidesProtectedEntries(t *testing.T) {
 	}
 }
 
-// M3: a lexically protected target is refused before any approval card.
 func TestPrecheckRefusesBeforeApproval(t *testing.T) {
 	f := newReadFixture(t)
 	cases := []struct {

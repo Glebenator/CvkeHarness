@@ -7,7 +7,6 @@ import (
 	"github.com/glebenator/cvkeharness/authority"
 )
 
-// Create inserts an unpinned job (tests of claim and schedule mechanics).
 func (s *Store) Create(ctx context.Context, def Definitions) (Job, error) {
 	now := s.now()
 	def, next, err := normalize(def, now)
@@ -23,7 +22,6 @@ func (s *Store) Create(ctx context.Context, def Definitions) (Job, error) {
 	return s.Get(ctx, id)
 }
 
-// CreatePinned creates the definition and authenticated pins, no probe.
 func (s *Store) CreatePinned(ctx context.Context, def Definitions, names []string, auth authority.Authority) (Job, error) {
 	return s.CreatePinnedProbe(ctx, def, names, nil, auth)
 }

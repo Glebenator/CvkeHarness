@@ -36,9 +36,6 @@ type Approval struct {
 	grantUntil                        int64
 }
 
-// PolicyHash is the security policy hash the card was reviewed under. Decide
-// refuses an approval when the current policy hash differs, so a caller can
-// flag the drift before asking the operator.
 func (a Approval) PolicyHash() string { return a.policy }
 
 const approvalColumns = `j.name,j.id,r.id,a.id,a.request,a.expires_at,a.policy_hash,a.card_mac,a.request_mac,
@@ -66,8 +63,6 @@ func scanApproval(row scanner) (Approval, error) {
 	return a, nil
 }
 
-// Pending returns the currently answerable cards. Review verifies a card
-// before it is used for an operator decision.
 func (s *Store) Pending(ctx context.Context) ([]Approval, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+approvalColumns+approvalJoin+
 		`WHERE a.state='pending' AND r.status='waiting_approval' AND a.expires_at>? ORDER BY a.expires_at,a.id`,
@@ -129,7 +124,6 @@ func (a Approval) verify(ctx context.Context, auth authority.Authority) error {
 }
 
 func cardFields(card approval.EffectCard) ([][]byte, error) {
-	// Taint provenance matters; the time it was observed changes on replay.
 	card.Taint = append([]approval.TaintSource(nil), card.Taint...)
 	for i := range card.Taint {
 		card.Taint[i].At = time.Time{}
@@ -138,8 +132,6 @@ func cardFields(card approval.EffectCard) ([][]byte, error) {
 	return [][]byte{data}, err
 }
 
-// Decide records an operator's decision against the exact card returned by
-// Review. A valid approval mints and re-queues in the same transaction.
 func (s *Store) Decide(ctx context.Context, review Approval, decision approval.Decision, auth authority.Authority) error {
 	if decision.Outcome != approval.Approved && decision.Outcome != approval.Rejected {
 		return errors.New("provide an operator approval or rejection; the request is still pending")
@@ -147,7 +139,6 @@ func (s *Store) Decide(ctx context.Context, review Approval, decision approval.D
 	if err := review.verify(ctx, auth); err != nil {
 		return err
 	}
-	// The caller may have reloaded policy since presenting the card.
 	now := s.now()
 	var decisionErr error
 	if !now.Before(time.Unix(0, review.expires)) {
@@ -186,7 +177,6 @@ func (s *Store) Decide(ctx context.Context, review Approval, decision approval.D
 		Target: review.Request.Card.Target.Host, Decision: string(decision.Outcome), Tier: decision.Tier.String(),
 		Channel: decision.Channel, GrantID: grant.ID}
 	if decisionErr == nil {
-		// Fail closed on an audit error before the transaction can authorize work.
 		if err := auth.Audit(ctx, audit); err != nil {
 			return fmt.Errorf("record approval decision: %w", err)
 		}
@@ -259,9 +249,6 @@ func expireApprovals(ctx context.Context, tx *state.Tx, now int64) error {
 	return err
 }
 
-// runAuthority isolates queued grants from interactive sessions and other
-// jobs. It binds an otherwise normal scope to one run and leaves all policy
-// decisions and single-use consumption at the authority boundary.
 type runAuthority struct {
 	authority.Authority
 	broker *QueueBroker
@@ -305,8 +292,6 @@ func (a runAuthority) MintGrant(context.Context, authority.GrantScope, time.Dura
 	return authority.Grant{}, errors.New("scheduled grants require a queued operator decision")
 }
 
-// QueueBroker durably defers approvals and recognizes stored
-// approvals on replay. Allocate one per execution, through NewBroker.
 type QueueBroker struct {
 	store    *Store
 	claim    Claim
@@ -316,15 +301,12 @@ type QueueBroker struct {
 	selected string
 }
 
-// NewBroker returns the broker and the run-bound Authority to use for both
-// the agent and its tools.
 const DefaultApprovalsPerRun = 5
 
 func (s *Store) NewBroker(c Claim, auth authority.Authority) (*QueueBroker, authority.Authority) {
 	return s.NewBrokerWithLimit(c, auth, DefaultApprovalsPerRun)
 }
 
-// NewBrokerWithLimit sets the maximum number of granted approvals for a run.
 func (s *Store) NewBrokerWithLimit(c Claim, auth authority.Authority, limit int) (*QueueBroker, authority.Authority) {
 	if limit <= 0 {
 		limit = DefaultApprovalsPerRun
@@ -407,7 +389,6 @@ func maskValue(v any) any {
 	return v
 }
 
-// Resume is the agent's opt-in lookup for an already-minted grant.
 func (b *QueueBroker) Resume(ctx context.Context, req approval.Request) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

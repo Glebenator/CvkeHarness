@@ -22,7 +22,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/termui"
 )
 
-// Status is the severity of one diagnostic check.
 type Status string
 
 const (
@@ -31,7 +30,6 @@ const (
 	StatusProblem Status = "problem"
 )
 
-// Check is one structured diagnostic result suitable for CLI and TUI rendering.
 type Check struct {
 	Group    string `json:"group"`
 	ID       string `json:"id"`
@@ -42,33 +40,24 @@ type Check struct {
 	Detail   string `json:"detail,omitempty"`
 }
 
-// Summary counts checks by severity.
 type Summary struct {
 	OK       int `json:"ok"`
 	Warnings int `json:"warnings"`
 	Problems int `json:"problems"`
 }
 
-// Report is the structured result of Run.
 type Report struct {
-	Platform string  `json:"platform"`
-	Summary  Summary `json:"summary"`
-	Checks   []Check `json:"checks"`
-	// Notes are header lines about how the run behaved (for example that
-	// secret helpers were executed). They are rendered by text formatters
-	// and a TUI view, and are not part of the JSON shape.
-	Notes []string `json:"-"`
+	Platform string   `json:"platform"`
+	Summary  Summary  `json:"summary"`
+	Checks   []Check  `json:"checks"`
+	Notes    []string `json:"-"`
 }
 
-// HostPrivileges describes the current process's Unix privilege state.
-// On non-Unix platforms EUID is -1 and InDockerGroup is false.
 type HostPrivileges struct {
 	EUID          int
 	InDockerGroup bool
 }
 
-// Options overrides host probes for tests or alternative environments.
-// Zero fields use the live host.
 type Options struct {
 	ConfigDir     string
 	HomeDir       string
@@ -80,17 +69,10 @@ type Options struct {
 	LookPath      func(name string) (string, error)
 	TrustedPath   func() []string
 	Resolver      *config.Resolver
-	// TCPProbe reports whether something accepts TCP connections on addr
-	// (host:port on localhost). Nil uses a short-timeout dial.
-	TCPProbe func(addr string) bool
-	// NoResolve skips secret_ref resolution, so no exec:// or keychain://
-	// helper runs.
-	NoResolve bool
+	TCPProbe      func(addr string) bool
+	NoResolve     bool
 }
 
-// Run executes all runtime diagnostic checks and returns a structured
-// report. Every dynamic string is masked and terminal-sanitized so CLI and TUI
-// callers can render checks safely.
 func Run(ctx context.Context, opts Options) Report {
 	if ctx == nil {
 		ctx = context.Background()
@@ -177,8 +159,6 @@ func Run(ctx context.Context, opts Options) Report {
 		report.Checks = append(report.Checks, c)
 	}
 
-	// Probe config directory/file up front so sandbox mode, policy, and secret
-	// checks can inspect the validated config when available.
 	cfg, cfgChecks, missing := checkConfigDirAndFile(cfgDir, goos)
 	skipped := ""
 	switch {
@@ -188,12 +168,10 @@ func Run(ctx context.Context, opts Options) Report {
 		skipped = "skipped (config not loaded)"
 	}
 
-	// 1. Sandbox group.
 	sbStatus := sbProbe()
 	checkSandbox(add, sbStatus, cfg, goos, homeDir, privProbe(), sockProbe)
 	add(checkContainerTCP(goos, sbStatus, tcpProbe))
 
-	// 2. Configuration & State group.
 	for _, c := range cfgChecks {
 		add(c)
 	}
@@ -213,13 +191,10 @@ func Run(ctx context.Context, opts Options) Report {
 		checkMemoryIntegrity(ctx, cfgDir, add)
 	}
 
-	// 3. Security Policy group.
 	checkSecurityPolicy(add, cfg, skipped)
 
-	// 4. Secrets group.
 	checkSecrets(ctx, add, cfg, resolver, skipped, opts.NoResolve)
 
-	// 5. Trusted PATH group.
 	add(checkTrustedPath(goos, lookPath, trustedPath))
 
 	return report
@@ -242,7 +217,6 @@ func checkSandbox(
 	iMode := cfg.EffectiveSandboxMode(false)
 	uMode := cfg.EffectiveSandboxMode(true)
 
-	// Mechanism & version.
 	if st.Available {
 		label := mech
 		if st.Version != "" {
@@ -280,9 +254,6 @@ func checkSandbox(
 		})
 	}
 
-	// Surface platform-reported warnings from sandbox.Status(). The macOS
-	// note that ps, top and lsof cannot run is a functional limit, not an
-	// exposure; the Tier A caveat below states it.
 	for i, w := range st.Warnings {
 		if strings.TrimSpace(w) == "" || (goos == "darwin" && strings.HasPrefix(w, darwinProcToolsWarning)) {
 			continue
@@ -303,7 +274,6 @@ func checkSandbox(
 		})
 	}
 
-	// Effective sandbox mode is reported separately from sandbox availability.
 	src := "default"
 	if cfg != nil && cfg.Sandbox != "" {
 		src = "config"
@@ -316,7 +286,6 @@ func checkSandbox(
 		Message: fmt.Sprintf("interactive: %s (%s), unattended: %s (always)", iMode, src, uMode),
 	})
 
-	// Privileges (euid 0 / docker group) and reachable container sockets.
 	reachable := findReachableContainerSockets(goos, homeDir, privs.EUID, sockProbe)
 	var privWarnings []string
 	if privs.EUID == 0 {
@@ -377,7 +346,6 @@ func checkSandbox(
 		})
 	}
 
-	// Platform caveat: what Tier A cannot run.
 	caveat := Check{
 		Group:  group,
 		ID:     "sandbox.no_new_privs",
@@ -396,8 +364,6 @@ func checkSandbox(
 	}
 	add(caveat)
 	if goos == "darwin" {
-		// launchd refuses a sandboxed client and macOS offers no public
-		// in-process service-status API, so this is a standing limit.
 		add(Check{
 			Group:    group,
 			ID:       "sandbox.unattended_services",
@@ -409,14 +375,10 @@ func checkSandbox(
 	}
 }
 
-// darwinProcToolsWarning starts the macOS runner's Status().Warnings entry
-// about process tools, which the Tier A caveat check restates.
 const darwinProcToolsWarning = "ps, top and lsof are unavailable in Tier A"
 
 const darwinCommandLinesMessage = "Confined programs can read command lines from other processes running as you. Keep secrets out of command-line arguments."
 
-// sandboxWarningNextStep picks an actionable next step for one
-// Status().Warnings entry.
 func sandboxWarningNextStep(w string) string {
 	switch {
 	case strings.Contains(w, "command lines"):
@@ -428,13 +390,8 @@ func sandboxWarningNextStep(w string) string {
 	}
 }
 
-// containerTCPAddrs are the Docker/Podman TCP API ports (plain and TLS) on
-// both loopback addresses.
 var containerTCPAddrs = []string{"127.0.0.1:2375", "127.0.0.1:2376", "[::1]:2375", "[::1]:2376"}
 
-// checkContainerTCP warns when a container-engine API port accepts
-// connections on localhost. Neither Tier A sandbox confines outbound TCP, so
-// a confined command could drive the engine (and through it, the host).
 func checkContainerTCP(goos string, st sandbox.Status, probe func(string) bool) Check {
 	var open []string
 	for _, addr := range containerTCPAddrs {
@@ -518,9 +475,6 @@ func findReachableContainerSockets(goos, homeDir string, euid int, probe func(st
 	return reachable
 }
 
-// checkConfigDirAndFile returns the loaded config (nil when unavailable),
-// the Configuration checks, and whether config.yaml is missing. A missing
-// config is one cause and yields one warning, not one per dependent check.
 func checkConfigDirAndFile(cfgDir, goos string) (cfg *config.Config, checks []Check, missing bool) {
 	const group = "Configuration & State"
 	cfgPath := config.PathIn(cfgDir)
@@ -580,8 +534,6 @@ func configDirCheck(cfgDir, goos string, dirErr error) Check {
 	return c
 }
 
-// checkEnvPassthrough reports env_passthrough entries that are allowed but
-// deserve attention (proxy variables, daemon selectors).
 func checkEnvPassthrough(add func(Check), cfg *config.Config) {
 	for _, w := range cfg.EnvPassthroughWarnings() {
 		name, _, _ := strings.Cut(w, ":")
@@ -597,9 +549,6 @@ func checkEnvPassthrough(add func(Check), cfg *config.Config) {
 	}
 }
 
-// stateFiles are the files the authority keeps beside state.db: the grant
-// HMAC key (authority/key.go) and the JSONL audit fallback
-// (authority/audit.go). Each is checked only if present.
 var stateFiles = []string{"authority.key", "state.db", "audit.jsonl"}
 
 func checkStateFiles(cfgDir, goos string) Check {
@@ -741,7 +690,6 @@ func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, reso
 			})
 			continue
 		}
-		// The value is discarded unseen; not even its length is reported.
 		add(Check{
 			Group:   group,
 			ID:      "secrets." + item.field,
@@ -854,9 +802,6 @@ func splitPermError(errMsg, fallbackFix string) (msg, next string) {
 	return strings.TrimSpace(errMsg), fallbackFix
 }
 
-// tildePath shows paths under home as ~/... so output can be shared without
-// the operator's home directory. Only whole path components match: home
-// must be followed by a separator, the end of s, or a non-path character.
 func tildePath(home, s string) string {
 	home = strings.TrimRight(home, `/\`)
 	if home == "" || s == "" || !strings.Contains(s, home) {
@@ -887,8 +832,6 @@ func isPathByte(c byte) bool {
 		('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c >= 0x80
 }
 
-// maxDoctorLine bounds a check's message or next step so no dynamic input
-// produces a runaway line.
 const maxDoctorLine = 320
 
 func shortenLine(s string) string { return truncateRunes(s, maxDoctorLine) }

@@ -18,28 +18,17 @@ import (
 )
 
 const (
-	// DefaultExecTimeout bounds exec:// and keychain:// secret resolution.
 	DefaultExecTimeout = 5 * time.Second
-	// MaxExecOutputBytes caps stdout read from exec:// and keychain:// helpers
-	// (64 KiB). More output is an error, not a truncated secret.
 	MaxExecOutputBytes = 64 << 10
-	// MaxSecretFileBytes caps bytes read from file:// secrets (64 KiB).
 	MaxSecretFileBytes = 64 << 10
 )
 
-// credentialsRoot is where the systemd system manager places per-service
-// credential directories ($CREDENTIALS_DIRECTORY). A test seam.
 var credentialsRoot = "/run/credentials"
 
-// userCredentialsRoot is where a systemd user manager places them: below
-// its runtime directory, /run/user/<uid>/credentials/<unit> (also
-// $CREDENTIALS_DIRECTORY, %d in the unit). It is derived from the
-// effective uid, never from $XDG_RUNTIME_DIR. A test seam.
 var userCredentialsRoot = func() string {
 	return filepath.Join("/run/user", strconv.Itoa(os.Geteuid()), "credentials")
 }
 
-// SecretRefKind identifies the scheme of a SecretRef.
 type SecretRefKind string
 
 const (
@@ -50,44 +39,16 @@ const (
 	SecretRefKeychain SecretRefKind = "keychain"
 )
 
-// SecretRef is an operator-authored reference to a secret stored outside
-// config.yaml. Supported schemes:
-//
-//   - env://VAR: read from process environment variable VAR (auto-scrubbed
-//     from child process environments, including exec:// helpers, and
-//     forbidden in env_passthrough).
-//   - file:///abs/path (Unix): read from a real (non-symlink, single-link) regular
-//     file owned by you with mode 0600 or 0400, in directories that pass the
-//     ancestor trust rule (see trust.go). Inside the service's systemd
-//     credentials directory ($CREDENTIALS_DIRECTORY under /run/credentials/
-//     for a system unit or /run/user/<uid>/credentials/ for a user unit, as
-//     LoadCredential= creates it) root-owned 0400/0440 files are accepted.
-//     Trailing CR/LF is trimmed.
-//   - exec:///abs/path[?arg=<url-encoded>&arg=<url-encoded>...]: run an
-//     operator-authored fixed argv directly, without a shell or variable
-//     interpolation. See Resolver for the launch rules.
-//   - keychain://service/account: read a generic password from the macOS
-//     Keychain via fixed-argv /usr/bin/security (macOS only).
-//
-// Plaintext values are rejected during validation without echoing the value,
-// and so are exec:// arguments that look like inline credentials.
 type SecretRef string
 
-// IsZero reports whether r is unset or whitespace-only.
 func (r SecretRef) IsZero() bool {
 	return strings.TrimSpace(string(r)) == ""
 }
 
-// String returns SafeDisplay, so formatting a SecretRef with %s or %v never
-// prints an exec:// argument. Use string(r) for the raw reference.
 func (r SecretRef) String() string {
 	return r.SafeDisplay()
 }
 
-// SafeDisplay returns reference metadata that is safe to show an operator:
-// env://NAME, file:///path, keychain://service/account, or for exec:// the
-// helper's base name and how many arguments were hidden (arguments may carry
-// opaque tokens). Invalid or plaintext values render as "REDACTED".
 func (r SecretRef) SafeDisplay() string {
 	s := strings.TrimSpace(string(r))
 	if s == "" {
@@ -114,7 +75,6 @@ func (r SecretRef) SafeDisplay() string {
 
 var errPlaintextSecret = errors.New("inline plaintext secret is not allowed; put the value in a 0600 file and reference it as file:///abs/path, or use env://VAR")
 
-// Kind parses the scheme of r and validates its syntax.
 func (r SecretRef) Kind() (SecretRefKind, error) {
 	s := strings.TrimSpace(string(r))
 	if s == "" {
@@ -146,7 +106,6 @@ func (r SecretRef) Kind() (SecretRefKind, error) {
 		}
 		return SecretRefKeychain, nil
 	default:
-		// Do not echo the rest of the string in case it contains credentials.
 		if !isSafeSchemeToken(scheme) || len(scheme) > 32 {
 			return "", errPlaintextSecret
 		}
@@ -154,13 +113,11 @@ func (r SecretRef) Kind() (SecretRefKind, error) {
 	}
 }
 
-// Validate checks that r is either empty or a syntactically valid secret_ref.
 func (r SecretRef) Validate() error {
 	_, err := r.Kind()
 	return err
 }
 
-// envVar returns the environment variable name if r is a valid env:// reference.
 func (r SecretRef) envVar() (string, bool) {
 	v, err := parseEnvRef(strings.TrimSpace(string(r)))
 	if err != nil {
@@ -169,7 +126,6 @@ func (r SecretRef) envVar() (string, bool) {
 	return v, true
 }
 
-// formatFileRef constructs a file:///abs/path SecretRef from an absolute path.
 func formatFileRef(absPath string) (SecretRef, error) {
 	if absPath == "" {
 		return "", errors.New("file:// path must not be empty")
@@ -182,7 +138,6 @@ func formatFileRef(absPath string) (SecretRef, error) {
 	}
 	slash := filepath.ToSlash(filepath.Clean(absPath))
 	if !strings.HasPrefix(slash, "/") {
-		// Windows drive paths (C:/...) become file:///C:/...
 		slash = "/" + slash
 	}
 	ref := SecretRef("file://" + slash)
@@ -192,8 +147,6 @@ func formatFileRef(absPath string) (SecretRef, error) {
 	return ref, nil
 }
 
-// formatExecRef constructs an exec:// SecretRef for a fixed argv slice.
-// argv[0] must be an absolute path.
 func formatExecRef(argv []string) (SecretRef, error) {
 	if len(argv) == 0 || argv[0] == "" || !filepath.IsAbs(argv[0]) {
 		return "", errors.New("exec:// requires an absolute executable path in argv[0]")
@@ -224,60 +177,29 @@ func formatExecRef(argv []string) (SecretRef, error) {
 	return ref, nil
 }
 
-// Resolver resolves SecretRef values and registers every resolved literal
-// with internal/secrets so it is masked at every persistence, log, and UI
-// boundary. Create it with Config.SecretResolver so exec:// helpers run
-// without the config's env:// variables.
-//
-// exec:// and keychain:// helpers are launched as follows:
-//
-//   - argv[0] is resolved with proc.Resolve and must earn a trust verdict:
-//     SystemOwned (root-owned, in root-owned directories nobody else can
-//     write), or a regular file owned by you or root, not group/other-
-//     writable, whose every directory passes the ancestor trust rule. The
-//     resolved real path is what runs. Windows has no verdict and refuses.
-//   - The environment is built by proc.Env (Tier B, no passthrough): a
-//     fixed trusted PATH, a private TMPDIR, HOME/USER from the user
-//     database, locale variables — minus every variable named by the
-//     config's env:// references.
-//   - The working directory is "/" (the private TMPDIR on Windows), never
-//     the caller's.
-//   - proc.Run enforces a 5 s timeout, kills the whole process group, caps
-//     stdout at 64 KiB (more is an error) and discards stderr, which is
-//     never echoed: errors say "run it manually to see its output".
 type Resolver struct {
 	ready bool
 	scrub []string
 
-	// Test seams.
 	lookupEnv func(string) (string, bool)
 	timeout   time.Duration
 	extraEnv  []string
 }
 
-// WithExecTimeout returns a copy of r whose exec:// and keychain:// helpers
-// may run for d instead of DefaultExecTimeout (d <= 0 keeps the default).
-// Tests use it so a loaded machine cannot turn a slow helper start into a
-// timeout.
 func (r *Resolver) WithExecTimeout(d time.Duration) *Resolver {
 	c := *r
 	c.timeout = d
 	return &c
 }
 
-// SecretResolver returns a Resolver whose helpers never receive the
-// variables named by c's env:// references.
 func (c *Config) SecretResolver() *Resolver {
 	return &Resolver{ready: true, scrub: c.ReferencedEnvVars()}
 }
 
-// ResolveSecret resolves a raw secret_ref string. Its signature matches
-// authority.Authority.ResolveSecret.
 func (r *Resolver) ResolveSecret(ctx context.Context, ref string) (string, error) {
 	return r.Resolve(ctx, SecretRef(ref))
 }
 
-// Resolve resolves ref and registers the resulting secret with secrets.RegisterLiteral.
 func (r *Resolver) Resolve(ctx context.Context, ref SecretRef) (string, error) {
 	if r == nil || !r.ready {
 		return "", errors.New("secret resolver is not initialized; create it with Config.SecretResolver")
@@ -318,12 +240,7 @@ func (r *Resolver) Resolve(ctx context.Context, ref SecretRef) (string, error) {
 	return val, nil
 }
 
-// registerResolvedSecret registers every resolved secret with the process-wide
-// masker in a single call site so signature changes in internal/secrets are
-// isolated here.
 func registerResolvedSecret(value string) error {
-	// RegisterLiteral refuses values too short to mask without corrupting
-	// unrelated output. A secret we cannot mask must not be used at all.
 	if !secrets.RegisterLiteral(value) {
 		return errors.New("the resolved value is too short to be masked safely (minimum 6 bytes); use a longer secret")
 	}
@@ -376,11 +293,6 @@ func (r *Resolver) resolveFile(path string) (string, error) {
 	return val, nil
 }
 
-// inCredentialsDir reports whether dir (a verified real path) is this
-// service's systemd credentials directory: $CREDENTIALS_DIRECTORY must be a
-// clean absolute path naming a directory directly under /run/credentials/
-// (system manager) or /run/user/<euid>/credentials/ (user manager), and be
-// dir itself.
 func (r *Resolver) inCredentialsDir(dir string) bool {
 	v, ok := r.lookup("CREDENTIALS_DIRECTORY")
 	if !ok || v == "" || !filepath.IsAbs(v) || filepath.Clean(v) != v || v != dir {
@@ -395,8 +307,6 @@ func (r *Resolver) inCredentialsDir(dir string) bool {
 	return false
 }
 
-// runHelper runs a fixed argv secret helper under the rules documented on
-// Resolver. label names the helper in errors (never its arguments).
 func (r *Resolver) runHelper(ctx context.Context, argv []string, label string) (string, error) {
 	resolved, err := proc.Resolve(argv[0])
 	if err != nil {
@@ -423,7 +333,7 @@ func (r *Resolver) runHelper(ctx context.Context, argv []string, label string) (
 		Tier:      proc.TierB,
 		Timeout:   timeout,
 		StdoutCap: MaxExecOutputBytes,
-		StderrCap: 1, // stderr is never shown; keep nothing
+		StderrCap: 1,
 	}, cmd)
 	if err != nil {
 		return "", fmt.Errorf("%s: could not start: %v", label, err)
@@ -455,8 +365,6 @@ func (r *Resolver) runHelper(ctx context.Context, argv []string, label string) (
 	return val, nil
 }
 
-// checkHelperTrust establishes that nobody but root or the operator can
-// have planted or can replace the helper that is about to run.
 func checkHelperTrust(res proc.Resolved) error {
 	if res.SystemOwned {
 		return nil
@@ -606,7 +514,6 @@ func uriPathToOSPath(uriPath string) (string, error) {
 	if uriPath == "/" {
 		return "", errors.New("path must name a file, not the filesystem root")
 	}
-	// On Windows, RFC 8089 file:///C:/foo maps to C:\foo.
 	if runtime.GOOS == "windows" {
 		if len(uriPath) >= 3 && uriPath[0] == '/' && isASCIIAlpha(uriPath[1]) && uriPath[2] == ':' {
 			osPath := filepath.FromSlash(uriPath[1:])
@@ -628,7 +535,6 @@ func escapeURIPath(slashPath string) string {
 	parts := strings.Split(slashPath, "/")
 	for i, part := range parts {
 		if i == 1 && len(part) == 2 && isASCIIAlpha(part[0]) && part[1] == ':' {
-			// Keep Windows drive letter unescaped (C:).
 			continue
 		}
 		parts[i] = url.PathEscape(part)

@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// ViewID identifies one of the four top-level workspace tabs.
 type ViewID string
 
 const (
@@ -19,14 +18,10 @@ const (
 	ViewConfig    ViewID = "config"
 )
 
-// DefaultViewOrder defines the tab strip order and 1–4 number-key bindings.
 var DefaultViewOrder = []ViewID{ViewChat, ViewApprovals, ViewJobs, ViewConfig}
 
-// KeyHint is one short key/label pair rendered in the footer.
 type KeyHint struct{ Key, Label string }
 
-// View is a workspace tab hosted inside Shell. S3-08 (Approvals) and S3-09
-// (Jobs, Config) implement View and register via Options.Views or Shell.SetView.
 type View interface {
 	ID() ViewID
 	Title() string
@@ -38,9 +33,6 @@ type View interface {
 	CapturesInput() bool
 }
 
-// Modal is a full-focus overlay rendered over the active view while keeping the
-// persistent top status bar visible. S3-08's approval card dialog implements
-// Modal and opens via OpenModalMsg or Shell.PushModal.
 type Modal interface {
 	Title() string
 	Update(tea.Msg) (Modal, bool, tea.Cmd)
@@ -48,24 +40,16 @@ type Modal interface {
 	Hints() []KeyHint
 }
 
-// OpenModalMsg pushes Modal onto the shell's modal stack.
 type OpenModalMsg struct{ Modal Modal }
 
-// CloseModalMsg pops the topmost modal from the shell's modal stack.
 type CloseModalMsg struct{}
 
-// SwitchViewMsg switches the active workspace tab to ID.
 type SwitchViewMsg struct{ ID ViewID }
 
-// ViewFocusedMsg notifies a view that it just became the active workspace tab.
 type ViewFocusedMsg struct{ ID ViewID }
 
-// OpenOnboardingMsg asks Shell to open the setup wizard (from Config view).
 type OpenOnboardingMsg struct{}
 
-// modalGuard ignores keys until a modal has been on screen for the input
-// guard interval, so type-ahead (a double Enter) cannot answer it. Shell
-// arms it with its clock and guard when the modal is pushed.
 type modalGuard struct {
 	now     func() time.Time
 	guard   time.Duration
@@ -96,19 +80,15 @@ func (g *modalGuard) ready() bool {
 	return g.shown && g.clock().Sub(g.shownAt) >= d
 }
 
-// ConfirmModal is a focused yes/no confirmation dialog rendered over the active view.
 type ConfirmModal struct {
 	modalGuard
 	title, confirmLabel string
 	lines               []string
 	theme               Theme
 	onConfirm           func() tea.Cmd
-	// clipped is set by View when the dialog's text did not fit; confirming
-	// is then refused until the terminal is enlarged.
-	clipped bool
+	clipped             bool
 }
 
-// NewConfirmModal builds a yes/no confirmation modal.
 func NewConfirmModal(title string, lines []string, confirmLabel string, theme Theme, onConfirm func() tea.Cmd) *ConfirmModal {
 	if confirmLabel == "" {
 		confirmLabel = "confirm"
@@ -124,8 +104,6 @@ func (m *ConfirmModal) Hints() []KeyHint {
 func (m *ConfirmModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
 	k, ok := msg.(tea.KeyMsg)
 	if !ok || k.Paste || !m.ready() {
-		// Pasted text and keys typed before the dialog was on screen for
-		// the guard interval never answer it.
 		return m, false, nil
 	}
 	switch k.String() {
@@ -164,8 +142,6 @@ func (m *ConfirmModal) View(maxWidth, maxHeight int) string {
 	for _, l := range wrapPlain("Press [y] or Enter to "+SafeLine(m.confirmLabel)+" · [n] or Esc to cancel", innerW) {
 		prompt = append(prompt, m.theme.Accent.Render(l))
 	}
-	// The prompt is never clipped; text that does not fit is cut with a
-	// note, and confirming is refused until everything can be read.
 	m.clipped = false
 	if avail := maxHeight - 4; len(rows)+len(prompt) > avail {
 		m.clipped = true
@@ -180,14 +156,12 @@ func (m *ConfirmModal) View(maxWidth, maxHeight int) string {
 	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, innerW+4)).Render(strings.Join(rows, "\n")), maxWidth)
 }
 
-// PlaceholderView is a one-line placeholder for tabs arriving in S3-08/S3-09.
 type PlaceholderView struct {
 	id             ViewID
 	title, message string
 	theme          Theme
 }
 
-// NewPlaceholderView creates a placeholder view for tab id.
 func NewPlaceholderView(id ViewID, title, message string, theme Theme) *PlaceholderView {
 	return &PlaceholderView{id: id, title: title, message: message, theme: theme}
 }
@@ -220,10 +194,8 @@ func (p *PlaceholderView) View(width, height int) string {
 	return clampFrame(b.String(), width)
 }
 
-// HelpModal is the small '?' keyboard shortcut overlay.
 type HelpModal struct{ theme Theme }
 
-// NewHelpModal creates the built-in keyboard help overlay.
 func NewHelpModal(theme Theme) *HelpModal { return &HelpModal{theme: theme} }
 
 func (h *HelpModal) Title() string    { return "Keyboard Shortcuts" }

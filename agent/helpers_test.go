@@ -24,10 +24,8 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// step is one scripted model response. It may inspect the request.
 type step func(ctx context.Context, req provider.Request, onEvent func(provider.Event)) (provider.Response, error)
 
-// scriptedProvider replays steps in order and records every request.
 type scriptedProvider struct {
 	mu    sync.Mutex
 	steps []step
@@ -73,7 +71,6 @@ func say(text string) step {
 	}
 }
 
-// lastToolResult returns the content of the last tool message in req.
 func lastToolResult(t *testing.T, req provider.Request) string {
 	t.Helper()
 	for i := len(req.Messages) - 1; i >= 0; i-- {
@@ -85,7 +82,6 @@ func lastToolResult(t *testing.T, req provider.Request) string {
 	return ""
 }
 
-// scriptedBroker answers with decide and records requests.
 type scriptedBroker struct {
 	mu     sync.Mutex
 	decide func(approval.Request) approval.Outcome
@@ -114,19 +110,15 @@ func (b *scriptedBroker) requests() []approval.Request {
 
 func approveAll(approval.Request) approval.Outcome { return approval.Approved }
 
-// recordingAuthority wraps the real Authority and records what the loop
-// asks of it.
 type recordingAuthority struct {
 	authority.Authority
-	mu       sync.Mutex
-	minted   []authority.GrantScope
-	grants   []authority.Grant
-	ttls     []time.Duration
-	consumed []bool
-	revoked  []string
-	events   []authority.AuditEvent
-	// afterMint runs after each successful MintGrant (tests use it to
-	// change the host between minting and running).
+	mu        sync.Mutex
+	minted    []authority.GrantScope
+	grants    []authority.Grant
+	ttls      []time.Duration
+	consumed  []bool
+	revoked   []string
+	events    []authority.AuditEvent
 	afterMint func()
 }
 
@@ -192,8 +184,6 @@ func (r *recordingAuthority) counts() (minted int, consumed []bool) {
 	return len(r.minted), append([]bool(nil), r.consumed...)
 }
 
-// fakeRunner records Tier A launches and runs them unconfined: OS
-// confinement is not what these tests exercise.
 type fakeRunner struct {
 	available bool
 	mu        sync.Mutex
@@ -225,26 +215,19 @@ func (r *fakeRunner) launches() []sandbox.Spec {
 	return append([]sandbox.Spec(nil), r.specs...)
 }
 
-// fakeTool is a configurable tool for flows the typed tools cannot reach.
 type fakeTool struct {
-	name    string
-	effects []sp.Effect
-	// effectsFn, when set, replaces effects (tests that change them).
-	effectsFn func() []sp.Effect
-	effErr    error
-	card      *approval.EffectCard
-	result    tools.Result
-	run       func(ctx context.Context) (tools.Result, error)
-	// notLocalRead withholds the LocalReadOnly declaration a fake whose
-	// effects are all commands.read otherwise makes (tests of the
-	// verified-read rule).
+	name         string
+	effects      []sp.Effect
+	effectsFn    func() []sp.Effect
+	effErr       error
+	card         *approval.EffectCard
+	result       tools.Result
+	run          func(ctx context.Context) (tools.Result, error)
 	notLocalRead bool
 	mu           sync.Mutex
 	runs         int
 }
 
-// LocalReadOnly declares a fake whose effects are all reads a local read
-// tool, as file_read and log_inspect are.
 func (f *fakeTool) LocalReadOnly() bool {
 	effects, err := f.Effects(nil)
 	return !f.notLocalRead && err == nil && readOnly(effects)
@@ -277,7 +260,6 @@ func (f *fakeTool) runCount() int {
 	return f.runs
 }
 
-// reviewedTool is a fakeTool with a Reviewer card.
 type reviewedTool struct{ *fakeTool }
 
 func (r reviewedTool) Review(context.Context, json.RawMessage) (approval.EffectCard, error) {
@@ -289,7 +271,6 @@ func reversibleCard(name string) *approval.EffectCard {
 		Action: name, Summary: "restart the demo service",
 		Changes:       []approval.Change{{Kind: approval.ChangeService, Subject: "demo.service", Action: "restart"}},
 		Reversibility: approval.Reversible, Tier: approval.Tier1,
-		// A tool cannot assert confinement on behalf of the loop.
 		Confined: true,
 	}
 }
@@ -419,7 +400,6 @@ func (f *fixture) write(t *testing.T, rel, content string) string {
 	return p
 }
 
-// run runs one turn and requires it to succeed.
 func (f *fixture) run(t *testing.T, a *Agent, prompt string) TurnResult {
 	t.Helper()
 	res, err := a.Run(t.Context(), prompt)

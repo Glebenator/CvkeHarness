@@ -11,8 +11,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/shell"
 )
 
-// TestTaintRuleIsConsistent checks every row of the shared taint rule
-// (internal/shell/taint.go) and that all read paths agree on one file.
 func TestTaintRuleIsConsistent(t *testing.T) {
 	for path, want := range map[string]string{
 		"/var/log/nginx/error.log": "log",
@@ -50,8 +48,6 @@ func TestTaintRuleIsConsistent(t *testing.T) {
 			t.Errorf("%s of a log file is not tainted", name)
 		}
 	}
-	// An ordinary file outside the taint locations (this repository's own
-	// fixture, read only) is not tainted, by file_read or file_search.
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

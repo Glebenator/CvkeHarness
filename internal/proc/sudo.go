@@ -11,35 +11,16 @@ import (
 	"strings"
 )
 
-// ErrSudoPassword is returned when sudo needed a password or a terminal.
-// Children run without a TTY (Setsid), so sudo can only use NOPASSWD rules.
 var ErrSudoPassword = errors.New("sudo needs a password, but commands run non-interactively " +
 	"(sudo -n): add a NOPASSWD sudoers rule for this command or run it yourself")
 
-// ErrPrivilegeDenied is returned when a stage would run a privilege
-// launcher that proc never starts itself: any launcher outside Tier B, and
-// every launcher other than sudo always (callers escalate those to the
-// operator as a typed decision instead).
 var ErrPrivilegeDenied = errors.New("proc: privilege launcher refused")
 
-// ErrSudoDenied is returned for a sudo invocation outside the accepted
-// grammar (see SudoArgv). It wraps ErrPrivilegeDenied.
 var ErrSudoDenied = fmt.Errorf("%w: sudo invocation denied", ErrPrivilegeDenied)
 
-// privilegeLaunchers are matched against launcherName of the base name:
-// programs that run a command or shell as another user or group. runuser
-// (util-linux su for root), sg and newgrp (setgid group switch), ksu
-// (Kerberos su) and pfexec (Solaris/illumos profiles) were missing in the
-// S1-09 review.
 var privilegeLaunchers = []string{"sudo", "sudoedit", "doas", "su", "runuser", "pkexec", "run0", "runas",
 	"sg", "newgrp", "ksu", "pfexec"}
 
-// IsPrivilegeLauncher reports whether path names a privilege launcher
-// (see privilegeLaunchers): by base name, ignoring
-// case and a Windows .exe/.com suffix, by the base name of its symlink
-// target, and, for a setuid file under another name, by identity with a
-// launcher in TrustedPath (a hard link). It is the check the shell
-// classifier (S1-09) and launch enforcement share.
 func IsPrivilegeLauncher(path string) bool {
 	if isLauncherName(filepath.Base(path)) {
 		return true
@@ -76,9 +57,6 @@ func isLauncherName(base string) bool {
 	return false
 }
 
-// pinnedSudo returns the one sudo binary proc will run: the first
-// TrustedPath entry named sudo that Resolve judges SystemOwned. Tests
-// replace it.
 var pinnedSudo = func() (string, error) {
 	for _, dir := range trustedPath() {
 		r, err := Resolve(filepath.Join(dir, "sudo"))
@@ -89,7 +67,6 @@ var pinnedSudo = func() (string, error) {
 	return "", fmt.Errorf("%w: no root-owned sudo in the trusted PATH", ErrSudoDenied)
 }
 
-// checkPrivilege is the launch-time rule applied by Start and Run.
 func checkPrivilege(tier Tier, cmd *exec.Cmd) error {
 	if !IsPrivilegeLauncher(cmd.Path) {
 		return nil
@@ -114,8 +91,6 @@ func checkPrivilege(tier Tier, cmd *exec.Cmd) error {
 	return nil
 }
 
-// sudoDenied explains common rejected options; anything not explicitly
-// allowed is rejected, these just get a better message.
 var sudoDenied = map[string]string{
 	"S": "reads a password from stdin", "stdin": "reads a password from stdin",
 	"A": "uses an askpass helper", "askpass": "uses an askpass helper",
@@ -134,15 +109,6 @@ var sudoDenied = map[string]string{
 	"T": "sets a command timeout", "command-timeout": "sets a command timeout",
 }
 
-// parseSudo checks argv against the one accepted sudo grammar and returns
-// the index of the command and whether -n was given:
-//
-//	PINNED_SUDO [-n | -u USER | -g GROUP | --non-interactive | --user[=]USER | --group[=]GROUP]... [--] /ABS/COMMAND [ARG...]
-//
-// Short flags may be combined only from n, u and g, with u or g last (its
-// value is the next argument). VAR=value assignments, a missing command (an
-// implied shell) and a command that is itself a privilege launcher or env
-// are rejected.
 func parseSudo(argv []string) (cmdIdx int, hasN bool, err error) {
 	deny := func(format string, a ...any) (int, bool, error) {
 		return 0, false, fmt.Errorf("%w: "+format, append([]any{ErrSudoDenied}, a...)...)
@@ -252,14 +218,6 @@ func validSudoName(s string) bool {
 	return true
 }
 
-// SudoArgv normalizes and validates an invocation before it is built into
-// an exec.Cmd. If argv[0] is not a privilege launcher argv is returned
-// unchanged. Otherwise only Tier B sudo is accepted: a bare "sudo" becomes
-// the pinned system sudo (a sudo at any other path is refused), -n is
-// inserted after it unless present, a bare command name is resolved
-// through LookPath, and the result must match the grammar enforced at
-// launch (see parseSudo): optional -u USER / -g GROUP, optional --, then
-// an absolute command that is not itself a launcher.
 func SudoArgv(tier Tier, argv []string) ([]string, error) {
 	if len(argv) == 0 || !IsPrivilegeLauncher(argv[0]) {
 		return argv, nil
@@ -294,7 +252,6 @@ func SudoArgv(tier Tier, argv []string) ([]string, error) {
 	return out, nil
 }
 
-// hasSudoN reports whether the option section contains -n.
 func hasSudoN(argv []string) bool {
 	for i := 1; i < len(argv); i++ {
 		a := argv[i]
@@ -317,8 +274,6 @@ func hasSudoN(argv []string) bool {
 	return false
 }
 
-// sudoCommandIndex finds the command word with the grammar's option rules,
-// or -1. It does not validate.
 func sudoCommandIndex(argv []string) int {
 	for i := 1; i < len(argv); i++ {
 		a := argv[i]
@@ -342,8 +297,6 @@ func sudoCommandIndex(argv []string) int {
 	return -1
 }
 
-// SudoFailure maps sudo's stderr to ErrSudoPassword when sudo refused to
-// prompt, and returns nil for any other failure.
 func SudoFailure(stderr []byte) error {
 	s := bytes.ToLower(stderr)
 	for _, m := range []string{"a password is required", "a terminal is required", "no tty present"} {

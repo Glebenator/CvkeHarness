@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// Common credential field names, including namespaced env vars, dotted
-// configuration keys, and unseparated prefixes such as PGPASSWORD.
 const field = `(?:[a-z0-9]+[._-])*(?:[a-z0-9]*(?:password|passwd|pwd|secret)|passphrase|token|api[_-]?key|access[_-]?key|private[_-]?key|(?:access|auth|refresh|id)[_-]?token|secret[_-]?key(?:[_-]base)?|credentials?)`
 
 var (
@@ -47,7 +45,6 @@ func maskAssignments(s string) string {
 		separator := offset + match[2]
 		equals := s[separator] == '='
 		offset = start
-		// The matcher can find a credential-looking suffix inside a path.
 		if assignmentInPath(s, key) {
 			continue
 		}

@@ -15,9 +15,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Stable Linux UAPI layouts, without invoking a shell or external executable.
-// https://github.com/torvalds/linux/blob/v6.18/include/uapi/linux/btrfs.h
-// These ioctl encodings/layouts are restricted to Linux amd64/arm64.
 type btrfsSubvolArgs struct {
 	ID                                       uint64
 	Name                                     [256]byte
@@ -64,8 +61,6 @@ func nativeSubvolume(dir *safefs.Dir) (SubvolumeIdentity, error) {
 	if !stat.IsDir() || st.Ino != 256 || info.ID <= 5 {
 		return SubvolumeIdentity{}, fmt.Errorf("path must be a non-top-level Btrfs subvolume root")
 	}
-	// GET_SUBVOL_INFO exposes root-item flags (read-only bit 0), unlike
-	// SNAP_CREATE_V2's ioctl flags (read-only bit 1).
 	return SubvolumeIdentity{ID: info.ID, UUID: hex.EncodeToString(info.UUID[:]), ParentUUID: hex.EncodeToString(info.ParentUUID[:]), Filesystem: hex.EncodeToString(filesystem[16:32]), Generation: info.Generation, ReadOnly: info.Flags&1 != 0}, nil
 }
 

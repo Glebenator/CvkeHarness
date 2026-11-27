@@ -19,20 +19,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// fleetDispatchName is the audit action kind of target-side dispatch.
 const fleetDispatchName = "recovery_fleet_dispatch"
 
-// fleetServer is the part of the engine fleet-dispatch drives.
 type fleetServer interface {
 	ServeFleet(context.Context, recovery.FleetCommand, io.Reader, recovery.FleetAuthorizer) recovery.FleetResponse
 }
 
-// dispatchExit carries the dispatcher's exit status.
 type dispatchExit struct{ code string }
 
 func (e dispatchExit) Error() string {
 	if e.code == recovery.CodeNoCommand {
-		// Someone ran it at a terminal; the JSON answer keeps the code.
 		return `This command is reserved for enrolled fleet SSH sessions. Use "recovery fleet --help" for operator commands.`
 	}
 	return "fleet-dispatch: " + e.code
@@ -64,18 +60,12 @@ func newRecoveryFleetDispatchCommand(r *recoveryCLI) *cobra.Command {
 	}
 }
 
-// dispatchDeps are the dispatcher's seams: the process environment, the
-// executor (opened after the request's expected identity is set) and the
-// refusal audit.
 type dispatchDeps struct {
 	lookup  func(string) (string, bool)
 	open    func() (fleetServer, error)
 	refused func(code, verb, original string)
 }
 
-// fleetDispatch is the dispatcher. Nothing reaches open, and so no engine
-// entry point, unless SSH_ORIGINAL_COMMAND parsed as one exact protocol
-// line.
 func (r *recoveryCLI) fleetDispatch(cmd *cobra.Command, d dispatchDeps) error {
 	defer r.close()
 	refuse := func(code, verb, original string) error {
@@ -90,8 +80,6 @@ func (r *recoveryCLI) fleetDispatch(cmd *cobra.Command, d dispatchDeps) error {
 	if err != nil {
 		return refuse(recovery.CodeBadCommand, "", original)
 	}
-	// The target-side identity guard: the engine refuses to open unless it
-	// is the executor the controller pinned.
 	r.expectedTarget = c.Target
 	server, err := d.open()
 	if err != nil {
@@ -119,22 +107,6 @@ func (r *recoveryCLI) fleetDispatch(cmd *cobra.Command, d dispatchDeps) error {
 	return writeDispatch(cmd, resp)
 }
 
-// authorizeFleet applies this target's own policy to a controller's
-// prepare, apply or recover. No operator is present on the target, so:
-//
-//   - an effect the policy denies refuses the request (CodePolicyDenied);
-//   - unless remote.mutations is allow, the request is refused
-//     (CodeLocalApproval): an ask needs this host's operator, who can
-//     confirm locally with "recovery apply|recover <id> --confirm <digest>";
-//   - with remote.mutations: allow the exact digest the controller sent is
-//     the confirmation, as --confirm is locally: enrolling a controller
-//     delegates every non-denied change inside this target's roots and
-//     services to it.
-//
-// The effects are the recovery tool's for a session without an interactive
-// working directory (every mutated path is an unknown/critical effect),
-// plus remote.mutations for the controller's request. Every decision is
-// audited; an approval that cannot be recorded refuses the request.
 func (r *recoveryCLI) authorizeFleet(cmd *cobra.Command, e *recovery.Engine, verb string, op recovery.Operation) error {
 	session := dispatchSession()
 	kind, effects := "", []sp.Effect(nil)
@@ -145,7 +117,6 @@ func (r *recoveryCLI) authorizeFleet(cmd *cobra.Command, e *recovery.Engine, ver
 		if effects, err = r.recoveryTool(e, session, 0).Effects(raw); err != nil {
 			return err
 		}
-		// The changes the plan would make, refused now rather than at apply.
 		effects = append(effects, tools.RecoverySessionEffects("apply", op, session)...)
 	} else {
 		kind = toolAction(verb, op)
@@ -180,10 +151,6 @@ func (r *recoveryCLI) authorizeFleet(cmd *cobra.Command, e *recovery.Engine, ver
 		Reason: "fleet-dispatch " + kind + " delegated to the " + controller + " (remote.mutations: allow)"})
 }
 
-// auditRefusal records a refused session. The audit never carries the
-// hostile command itself, only its length and digest, plus the validated
-// SSH client address. Without a usable state database nothing can be
-// recorded; the refusal stands either way.
 func (r *recoveryCLI) auditRefusal(cmd *cobra.Command, code, verb, original string) {
 	if r.store == nil {
 		r.expectedTarget = ""
@@ -199,7 +166,6 @@ func (r *recoveryCLI) auditRefusal(cmd *cobra.Command, code, verb, original stri
 	_ = r.audit(cmd, false, authority.AuditEvent{Kind: authority.AuditToolDenied, ActionKind: fleetDispatchName, Target: verb, Decision: string(sp.DecisionDeny), Reason: reason})
 }
 
-// sshClient is the validated client address of SSH_CONNECTION, if any.
 func sshClient(lookup func(string) (string, bool)) string {
 	v, _ := lookup("SSH_CONNECTION")
 	f := strings.Fields(v)
@@ -213,9 +179,6 @@ func sshClient(lookup func(string) (string, bool)) string {
 	return addr.String()
 }
 
-// writeDispatch writes resp as one line of printable-ASCII JSON, bounded by
-// the protocol's response cap, and returns the exit error for a non-OK
-// answer.
 func writeDispatch(cmd *cobra.Command, resp recovery.FleetResponse) error {
 	b, err := json.Marshal(resp)
 	if err != nil {

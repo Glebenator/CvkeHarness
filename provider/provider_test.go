@@ -25,7 +25,6 @@ func noRetry() *httputil.Client {
 	return httputil.New(httputil.Options{Retry: httputil.RetryPolicy{MaxAttempts: 1}})
 }
 
-// recorder is a fake endpoint that captures the last request.
 type recorder struct {
 	mu      sync.Mutex
 	header  http.Header
@@ -325,7 +324,6 @@ func TestAPIErrorRedactsKey(t *testing.T) {
 	}
 }
 
-// oversized writes a response that exceeds the provider cap.
 func oversized(prefix, line string) func(w http.ResponseWriter) {
 	return func(w http.ResponseWriter) {
 		_, _ = io.WriteString(w, prefix)
@@ -342,8 +340,6 @@ func writePadding(w io.Writer, line string) {
 	}
 }
 
-// gzipOversized sends prefix plus over-cap padding gzip-compressed, so the
-// wire size is tiny while the decoded size exceeds the cap.
 func gzipOversized(status int, prefix, line string) func(w http.ResponseWriter) {
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
@@ -377,7 +373,6 @@ func TestProviderResponseCap(t *testing.T) {
 		{"openai json", oversized(`{"choices":[{"message":{"content":"`, "aaaaaaaaaaaaaaaa"), openaiP, false},
 		{"anthropic stream", oversized("", anthropicLine), anthropicP, true},
 		{"anthropic json", oversized(`{"content":[{"type":"text","text":"`, "aaaaaaaaaaaaaaaa"), anthropicP, false},
-		// A complete, valid document followed by over-cap padding.
 		{"openai valid json then padding", oversized(openaiJSON, "                "), openaiP, false},
 		{"anthropic valid json then padding", oversized(anthropicJSON, "                "), anthropicP, false},
 		{"openai gzip valid json then padding", gzipOversized(200, openaiJSON, "                "), openaiP, false},
@@ -420,7 +415,6 @@ func TestProviderErrorBodyCap(t *testing.T) {
 	}
 }
 
-// countingTransport counts response body bytes handed to the provider.
 type countingTransport struct{ n atomic.Int64 }
 
 func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -513,7 +507,6 @@ func TestOpenAIRequiresDone(t *testing.T) {
 	if err != nil || resp.Message.Content != "hi" || resp.FinishReason != "stop" {
 		t.Fatalf("compat mode: resp = %+v, err = %v", resp, err)
 	}
-	// An unterminated [DONE] at EOF is not a dispatched event.
 	srv2, _ := newServer(t, serveString(200, finishOnly+"data: [DONE]"))
 	if _, err := NewOpenAI(OpenAIConfig{BaseURL: srv2.URL, Client: noRetry()}).Chat(context.Background(), Request{Model: "m"}, func(Event) {}); err == nil {
 		t.Fatal("unterminated [DONE] at EOF must not complete the stream")

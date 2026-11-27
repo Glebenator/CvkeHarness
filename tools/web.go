@@ -21,7 +21,6 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// DefaultTavilyBaseURL is the only endpoint the web tools dial.
 const DefaultTavilyBaseURL = "https://api.tavily.com"
 
 const (
@@ -30,23 +29,14 @@ const (
 	maxTavilyResponse     = 4 << 20
 	maxQueryChars         = 400
 	maxDomainFilters      = 20
-	// maxURLBytes bounds a fetched URL so the card (whose command field
-	// shows at most 4,000 runes) always shows all of it and the query.
-	maxURLBytes = 2048
-	// maxDomainFilterBytes bounds include_domains plus exclude_domains.
-	maxDomainFilterBytes = 1024
+	maxURLBytes           = 2048
+	maxDomainFilterBytes  = 1024
 )
 
-// WebConfig configures web_search and web_fetch.
 type WebConfig struct {
-	// APIKey is the resolved Tavily key (secret_ref resolution is S1-04).
-	APIKey string
-	// BaseURL overrides DefaultTavilyBaseURL (tests, self-hosted proxies).
-	BaseURL string
-	// Client overrides the HTTP client; nil uses a 30s-timeout default.
-	Client *httputil.Client
-	// MaxOutputBytes bounds Result.Output; 0 means 32 KiB, max 1 MiB. The
-	// agent should pass the policy's limits.output_bytes.
+	APIKey         string
+	BaseURL        string
+	Client         *httputil.Client
 	MaxOutputBytes int
 }
 
@@ -60,10 +50,6 @@ func NewWebTools(cfg WebConfig) ([]Tool, error) {
 	}
 	client := cfg.Client
 	if client == nil {
-		// Tavily search and extract are read-only from the operator's point
-		// of view (they only spend API credits), so replaying them after an
-		// ambiguous failure is safe. Redirects stay refused: the key and the
-		// query must never reach another origin.
 		client = httputil.New(httputil.Options{Timeout: 30 * time.Second, ReplaySafe: true})
 	}
 	limit := cfg.MaxOutputBytes
@@ -110,17 +96,12 @@ func (tv *tavily) post(ctx context.Context, path string, payload, out any) error
 	return nil
 }
 
-// maxUpstreamError bounds an upstream error message kept in an error.
 const maxUpstreamError = 512
 
-// redact strips the literal API key and recognized secrets from an
-// upstream-originated string. The whole string is redacted before any
-// truncation so a cut can never leave a key prefix behind.
 func (tv *tavily) redact(s string) string {
 	return secrets.Mask(strings.ReplaceAll(s, tv.key, "[REDACTED]"))
 }
 
-// redactBounded is redact for error messages: trimmed and capped.
 func (tv *tavily) redactBounded(s string) string {
 	msg := tv.redact(strings.TrimSpace(s))
 	if len(msg) > maxUpstreamError {
@@ -132,7 +113,6 @@ func (tv *tavily) redactBounded(s string) string {
 	return msg
 }
 
-// WebSearch is the web_search tool.
 type WebSearch struct{ tv *tavily }
 
 type webSearchArgs struct {
@@ -270,7 +250,6 @@ func (t *WebSearch) Run(ctx context.Context, raw json.RawMessage) (Result, error
 	return boundedResult(strings.TrimSpace(b.String()), t.tv.limit, "web_search:tavily"), nil
 }
 
-// WebFetch is the web_fetch tool.
 type WebFetch struct{ tv *tavily }
 
 type webFetchArgs struct {
@@ -318,9 +297,6 @@ func (t *WebFetch) parse(raw json.RawMessage) (webFetchArgs, *url.URL, error) {
 	return a, u, nil
 }
 
-// Effects names the page's host as the target (the Tier 2 re-type target)
-// and everything sent upstream in the detail: the full URL and, when
-// given, the ranking query Tavily receives with it.
 func (t *WebFetch) Effects(raw json.RawMessage) ([]securitypolicy.Effect, error) {
 	a, u, err := t.parse(raw)
 	if err != nil {
@@ -329,9 +305,6 @@ func (t *WebFetch) Effects(raw json.RawMessage) ([]securitypolicy.Effect, error)
 	return []securitypolicy.Effect{{Setting: securitypolicy.SettingNetworkAccess, Detail: fetchDescription(a, u), Target: u.Hostname()}}, nil
 }
 
-// fetchDescription puts the short facts first (host, query) and the URL
-// last, so a display cap can only clip the URL, which the card's command
-// field shows in full.
 func fetchDescription(a webFetchArgs, u *url.URL) string {
 	d := "fetch a page from " + u.Host + " through Tavily"
 	if a.Query != "" {
@@ -386,9 +359,6 @@ func (t *WebFetch) Run(ctx context.Context, raw json.RawMessage) (Result, error)
 	return boundedResult(out, t.tv.limit, "web_fetch:"+u.Hostname()), nil
 }
 
-// webCard shows the parsed, normalized arguments (the exact values sent)
-// re-encoded without escapes, so JSON escaping in the model's bytes cannot
-// push any field past the card's display cap.
 func webCard(action, summary string, args any, effects []securitypolicy.Effect) approval.EffectCard {
 	var command bytes.Buffer
 	enc := json.NewEncoder(&command)
@@ -412,13 +382,11 @@ func boundedResult(out string, limit int, taint string) Result {
 		return Result{Output: out, Taint: taint}
 	}
 	if limit <= len(marker) {
-		// No room for the marker; Truncated still reports the cut.
 		return Result{Output: truncateBytes(out, limit), Truncated: true, Taint: taint}
 	}
 	return Result{Output: truncateBytes(out, limit-len(marker)) + marker, Truncated: true, Taint: taint}
 }
 
-// truncateBytes cuts s to at most n bytes without splitting a UTF-8 rune.
 func truncateBytes(s string, n int) string {
 	if n <= 0 {
 		return ""
@@ -445,19 +413,11 @@ func oneOf(field string, v *string, def string, allowed ...string) error {
 	return fmt.Errorf("%s must be one of %s", field, strings.Join(allowed[1:], ", "))
 }
 
-// --- Destination validation --------------------------------------------------
-
-// internalSuffixes are DNS zones that only resolve inside private networks
-// (plus .localhost, RFC 6761). Matching is on whole labels.
 var internalSuffixes = []string{
 	"localhost", "ts.net", "arpa", "intranet", "svc", "internal", "local",
 	"lan", "localdomain", "home", "corp",
 }
 
-// nonPublicPrefixes are address ranges never sent to a third party, beyond
-// what netip's predicates cover: "this network", CGNAT (also Tailscale and
-// Alibaba metadata 100.100.100.200), benchmarking, reserved, and IPv6
-// site-local / documentation.
 var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
@@ -475,7 +435,6 @@ var (
 func nonPublicAddr(a netip.Addr) bool {
 	a = a.Unmap()
 	if a.Is6() {
-		// NAT64 and 6to4 embed an IPv4 address.
 		b := a.As16()
 		if nat64Prefix.Contains(a) {
 			return nonPublicAddr(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
@@ -495,17 +454,8 @@ func nonPublicAddr(a netip.Addr) bool {
 	return false
 }
 
-// maxURLNesting bounds how deep URLs embedded in query parameters (which
-// may themselves carry URLs) are followed before the input is rejected.
 const maxURLNesting = 4
 
-// checkPublicURL accepts only http(s) URLs without userinfo whose host is a
-// public DNS name (see checkHost). The returned URL carries the normalized
-// host (lowercase, root dot removed) and the original port; that exact URL
-// is what is shown and sent. Query parameter values are destinations too: each
-// is percent-decoded (up to three rounds, for double encoding) and checked
-// with the query-text rules, so an internal URL or host smuggled inside
-// ?next=... is rejected.
 func checkPublicURL(raw string) (*url.URL, error) { return checkURL(raw, 0) }
 
 func checkURL(raw string, depth int) (*url.URL, error) {
@@ -573,11 +523,6 @@ func checkParamValue(v string, depth int) error {
 	return checkText(v, depth+1)
 }
 
-// checkHost normalizes host and requires a multi-label ASCII DNS name
-// (IDNs as punycode) that is not an IP literal in any notation and not
-// under an internal zone. Exactly one trailing root dot is removed first;
-// any other empty label is rejected. It returns the normalized name, which
-// is what callers must send.
 func checkHost(host string) (string, error) {
 	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	if h == "" {
@@ -635,10 +580,6 @@ func allNumericLabels(h string) bool {
 	return true
 }
 
-// parseLooseIPv4 decodes inet_aton notation: 1-4 dot-separated parts, each
-// decimal, octal (leading 0) or hex (0x), the last part filling the
-// remaining bytes. "0x7f.1", "017700000001" and "2130706433" all decode to
-// 127.0.0.1.
 func parseLooseIPv4(s string) (netip.Addr, bool) {
 	parts := strings.Split(s, ".")
 	if len(parts) > 4 {
@@ -677,9 +618,6 @@ func parseLooseIPv4(s string) (netip.Addr, bool) {
 	return netip.AddrFrom4([4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}), true
 }
 
-// hostWords are words after which the next token names a destination:
-// network commands and connect/host phrasing. A preposition in between
-// ("connect to X", "ssh into X") keeps the host position.
 var hostWords = map[string]bool{
 	"ping": true, "ping6": true, "ssh": true, "scp": true, "sftp": true, "mosh": true, "telnet": true,
 	"curl": true, "wget": true, "nc": true, "ncat": true, "netcat": true, "nslookup": true, "dig": true,
@@ -690,33 +628,8 @@ var hostWords = map[string]bool{
 
 var hostPrepositions = map[string]bool{"to": true, "into": true, "from": true, "at": true, "via": true, "on": true}
 
-// fileWords mark the neighbouring token as a file name.
 var fileWords = map[string]bool{"file": true, "files": true, "filename": true, "filenames": true}
 
-// checkQuery rejects queries that would disclose destinations. Every
-// whitespace-separated token (surrounding quotes/brackets and trailing
-// sentence punctuation, including root dots, removed) is checked:
-//
-//   - embedded URLs (scheme:// or //host) follow the web_fetch URL rules and
-//     site: filters the host rules (checkHost);
-//   - IPv4 dotted quads and IPv6 literals are rejected anywhere, public or
-//     not (plan 2.4), as are dotted numeric forms that only make sense as an
-//     address: any 0x part, four parts, or a leading-zero octal part
-//     decoding to a non-public address;
-//   - in a host position — after user@, before :port, inside [...], or
-//     right after a host word (ping, ssh,
-//     curl, dig, connect, ip, ... optionally followed by to/into/from/at/
-//     via/on) — any inet_aton form is an address, so bare integers, hex and
-//     octal ("connect to 2130706433") are rejected there and only there;
-//     ordinary counts, versions and error codes elsewhere stay searchable;
-//   - names under internal zones (.internal, .svc, .local, ...) are
-//     rejected wherever they appear as a dotted name, including the first
-//     segment of host/path; a bare single label ("localhost", "local") is
-//     only rejected in a host position. A ".svc" name is allowed in an
-//     explicit file context — a path segment after "/" or a token next to
-//     the word file/files/filename — because it is also the WCF service
-//     file extension; a token starting with "." is an extension, not a
-//     host.
 func checkQuery(q string) error {
 	if q == "" {
 		return errors.New("query is required")
@@ -725,8 +638,6 @@ func checkQuery(q string) error {
 		return fmt.Errorf("query exceeds %d characters", maxQueryChars)
 	}
 	if r, ok := hiddenRune(q); ok {
-		// A zero-width or format character could split "foo.internal"
-		// so the name checks below no longer see it.
 		return fmt.Errorf("query contains a control or invisible character (U+%04X)", r)
 	}
 	if secrets.PolicyTrigger(q) {
@@ -735,10 +646,6 @@ func checkQuery(q string) error {
 	return checkText(q, 0)
 }
 
-// hiddenRune finds a rune that does not display as itself: control
-// characters other than tab, format characters (zero-width spaces and
-// joiners, BOM, soft hyphen, bidi controls), line and paragraph
-// separators, variation selectors and Hangul fillers.
 func hiddenRune(q string) (rune, bool) {
 	for _, r := range q {
 		switch {
@@ -777,9 +684,6 @@ func checkText(q string, depth int) error {
 	return nil
 }
 
-// cleanToken lowercases tok and strips surrounding quotes and brackets and
-// trailing sentence punctuation (so "localhost." and "host:" reduce to the
-// name). Square brackets are kept for [IPv6] literals.
 func cleanToken(tok string) string {
 	tok = strings.Trim(tok, "\"'`()<>{},;!?")
 	tok = strings.TrimRight(tok, ".:,;!?")
@@ -807,7 +711,6 @@ func checkToken(tok string, hostPos, fileCtx bool, depth int) error {
 	if i := strings.LastIndex(tok, "@"); i >= 0 {
 		tok, hostPos = tok[i+1:], true
 	}
-	// host/path: the first segment is host-like; later segments are files.
 	if i := strings.IndexByte(tok, '/'); i >= 0 {
 		for _, seg := range strings.Split(tok[i+1:], "/") {
 			if err := checkName(seg, false, true); err != nil {
@@ -816,7 +719,7 @@ func checkToken(tok string, hostPos, fileCtx bool, depth int) error {
 		}
 		tok = tok[:i]
 		if tok == "" || tok == "." || tok == ".." || tok == "~" {
-			return nil // absolute or relative path
+			return nil
 		}
 	}
 	if h, port, err := net.SplitHostPort(tok); err == nil && port != "" && strings.Trim(port, "0123456789") == "" {
@@ -827,11 +730,10 @@ func checkToken(tok string, hostPos, fileCtx bool, depth int) error {
 	return checkName(tok, hostPos, fileCtx)
 }
 
-// checkName applies the address and internal-zone rules to one name.
 func checkName(name string, hostPos, fileCtx bool) error {
-	name = strings.TrimRight(name, ".") // root dots, valid or not, never hide a zone
+	name = strings.TrimRight(name, ".")
 	if name == "" || strings.HasPrefix(name, ".") {
-		return nil // empty or a file extension such as ".svc"
+		return nil
 	}
 	if _, err := netip.ParseAddr(name); err == nil {
 		return errors.New("IP address literals are not allowed")
@@ -855,10 +757,10 @@ func checkName(name string, hostPos, fileCtx bool) error {
 		if hostPos {
 			return errors.New("internal hostname")
 		}
-		return nil // a bare word such as "local" or "localhost" in prose
+		return nil
 	}
 	if fileCtx && strings.HasSuffix(name, ".svc") {
-		return nil // WCF service file, e.g. "Service1.svc file"
+		return nil
 	}
 	return errors.New("internal hostname")
 }

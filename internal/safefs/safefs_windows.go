@@ -12,17 +12,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Windows has no openat in the standard toolchain, so safefs refuses what it
-// cannot resolve safely: every reparse point (symlink, junction, mount point)
-// is rejected, every ancestor is held open without FILE_SHARE_DELETE (so it
-// cannot be renamed, deleted or replaced while the walk depends on it), and
-// UNC/device paths, alternate data streams and reserved device names are
-// rejected before anything is opened. ".." is resolved lexically, which is
-// exact when no component is a reparse point. Every opened handle's final
-// path (GetFinalPathNameByHandle, normalized long form) is checked against
-// the deny list too, so an 8.3 short name such as C:\Users\OP\SSH~1 cannot
-// stand in for a protected long name.
-
 type fileID struct{ vol, hi, lo uint32 }
 
 func idOf(info *windows.ByHandleFileInformation) fileID {
@@ -67,8 +56,6 @@ func (s dirSys) close() error {
 	return err
 }
 
-// readDir lists by path; the directory and its ancestors are pinned by the
-// held handles, so the path still names the directory that was checked.
 func (s dirSys) readDir(real string, n int) ([]fs.DirEntry, error) {
 	if s.list == nil {
 		f, err := os.Open(real)
@@ -80,7 +67,6 @@ func (s dirSys) readDir(real string, n int) ([]fs.DirEntry, error) {
 	return s.list.ReadDir(n)
 }
 
-// pinned is an entry held open for attributes only, without FILE_SHARE_DELETE.
 type pinned struct {
 	h    windows.Handle
 	info windows.ByHandleFileInformation
@@ -105,12 +91,9 @@ func pin(p string) (pinned, error) {
 	return e, nil
 }
 
-// finalPath returns the normalized DOS path of an open handle with the
-// \\?\ prefix removed (\\?\UNC\host\share becomes \\host\share).
 func finalPath(h windows.Handle) (string, error) {
 	buf := make([]uint16, windows.MAX_LONG_PATH)
 	for {
-		// Flags 0: FILE_NAME_NORMALIZED | VOLUME_NAME_DOS.
 		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
 		if err != nil {
 			return "", err
@@ -129,9 +112,6 @@ func finalPath(h windows.Handle) (string, error) {
 	}
 }
 
-// checkFinal applies the deny list to the handle's final path. Failing to
-// read it is a refusal: the long form is the only spelling that is checked
-// independently of how the caller spelled the path.
 func checkFinal(g *guard, h windows.Handle, real string) error {
 	if g.off {
 		return nil
@@ -148,7 +128,6 @@ func (e pinned) isReparse() bool {
 }
 func (e pinned) isDir() bool { return e.info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 }
 
-// splitWindows validates p and returns the volume root and its components.
 func splitWindows(p string) (string, []string, error) {
 	p = filepath.Clean(p)
 	vol := filepath.VolumeName(p)
@@ -189,8 +168,6 @@ func closeAll(hs []windows.Handle) {
 	}
 }
 
-// holdParents pins the volume root and every directory before the final
-// component, refusing reparse points. On success the caller owns handles.
 func holdParents(g *guard, p string) (handles []windows.Handle, final string, err error) {
 	root, parts, err := splitWindows(p)
 	if err != nil {
@@ -229,8 +206,6 @@ func holdParents(g *guard, p string) (handles []windows.Handle, final string, er
 	return handles, filepath.Join(cur, parts[len(parts)-1]), nil
 }
 
-// openRegular opens real for reading while it is pinned, so the object read
-// is the one whose attributes were checked.
 func openRegular(g *guard, real string) (*File, error) {
 	if err := g.checkPath(real); err != nil {
 		return nil, err

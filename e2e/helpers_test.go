@@ -14,7 +14,6 @@ import (
 	"testing"
 )
 
-// repositoryRoot is the module root, derived from this file's location.
 var repositoryRoot = func() string {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
@@ -23,7 +22,6 @@ var repositoryRoot = func() string {
 	return filepath.Dir(filepath.Dir(file))
 }()
 
-// envWith returns base with overrides replacing (or adding) variables.
 func envWith(base []string, overrides map[string]string) []string {
 	result := make([]string, 0, len(base)+len(overrides))
 	for _, entry := range base {
@@ -41,8 +39,6 @@ func envWith(base []string, overrides map[string]string) []string {
 	return result
 }
 
-// buildBinary compiles the cvkeharness executable for goos (the host when
-// empty) into a test temporary directory.
 func buildBinary(t *testing.T, goos string, tags ...string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "cvkeharness")

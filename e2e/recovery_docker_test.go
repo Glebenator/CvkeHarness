@@ -16,9 +16,6 @@ import (
 	"github.com/glebenator/cvkeharness/recovery"
 )
 
-// The explicitly selected Docker suite fails, rather than skips, when its
-// runtime is unavailable. Every target is disposable and has no host mounts,
-// published ports, network, Docker socket, or provider credentials.
 func TestRecoveryDockerFaultLab(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatal("Docker is required for this explicitly selected suite")
@@ -76,15 +73,12 @@ func TestRecoveryDockerFaultLab(t *testing.T) {
 	}
 	for _, stage := range []string{"preparing", "backup", "ready", "capacity_checked", "applying", "applied", "verifying", "committed", "rolling_back", "restored", "recovered"} {
 		t.Run(stage, func(t *testing.T) {
-			// Isolated names per case avoid changing another test's artifacts.
 			dir := "/lab/" + stage
 			must("exec", container, "mkdir", "-p", dir)
 			must("exec", container, "sh", "-c", "printf original > "+dir+"/config")
 			request := recovery.Request{Changes: []recovery.Change{{Action: "replace", Path: dir + "/config", Content: "changed"}}}
 			b, _ := json.Marshal(request)
 			requestFile := filepath.Join(t.TempDir(), "request.json")
-			// Synthetic fixture only; docker cp can preserve the host UID, and
-			// the cap-dropped container intentionally cannot bypass file modes.
 			if err := os.WriteFile(requestFile, b, 0644); err != nil {
 				t.Fatal(err)
 			}

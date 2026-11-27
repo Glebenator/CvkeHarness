@@ -23,11 +23,8 @@ func checkExtendedMetadata(fd int) error {
 	return nil
 }
 
-// ancestorOpenFlags opens a parent directory for identity checks only.
 const ancestorOpenFlags = unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC
 
-// kernelPath is the kernel's path for fd (readlink /proc/self/fd/N); "" when
-// procfs is unavailable or the directory is no longer reachable by name.
 func kernelPath(fd int) string {
 	buf := make([]byte, 4096)
 	n, err := unix.Readlink("/proc/self/fd/"+strconv.Itoa(fd), buf)

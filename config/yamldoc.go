@@ -13,18 +13,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// parseConfigDocument parses data as exactly one YAML document and rejects
-// constructs the config never needs but an attacker or a typo can abuse:
-//
-//   - anchors and aliases (including << merge keys): alias expansion can
-//     multiply a small file into a huge value ("billion laughs"), and a
-//     value defined in one place silently changing another is never wanted
-//     in a security policy, so they are refused outright;
-//   - duplicate mapping keys: a later key silently overriding an earlier
-//     one hides edits;
-//   - more than one document: everything after the first would be dropped.
-//
-// It returns the document's root node. Nothing is expanded or decoded.
 func parseConfigDocument(data []byte, sourcePath string) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
@@ -80,8 +68,6 @@ func checkNode(n *yaml.Node, sourcePath string) error {
 	return nil
 }
 
-// displayKey quotes a mapping key for an error without echoing anything
-// that looks like a credential.
 func displayKey(k string) string {
 	if len(k) > 64 || secrets.PolicyTrigger(k) {
 		return "(key not shown)"
@@ -136,8 +122,6 @@ func formatDecodeError(sourcePath string, err error) error {
 	if errors.As(err, &recoveryErr) {
 		return fmt.Errorf("%s: %w", sourcePath, recoveryErr)
 	}
-	// yaml.TypeError may include the unrecognized scalar verbatim. Keep the
-	// line number, plus the field name only when KnownFields rejected it.
 	var typeErr *yaml.TypeError
 	if errors.As(err, &typeErr) && len(typeErr.Errors) > 0 {
 		line, detail, _ := strings.Cut(typeErr.Errors[0], ": ")

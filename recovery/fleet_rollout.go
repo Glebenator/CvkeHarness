@@ -7,26 +7,16 @@ import (
 	"time"
 )
 
-// FleetRollout is the reviewed inter-host gate of a batch. It is part of
-// the batch plan, so the approval digest covers it. When gated, after a
-// host applies and verifies (and before the next host is dispatched) the
-// controller waits SoakSeconds, then probes that host with the typed
-// diagnostics only: HealthUnit must be active and, with HealthFiles, every
-// path the host's operation changed must still match its reviewed
-// fingerprint. The first failed or uncertain probe halts the rollout.
 type FleetRollout struct {
 	SoakSeconds int    `json:"soak_seconds,omitempty"`
 	HealthUnit  string `json:"health_unit,omitempty"`
 	HealthFiles bool   `json:"health_files,omitempty"`
 }
 
-// FleetMaxSoakSeconds bounds one inter-host soak.
 const FleetMaxSoakSeconds = 1800
 
-// Gated reports whether a health probe runs between hosts.
 func (r FleetRollout) Gated() bool { return r.HealthUnit != "" || r.HealthFiles }
 
-// Validate checks the rollout settings.
 func (r FleetRollout) Validate() error {
 	if r.SoakSeconds < 0 || r.SoakSeconds > FleetMaxSoakSeconds {
 		return fmt.Errorf("soak_seconds must be 0..%d", FleetMaxSoakSeconds)
@@ -40,7 +30,6 @@ func (r FleetRollout) Validate() error {
 	return nil
 }
 
-// Describe is the rollout as the approval card states it.
 func (r FleetRollout) Describe(hosts int) string {
 	if !r.Gated() {
 		return fmt.Sprintf("apply to %d host(s) serially; no soak or health check between hosts; halts on first failure", hosts)
@@ -55,12 +44,6 @@ func (r FleetRollout) Describe(hosts int) string {
 	return fmt.Sprintf("apply to %d host(s) serially; %d s soak and health check between hosts (%s); halts on first failure", hosts, r.SoakSeconds, strings.Join(probe, ", "))
 }
 
-// ApplyBudget is the time a caller must allow for an apply of this rollout
-// across hosts, in order: every soak between hosts (none after the last)
-// plus one transport timeout per host, the bound on its dispatch round
-// trip. A caller whose deadline is shorter cannot expect the rollout to
-// finish: its context would end inside a soak, which halts the rollout as
-// uncertain.
 func (r FleetRollout) ApplyBudget(hosts []FleetHost) time.Duration {
 	var d time.Duration
 	for i, h := range hosts {
@@ -72,7 +55,6 @@ func (r FleetRollout) ApplyBudget(hosts []FleetHost) time.Duration {
 	return d
 }
 
-// Health gate outcomes: the closed set FleetOutcome.Health carries.
 const (
 	HealthPassed    = "passed"
 	HealthFailed    = "failed"
@@ -81,8 +63,6 @@ const (
 
 var healthCodes = map[string]int64{"": 0, HealthPassed: 1, HealthFailed: 2, HealthUncertain: 3}
 
-// Per-host rollout positions FleetOutcome.Rollout reports (derived from the
-// journaled outcomes, never persisted on their own).
 const (
 	RolloutNotStarted = "not_started"
 	RolloutApplied    = "applied"
@@ -91,11 +71,6 @@ const (
 	RolloutRecovered  = "recovered"
 )
 
-// annotate derives each host's rollout position and the batch summary.
-// The current state decides first: a recovered host is recovered whatever
-// its gate said. Otherwise the halt point is a host whose health gate did
-// not pass, or the last dispatched host of a stopped or uncertain rollout
-// that did not commit. Gate results are history and are listed apart.
 func (b *FleetBatch) annotate() {
 	last := -1
 	for i, o := range b.Outcomes {
@@ -145,9 +120,6 @@ func (b *FleetBatch) annotate() {
 	b.Summary = strings.Join(parts, "; ")
 }
 
-// checkSoakSchedule refuses a gate whose soaks would outlive a later
-// host's prepared operation: host i is dispatched no earlier than i soaks
-// after the first, and its own executor refuses an expired operation.
 func checkSoakSchedule(r FleetRollout, entries []FleetEntry, now time.Time) error {
 	for i, en := range entries {
 		expires := en.Operation.Plan.CreatedAt.Add(time.Duration(en.Operation.Plan.Limits.MaxAgeSeconds) * time.Second)
@@ -158,7 +130,6 @@ func checkSoakSchedule(r FleetRollout, entries []FleetEntry, now time.Time) erro
 	return nil
 }
 
-// soak waits d or until ctx ends.
 func (e *Engine) soak(ctx context.Context, d time.Duration) error {
 	if e.fleetSleep != nil {
 		return e.fleetSleep(ctx, d)
@@ -173,9 +144,6 @@ func (e *Engine) soak(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// healthGate soaks, then probes en's host over its saved pinned transport
-// with typed diagnostics only. Any transport, protocol or unexpected
-// answer is uncertain; only a definite healthy answer passes.
 func (e *Engine) healthGate(ctx context.Context, r FleetRollout, en FleetEntry) string {
 	if err := e.soak(ctx, time.Duration(r.SoakSeconds)*time.Second); err != nil {
 		return HealthUncertain

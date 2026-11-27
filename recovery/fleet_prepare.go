@@ -7,20 +7,12 @@ import (
 	"path/filepath"
 )
 
-// FleetPrepareRequest is the reviewed plan for one host: the exact file
-// changes (and optional operator-defined NGINX instance) its own executor
-// prepares. Managed SSH and snapshots stay outside fleet coverage.
 type FleetPrepareRequest struct {
 	Host    string   `json:"host"`
 	Changes []Change `json:"changes"`
 	Service string   `json:"service,omitempty"`
 }
 
-// CheckFleetPrepare applies the controller-side structural checks of a
-// remote prepare: bounded hosts and changes, literal clean paths, known
-// actions, no duplicates, a payload within FleetMaxPayload. The target's
-// own engine applies its roots, protected paths, budgets and service
-// scopes; the controller's opinion of those is never what decides.
 func CheckFleetPrepare(reqs []FleetPrepareRequest) error {
 	if len(reqs) < 1 || len(reqs) > 32 {
 		return fmt.Errorf("remote prepare takes 1..32 host plans")
@@ -55,10 +47,6 @@ func fleetPayload(r FleetPrepareRequest) ([]byte, error) {
 	return json.Marshal(Request{Changes: r.Changes, Service: r.Service})
 }
 
-// matchesFleetRequest reports whether the manifest a target prepared is
-// exactly the reviewed plan: the same entries in order with the same
-// actions, the requested content (by SHA-256 and size), create modes,
-// expected originals and service instance.
 func matchesFleetRequest(m Manifest, r FleetPrepareRequest) bool {
 	if len(m.Entries) != len(r.Changes) || m.SSH != nil || m.Snapshot != nil || (m.Service == nil) != (r.Service == "") || (m.Service != nil && m.Service.Config.Name != r.Service) {
 		return false
@@ -85,15 +73,6 @@ func matchesFleetRequest(m Manifest, r FleetPrepareRequest) bool {
 	return true
 }
 
-// PrepareRemoteBatch prepares each reviewed host plan on its target over
-// the pinned transport, then binds the results and the rollout gate into a
-// batch exactly as PrepareBatch does. Each target validates its plan with its own engine
-// rules and answers with the operation it journaled; a host is recorded
-// as prepared only when that manifest's digest verifies and the manifest
-// is exactly the reviewed plan, and PrepareBatch then re-reads it by exact
-// id and digest. A target's refusal is a typed status (its bounded
-// explanation is a display note); earlier hosts' prepared operations are
-// left ready and unbound, and expire with their approval window.
 func (e *Engine) PrepareRemoteBatch(ctx context.Context, reqs []FleetPrepareRequest, rollout FleetRollout) (FleetBatch, error) {
 	b := FleetBatch{BatchRecord: BatchRecord{Target: e.target, Policy: e.policy}}
 	if err := CheckFleetPrepare(reqs); err != nil {

@@ -35,8 +35,6 @@ func detectHostPrivileges() HostPrivileges {
 	return privs
 }
 
-// probeContainerSocket reports whether path exists as a Unix domain socket and
-// the current process has read/write access to connect to it.
 func probeContainerSocket(path string) bool {
 	fi, err := os.Stat(path)
 	if err != nil || fi.Mode()&os.ModeSocket == 0 {

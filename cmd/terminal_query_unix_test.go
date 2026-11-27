@@ -12,12 +12,6 @@ const (
 	cursorQuery     = "\x1b[6n"
 )
 
-// TestNonTUICommandsNeverQueryTheTerminal runs ordinary commands on a pty
-// that advertises a normal TERM and never answers. Before the Bubble Tea
-// init was removed, every command wrote a background-colour and a
-// cursor-position query before dispatch and then waited five seconds for a
-// reply. Now nothing may precede the command's own output, and a command
-// that wrote no query has nothing to wait for.
 func TestNonTUICommandsNeverQueryTheTerminal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts child processes on a pseudo-terminal")
@@ -49,9 +43,6 @@ func TestNonTUICommandsNeverQueryTheTerminal(t *testing.T) {
 	}
 }
 
-// TestTUIStartsOnASilentTerminal: the TUI is the one command that asks the
-// terminal for its background, once, and a terminal that never answers
-// only delays start-up by the bounded wait.
 func TestTUIStartsOnASilentTerminal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a child process on a pseudo-terminal")

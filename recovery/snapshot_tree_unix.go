@@ -16,13 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Inventory stays bounded and never follows a symlink or crosses a nested
-// subvolume/mount. The first backend supports regular files/directories with
-// the same explicit metadata boundary as file recovery. Native snapshots are
-// atomic, but this precondition inventory is not application quiescence.
 func snapshotInventory(ctx context.Context, root *safefs.Dir, cfg SnapshotTarget) (SnapshotInventory, error) {
-	// List the root through a private descriptor so repeated inventories of
-	// the same handle each start at the first entry.
 	fd, err := unix.Openat(dirFD(root), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return SnapshotInventory{}, err
@@ -96,10 +90,6 @@ func snapshotInventory(ctx context.Context, root *safefs.Dir, cfg SnapshotTarget
 					}
 					continue
 				}
-				// Symlinks, devices, FIFOs, sockets and hard-linked files are
-				// refused by the walk. Same-filesystem file bind mounts retain
-				// st_dev; compare the kernel mount identity as well as the
-				// regular-file fingerprint.
 				file, err := dir.OpenFile(name)
 				if err != nil {
 					return err
@@ -170,9 +160,6 @@ func (e *Engine) checkSnapshotCapacity(ctx context.Context, op *Operation, dir *
 	if err != nil {
 		return err
 	}
-	// A conservative logical-copy allowance plus metadata floor; snapshots
-	// share extents, but later CoW writes and metadata exhaustion still need
-	// space. This is never described as a reservation or an external backup.
 	required := max(p.Before.LogicalBytes, p.Desired.LogicalBytes) + metadata + (8 << 20)
 	reserve := max(e.limits.MinFreeBytes, op.Plan.Limits.MinFreeBytes)
 	dev, _, err := dirIdentity(dir)

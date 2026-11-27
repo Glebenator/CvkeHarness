@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// fakeClock returns base plus the offset most recently stored.
 type fakeClock struct {
 	base   time.Time
 	offset atomic.Int64

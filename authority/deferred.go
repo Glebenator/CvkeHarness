@@ -10,11 +10,6 @@ import (
 	"github.com/glebenator/cvkeharness/state"
 )
 
-// PrepareDeferredGrant prepares a single-use grant and a write step, for a
-// trusted caller that authenticated a durable request and obtained human
-// approval. The scope payload stays out of state. The caller must apply the
-// step atomically with the request's pending-to-approved transition and
-// audit the mint only after commit.
 func PrepareDeferredGrant(ctx context.Context, auth Authority, digest, policyHash string, expires time.Time) (Grant, state.Step, error) {
 	a, ok := auth.(*localAuthority)
 	if !ok {
@@ -49,8 +44,6 @@ func PrepareDeferredGrant(ctx context.Context, auth Authority, digest, policyHas
 	}, nil
 }
 
-// ConsumeDeferredGrant consumes only the grant in a verified durable
-// approval receipt. Its scope and policy are still authenticated normally.
 func ConsumeDeferredGrant(ctx context.Context, auth Authority, scope GrantScope, id string) (bool, error) {
 	a, ok := auth.(*localAuthority)
 	if !ok || !validGrantID(id) {

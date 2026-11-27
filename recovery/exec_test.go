@@ -14,11 +14,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
-// A temporary root that is writable but not sticky is refused by proc.Env as
-// a parent for private directories. Recovery subprocesses (the identity
-// probe at startup, the NGINX/sshd validators, the fleet transport) must not
-// depend on it: they get a private TMPDIR under the state directory and the
-// C locale.
 func TestSubprocessesUsePrivateTempAndCLocale(t *testing.T) {
 	e, _ := fixture(t)
 	ambient := t.TempDir()
@@ -28,8 +23,6 @@ func TestSubprocessesUsePrivateTempAndCLocale(t *testing.T) {
 	t.Setenv("TMPDIR", ambient)
 	t.Setenv("LANG", "de_DE.UTF-8")
 	t.Setenv("LC_ALL", "de_DE.UTF-8")
-	// A fresh engine runs the identity probe (ioreg on macOS) under this
-	// environment.
 	e, err := New(context.Background(), e.journal.store, Options{Policy: "test-policy"})
 	if err != nil {
 		t.Fatalf("engine unavailable with a non-sticky temporary root: %v", err)
@@ -58,8 +51,6 @@ func TestSubprocessesUsePrivateTempAndCLocale(t *testing.T) {
 	}
 }
 
-// A failing identity probe must not block reconciliation or restoration of
-// operations already in the journal; only new forward work needs it.
 func TestRecordedIdentityKeepsRecoveryAvailable(t *testing.T) {
 	e, root := fixture(t)
 	ctx := context.Background()

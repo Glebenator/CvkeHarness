@@ -69,13 +69,9 @@ func TestRestoredUnspentRowRejected(t *testing.T) {
 	unspentMAC := grantMACOnDisk(t, store, g.ID)
 	assertConsumed(t, a, scope, true)
 
-	// Roll the row back to its authentic unspent state, as a restore of an
-	// older state.db would.
 	tamperGrant(t, store, "consumed = 0, mac = ?", g.ID, unspentMAC)
 	assertConsumed(t, a, scope, false)
 
-	// Reopening the store and the Authority in the same process must not
-	// forget the spent grant.
 	reopened, err := state.Open(store.Path())
 	if err != nil {
 		t.Fatal(err)

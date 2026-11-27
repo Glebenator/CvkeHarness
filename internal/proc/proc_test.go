@@ -101,7 +101,6 @@ func TestEnvAllowlist(t *testing.T) {
 			t.Errorf("tier %s TempDir %v %v", tc.tier, fi, err)
 		}
 		if os.PathSeparator == '/' {
-			// HOME and USER describe the launch identity, not the parent env.
 			if m["HOME"] == "/home/op" || m["USER"] == "op" {
 				t.Errorf("tier %s HOME/USER copied from parent: %q %q", tc.tier, m["HOME"], m["USER"])
 			}
@@ -137,8 +136,6 @@ func TestEnvAllowlist(t *testing.T) {
 }
 
 func TestEnvNeverNil(t *testing.T) {
-	// Scrubbing every inheritable variable still yields a non-nil list (a
-	// nil Env makes exec inherit the whole parent environment).
 	env, err := Env(TierA, EnvOptions{TempRoot: t.TempDir(), Scrub: inheritVars,
 		LookupEnv: func(string) (string, bool) { return "", false }})
 	if err != nil {
@@ -189,7 +186,6 @@ func TestValidatePassthrough(t *testing.T) {
 			t.Errorf("%q: warnings %q err %v", n, w, err)
 		}
 	}
-	// Every bad name is reported, not just the first.
 	_, err := ValidatePassthrough([]string{"BASH_ENV", "OK", "PAGER"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "BASH_ENV") || !strings.Contains(err.Error(), "PAGER") {
 		t.Errorf("joined error = %v", err)
@@ -244,9 +240,6 @@ func TestRunSimple(t *testing.T) {
 }
 
 func TestStdinReaderNeverStallsTimeout(t *testing.T) {
-	// A reader that never returns must not hold Run past its timeout.
-	// If the reader held Run, it would never return (nothing ever writes),
-	// so returning at all is the check; no clock is read.
 	pr, pw := io.Pipe()
 	defer pw.Close()
 	res, err := Run(context.Background(), Options{Tier: TierA, Stdin: pr, Timeout: 100 * time.Millisecond},
@@ -282,7 +275,6 @@ func TestStdinFile(t *testing.T) {
 }
 
 func TestStartKillNoRace(t *testing.T) {
-	// Run under -race: Kill reads the process while Start publishes it.
 	p := Harden(TierA, helperCmd(context.Background(), t, "sleep"))
 	var wg sync.WaitGroup
 	stop := make(chan struct{})

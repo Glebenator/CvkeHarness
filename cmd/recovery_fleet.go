@@ -110,15 +110,12 @@ func newRecoveryFleetCommand(r *recoveryCLI, run recoveryRunner) *cobra.Command 
 	return root
 }
 
-// fleetPrepareFile is the fleet prepare request file.
 type fleetPrepareFile struct {
 	Requests   []recovery.FleetPrepareRequest `json:"requests,omitempty"`
 	Operations []recovery.FleetReference      `json:"operations,omitempty"`
 	Rollout    recovery.FleetRollout          `json:"rollout,omitzero"`
 }
 
-// newFleetEnrollSnippetCommand prints the authorized_keys line enrolling a
-// controller key on a target. It opens no state and contacts nothing.
 func newFleetEnrollSnippetCommand() *cobra.Command {
 	var from []string
 	var key, binary string
@@ -148,7 +145,6 @@ func newFleetEnrollSnippetCommand() *cobra.Command {
 	return c
 }
 
-// readBounded reads at most limit bytes of path.
 func readBounded(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {

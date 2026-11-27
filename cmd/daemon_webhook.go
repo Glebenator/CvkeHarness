@@ -36,8 +36,6 @@ func newDaemonWebhook(cfg *config.WebhookConfig, auth authority.Authority, store
 }
 
 func (w *daemonWebhook) send(ctx context.Context, event scheduler.Notification) error {
-	// Include secret resolution (which can invoke a configured helper) in
-	// the same deadline as request creation and bounded delivery.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	body, err := json.Marshal(event)
@@ -93,8 +91,6 @@ func (w *daemonWebhook) start(ctx context.Context) (func(scheduler.Notification)
 	if w.cfg == nil {
 		return nil, func() {}
 	}
-	// The scheduler stops emitting before calling stop. Keep delivery
-	// alive through its shutdown grace and give the queue a bounded drain.
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	queue := make(chan scheduler.Notification, 32)
 	done := make(chan struct{})

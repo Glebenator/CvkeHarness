@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// pendingFiles lists every staging file beside the targets in dir.
 func pendingFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -25,20 +24,17 @@ func pendingFiles(t *testing.T, dir string) []string {
 	return out
 }
 
-// Every failure between creating the staging file and renaming it over the
-// reviewed path must remove the staging file and leave the target as it was.
 func TestStagingFailuresLeaveNoPendingFile(t *testing.T) {
 	injected := errors.New("injected fault")
 	for name, tc := range map[string]struct {
 		stage  string
 		act    func(t *testing.T, target string) error
-		target string // expected target content afterwards
+		target string
 	}{
 		"fault after staging":      {stage: "staged", act: func(*testing.T, string) error { return injected }, target: "a0"},
 		"fault after recheck":      {stage: "rechecked", act: func(*testing.T, string) error { return injected }, target: "a0"},
 		"recheck content conflict": {stage: "staged", act: func(t *testing.T, target string) error { put(t, target, "concurrent"); return nil }, target: "concurrent"},
 		"recheck identity change": {stage: "staged", act: func(t *testing.T, target string) error {
-			// Same bytes and mode, new inode: identity verification must fail.
 			if err := os.Remove(target); err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +48,6 @@ func TestStagingFailuresLeaveNoPendingFile(t *testing.T) {
 			return nil
 		}},
 		"rename refused": {stage: "rechecked", act: func(t *testing.T, target string) error {
-			// A non-empty directory now occupies the reviewed name.
 			if err := os.Remove(target); err != nil {
 				t.Fatal(err)
 			}
@@ -100,13 +95,11 @@ func TestStagingFailuresLeaveNoPendingFile(t *testing.T) {
 			} else if i, err := os.Lstat(a); err == nil && i.Mode().IsRegular() {
 				t.Fatal("engine created the target")
 			}
-			content(t, b, "b1") // the first entry committed before the fault
+			content(t, b, "b1")
 		})
 	}
 }
 
-// A process that dies between staging and rename leaves the staging file on
-// disk. Reconcile and recover remove exactly that operation's files.
 func TestReconcileAndRecoverRemoveOrphanedPendingFiles(t *testing.T) {
 	type crash struct{}
 	for _, via := range []string{"reconcile", "recover"} {
@@ -118,7 +111,7 @@ func TestReconcileAndRecoverRemoveOrphanedPendingFiles(t *testing.T) {
 			op := prepare(t, e, Change{Action: "replace", Path: a, Content: "a1"})
 			e.fault = func(stage string, _ int) error {
 				if stage == "rechecked" {
-					panic(crash{}) // no error path runs: models process death
+					panic(crash{})
 				}
 				return nil
 			}
@@ -133,10 +126,9 @@ func TestReconcileAndRecoverRemoveOrphanedPendingFiles(t *testing.T) {
 			if names := pendingFiles(t, root); len(names) != 1 {
 				t.Fatalf("crash left %v", names)
 			}
-			// Names that are not this operation's own staging files stay.
 			decoys := []string{
-				".cvkeharness-" + strings.Repeat("f", 32) + "-0000.pending", // another operation
-				pendingName(op.ID, 1), // an index this plan does not have
+				".cvkeharness-" + strings.Repeat("f", 32) + "-0000.pending",
+				pendingName(op.ID, 1),
 				"a.pending",
 				pendingName(op.ID, 0) + "x",
 			}
@@ -149,8 +141,6 @@ func TestReconcileAndRecoverRemoveOrphanedPendingFiles(t *testing.T) {
 			}
 			got, err := fresh.Reconcile(ctx, op.ID)
 			if via == "recover" {
-				// Recover cleans up even when reconcile was skipped; recreate the
-				// orphan Reconcile just removed to prove it.
 				put(t, filepath.Join(root, pendingName(op.ID, 0)), "a1")
 				if err == nil {
 					got, err = fresh.Recover(ctx, op.ID, op.Digest)
@@ -173,7 +163,6 @@ func TestReconcileAndRecoverRemoveOrphanedPendingFiles(t *testing.T) {
 	}
 }
 
-// Reconcile of a plan that never started applying touches nothing.
 func TestReconcileReadyRemovesNothing(t *testing.T) {
 	e, root := fixture(t)
 	a := filepath.Join(root, "a")
@@ -187,9 +176,6 @@ func TestReconcileReadyRemovesNothing(t *testing.T) {
 	content(t, planted, "unrelated")
 }
 
-// Cleanup never silently skips: a parent whose identity cannot be
-// re-established is reported with the path and the staging file name to
-// check by hand.
 func TestOrphanCleanupReportsSkippedParent(t *testing.T) {
 	type crash struct{}
 	e, root := fixture(t)
@@ -212,7 +198,6 @@ func TestOrphanCleanupReportsSkippedParent(t *testing.T) {
 		_, _ = e.Apply(ctx, op.ID, op.Digest)
 	}()
 	e.fault = nil
-	// Someone replaced the directory: the staging file is now elsewhere.
 	if err := os.Rename(dir, dir+".moved"); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +212,6 @@ func TestOrphanCleanupReportsSkippedParent(t *testing.T) {
 	if !errors.As(err, &cleanup) || len(cleanup.Skipped) != 1 || !strings.Contains(err.Error(), a) || !strings.Contains(err.Error(), pendingName(op.ID, 0)) {
 		t.Fatalf("skipped parent not reported: %v", err)
 	}
-	// A parent that no longer exists holds nothing to clean up.
 	if err := os.Remove(dir); err != nil {
 		t.Fatal(err)
 	}

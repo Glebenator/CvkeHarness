@@ -19,51 +19,22 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// DefaultsConfig is what NewDefaultRegistry needs beyond the loaded
-// configuration. Config and Authority are required.
 type DefaultsConfig struct {
-	Config    *config.Config
-	Authority authority.Authority
-	Recovery  *recovery.Engine
-	Memory    MemoryToolsConfig
-	// Sandbox is the Tier A runner; nil means sandbox.Default().
-	Sandbox sandbox.Runner
-	// Unattended selects the sandbox mode default (required when unset in
-	// config.yaml) via Config.EffectiveSandboxMode.
-	Unattended bool
-	// Home and WorkDir default to os.UserHomeDir and os.Getwd.
+	Config        *config.Config
+	Authority     authority.Authority
+	Recovery      *recovery.Engine
+	Memory        MemoryToolsConfig
+	Sandbox       sandbox.Runner
+	Unattended    bool
 	Home, WorkDir string
-	// Principal binds shell grants; empty means the OS user.
-	Principal string
-	// Host is the session's host label, shown on the typed mutating tools'
-	// approval cards; it must match the label the agent loop uses. Empty
-	// means "localhost".
-	Host string
-	// OutputBytes caps every tool's output, the shell's included; 0 means
-	// the policy's limits.output_bytes.
-	OutputBytes int
-	// ToolTimeout is the agent loop's deadline on one tool run. The
-	// recovery tools refuse, before approval, work that cannot finish
-	// inside it; 0 means DefaultRecoveryRunBudget.
-	ToolTimeout time.Duration
-	// TavilyBaseURL overrides the Tavily endpoint (tests).
+	Principal     string
+	Host          string
+	OutputBytes   int
+	ToolTimeout   time.Duration
 	TavilyBaseURL string
-	// LogDir overrides log_inspect's /var/log root (tests).
-	LogDir string
+	LogDir        string
 }
 
-// NewDefaultRegistry builds the v2.0 tool set from a loaded configuration:
-// file_read, file_search, log_inspect, service_inspect, shell,
-// service_manage and package_manage, plus web_search and web_fetch when
-// tools.tavily_api_key is configured (it is resolved through the
-// Authority). All tools share one protected set anchored at Home and one
-// output cap.
-//
-// The read tools get the sandbox runner and the effective sandbox mode, so
-// a diagnostic command that cannot be confined either fails closed
-// (required) or declares the extra effect that makes the policy ask
-// (preferred), and the env:// secret variables to scrub from every child
-// environment.
 func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, error) {
 	if cfg.Config == nil || cfg.Authority == nil {
 		return nil, errors.New("default tools: configuration and Authority are required")
@@ -93,7 +64,6 @@ func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, err
 	if !filepath.IsAbs(cfg.Home) || !filepath.IsAbs(cfg.WorkDir) {
 		return nil, errors.New("default tools: home and working directory must be absolute")
 	}
-	// Every tool compares paths with these roots lexically.
 	cfg.Home, cfg.WorkDir = filepath.Clean(cfg.Home), filepath.Clean(cfg.WorkDir)
 	if cfg.Host == "" {
 		cfg.Host = "localhost"

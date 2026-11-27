@@ -16,8 +16,6 @@ const wantQuery = "\x1b]11;?\x1b\\\x1b[6n"
 
 type detectResult struct{ dark, answered bool }
 
-// startDetect opens a pty pair, runs the query against the slave with the
-// given timeout and returns the master and the eventual result.
 func startDetect(t *testing.T, timeout time.Duration) (*os.File, <-chan detectResult, *unix.Termios, *os.File) {
 	t.Helper()
 	t.Setenv("TERM", "xterm-256color")
@@ -80,9 +78,6 @@ func TestDetectBackgroundReadsAnswer(t *testing.T) {
 	}
 }
 
-// TestDetectBackgroundEndsOnCursorReport: a terminal without OSC 11 support
-// answers only the cursor request, which ends the wait at once. The timeout
-// is an hour, so a wait for it would hang the test instead of passing.
 func TestDetectBackgroundEndsOnCursorReport(t *testing.T) {
 	master, res, before, slave := startDetect(t, time.Hour)
 	if _, err := io.WriteString(master, "\x1b[3;7R"); err != nil {
@@ -94,8 +89,6 @@ func TestDetectBackgroundEndsOnCursorReport(t *testing.T) {
 	assertRestored(t, slave, before)
 }
 
-// TestDetectBackgroundBoundsSilentTerminal: a terminal that never answers
-// cannot hold start-up beyond the bound.
 func TestDetectBackgroundBoundsSilentTerminal(t *testing.T) {
 	_, res, before, slave := startDetect(t, 20*time.Millisecond)
 	if r := <-res; r.answered || !r.dark {

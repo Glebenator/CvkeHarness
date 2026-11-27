@@ -69,7 +69,6 @@ func TestJournalDatagram(t *testing.T) {
 }
 
 func TestHardenProcess(t *testing.T) {
-	// PR_SET_DUMPABLE changes process-wide state, so run in a child test binary.
 	const child = "CVKE_AUTHORITY_HARDEN_TEST_CHILD"
 	if os.Getenv(child) == "1" {
 		if err := HardenProcess(); err != nil {
@@ -98,7 +97,6 @@ func TestJournalFallbackOnAnyError(t *testing.T) {
 		setup func(t *testing.T, dir string) string
 	}{
 		{"connection refused", func(t *testing.T, dir string) string {
-			// A socket file whose listener is gone yields ECONNREFUSED.
 			socket := filepath.Join(dir, "stale.sock")
 			listener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: socket, Net: "unixgram"})
 			if err != nil {

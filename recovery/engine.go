@@ -29,36 +29,27 @@ type Options struct {
 	Snapshots   []SnapshotTarget
 	SSHServices []SSHService
 	Fleet       FleetConfig
-	// Fault is an injected interruption hook for tests. It is never configured
-	// from model arguments or environment variables in production builds.
-	Fault func(stage string, index int) error
+	Fault       func(stage string, index int) error
 }
 
 type Engine struct {
-	journal    *journal
-	assets     string
-	executable string
-	roots      []string
-	limits     Limits
-	policy     string
-	target     string
-	fault      func(string, int) error
-	// identityErr is set when the identity probe failed and the recorded
-	// identity is in use (see establishIdentity).
+	journal     *journal
+	assets      string
+	executable  string
+	roots       []string
+	limits      Limits
+	policy      string
+	target      string
+	fault       func(string, int) error
 	identityErr error
 	services    map[string]NGINXService
 	snapshots   map[string]SnapshotTarget
 	sshServices map[string]SSHService
 	fleet       FleetConfig
-	// Test-only transport substitution; production always invokes pinned SSH.
-	fleetCall func(context.Context, FleetHostPlan, FleetCommand, []byte) (FleetResponse, error)
-	// Test-only clock substitution for the inter-host soak.
-	fleetSleep func(context.Context, time.Duration) error
+	fleetCall   func(context.Context, FleetHostPlan, FleetCommand, []byte) (FleetResponse, error)
+	fleetSleep  func(context.Context, time.Duration) error
 }
 
-// New opens the executor over the v2 state database. Private recovery
-// assets live in <state dir>/recovery (mode 0700); the whole state directory
-// is outside every recovery root. The recovery schema is migrated here.
 func New(ctx context.Context, store *state.Store, opts Options) (*Engine, error) {
 	if !Supported() {
 		return nil, ErrUnsupportedPlatform
@@ -145,8 +136,6 @@ func New(ctx context.Context, store *state.Store, opts Options) (*Engine, error)
 		e.roots = append(e.roots, canonical)
 	}
 	sort.Slice(e.roots, func(i, j int) bool { return len(e.roots[i]) > len(e.roots[j]) })
-	// The private directory exists before any subprocess runs: every child
-	// (the identity probe included) gets its TMPDIR there.
 	root, err := e.privateRoot()
 	if err != nil {
 		return nil, err
@@ -184,36 +173,18 @@ func (e *Engine) locked() (func(), error) {
 	return func() { unlock(); d.Close() }, nil
 }
 
-// recoveryProtected is the system part of the project-wide protected set
-// (internal/protected): /etc/shadow, /etc/gshadow, /etc/sudoers,
-// /etc/sudoers.d, /etc/ssh/ssh_host_*, /etc/letsencrypt, /etc/wireguard and
-// the Docker/Podman sockets, with their resolved aliases. Recovery is not
-// guarded by that set as a whole (its home entries name the executor's own
-// ~/.cvkeharness, which holds the recovery assets), but none of these
-// private keys, privilege files or engine sockets is ever a reviewed target.
 var recoveryProtected = protected.New("")
 
-// identityFiles are refused in addition: account databases recovery could
-// otherwise rewrite (macOS keeps password hashes in /etc/master.passwd).
 var identityFiles = []string{"/etc/passwd", "/etc/group", "/etc/master.passwd"}
 
-// credentialComponents are directory names refused anywhere in a path, in
-// every user's home: credential stores, VM/engine sockets and keychains.
 var credentialComponents = [][]string{
 	{".git"}, {".ssh"}, {".gnupg"}, {".aws"}, {".azure"}, {".codex"}, {".cvkeharness"}, {".kube"}, {".docker"},
 	{".colima"}, {".orbstack"}, {".lima"}, {".config", "gcloud"}, {"library", "keychains"},
 	{".local", "share", "containers", "podman", "machine"},
 }
 
-// startupPath reports a shell or session startup path: internal/shell's
-// StartupPath, the one shared list. A login shell, PAM or the desktop
-// session runs them, and OpenSSH runs an enrolled key's forced command
-// through the account's login shell, so a written startup file would run
-// before fleet-dispatch on the next connection.
 func startupPath(path string) bool { return shell.StartupPath(path) }
 
-// ErrProtectedPath marks a refusal of a path recovery never changes
-// (errors.Is); the error text says which rule refused it.
 var ErrProtectedPath = errors.New("path is protected")
 
 type protectedPathError struct{ error }
@@ -221,7 +192,6 @@ type protectedPathError struct{ error }
 func (p protectedPathError) Is(target error) bool { return target == ErrProtectedPath }
 func (p protectedPathError) Unwrap() error        { return p.error }
 
-// errFileGrew marks a reviewed file larger than its manifest allows.
 var errFileGrew = errors.New("file grew beyond its reviewed size")
 
 func (e *Engine) checkPath(path string) (string, error) {
@@ -239,15 +209,7 @@ func (e *Engine) checkPath(path string) (string, error) {
 	return "", fmt.Errorf("path is outside operator-configured recovery roots: %s", path)
 }
 
-// protectedPath applies the lexical protection rules to path. checkPath
-// applies them to the reviewed spelling; verifyHandle applies them again to
-// the kernel-reported location of what was opened.
 func (e *Engine) protectedPath(path string) error {
-	// Compare folded keys with the macOS /private and /System/Volumes/Data
-	// aliases removed: a case-insensitive volume or firmlink opens
-	// /PRIVATE/ETC/Sudoers.d as /etc/sudoers.d. Unclean spellings (trailing
-	// slash, "." or "..") are refused by checkPath; symlinked parents by the
-	// descriptor walk; other aliases by verifyHandle's identity checks.
 	key := secrets.PathKey(path)
 	if path == e.executable || key == secrets.PathKey(e.executable) {
 		return fmt.Errorf("running recovery executable is protected")
@@ -276,21 +238,14 @@ func (e *Engine) protectedPath(path string) error {
 	if entry, ok := recoveryProtected.Contains(path); ok {
 		return fmt.Errorf("privilege, private key or engine socket path is protected (%s): %s", entry, path)
 	}
-	// Private keys and credential files by name (id_*, *.key, *.pem, .netrc,
-	// .env, shell history). Recovery references certificates in service
-	// configuration; it never writes key material.
 	if secrets.IsCredentialTarget(path) {
 		return fmt.Errorf("credential or private key file is protected: %s (recovery never writes files named like private keys or secrets: *.pem and *.key may hold keys and .env files usually hold credentials, so even a public certificate chain or plain app settings under such a name are refused; change them outside the harness, or keep settings under another name)", path)
 	}
 	return nil
 }
 
-// hasCredentialComponent reports whether path passes through one of the
-// credentialComponents, compared folded.
 func hasCredentialComponent(path string) bool { return hasComponent(path, credentialComponents) }
 
-// hasComponent reports whether path passes through one of components,
-// compared folded.
 func hasComponent(path string, components [][]string) bool {
 	parts := strings.Split(secrets.PathKey(path), "/")
 	for i := range parts {
@@ -461,15 +416,6 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 	return op, e.checkpoint("ready", -1)
 }
 
-// save journals status/problem for op. The manifest is encoded and written
-// once, with the first record; later saves change the status alone. op's
-// status changes only once the write is durable, so a failed save leaves
-// the caller holding (and reporting) the last persisted state.
-// CheckRequest applies the deterministic checks of Prepare that need no
-// filesystem access: adapter selection, the file budget, every path against
-// the operator roots, the protection rules and the configured service
-// scopes, duplicates, actions, modes and candidate sizes. Prepare runs it
-// first; tools run it before an approval is sought.
 func (e *Engine) CheckRequest(req Request) error {
 	if req.Service != "" && req.SSHService != "" {
 		return fmt.Errorf("one service adapter may be selected per operation")
@@ -518,8 +464,6 @@ func (e *Engine) CheckRequest(req Request) error {
 	return nil
 }
 
-// SnapshotConfigured reports whether name is an operator-defined snapshot
-// target.
 func (e *Engine) SnapshotConfigured(name string) bool { _, ok := e.snapshots[name]; return ok }
 
 func (e *Engine) save(ctx context.Context, op *Operation, status, problem string) error {
@@ -566,7 +510,6 @@ func (e *Engine) Inspect(ctx context.Context, id string) (Operation, error) {
 	return op, nil
 }
 
-// List returns summaries including the immutable manifests, never file bytes.
 func (e *Engine) List(ctx context.Context) ([]OperationRecord, error) {
 	return e.journal.list(ctx)
 }
@@ -575,8 +518,6 @@ func (e *Engine) Apply(ctx context.Context, id, digest string) (Operation, error
 	return e.apply(ctx, id, digest, false)
 }
 
-// ApplyService includes validation, reload, verified worker health and one
-// deterministic rollback attempt in the same locked, journaled operation.
 func (e *Engine) ApplyService(ctx context.Context, id, digest string) (Operation, error) {
 	return e.apply(ctx, id, digest, true)
 }
@@ -618,8 +559,6 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 	if time.Since(op.Plan.CreatedAt) > time.Duration(op.Plan.Limits.MaxAgeSeconds)*time.Second {
 		return op, fmt.Errorf("prepared operation expired; prepare a fresh plan")
 	}
-	// Re-enforce current operator limits/roots; a stored plan cannot authorize a
-	// mutation after the operator has reduced its permitted scope.
 	if len(op.Plan.Entries) > e.limits.MaxFiles {
 		return op, fmt.Errorf("current file budget exceeded")
 	}
@@ -673,8 +612,6 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 			if service {
 				return e.serviceFailure(ctx, op, err)
 			}
-			// Preserve the ambiguous outcome. A later explicit recovery reconciles
-			// each entry; never rerun a partially completed batch automatically.
 			saveErr := e.save(context.WithoutCancel(ctx), &op, Unknown, "apply interrupted; inspect and recover")
 			return op, errors.Join(err, saveErr)
 		}
@@ -746,8 +683,6 @@ func (e *Engine) readMatching(en Entry, want Fingerprint, identity bool) (Finger
 		return Fingerprint{}, err
 	}
 	defer p.Close()
-	// Restoration remains bounded by the prepared manifest even if an
-	// operator subsequently lowers limits for new mutations.
 	got, _, err := readRegular(p, filepath.Base(en.Path), max(en.Before.Bytes, en.After.Bytes, 1))
 	if errors.Is(err, errFileGrew) {
 		if want == en.Before {
@@ -830,7 +765,6 @@ func (e *Engine) applyEntry(op Operation, en Entry, index int) error {
 		return err
 	}
 	tmp := pendingName(op.ID, index)
-	// writeAt unlinks its own partial file on failure.
 	if err = writeAt(p, tmp, b, en.After); err != nil {
 		return err
 	}
@@ -840,8 +774,6 @@ func (e *Engine) applyEntry(op Operation, en Entry, index int) error {
 	return nil
 }
 
-// commitStaged rechecks the reviewed path after staging, immediately before
-// replacing it. Every failure leaves the staged file for discardStaged.
 func (e *Engine) commitStaged(p *safefs.Dir, tmp string, en Entry, index int) error {
 	if err := e.checkpoint("staged", index); err != nil {
 		return err
@@ -856,18 +788,10 @@ func (e *Engine) commitStaged(p *safefs.Dir, tmp string, en Entry, index int) er
 	return renameAt(p, tmp, filepath.Base(en.Path))
 }
 
-// pendingName is the staging file applyEntry creates beside entry index.
-// checkPath refuses every .cvkeharness- component, so no reviewed target
-// can share the name.
 func pendingName(id string, index int) string {
 	return fmt.Sprintf(".cvkeharness-%s-%04d.pending", id, index)
 }
 
-// discardStaged unlinks a staging file relative to the same verified parent
-// descriptor and syncs that directory. The original cause is always
-// returned; a failed unlink is added to it, never substituted. A missing
-// file is fine: a rename that succeeded before its directory sync failed
-// has already consumed it.
 func discardStaged(p *safefs.Dir, name string, cause error) error {
 	if err := removeAt(p, name); err != nil && !isNotExist(err) {
 		return errors.Join(cause, fmt.Errorf("remove staging file %s: %w", name, err))
@@ -875,15 +799,6 @@ func discardStaged(p *safefs.Dir, name string, cause error) error {
 	return cause
 }
 
-// removeOrphans deletes the staging files an interrupted apply of op left
-// beside its entries, and the nginx -t copy of a service candidate. Only the
-// exact names this engine derives from op.ID and an entry index are touched,
-// each through that entry's identity-verified parent, and only while the
-// executor lock is held, so no apply is in flight.
-// A parent that no longer verifies is not touched (nothing there is
-// provably ours) but is reported in the returned *CleanupError, with the
-// staging names to check by hand; a parent that no longer exists holds
-// nothing to clean up.
 func (e *Engine) removeOrphans(op Operation) error {
 	var c CleanupError
 	for i, en := range op.Plan.Entries {
@@ -915,10 +830,6 @@ func (e *Engine) removeOrphans(op Operation) error {
 	return &c
 }
 
-// CleanupError reports staging-file cleanup that did not complete: files
-// that could not be removed, and directories that were not checked because
-// their identity no longer matches the plan. The operation's recorded
-// status is unaffected; the listed files are the operator's to inspect.
 type CleanupError struct {
 	Failed  []error
 	Skipped []string
@@ -937,8 +848,6 @@ func (c *CleanupError) Error() string {
 
 func (c *CleanupError) Unwrap() []error { return c.Failed }
 
-// Recover only restores entries which still match this operation's output.
-// It never force-overwrites a conflicting destination or invents compensations.
 func (e *Engine) Recover(ctx context.Context, id, digest string) (Operation, error) {
 	return e.recover(ctx, id, digest, false)
 }
@@ -981,10 +890,6 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 		return op, nil
 	}
 	if op.Status == Ready {
-		// A remote controller can die after recording dispatch but before the
-		// command arrives. Under this same target lock, verify the unchanged
-		// original then make the plan terminal. A delayed Apply sees Recovered
-		// and cannot run later. No target file is written by this cancellation.
 		for _, en := range op.Plan.Entries {
 			if _, err = e.readMatching(en, en.Before, true); err != nil {
 				return op, err
@@ -1012,9 +917,6 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 	if err = e.save(ctx, &op, RollingBack, ""); err != nil {
 		return op, err
 	}
-	// Staging files of the abandoned apply are never reused; drop them before
-	// restoring. A failure is reported with the outcome but does not stop the
-	// restoration, which never reads them.
 	orphans := e.removeOrphans(op)
 	if err = e.checkpoint("rolling_back", -1); err != nil {
 		return op, err
@@ -1100,8 +1002,6 @@ func (e *Engine) restoreEntry(op Operation, en Entry, index int) error {
 		}
 	}
 	tmp := fmt.Sprintf(".cvkeharness-%s-%04d.restore", op.ID, index)
-	// A prior crash may have left a fully written staging file. Verify its
-	// content and metadata before reusing it, never truncate it in place.
 	staged, _, err := readRegular(p, tmp, op.Plan.Limits.MaxFileBytes)
 	if err != nil {
 		return err
@@ -1120,11 +1020,6 @@ func (e *Engine) restoreEntry(op Operation, en Entry, index int) error {
 	return renameAt(p, tmp, filepath.Base(en.Path))
 }
 
-// Reconcile never writes a reviewed target and never interprets an
-// incomplete operation as success. Explicit recovery remains available for
-// interrupted work. Once an operation has left Ready (failed, interrupted
-// or finished), the only files it removes are that operation's own orphaned
-// staging files (see removeOrphans).
 func (e *Engine) Reconcile(ctx context.Context, id string) (Operation, error) {
 	unlock, err := e.locked()
 	if err != nil {

@@ -24,16 +24,9 @@ func tsanForkCrash(res *Result) bool {
 	return false
 }
 
-// TestPipelineStressNoSpuriousCleanupErrors runs a short multi-stage
-// pipeline of system tools many times. Once a stage's leader has exited,
-// a group member that is still exiting must not turn the completed stage
-// into an error (XNU's killpg reports EPERM for such a group).
 func TestPipelineStressNoSpuriousCleanupErrors(t *testing.T) {
 	iterations := 200
 	if raceEnabled && runtime.GOOS == "darwin" {
-		// The darwin race runtime occasionally crashes or hangs a forked
-		// child before it execs (see tsanForkCrash); keep the exposure
-		// small there. The full count runs in every non-race build.
 		iterations = 25
 	}
 	var bins []string
@@ -77,8 +70,6 @@ func TestPipelineStressNoSpuriousCleanupErrors(t *testing.T) {
 	}
 }
 
-// TestRunRedirects covers the two admitted per-stage redirections and
-// their POSIX left-to-right order, including inside a pipeline.
 func TestRunRedirects(t *testing.T) {
 	sh, err := Resolve("sh")
 	if err != nil {

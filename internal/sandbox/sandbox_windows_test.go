@@ -23,7 +23,6 @@ func TestWindowsStubStatusAndPrepare(t *testing.T) {
 		t.Fatal("expected non-empty Reason explaining UNCONFINED status")
 	}
 
-	// Tier A must refuse with ErrUnavailable.
 	if _, err := r.Prepare(context.Background(), Spec{
 		Tier: TierA,
 		Argv: []string{`C:\Windows\System32\cmd.exe`, "/c", "echo", "hi"},
@@ -31,7 +30,6 @@ func TestWindowsStubStatusAndPrepare(t *testing.T) {
 		t.Fatalf("Tier A Prepare err = %v, want ErrUnavailable", err)
 	}
 
-	// Tier B must prepare an unconfined command that runs through internal/proc.
 	env, err := proc.Env(proc.TierB, proc.EnvOptions{})
 	if err != nil {
 		t.Fatalf("proc.Env: %v", err)

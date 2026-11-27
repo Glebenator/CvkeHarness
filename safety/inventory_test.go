@@ -76,10 +76,6 @@ func TestDefaultRegistryLocalReadOnlyActions(t *testing.T) {
 				for action, raw := range calls {
 					effects, err := tool.Effects(raw)
 					if len(effects) == 0 {
-						// Some recovery actions require a saved operation.
-						// Package management and crontab are unsupported on Windows.
-						// crontab never runs confined, so with the sandbox
-						// required (unattended) its reads are refused.
 						unavailable := errors.Is(err, sql.ErrNoRows) ||
 							(runtime.GOOS == "windows" && (tool.Name() == tools.SystemCronManageName || tool.Name() == "package_manage")) ||
 							(tool.Name() == tools.SystemCronManageName && (action == "list" || action == "show") &&

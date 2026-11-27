@@ -7,13 +7,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// searchFlags opens intermediate directories with O_PATH, which needs only
-// search permission (like the kernel's own walk) and grants no read access.
 const searchFlags = unix.O_PATH
 
-// pseudoMagic lists kernel pseudo-filesystems whose files are interfaces to
-// kernel state rather than stored data. devtmpfs reports tmpfs's magic; its
-// device nodes are refused by type instead.
 var pseudoMagic = map[uint32]string{
 	uint32(unix.PROC_SUPER_MAGIC):    "procfs",
 	uint32(unix.SYSFS_MAGIC):         "sysfs",
@@ -44,8 +39,6 @@ func pseudoFS(sfs *unix.Statfs_t) (string, bool) {
 	return name, ok
 }
 
-// handlePath is the kernel's path for fd (readlink /proc/self/fd/N); false
-// when procfs is not mounted or the file is no longer reachable by name.
 func handlePath(fd int) (string, bool) {
 	buf := make([]byte, 4096)
 	n, err := unix.Readlink("/proc/self/fd/"+strconv.Itoa(fd), buf)

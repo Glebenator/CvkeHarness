@@ -14,21 +14,17 @@ import (
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
 
-	"modernc.org/sqlite" // pure-Go driver, keeps CGO_ENABLED=0 builds
+	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// maskText is the masking function applied by maskArg. It is a variable
-// only so tests can prove every write path reaches the hook.
 var maskText = secrets.Mask
 
-// Store is a handle to the state database. It is safe for concurrent use.
 type Store struct {
 	db   *sql.DB
 	path string
 }
 
-// Open creates or opens the state database at path.
 func Open(path string) (_ *Store, err error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("state: database path is empty")
@@ -104,15 +100,13 @@ func secureStateFiles(dir, path string) error {
 }
 
 const (
-	stateApplicationID = 0x43564B45 // CVKE
+	stateApplicationID = 0x43564B45
 	stateUserVersion   = 2
 )
 
 var errForeignDatabase = errors.New("state: this database was not created by CvkeHarness v2; move it aside")
 
 func verifyDatabase(ctx context.Context, db *sql.DB, emptyFile bool) error {
-	// BEGIN IMMEDIATE serializes first opens. Mark the database and create
-	// its migration table in the same transaction.
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("state: inspect database: %w", err)
@@ -152,13 +146,8 @@ func verifyDatabase(ctx context.Context, db *sql.DB, emptyFile bool) error {
 	return nil
 }
 
-// dsn builds a file: URI whose pragmas apply to every pooled connection.
-// Transactions take the writer lock at BEGIN (_txlock=immediate) so a
-// read-then-CAS transaction cannot fail late with SQLITE_BUSY_SNAPSHOT.
 func dsn(abs string) string {
 	p := filepath.ToSlash(abs)
-	// A drive-letter path must become file:///C:/...; without the leading
-	// slash SQLite would parse the drive as a URI authority.
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
@@ -169,18 +158,14 @@ func dsn(abs string) string {
 	return (&url.URL{Scheme: "file", Path: p, RawQuery: q.Encode()}).String()
 }
 
-// Path returns the absolute database path.
 func (s *Store) Path() string { return s.path }
 
-// Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// Exec runs a write statement. String and []byte arguments are masked.
 func (s *Store) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	return s.db.ExecContext(ctx, query, maskArgs(args)...)
 }
 
-// Query runs a read statement.
 func (s *Store) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	if !isReadQuery(query) {
 		return nil, errReadQuery
@@ -188,7 +173,6 @@ func (s *Store) Query(ctx context.Context, query string, args ...any) (*sql.Rows
 	return s.db.QueryContext(ctx, query, args...)
 }
 
-// QueryRow runs a read statement expected to return at most one row.
 func (s *Store) QueryRow(ctx context.Context, query string, args ...any) *Row {
 	if !isReadQuery(query) {
 		return &Row{err: errReadQuery}
@@ -196,16 +180,12 @@ func (s *Store) QueryRow(ctx context.Context, query string, args ...any) *Row {
 	return &Row{row: s.db.QueryRowContext(ctx, query, args...)}
 }
 
-// Tx is a transaction whose writes go through the same masking hook.
 type Tx struct{ tx *sql.Tx }
 
-// Exec runs a write statement inside the transaction. String and []byte
-// arguments are masked.
 func (t *Tx) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	return t.tx.ExecContext(ctx, query, maskArgs(args)...)
 }
 
-// Query runs a read statement inside the transaction.
 func (t *Tx) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	if !isReadQuery(query) {
 		return nil, errReadQuery
@@ -213,7 +193,6 @@ func (t *Tx) Query(ctx context.Context, query string, args ...any) (*sql.Rows, e
 	return t.tx.QueryContext(ctx, query, args...)
 }
 
-// QueryRow runs a single-row read inside the transaction.
 func (t *Tx) QueryRow(ctx context.Context, query string, args ...any) *Row {
 	if !isReadQuery(query) {
 		return &Row{err: errReadQuery}
@@ -221,8 +200,6 @@ func (t *Tx) QueryRow(ctx context.Context, query string, args ...any) *Row {
 	return &Row{row: t.tx.QueryRowContext(ctx, query, args...)}
 }
 
-// InTx runs fn in an immediate transaction, committing when fn returns nil
-// and rolling back otherwise.
 func (s *Store) InTx(ctx context.Context, fn func(*Tx) error) (err error) {
 	sqlTx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -242,7 +219,6 @@ func (s *Store) InTx(ctx context.Context, fn func(*Tx) error) (err error) {
 	return nil
 }
 
-// maskArgs applies the write-path hook to every bound argument.
 func maskArgs(args []any) []any {
 	if len(args) == 0 {
 		return args
@@ -254,10 +230,6 @@ func maskArgs(args []any) []any {
 	return out
 }
 
-// maskArg is the single write-path masking hook (plan 2.4). Every value
-// written through Store.Exec or Tx.Exec passes through it. Text must be
-// bound as string, []byte or json.RawMessage (optionally wrapped in
-// sql.NamedArg) to be masked; other types are stored as-is.
 func maskArg(arg any) any {
 	switch v := arg.(type) {
 	case string:

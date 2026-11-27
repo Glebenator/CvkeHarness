@@ -58,7 +58,7 @@ func TestDaemonApprovalThroughCLIOnPTY(t *testing.T) {
 		return reg, reg.Register(queuedTestTool{&executions})
 	}
 	defer func() { newRegistry = prev }()
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute) // hang guard only
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	db, s, err := openJobs(ctx)
 	if err != nil {

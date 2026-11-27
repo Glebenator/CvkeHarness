@@ -11,12 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Raw Landlock (Documentation/userspace-api/landlock.rst). No libc, no cgo:
-// three syscalls through x/sys/unix.
-
-// landlockABI probes the running kernel with
-// landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION). Kernel
-// version strings are never consulted: distributions backport and disable.
 func landlockABI() (int, error) {
 	r, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
 	if errno != 0 {
@@ -33,8 +27,6 @@ func landlockABI() (int, error) {
 	return int(r), nil
 }
 
-// Landlock rights known to this build. A right the running ABI does not know
-// is masked out of both the handled set and every rule (EINVAL otherwise).
 const (
 	llFSv1 = unix.LANDLOCK_ACCESS_FS_EXECUTE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE |
 		unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_READ_DIR |
@@ -43,16 +35,11 @@ const (
 		unix.LANDLOCK_ACCESS_FS_MAKE_REG | unix.LANDLOCK_ACCESS_FS_MAKE_SOCK |
 		unix.LANDLOCK_ACCESS_FS_MAKE_FIFO | unix.LANDLOCK_ACCESS_FS_MAKE_BLOCK |
 		unix.LANDLOCK_ACCESS_FS_MAKE_SYM
-	// Rights that may appear in a rule on a non-directory.
 	llFileRights = unix.LANDLOCK_ACCESS_FS_EXECUTE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE |
 		unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_TRUNCATE |
 		unix.LANDLOCK_ACCESS_FS_IOCTL_DEV
 )
 
-// abiRights returns the filesystem, network and scope bits ABI abi handles:
-// v1 base fs rights, v2 REFER, v3 TRUNCATE, v4 TCP bind/connect, v5
-// IOCTL_DEV, v6 abstract-socket and signal scopes. v7+ add only logging
-// controls and later rights this build does not know stay unhandled.
 func abiRights(abi int) (fsRights, netRights, scoped uint64) {
 	if abi < 1 {
 		return 0, 0, 0
@@ -76,8 +63,6 @@ func abiRights(abi int) (fsRights, netRights, scoped uint64) {
 	return fsRights, netRights, scoped
 }
 
-// rulesetAttrSize is the struct landlock_ruleset_attr size ABI abi knows
-// (handled_access_fs; + handled_access_net in v4; + scoped in v6).
 func rulesetAttrSize(abi int) uintptr {
 	switch {
 	case abi >= 6:
@@ -88,8 +73,6 @@ func rulesetAttrSize(abi int) uintptr {
 	return 8
 }
 
-// landlockAccess maps a grant class to Landlock rights for a directory or a
-// file rule, masked to the handled set.
 func landlockAccess(a access, isDir bool, handled uint64) uint64 {
 	var m uint64
 	if a&accRead != 0 {
@@ -118,10 +101,6 @@ func landlockAccess(a access, isDir bool, handled uint64) uint64 {
 	return m & handled
 }
 
-// restrictSelf builds a ruleset from grants and enforces it on the calling
-// thread. With local set it also handles TCP bind/connect (ABI >= 4) with
-// no rule, denying both. The caller must hold runtime.LockOSThread and have
-// set no_new_privs.
 func restrictSelf(abi int, grants []grant, local bool) error {
 	fsRights, netRights, scoped := abiRights(abi)
 	attr := unix.LandlockRulesetAttr{Access_fs: fsRights, Scoped: scoped}
@@ -147,11 +126,6 @@ func restrictSelf(abi int, grants []grant, local bool) error {
 	return nil
 }
 
-// addPathRule opens g.Path with O_PATH|O_NOFOLLOW and adds a path-beneath
-// rule for it. The planner (parent process) resolved g.Path to a real path;
-// the opened inode is re-checked through /proc/self/fd so a path that moved
-// or became a symlink since planning fails closed instead of granting
-// whatever now sits there. A path that vanished grants nothing.
 func addPathRule(ruleset int, g grant, handled uint64) error {
 	fd, err := unix.Open(g.Path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {

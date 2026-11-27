@@ -162,8 +162,6 @@ func TestConsumeRejectsSQLiteTampering(t *testing.T) {
 
 func tamperGrant(t *testing.T, store *state.Store, set, id string, args ...any) {
 	t.Helper()
-	// Open the same SQLite database directly to simulate a writer that
-	// bypasses the authority and state masking.
 	db, err := sql.Open("sqlite", store.Path())
 	if err != nil {
 		t.Fatal(err)
@@ -269,8 +267,6 @@ func TestGrantTTL(t *testing.T) {
 func TestConcurrentGrantConsumption(t *testing.T) {
 	store := testStore(t)
 	a := testAuthority(t, store, Options{})
-	// Use another store connection and instance to exercise the SQLite
-	// transaction boundary independently of Go process-local serialization.
 	otherStore, err := state.Open(store.Path())
 	if err != nil {
 		t.Fatal(err)

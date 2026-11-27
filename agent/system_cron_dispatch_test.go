@@ -16,9 +16,6 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// cronFixture registers system_cron_manage over a fake crontab (on an
-// injected trusted PATH, backed by a file in the temp home) as the only
-// tool, under profile and sandbox mode.
 func cronFixture(t *testing.T, profile sp.Profile, mode config.SandboxMode, initial string) (*fixture, string, string) {
 	t.Helper()
 	f := newFixture(t, fixtureConfig{profile: profile, mode: mode})
@@ -53,9 +50,6 @@ func readOrEmpty(t *testing.T, p string) string {
 	return string(b)
 }
 
-// C2 probes through the real dispatcher: the policy allows these calls
-// outright, the tool's approval floor still asks, and only an approved call
-// with a consumed grant changes the crontab.
 func TestSystemCronDispatchApprovalFloor(t *testing.T) {
 	const name = tools.SystemCronManageName
 	t.Run("minimal add", func(t *testing.T) {

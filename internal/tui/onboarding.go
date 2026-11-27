@@ -21,17 +21,14 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// OnboardingCompletedMsg is emitted once the wizard writes config.yaml.
 type OnboardingCompletedMsg struct {
 	Config     *config.Config
 	Report     doctor.Report
 	BackupPath string
 }
 
-// OnboardingCancelledMsg is emitted when onboarding exits without writing.
 type OnboardingCancelledMsg struct{}
 
-// OnboardingOptions configures OnboardingView.
 type OnboardingOptions struct {
 	Theme         Theme
 	ConfigDir     string
@@ -85,7 +82,6 @@ const (
 	stepDoctorResult
 )
 
-// OnboardingView implements the streamlined 5-step first-run setup wizard.
 type OnboardingView struct {
 	opts                                            OnboardingOptions
 	theme                                           Theme
@@ -106,7 +102,6 @@ type OnboardingView struct {
 	docReport                                       doctor.Report
 }
 
-// NewOnboardingView creates an OnboardingView inspecting cfgDir without writing.
 func NewOnboardingView(opts OnboardingOptions) *OnboardingView {
 	goos, ctx, now, lookup, sbFn := opts.OS, opts.Context, opts.Now, opts.LookupEnv, opts.SandboxStatus
 	if goos == "" {
@@ -226,8 +221,6 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 	case stepProvider:
 		switch ks {
 		case "up", "down":
-			// Moving focus never selects: the Base URL field sits below the
-			// list, and reaching it must keep the chosen provider.
 			v.provFocus = clampIdx(v.provFocus+map[string]int{"up": -1, "down": 1}[ks], len(providerPresets)+1)
 		case " ":
 			if v.provFocus < len(providerPresets) {
@@ -399,8 +392,6 @@ func (v *OnboardingView) buildSecretRef() (config.SecretRef, error) {
 		if p == "" || strings.ContainsFunc(p, unicode.IsControl) || (!filepath.IsAbs(p) && !strings.HasPrefix(p, "/")) {
 			return "", errors.New("file:// path must be an absolute path to a mode 0600 secret file")
 		}
-		// A plausible path: its directory exists (the key file itself may
-		// be created later).
 		if fi, err := os.Stat(filepath.Dir(p)); err != nil || !fi.IsDir() {
 			return "", errors.New("file:// path must be an absolute path in an existing directory; create the directory for the 0600 key file first")
 		}
@@ -420,7 +411,6 @@ func (v *OnboardingView) buildSecretRef() (config.SecretRef, error) {
 	return "", errors.New("choose a secret reference")
 }
 
-// BuildConfig constructs and validates the v2 Config represented by the wizard.
 func (v *OnboardingView) BuildConfig() (*config.Config, error) {
 	p := v.preset()
 	ref, err := v.buildSecretRef()
@@ -440,9 +430,6 @@ func (v *OnboardingView) BuildConfig() (*config.Config, error) {
 	return cfg, cfg.Validate()
 }
 
-// evalDoctor checks the written config. env:// and file:// keys are
-// resolved, so an unset variable shows here instead of blocking Chat; a
-// keychain:// key is not, since reading it may prompt.
 func (v *OnboardingView) evalDoctor(dir, home string) doctor.Report {
 	noResolve := v.refKind != refEnv && v.refKind != refFile
 	if v.opts.RunDoctor != nil {
@@ -454,10 +441,6 @@ func (v *OnboardingView) evalDoctor(dir, home string) doctor.Report {
 	return doctor.Run(v.ctx, doctor.Options{ConfigDir: dir, HomeDir: home, NoResolve: noResolve})
 }
 
-// reviewedConfig builds the config and the exact YAML SaveToDir writes. It
-// refuses when the YAML would render differently on screen (secret
-// masking or terminal sanitising would change it), so the review screen
-// always shows exactly what is written.
 func (v *OnboardingView) reviewedConfig() (*config.Config, string, error) {
 	cfg, err := v.BuildConfig()
 	if err != nil {
@@ -469,9 +452,6 @@ func (v *OnboardingView) reviewedConfig() (*config.Config, string, error) {
 	}
 	raw := string(data)
 	for _, line := range strings.Split(strings.TrimRight(raw, "\n"), "\n") {
-		// Masking treats "api_key: <anything>" as an assignment; the value
-		// there is a reference already checked field by field, so the
-		// value alone is masked and compared.
 		shown := SafeLine(line)
 		if key, val, ok := strings.Cut(line, "api_key: "); ok && strings.TrimSpace(key) == "" {
 			shown = key + "api_key: " + SafeLine(val)

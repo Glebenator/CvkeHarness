@@ -12,9 +12,6 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// Under a policy that denies container changes the model cannot make
-// compose_manage start docker at all, so it cannot have compose parse an
-// env_file of its choosing and return the parse error (C1).
 func TestComposeDeniedStartsNoDocker(t *testing.T) {
 	f := newFixture(t, fixtureConfig{overrides: map[string]string{sp.SettingContainerChanges: "deny", sp.SettingNetworkAccess: "allow"}})
 	f.reg = tools.NewRegistry()

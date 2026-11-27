@@ -11,7 +11,6 @@ var (
 	protoDigest = strings.Repeat("9c", 32)
 )
 
-// validFleetCommands is one well-formed line per verb.
 func validFleetCommands() []string {
 	return []string{
 		"cvke-fleet/1 identity",
@@ -27,9 +26,6 @@ func validFleetCommands() []string {
 	}
 }
 
-// hostileFleetCommands are SSH_ORIGINAL_COMMAND values the dispatcher must
-// refuse: shell syntax, injection, encoding tricks, wrong arity and field
-// classes.
 func hostileFleetCommands() []string {
 	ref := protoTarget + " " + protoID + " " + protoDigest
 	return []string{
@@ -132,8 +128,6 @@ func TestFleetCommandGrammarRefusesHostileCommands(t *testing.T) {
 	}
 }
 
-// Any input that parses is exactly the canonical spelling of a command
-// whose every field is in its class: nothing else reaches an engine.
 func FuzzFleetCommandGrammar(f *testing.F) {
 	for _, s := range append(validFleetCommands(), hostileFleetCommands()...) {
 		f.Add(s)

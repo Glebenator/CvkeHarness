@@ -16,7 +16,6 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// readFixture is a fake home with protected state next to an ordinary tree.
 type readFixture struct {
 	home, work string
 	cfg        ReadConfig
@@ -166,7 +165,6 @@ func TestFileReadOutputCapAndMasking(t *testing.T) {
 	f := newReadFixture(t)
 	f.cfg.OutputBytes = 1024
 	key := "AKIAABCDEFGHIJKLMNOP"
-	// Place the key so it straddles the output cap.
 	writeFile(t, filepath.Join(f.work, "big.log"), strings.Repeat("x", 950)+key+strings.Repeat("y", 5000))
 	writeFile(t, filepath.Join(f.work, "small.env.txt"), "aws_key="+key+"\n")
 	tool := newTool(t, NewFileRead, f.cfg)
@@ -249,8 +247,6 @@ func newTool(t *testing.T, ctor func(ReadConfig) (Tool, error), cfg ReadConfig) 
 	return tool
 }
 
-// A symlink in the working directory that resolves to a credential file
-// elsewhere is refused without naming the resolved file.
 func TestProtectedRefusalNeverNamesTheResolvedFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges")
@@ -284,9 +280,6 @@ func TestProtectedRefusalNeverNamesTheResolvedFile(t *testing.T) {
 	}
 }
 
-// Token-bearing startup files and git configuration are refused by the
-// typed reads exactly as the shell classifier refuses reading them; the
-// other startup files (units, hooks) are readable, as in the shell (I7a).
 func TestStartupFilesAndVCSInternalsMatchTheShell(t *testing.T) {
 	f := newReadFixture(t)
 	for _, rel := range []string{".zshrc", ".bashrc", ".profile", ".zshenv", ".gitconfig", ".bash_aliases"} {

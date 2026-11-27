@@ -5,15 +5,15 @@ import "testing"
 func TestFoldName(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"id_rsa", "id_rsa"}, {"ID_RSA", "id_rsa"},
-		{"id_rſa", "id_rsa"},                      // long s
-		{".pgpaßs", ".pgpasss"},                   // sharp s folds to ss
-		{"ẞ", "ss"},                               // capital sharp s
-		{"Key", "key"},                            // Kelvin sign
-		{"Ångstrom", "ångstrom"},                  // Angstrom sign
-		{".git-credentialﬆ", ".git-credentialst"}, // st ligature
+		{"id_rſa", "id_rsa"},
+		{".pgpaßs", ".pgpasss"},
+		{"ẞ", "ss"},
+		{"Key", "key"},
+		{"Ångstrom", "ångstrom"},
+		{".git-credentialﬆ", ".git-credentialst"},
 		{"ﬅ", "st"}, {"ﬀﬁﬂﬃﬄ", "fffiflffiffl"},
-		{"．ｓｓｈ", ".ssh"}, // fullwidth
-		{"é", "é"},      // NFD composes
+		{"．ｓｓｈ", ".ssh"},
+		{"é", "é"},
 		{"café", "café"},
 	} {
 		if got := FoldName(tc.in); got != tc.want {

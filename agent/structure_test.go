@@ -128,8 +128,6 @@ func isShellExecutionRun(fn *types.Func) bool {
 		named.Obj().Pkg().Path() == modulePath+"/internal/shell"
 }
 
-// lookupType finds a named type in a package that from imports (directly
-// or transitively).
 func lookupType(t *testing.T, from *packages.Package, path, name string) types.Type {
 	t.Helper()
 	seen := map[*types.Package]bool{}

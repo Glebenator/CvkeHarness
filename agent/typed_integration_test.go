@@ -37,9 +37,7 @@ esac
 `, strings.Repeat("a", 32), filepath.Join(f.work, "restarted"), strings.Repeat("b", 32), filepath.Join(f.work, "restarted")))
 		svc, err := tools.NewServiceManage(tools.ServiceManageConfig{
 			GOOS: "linux", Host: f.opts.Host, Authority: f.auth, TrustedPath: []string{filepath.Join(f.home, "bin")},
-			SudoArgv: fakeElevation,
-			// The fake systemctl is a shell script; its deadlines must not
-			// depend on machine load.
+			SudoArgv:       fakeElevation,
 			CommandTimeout: 10 * time.Minute, VerifyTimeout: 10 * time.Minute, QueryTimeout: 10 * time.Minute,
 		})
 		if err != nil {
@@ -130,10 +128,6 @@ esac
 				say("compose done"),
 			}
 			f.run(t, f.agent(t), "update shop")
-			// plan asks registries for digests (network.outbound), so it is
-			// not a verified read: approved at Tier 1 like the update. Its
-			// structured summary does not taint the session, so the stateless
-			// update stays at Tier 1.
 			checkPlanOutcome(t, f, compose.Name(), "shop/db", "verified running and healthy", applied, drift, approval.Tier1, approval.Tier1)
 		})
 	}
@@ -224,10 +218,8 @@ func armDrift(t *testing.T, f *fixture, tool tools.Tool, raw string, drift bool,
 	}
 	f.broker.decide = func(req approval.Request) approval.Outcome {
 		if before, err := tool.(tools.Reviewer).Review(t.Context(), json.RawMessage(raw)); err != nil || before.PlanDigest != req.Card.PlanDigest {
-			return approval.Approved // an earlier step's approval
+			return approval.Approved
 		}
-		// A preview from another caller must never substitute its plan for
-		// the first caller's approval, even for byte-identical arguments.
 		change()
 		newCard, err := tool.(tools.Reviewer).Review(t.Context(), json.RawMessage(raw))
 		if err != nil || req.Card.PlanDigest == newCard.PlanDigest {
@@ -237,8 +229,6 @@ func armDrift(t *testing.T, f *fixture, tool tools.Tool, raw string, drift bool,
 	}
 }
 
-// checkPlanOutcome checks the approvals (tiers, the planned mutation's
-// last) and the planned mutation's outcome.
 func checkPlanOutcome(t *testing.T, f *fixture, name, subject, result, marker string, drift bool, tiers ...approval.Tier) {
 	t.Helper()
 	status := ToolOK

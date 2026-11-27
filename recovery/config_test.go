@@ -9,7 +9,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// document mirrors how config.yaml embeds the section.
 type document struct {
 	Recovery *Config `yaml:"recovery"`
 }
@@ -41,8 +40,6 @@ const validSection = `recovery:
     limits: {max_hosts: 2, max_files: 10, max_bytes: 1024, max_services: 1, max_repair_attempts: 1, max_age_seconds: 60}
 `
 
-// Static recovery settings are validated when the section is decoded, not
-// first when an engine is opened.
 func TestConfigValidatedWhenDecoded(t *testing.T) {
 	cfg, err := decodeDocument(t, validSection)
 	if err != nil || cfg == nil || len(cfg.Services) != 1 || cfg.Services[0].ContentDirectories[0] != "/srv/www" {

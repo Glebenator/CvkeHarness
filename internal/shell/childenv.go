@@ -14,22 +14,6 @@ func sshArgv(argv []string) []string {
 	return append(fixed, argv[1:]...)
 }
 
-// gitOverrides neutralise every program a repository, the user's config or
-// an attribute could make an admitted read verb start. They are passed as
-// -c arguments (honoured by every git) and as GIT_CONFIG_* variables (git
-// 2.31+, inherited by any child git). Repository configuration cannot win
-// over either.
-//
-// The diff-capable verbs additionally get --no-ext-diff, --no-textconv and
-// --ignore-submodules=all (gitArgv): the flags only bind the process they
-// are given to, and diff.submodule=diff used to make git show spawn a child
-// git diff inside a submodule without them, which ran that submodule's
-// attribute-selected diff driver (S1-09 review C1). With submodules ignored
-// and diff.submodule=short no child diff is started at all.
-//
-// diff.external is deliberately not overridden: an empty value makes a
-// child diff try to execute "" on an ordinary repository, and --no-ext-diff
-// already disables it for the only diff that runs.
 var gitOverrides = [][2]string{
 	{"core.fsmonitor", "false"},
 	{"core.hooksPath", os.DevNull},

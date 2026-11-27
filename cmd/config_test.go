@@ -11,10 +11,6 @@ import (
 	"github.com/glebenator/cvkeharness/config"
 )
 
-// privateTempBase returns a fresh directory whose whole ancestor chain is
-// private, as config requires. The system temp dir qualifies on macOS; on
-// Linux /tmp is shared and sticky, so fall back to a throwaway directory in
-// the user's home (never ~/.cvkeharness itself), removed afterwards.
 func privateTempBase(t *testing.T) string {
 	t.Helper()
 	if base := t.TempDir(); chainIsPrivate(base) {
@@ -95,7 +91,6 @@ env_passthrough: [DOCKER_HOST]
 	if err := os.WriteFile(config.PathIn(cfgDir), []byte(rawYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Even if the env var is set, config show must never resolve or print its secret value.
 	t.Setenv("OPENROUTER_API_KEY", "sk-or-mustneverappearincmdshow0001")
 
 	code, out, errOut := runRootCmd(t, "config", "show")

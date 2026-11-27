@@ -62,7 +62,6 @@ func TestProbeBreakerDurableRunAndTokenCaps(t *testing.T) {
 			if b.OpenUntil == nil || b.LLMRuns != 1 || b.Tokens != 257 || opened != 1 {
 				t.Fatalf("breaker %+v, events %d", b, opened)
 			}
-			// Open the same file through a new store and scheduler.
 			restarted, err := state.Open(s.db.Path())
 			check(t, err)
 			defer restarted.Close()

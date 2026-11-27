@@ -53,22 +53,19 @@ func (l Limits) validate() error {
 }
 
 type Change struct {
-	Action         string `json:"action"` // replace, create, delete
+	Action         string `json:"action"`
 	Path           string `json:"path"`
 	Content        string `json:"content,omitempty"`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
-	Mode           uint32 `json:"mode,omitempty"` // create only; octal permissions encoded as JSON integer
+	Mode           uint32 `json:"mode,omitempty"`
 }
 
 type Request struct {
 	Changes    []Change `json:"changes"`
-	Service    string   `json:"service,omitempty"` // operator-defined NGINX instance
+	Service    string   `json:"service,omitempty"`
 	SSHService string   `json:"ssh_service,omitempty"`
 }
 
-// Fingerprint includes content and the metadata this backend can restore.
-// Unsupported xattrs, ACLs, special mode bits, hardlinks and nonregular files
-// are rejected rather than silently stripped.
 type Fingerprint struct {
 	Exists     bool   `json:"exists"`
 	SHA256     string `json:"sha256,omitempty"`

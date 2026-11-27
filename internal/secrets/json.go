@@ -10,8 +10,6 @@ func looksLikeJSON(s string) bool {
 	return len(first) > 0 && strings.IndexByte(`[{"-0123456789tfn`, first[0]) >= 0 && json.Valid([]byte(s))
 }
 
-// Walk the lexical tokens of valid JSON. Mask decoded strings so escapes
-// cannot hide a credential, and keep untouched spelling and whitespace.
 func maskJSON(s string, snapshot *literalSet) string {
 	protected := jsonSiblingValues(s)
 	var out replacements
@@ -47,8 +45,6 @@ func maskJSON(s string, snapshot *literalSet) string {
 	return out.finish(s)
 }
 
-// Index sensitive value members by object, including when value comes
-// before name or key. Walk each string once without rescanning children.
 func jsonSiblingValues(s string) map[int]bool {
 	type object struct {
 		sensitive bool
@@ -106,7 +102,6 @@ func maskJSONString(s string, isKey bool, snapshot *literalSet) string {
 	if snapshot.contains(s) {
 		return redacted
 	}
-	// Logs and transcripts can hold complete JSON objects in string fields.
 	trimmed := strings.TrimLeft(s, " \t\r\n")
 	if !isKey && len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid([]byte(s)) {
 		return maskJSON(s, snapshot)

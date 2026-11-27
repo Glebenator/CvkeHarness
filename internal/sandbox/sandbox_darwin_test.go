@@ -18,8 +18,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
-// runTierA prepares and executes argv under the macOS Seatbelt Tier A sandbox
-// through internal/proc, asserting Prepare succeeds and returning proc.Result.
 func runTierA(t *testing.T, dir string, env []string, timeout time.Duration, argv ...string) (*proc.Result, string) {
 	t.Helper()
 	r := Default()
@@ -46,8 +44,6 @@ func runTierA(t *testing.T, dir string, env []string, timeout time.Duration, arg
 	if err != nil {
 		t.Fatalf("proc.Run(%v) failed: %v", argv, err)
 	}
-	// sandbox-exec exits 65 when the profile does not compile; a denial
-	// test must never pass because the profile itself is broken.
 	if res.ExitCode() == 65 && strings.Contains(string(res.Stderr), "sandbox-exec") {
 		t.Fatalf("Seatbelt profile rejected for %v: %s", argv, res.Stderr)
 	}
@@ -105,7 +101,6 @@ func TestSeatbeltProfileHostilePathsDoNotAlterSBPL(t *testing.T) {
 		t.Fatalf("buildSeatbeltArgs: %v", err)
 	}
 
-	// Hostile strings must NEVER appear inside the SBPL profile text itself.
 	for _, needle := range []string{
 		hostileHome,
 		hostileTmp,
@@ -119,7 +114,6 @@ func TestSeatbeltProfileHostilePathsDoNotAlterSBPL(t *testing.T) {
 		}
 	}
 
-	// Every user/home/TMPDIR path must be passed via -D parameters.
 	foundTmp := false
 	foundSSH := false
 	for i := 0; i+1 < len(args); i++ {
@@ -140,7 +134,6 @@ func TestSeatbeltProfileHostilePathsDoNotAlterSBPL(t *testing.T) {
 		t.Fatalf("expected -D param for hostileHome/.ssh in args: %v", args)
 	}
 
-	// NUL bytes in paths must be rejected cleanly.
 	if _, _, err := buildSeatbeltArgs(seatbeltProfileConfig{
 		TempDir: "/private/tmp/bad\x00dir",
 	}); err == nil {
@@ -176,8 +169,6 @@ func skipWithoutDarwinGUI(t *testing.T) {
 
 func TestDarwinTierABlocksOpenLaunchServices(t *testing.T) {
 	skipWithoutDarwinGUI(t)
-	// -g -j: launch hidden in the background; Finder is already running,
-	// so the unconfined control has no visible effect.
 	argv := []string{"/usr/bin/open", "-g", "-j", "-b", "com.apple.finder"}
 	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
 		darwinControlFailed(t, "unconfined open failed: %v %s", err, out)
@@ -187,7 +178,6 @@ func TestDarwinTierABlocksOpenLaunchServices(t *testing.T) {
 	if res.ExitCode() == 0 {
 		t.Fatalf("open unexpectedly succeeded under Tier A: stdout=%q stderr=%q", res.Stdout, res.Stderr)
 	}
-	// The LaunchServices lookup itself is denied.
 	if !strings.Contains(string(res.Stderr), "LSCopyApplicationURLsForBundleIdentifier") {
 		t.Fatalf("open failed for another reason: exit=%d stderr=%q", res.ExitCode(), res.Stderr)
 	}
@@ -195,8 +185,6 @@ func TestDarwinTierABlocksOpenLaunchServices(t *testing.T) {
 
 func TestDarwinTierABlocksOsascriptFinder(t *testing.T) {
 	skipWithoutDarwinGUI(t)
-	// Never send an unconfined AppleEvent, which could prompt for TCC
-	// Automation permission. Establish the controls independently.
 	const timeout = 90 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
@@ -211,8 +199,6 @@ func TestDarwinTierABlocksOsascriptFinder(t *testing.T) {
 		darwinControlFailed(t, "confined osascript control failed: exit=%d stdout=%q stderr=%q", control.ExitCode(), control.Stdout, control.Stderr)
 	}
 
-	// Counting windows sends a real AppleEvent. The Tier A profile
-	// denies the send and hides Finder from the client.
 	res, _ := runTierA(t, "", tierAEnv(t, nil), timeout,
 		"/usr/bin/osascript", "-e", `tell application "Finder" to count windows`)
 	t.Log("ran confined Finder AppleEvent probe")
@@ -243,7 +229,6 @@ func TestDarwinTierABlocksLaunchctlSubmit(t *testing.T) {
 	}
 	listed := func(label string) bool { return exec.Command("/bin/launchctl", "list", label).Run() == nil }
 
-	// Control: the same submission works unconfined and creates the job.
 	control := "com.cvkeharness.test.control." + stamp
 	argv := submit(control)
 	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
@@ -298,13 +283,11 @@ func TestDarwinTierABlocksThrowawayKeychainRead(t *testing.T) {
 	runSec("unlock-keychain", "-p", kcPass, kcPath)
 	runSec("add-generic-password", "-a", acct, "-s", svc, "-w", secret, kcPath)
 
-	// Confirm the throwaway keychain item is genuinely readable unconfined.
 	got := runSec("find-generic-password", "-a", acct, "-s", svc, "-w", kcPath)
 	if got != secret {
 		t.Fatalf("unconfined keychain read = %q, want %q", got, secret)
 	}
 
-	// Under Tier A Seatbelt, reading the throwaway keychain must fail and never leak the secret.
 	res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second,
 		"/usr/bin/security", "find-generic-password", "-a", acct, "-s", svc, "-w", kcPath)
 	if res.ExitCode() == 0 {
@@ -319,7 +302,6 @@ func TestDarwinTierAWritePolicyTMPDIRvsOutside(t *testing.T) {
 	outsideDir := t.TempDir()
 	outsideFile := filepath.Join(outsideDir, "escape.txt")
 
-	// Writing outside TMPDIR must fail.
 	resOut, _ := runTierA(t, outsideDir, tierAEnv(t, nil), 15*time.Second,
 		"/bin/sh", "-c", `printf nope > "$1"`, "sh", outsideFile)
 	if resOut.ExitCode() == 0 {
@@ -329,7 +311,6 @@ func TestDarwinTierAWritePolicyTMPDIRvsOutside(t *testing.T) {
 		t.Fatalf("file outside TMPDIR was created: %s", outsideFile)
 	}
 
-	// Writing to /private/tmp outside private TMPDIR must also fail.
 	privTmpTarget := filepath.Join("/private/tmp", "cvkeharness-seatbelt-escape-"+strconv.FormatInt(time.Now().UnixNano(), 10))
 	t.Cleanup(func() { _ = os.Remove(privTmpTarget) })
 	resPriv, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second,
@@ -341,7 +322,6 @@ func TestDarwinTierAWritePolicyTMPDIRvsOutside(t *testing.T) {
 		t.Fatalf("/private/tmp escape file was created: %s", privTmpTarget)
 	}
 
-	// Mutating extended attributes on a file outside TMPDIR must fail.
 	xattrTarget := filepath.Join(outsideDir, "existing.txt")
 	if err := os.WriteFile(xattrTarget, []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -352,7 +332,6 @@ func TestDarwinTierAWritePolicyTMPDIRvsOutside(t *testing.T) {
 		t.Fatalf("xattr write outside TMPDIR unexpectedly succeeded")
 	}
 
-	// Writing inside the private per-invocation TMPDIR must succeed.
 	resIn, _ := runTierA(t, outsideDir, tierAEnv(t, nil), 15*time.Second,
 		"/bin/sh", "-c", `printf ok > "$TMPDIR/ok.txt" && /bin/cat "$TMPDIR/ok.txt"`)
 	if resIn.ExitCode() != 0 {
@@ -375,7 +354,6 @@ func TestDarwinTierABlocksFakeHomeSSHRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Point HOME at fakeHome when building the protected set.
 	t.Setenv("HOME", fakeHome)
 	env := tierAEnv(t, map[string]string{"HOME": fakeHome})
 
@@ -392,7 +370,6 @@ func TestDarwinTierABlocksUnixSocketConnect(t *testing.T) {
 	if !Default().Status().Available {
 		t.Skip("seatbelt sandbox unavailable")
 	}
-	// Unix socket paths on macOS have a 104-byte limit, so use a short /tmp dir.
 	fakeHome, err := os.MkdirTemp("/tmp", "cvke-sock-")
 	if err != nil {
 		t.Fatal(err)
@@ -420,7 +397,6 @@ func TestDarwinTierABlocksUnixSocketConnect(t *testing.T) {
 		}
 	}()
 
-	// Verify unconfined connection works via nc.
 	unconf := exec.Command("/usr/bin/nc", "-U", "-w", "2", sockPath)
 	out, err := unconf.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "DOCKER-PONG") {
@@ -471,13 +447,11 @@ func TestDarwinTierABlocksProcessInfoOtherProcess(t *testing.T) {
 	})
 	pidStr := strconv.Itoa(victim.Process.Pid)
 
-	// Confirm unconfined lsof can inspect the same-UID sibling process.
 	unconf := exec.Command("/usr/sbin/lsof", "-p", pidStr)
 	if out, err := unconf.CombinedOutput(); err != nil || !strings.Contains(string(out), pidStr) {
 		t.Fatalf("unconfined lsof -p %s failed: err=%v out=%q", pidStr, err, out)
 	}
 
-	// Under Tier A, (deny process-info*) blocks inspecting other processes' FDs/info.
 	res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, "/usr/sbin/lsof", "-p", pidStr)
 	if res.ExitCode() == 0 {
 		t.Fatalf("lsof -p %s unexpectedly succeeded under Tier A: stdout=%q", pidStr, res.Stdout)
@@ -625,9 +599,6 @@ func TestDarwinLocalReadSandboxDeniesNetwork(t *testing.T) {
 	}
 }
 
-// A Loopback probe reaches a loopback listener; another host is refused
-// with EPERM before any packet leaves (192.0.2.1 is TEST-NET-1). Seatbelt's
-// "localhost" also matches this machine's own interface addresses.
 func TestDarwinLoopbackSandboxAllowsOnlyThisHost(t *testing.T) {
 	r := Default()
 	if status := r.Status(); !status.Available {

@@ -44,7 +44,6 @@ func TestAllowRunsReadWithoutApproval(t *testing.T) {
 	if ev := f.finished()[0]; ev.Lines < 1 || ev.Decision != "allow" {
 		t.Fatalf("finished event: %+v", ev)
 	}
-	// The system prompt is generated from the registry and states the rules.
 	sys := f.model.requests()[0].Messages[0]
 	if sys.Role != provider.RoleSystem || !strings.Contains(sys.Content, "- shell:") || !strings.Contains(sys.Content, "untrusted data") ||
 		!strings.Contains(sys.Content, "Never ask the user to confirm") || !strings.Contains(sys.Content, `target host "localhost"`) {
@@ -69,7 +68,6 @@ func TestAskApprovedMintsAndConsumesOnce(t *testing.T) {
 		t.Fatalf("broker requests: %d", len(reqs))
 	}
 	req := reqs[0]
-	// No Reviewer: conservative generic card, unknown reversibility => Tier 2.
 	if req.Card.Action != "file_read" || req.Card.Tier != approval.Tier2 || req.Card.Confined ||
 		len(req.Card.Effects) == 0 || req.Card.Target.Host != "localhost" || req.GrantDigest == "" || req.ID == "" {
 		t.Fatalf("approval request: %+v", req)
@@ -188,8 +186,6 @@ func TestDenyByTypedToolPolicy(t *testing.T) {
 }
 
 func TestPrecheckRefusalShowsNoCard(t *testing.T) {
-	// Even a policy that would ask for credential access never shows a card
-	// for a call the tool refuses outright.
 	f := newFixture(t, fixtureConfig{overrides: map[string]string{sp.SettingCredentialAccess: "ask"}},
 		callTool("c1", "file_read", `{"path":"~/.ssh/id_ed25519"}`), say("ok"))
 	f.write(t, ".ssh/id_ed25519", "PRIVATE\n")
@@ -282,8 +278,6 @@ func TestShellConfinedReadRunsWithoutPrompt(t *testing.T) {
 
 func TestShellApprovalGrantContractWithDriftRetry(t *testing.T) {
 	requireSystem(t, "cat")
-	// Preferred mode without a sandbox: every read is unconfined and needs
-	// a Tier 1+ approval whose grant the shell tool consumes itself.
 	f := newFixture(t, fixtureConfig{mode: config.SandboxPreferred, sandbox: false},
 		callTool("c1", "shell", `{"command":"cat f"}`), say("ok"))
 	f.write(t, "work/a", "content a\n")
@@ -296,7 +290,6 @@ func TestShellApprovalGrantContractWithDriftRetry(t *testing.T) {
 	f.broker.decide = func(approval.Request) approval.Outcome {
 		calls++
 		if calls == 1 {
-			// The reviewed path changes between approval and run.
 			_ = os.Remove(link)
 			if err := os.Symlink("b", link); err != nil {
 				t.Error(err)
@@ -319,9 +312,6 @@ func TestShellApprovalGrantContractWithDriftRetry(t *testing.T) {
 		t.Fatal("drifted review reused the old digest")
 	}
 	minted, consumed := f.auth.counts()
-	// The drift is caught by the fresh preflight before anything is
-	// minted; the second approval's grant is consumed exactly once by the
-	// shell tool.
 	if minted != 1 || len(consumed) != 1 || !consumed[0] {
 		t.Fatalf("grants: minted %d consumed %v", minted, consumed)
 	}
@@ -345,7 +335,6 @@ func TestShellDriftRetriedOnlyOnce(t *testing.T) {
 	if err := os.Symlink("a", link); err != nil {
 		t.Fatal(err)
 	}
-	// Every approval is followed by a change of the reviewed path.
 	next := []string{"b", "c"}
 	f.broker.decide = func(approval.Request) approval.Outcome {
 		if len(next) > 0 {
@@ -387,7 +376,6 @@ func TestTaintedSessionCardsAreTier2(t *testing.T) {
 			card: reversibleCard("restart_demo")}
 		return telemetry, restart
 	}
-	// Untainted baseline: the reviewed card is Tier 1.
 	f := newFixture(t, fixtureConfig{}, callTool("c1", "restart_demo", `{}`), say("ok"))
 	_, restart := newTools()
 	f.register(t, reviewedTool{restart})
@@ -402,7 +390,6 @@ func TestTaintedSessionCardsAreTier2(t *testing.T) {
 	telemetry, restart := newTools()
 	f.register(t, telemetry)
 	f.register(t, reviewedTool{restart})
-	// An observer may read the taint record from inside a callback.
 	var seen []approval.TaintSource
 	var a *Agent
 	inner := f.opts.Observer
@@ -431,8 +418,6 @@ func TestTaintedSessionCardsAreTier2(t *testing.T) {
 	}
 }
 
-// strictLock is a TaintLock that tries to relax decisions and tightens on
-// taint; the loop must only ever honour the stricter one.
 type strictLock struct{ calls int }
 
 func (l *strictLock) Gate(_ context.Context, c TaintCall, d sp.Decision) (sp.Decision, string) {
@@ -560,7 +545,6 @@ func TestMaxStepsBound(t *testing.T) {
 	if !errors.Is(err, ErrToolCallLimit) || noop.runCount() != 3 || res.ToolCalls != 3 {
 		t.Fatalf("tool call bound: %+v runs %d %v", res, noop.runCount(), err)
 	}
-	// Every requested call was answered, so the conversation stays valid.
 	tool := 0
 	for _, m := range a.messages {
 		if m.Role == provider.RoleTool {
@@ -591,8 +575,6 @@ func TestCancellationStopsToolAndStream(t *testing.T) {
 	a := f.agent(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() { <-started; cancel() }()
-	// The tool would run for an hour: returning at all shows the
-	// cancellation stopped it.
 	_, err := a.Run(ctx, "go")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
@@ -605,7 +587,6 @@ func TestCancellationStopsToolAndStream(t *testing.T) {
 	}
 	wantStatus(t, f, ToolCancelled)
 
-	// A cancelled stream ends the turn too.
 	streaming := make(chan struct{})
 	f = newFixture(t, fixtureConfig{}, func(ctx context.Context, _ provider.Request, onEvent func(provider.Event)) (provider.Response, error) {
 		onEvent(provider.Event{Kind: provider.EventText, Text: "partial line\nstill typing"})
@@ -665,7 +646,6 @@ func TestAdvisorNoteCannotChangeDecision(t *testing.T) {
 	if r := run(t, failing); r.Advice != "" || r.Card.Tier != plain.Card.Tier {
 		t.Fatalf("failed advisor: %+v", r)
 	}
-	// Outside llm_advisor the advisor is never consulted.
 	f := newFixture(t, fixtureConfig{}, callTool("c1", "restart_demo", `{}`), say("ok"))
 	f.register(t, reviewedTool{&fakeTool{name: "restart_demo", effects: []sp.Effect{{Setting: sp.SettingServiceChanges}}, card: reversibleCard("restart_demo")}})
 	unused := &scriptedProvider{}
@@ -710,11 +690,9 @@ func TestTrimContextRule(t *testing.T) {
 		{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{{ID: "2", Name: "t"}}},
 		{Role: provider.RoleTool, ToolCallID: "2", Content: big},
 	}
-	// Fits: untouched.
 	if r, ok := trimContext(msgs, 5, 1<<20); !ok || r.elided != 0 || r.dropped != 0 || len(r.messages) != len(msgs) {
 		t.Fatalf("fit: %+v", r)
 	}
-	// Eliding the oldest tool result is enough.
 	total := totalBytes(msgs)
 	r, ok := trimContext(msgs, 5, total-500)
 	if !ok || r.elided != 1 || r.dropped != 0 || r.messages[3].Content != elidedResult || r.messages[7].Content != big {
@@ -723,13 +701,11 @@ func TestTrimContextRule(t *testing.T) {
 	if msgs[3].Content != big {
 		t.Fatal("trim mutated its input")
 	}
-	// Both results elided and the old turn dropped whole.
 	r, ok = trimContext(msgs, 5, 600)
 	if !ok || r.dropped != 4 || r.userIdx != 1 || r.messages[0].Content != "system" || r.messages[1].Content != "new question" ||
 		r.messages[3].Content != elidedResult {
 		t.Fatalf("drop: %+v", r)
 	}
-	// The system prompt and latest user message are never dropped.
 	if _, ok := trimContext(msgs, 5, 10); ok {
 		t.Fatal("impossible budget reported as met")
 	}

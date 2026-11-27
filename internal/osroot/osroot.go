@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 )
 
-// Home returns os.UserHomeDir cleaned; a relative home is an error.
 func Home() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -21,7 +20,6 @@ func Home() (string, error) {
 	return Abs(home)
 }
 
-// Abs returns p cleaned, or an error when it is not absolute.
 func Abs(p string) (string, error) {
 	if !filepath.IsAbs(p) {
 		return "", errors.New("not an absolute path: " + p)
@@ -29,5 +27,4 @@ func Abs(p string) (string, error) {
 	return filepath.Clean(p), nil
 }
 
-// TempDir returns os.TempDir cleaned.
 func TempDir() string { return filepath.Clean(os.TempDir()) }

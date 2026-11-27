@@ -13,42 +13,27 @@ import (
 	"strings"
 )
 
-// Kinds of NGINX references outside the config's includes.
 const (
-	refCertificate = "certificate" // certificates, keys, password and htpasswd files
-	refContent     = "content"     // root/alias directories
-	refLog         = "log"         // access/error log files
-	refSocket      = "socket"      // upstream unix sockets
+	refCertificate = "certificate"
+	refContent     = "content"
+	refLog         = "log"
+	refSocket      = "socket"
 )
 
-// nginxRef is one reference the grammar admitted lexically.
 type nginxRef struct {
 	Kind, Path string
 }
 
-// ServiceReference binds a file, directory or socket a reviewed config
-// points NGINX at (other than its includes) to what it resolved to when the
-// plan was prepared. The grammar's checks are lexical; NGINX opens these by
-// pathname, so verifyServiceIdentity resolves each one again before NGINX
-// validates or reloads the configuration and refuses any change.
 type ServiceReference struct {
 	Kind     string `json:"kind"`
 	Path     string `json:"path"`
 	Resolved string `json:"resolved"`
-	// Device and Inode identify the anchor: the certificate file or content
-	// directory itself, or the directory holding a log file or socket (logs
-	// rotate and sockets are re-created).
-	Device uint64 `json:"device"`
-	Inode  uint64 `json:"inode"`
+	Device   uint64 `json:"device"`
+	Inode    uint64 `json:"inode"`
 }
 
-// referenceOwnerOK reports a directory owner the executor trusts: root or
-// the executor's own account. Anyone else could rename entries inside.
 var referenceOwnerOK = func(uid uint32) bool { return uid == 0 || int64(uid) == int64(os.Geteuid()) }
 
-// trustedOwnerUIDs resolves a service's trusted_owners (see NGINXService)
-// to uids. A name the host cannot resolve is an error: the reference it
-// would admit is refused rather than silently judged without it.
 func trustedOwnerUIDs(owners []string) (map[uint32]bool, error) {
 	uids := map[uint32]bool{}
 	for _, o := range owners {
@@ -69,8 +54,6 @@ func trustedOwnerUIDs(owners []string) (map[uint32]bool, error) {
 	return uids, nil
 }
 
-// resolveReferences resolves refs (deduplicated, in a stable order) and
-// verifies each one; see resolveReference.
 func resolveReferences(s NGINXService, refs []nginxRef) ([]ServiceReference, error) {
 	seen := map[nginxRef]bool{}
 	var unique []nginxRef
@@ -97,8 +80,6 @@ func resolveReferences(s NGINXService, refs []nginxRef) ([]ServiceReference, err
 	return out, nil
 }
 
-// verifyReferences resolves every reviewed reference again and refuses a
-// different resolution, anchor identity or trust.
 func verifyReferences(s NGINXService, refs []ServiceReference) error {
 	for _, want := range refs {
 		got, err := resolveReference(s, nginxRef{want.Kind, want.Path})
@@ -112,20 +93,6 @@ func verifyReferences(s NGINXService, refs []ServiceReference) error {
 	return nil
 }
 
-// resolveReference resolves r through every symlink and requires:
-//   - the resolved location to lie inside one of the operator's resolved
-//     directories for its kind (a certificate may also be in the service
-//     prefix; a socket must be exactly a configured socket), so a symlink
-//     such as Let's Encrypt's live/ -> archive/ is followed but may not
-//     leave the allowed directories;
-//   - every directory from that allowed directory down to the reference to
-//     be owned by root or the executor (or, for sockets and content, an
-//     account in the service's trusted_owners) and not group- or
-//     world-writable;
-//   - certificates to be existing regular files that are not group- or
-//     world-writable, content to be an existing directory, a log to be a
-//     regular file or not exist yet, a socket to be a socket or not exist
-//     yet (its directory must exist).
 func resolveReference(s NGINXService, r nginxRef) (ServiceReference, error) {
 	var allowed []string
 	switch r.Kind {
@@ -199,8 +166,6 @@ func resolveReference(s NGINXService, r nginxRef) (ServiceReference, error) {
 			return ServiceReference{}, fmt.Errorf("NGINX upstream %s is not a socket", r.Path)
 		}
 	}
-	// The trusted tree: the allowed directory down to the anchor's
-	// directory (the anchor itself when it is a directory).
 	last := anchor
 	if r.Kind == refCertificate {
 		last = filepath.Dir(anchor)
@@ -222,9 +187,6 @@ func resolveReference(s NGINXService, r nginxRef) (ServiceReference, error) {
 	return ServiceReference{Kind: r.Kind, Path: r.Path, Resolved: resolved, Device: key.dev, Inode: key.ino}, nil
 }
 
-// resolveLeaf resolves p through every symlink. A missing final component
-// resolves through its directory, which must exist; a dangling symlink is
-// refused. fi describes the resolved file, nil when it does not exist.
 func resolveLeaf(p string) (string, os.FileInfo, error) {
 	resolved, err := filepath.EvalSymlinks(p)
 	if err == nil {
@@ -244,10 +206,6 @@ func resolveLeaf(p string) (string, os.FileInfo, error) {
 	return filepath.Join(dir, filepath.Base(p)), nil, nil
 }
 
-// trustedTree requires every directory from root down to last (both
-// resolved, last inside or equal to root) to be a real directory owned by
-// root, the executor or an extra trusted uid, and not group- or
-// world-writable.
 func trustedTree(root, last string, extra map[uint32]bool) error {
 	if !within(last, root) {
 		return fmt.Errorf("%s is outside %s", last, root)

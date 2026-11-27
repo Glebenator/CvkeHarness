@@ -99,7 +99,6 @@ func TestTUISessionWiringAndRender(t *testing.T) {
 	})
 
 	code, _, stderr := runWithStdin(t, "", "tui", "--workdir", work)
-	// M1: the TUI labels the machine exactly as "run" does.
 	if capturedStatus.Target.Host != localHostName() || capturedStatus.Target.Verified {
 		t.Errorf("status target = %+v, want host %q, unverified", capturedStatus.Target, localHostName())
 	}

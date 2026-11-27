@@ -12,8 +12,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
-// On Unix a POSIX mutation is classified, reaches the broker and is
-// skipped without a terminal.
 func TestRunCommandShellMutationSkippedWithoutTerminal(t *testing.T) {
 	if r, err := proc.Resolve("rm"); err != nil || !r.SystemOwned {
 		t.Skip("system-owned rm unavailable")

@@ -2,11 +2,6 @@ package securitypolicy
 
 import "strconv"
 
-// bundleRevision is folded into the policy hash. Bump a profile's revision
-// only when its shipped defaults change meaning (for example a decision is
-// loosened or tightened). That is the one case where an operator's unchanged
-// config should trip the policy-change tripwire on upgrade; classifier
-// changes, catalogue reordering and cosmetic edits must never bump it.
 var bundleRevision = map[Profile]int{
 	ProfileExtraStrict: 1,
 	ProfileReasonable:  1,
@@ -28,14 +23,6 @@ const (
 	deny  = DecisionDeny
 )
 
-// bundleValues returns a fresh copy of every profile's full value set.
-//
-// remote.read follows commands.read (allow) in every profile except
-// extra_strict, where it is ask: local reads run inside the Tier A sandbox,
-// whereas a remote read runs unconfined on another host with the operator's
-// SSH credentials, and extra_strict already gates all outbound network. The
-// remote.read effect covers the SSH connection itself, so the classifier must
-// not also emit network.outbound for it.
 func bundleValues() map[Profile]map[string]string {
 	reasonable := bundle(map[string]Decision{
 		SettingReadCommands:        allow,
@@ -82,8 +69,6 @@ func bundleValues() map[Profile]map[string]string {
 			SettingCredentialAccess:    deny,
 		}, limits{true, true, 4096, 4, 15, 4096, AllowedChangesAsk}),
 		ProfileReasonable: reasonable,
-		// The advisor changes how a human reviews an ask, never the policy:
-		// its values are exactly reasonable's.
 		ProfileLLMAdvisor: copyValues(reasonable),
 		ProfileLessStrict: bundle(map[string]Decision{
 			SettingReadCommands:        allow,

@@ -59,7 +59,6 @@ const (
 	Untrusted  Trust = "untrusted"
 )
 
-// Target is an operator-enrolled identity. ID and Environment are immutable.
 type Target struct {
 	ID          string `json:"target_id"`
 	Environment string `json:"environment"`
@@ -78,9 +77,7 @@ type TargetInspection struct {
 	Target
 	MACValid bool `json:"mac_valid"`
 	Usable   bool `json:"usable"`
-	// Sealed reports that the target's item set passed its integrity check;
-	// filled by Store.Targets.
-	Sealed bool `json:"sealed"`
+	Sealed   bool `json:"sealed"`
 }
 
 type Source string
@@ -112,13 +109,9 @@ type Item struct {
 	MAC         string     `json:"mac"`
 }
 
-// Inspection preserves stored fields, including invalid claims, for operator
-// diagnostics. Live and the effective classifications are the assessed values.
 type Inspection struct {
 	Item
-	MACValid bool `json:"mac_valid"`
-	// TargetSealed reports that the item's target passed its integrity
-	// check (the sealed set of the target's items).
+	MACValid        bool   `json:"mac_valid"`
 	TargetSealed    bool   `json:"target_sealed"`
 	Live            bool   `json:"live"`
 	Reason          string `json:"reason"`
@@ -131,9 +124,7 @@ type WriteRequest struct {
 	Kind       Kind
 	Text       string
 	Provenance Provenance
-	// Demote is set by the session taint tracker. A non-empty provenance
-	// taint also demotes the write, regardless of this flag.
-	Demote bool
+	Demote     bool
 }
 
 type WriteResult struct {
@@ -166,7 +157,6 @@ var (
 	itemID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
-// ValidateText checks the model-facing body bounds before policy evaluation.
 func ValidateText(s string) error {
 	if len(s) > MaxBodyBytes || !utf8.ValidString(s) || strings.TrimSpace(termui.Sanitize(s)) == "" {
 		return errors.New("memory: text must be non-empty valid UTF-8 within 4096 bytes")

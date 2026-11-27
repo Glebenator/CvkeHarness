@@ -12,15 +12,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config is the operator-authored recovery: section of config.yaml. Model
-// tool arguments can never widen roots or raise impact budgets. An empty
-// root list disables file preparation and application. Zero budget fields
-// select DefaultLimits.
-//
-// The section is validated when it is decoded (UnmarshalYAML runs
-// Validate), so a configuration the engine would refuse fails to load
-// rather than at first use. Checks that need the host (that roots exist,
-// fleet credentials inside the state directory) remain with recovery.New.
 type Config struct {
 	Roots             []string         `yaml:"roots,omitempty"`
 	MaxRepairAttempts int              `yaml:"max_repair_attempts,omitempty"`
@@ -35,10 +26,6 @@ type Config struct {
 	Fleet             FleetConfig      `yaml:"fleet,omitempty"`
 }
 
-// ConfigError is a recovery: section that decodes but fails Validate. Line
-// is the line of the section in the document. It unwraps to the validation
-// error and to a *yaml.TypeError carrying that line, so loaders that only
-// report YAML type errors still point at the section.
 type ConfigError struct {
 	Line int
 	Err  error
@@ -52,8 +39,6 @@ func (e *ConfigError) Unwrap() []error {
 	return []error{e.Err, &yaml.TypeError{Errors: []string{fmt.Sprintf("line %d: invalid recovery settings", e.Line)}}}
 }
 
-// UnmarshalYAML decodes the section with unknown fields refused (the
-// caller's strictness does not reach a custom unmarshaler) and validates it.
 func (c *Config) UnmarshalYAML(node *yaml.Node) error {
 	type plain Config
 	var p plain
@@ -74,9 +59,6 @@ func (c *Config) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// relocate rewrites the line numbers of a type error from the re-encoded
-// section to the document: an unknown field is reported at the line of the
-// first key with that name, anything else at the section.
 func relocate(err error, node *yaml.Node) error {
 	var typeErr *yaml.TypeError
 	if !errors.As(err, &typeErr) {
@@ -114,9 +96,6 @@ func keyLine(n *yaml.Node, name string) int {
 	return 0
 }
 
-// Validate checks the static settings: roots, budgets, NGINX services, SSH
-// services, snapshot targets and fleet transports, with the same rules the
-// engine applies. A nil section is valid (recovery disabled).
 func (c *Config) Validate() error {
 	if c == nil {
 		return nil
@@ -176,7 +155,6 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// cloneServices deep-copies NGINX services, including their reference lists.
 func cloneServices(in []NGINXService) []NGINXService {
 	out := slices.Clone(in)
 	for i := range out {
@@ -189,7 +167,6 @@ func cloneServices(in []NGINXService) []NGINXService {
 	return out
 }
 
-// Clone returns a deep copy.
 func (c *Config) Clone() *Config {
 	if c == nil {
 		return nil
@@ -203,8 +180,6 @@ func (c *Config) Clone() *Config {
 	return &out
 }
 
-// Options builds engine options from c (nil means no recovery section) and
-// the effective policy hash every plan is bound to.
 func (c *Config) Options(policyHash string) Options {
 	l := DefaultLimits()
 	opts := Options{Policy: policyHash, Limits: l}

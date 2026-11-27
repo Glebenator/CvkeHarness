@@ -56,7 +56,6 @@ var (
 	errTargetStore = errors.New("memory: target metadata failed verification; run memory targets")
 )
 
-// Store uses a caller-owned state database and authority.
 type Store struct {
 	db   *state.Store
 	auth authority.Authority
@@ -64,7 +63,6 @@ type Store struct {
 }
 
 type Options struct {
-	// Now defaults to time.Now and must be safe to call concurrently.
 	Now func() time.Time
 }
 
@@ -139,8 +137,6 @@ func (s *Store) loadItem(ctx context.Context, row scanner) (Inspection, error) {
 	return i, err
 }
 
-// The readback catches any write-path masking changes before the transaction
-// commits, including a new secret literal registered between masking and Exec.
 func (s *Store) saveItem(ctx context.Context, tx *state.Tx, i Item) (Inspection, error) {
 	mac, err := s.sign(ctx, itemDomain, i.fields())
 	if err != nil {
@@ -214,7 +210,6 @@ func (s *Store) targets(ctx context.Context, q queryer) ([]TargetInspection, err
 	return targets, rows.Err()
 }
 
-// Targets lists enrolled targets with their record and item-set integrity.
 func (s *Store) Targets(ctx context.Context) ([]TargetInspection, error) {
 	var out []TargetInspection
 	err := s.db.InTx(ctx, func(tx *state.Tx) error {
@@ -284,8 +279,6 @@ func (s *Store) insertTarget(ctx context.Context, tx *state.Tx, t Target) error 
 	return err
 }
 
-// resolveTarget returns a reason for an unresolved or unsafe target and
-// reserves errors for storage/authority failures.
 func (s *Store) resolveTarget(ctx context.Context, tx *state.Tx, ref TargetRef) (TargetInspection, string, error) {
 	if !validEnvironment(ref.Environment) {
 		return TargetInspection{}, "session target requires an explicit environment", nil
@@ -314,8 +307,6 @@ func (s *Store) resolveTarget(ctx context.Context, tx *state.Tx, ref TargetRef) 
 	}
 	var match TargetInspection
 	for _, t := range targets {
-		// An edited label or environment must never turn ambiguity into
-		// an apparent unique match.
 		if !t.Usable {
 			return TargetInspection{}, "target directory failed verification; use a pinned ID", nil
 		}

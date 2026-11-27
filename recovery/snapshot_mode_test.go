@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Finishing an interrupted checkpoint creates (or completes) the checkpoint:
-// forward work, never "restoring prior state". The restore-only entry point
-// refuses it without touching the journal; the classification says so.
 func TestSnapshotRecoveryDistinguishesForwardWork(t *testing.T) {
 	e, root := fixture(t)
 	ctx := context.Background()

@@ -11,12 +11,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// Onboarding text fields only ever hold references to a secret (a variable
-// name, a path, a Keychain item) or plain settings. Each edit is checked
-// on the RAW key text before editTextField strips control characters or
-// truncates, so a key cannot slip in by being pasted after a newline, past
-// the length cap, or onto the end of a pre-filled name.
-
 var (
 	envNameRe      = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
 	keychainPartRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
@@ -47,14 +41,8 @@ func (f onboardField) want() string {
 	}
 }
 
-// secretLike reports whether s must never be stored in a field: a
-// high-confidence secret or a high-entropy token.
 func secretLike(s string) bool { return secrets.PolicyTrigger(s) || looksLikeToken(s) }
 
-// fieldSecretLike is secretLike, except that a URL's path is not checked:
-// path segments name accounts and gateways (a Cloudflare AI Gateway URL
-// carries a 32-hex account ID), while credentials ride in the userinfo or
-// the query.
 func fieldSecretLike(s string, kind onboardField) bool {
 	if kind != fieldURL {
 		return secretLike(s)
@@ -81,13 +69,6 @@ func fieldSecretLike(s string, kind onboardField) bool {
 	return secretLike(u.Fragment)
 }
 
-// looksLikeToken is a conservative check for opaque credentials that the
-// secret patterns do not name (gsk_…, xai-…, hex, base64 blobs). Names,
-// paths and model IDs are made of words joined by / _ - . @ :, so only a
-// long unbroken run counts: one carrying base64 padding characters, or one
-// that mixes letters and digits in runs as short as random text has
-// (CamelCase words and a numeric suffix make long runs). A long bare
-// base64 string with all three classes is judged the same way.
 func looksLikeToken(s string) bool {
 	s = strings.TrimSpace(s)
 	if len(s) < 20 {
@@ -112,12 +93,8 @@ func looksLikeToken(s string) bool {
 	return false
 }
 
-// maxTokenRun is the longest mean character-class run treated as random:
-// random base62 or hex averages about 1.6–2.4, words 4 or more.
 const maxTokenRun = 2.6
 
-// meanRun is the mean length of the runs of same-class characters (lower,
-// upper, digit, other) in s.
 func meanRun(s string) float64 {
 	class := func(r rune) int {
 		switch {
@@ -166,8 +143,6 @@ func classes(s string) (lower, upper, digit bool) {
 	return lower, upper, digit
 }
 
-// editField applies one key to an onboarding field. It reports whether the
-// field changed (or was cleared by a refusal).
 func (v *OnboardingView) editField(ptr *string, k tea.KeyMsg, maxLen int, kind onboardField) bool {
 	if k.Type == tea.KeyRunes {
 		raw := string(k.Runes)
@@ -180,7 +155,6 @@ func (v *OnboardingView) editField(ptr *string, k tea.KeyMsg, maxLen int, kind o
 			return true
 		}
 		if k.Paste && kind == fieldEnv {
-			// A paste replaces the pre-filled name and must be a name.
 			name := strings.TrimPrefix(strings.TrimSpace(raw), "env://")
 			if !envNameRe.MatchString(name) {
 				*ptr, v.stepErr = "", "Paste only the variable name: a capital letter, then capitals, digits or _ (for example OPENAI_API_KEY). The field was cleared."

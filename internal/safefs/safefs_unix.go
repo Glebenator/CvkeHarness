@@ -28,7 +28,6 @@ func statID(p string) (fileID, bool) {
 	return idOf(&st), true
 }
 
-// dirSys owns a directory descriptor opened O_RDONLY so it can be listed.
 type dirSys struct {
 	fd   int
 	file *os.File
@@ -36,19 +35,10 @@ type dirSys struct {
 
 func (s dirSys) close() error { return s.file.Close() }
 
-// File returns the open directory (O_RDONLY|O_DIRECTORY) behind d, for
-// callers that own a descriptor-relative write discipline of their own (the
-// recovery engine: openat/renameat/unlinkat/fsync/flock and Btrfs ioctls
-// relative to a directory this walk resolved). It shares d's descriptor:
-// close d, not the returned file. Reads should keep going through d so the
-// type and pseudo-filesystem checks apply.
 func (d *Dir) File() *os.File { return d.sys.file }
 
 func (s dirSys) readDir(_ string, n int) ([]fs.DirEntry, error) { return s.file.ReadDir(n) }
 
-// walker holds the directory reached so far and its real path components.
-// fd is opened with searchFlags (O_PATH on Linux, so directories that are
-// searchable but not listable can still be traversed).
 type walker struct {
 	guard *guard
 	fd    int
@@ -76,8 +66,6 @@ func (w *walker) reset() error {
 	return nil
 }
 
-// down descends into the directory name, which st describes (lstat). The
-// opened descriptor must be the very directory that was examined.
 func (w *walker) down(name string, st *unix.Stat_t) error {
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return fmt.Errorf("%s: %w", w.real(name), unix.ENOTDIR)
@@ -95,8 +83,6 @@ func (w *walker) down(name string, st *unix.Stat_t) error {
 	return nil
 }
 
-// up moves to the real parent by re-descending from the root, so ".." is
-// interpreted against the directories actually traversed.
 func (w *walker) up() error {
 	if len(w.parts) == 0 {
 		return nil
@@ -117,9 +103,6 @@ func (w *walker) up() error {
 	return nil
 }
 
-// openSame opens name under dirfd without following a symlink and verifies
-// the result is the object st described, so a swap between the lstat and the
-// open is detected rather than followed.
 func openSame(dirfd int, name string, flags int, st *unix.Stat_t) (int, error) {
 	fd, err := unix.Openat(dirfd, name, flags|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -141,11 +124,6 @@ func openSame(dirfd int, name string, flags int, st *unix.Stat_t) (int, error) {
 	return fd, nil
 }
 
-// walk resolves p. It returns the walker positioned at the real parent, the
-// final component (empty when p resolves to the walker's directory itself)
-// and that component's lstat. Symlinks are resolved by readlinkat and their
-// target re-walked component by component; the final component is resolved
-// only when followFinal is set.
 func (fsys *FS) walk(g *guard, p string, followFinal bool) (*walker, string, unix.Stat_t, error) {
 	w := &walker{guard: g, fd: -1}
 	var st unix.Stat_t
@@ -249,12 +227,6 @@ func (fsys *FS) lstat(g *guard, p string) (fs.FileInfo, string, error) {
 	return statInfo(name, &st), real, nil
 }
 
-// openRegular opens a file only after its lstat shows a single-link regular
-// file outside any kernel pseudo-filesystem, so devices, FIFOs and procfs or
-// sysfs files are never opened (opening or reading one can block or have
-// side effects). The descriptor is re-checked after the open: type, link
-// count, filesystem (a mount point below the parent), identity and the
-// kernel's own path for it.
 func openRegular(g *guard, dirfd int, name, real string, st *unix.Stat_t) (*File, error) {
 	if err := g.checkPath(real); err != nil {
 		return nil, err
@@ -280,9 +252,6 @@ func openRegular(g *guard, dirfd int, name, real string, st *unix.Stat_t) (*File
 	return &File{File: os.NewFile(uintptr(fd), real), real: real}, nil
 }
 
-// checkOpened re-validates an open descriptor: kind (when kind is set),
-// filesystem type, identity against the protected entries, and the deny list
-// applied to the path the kernel reports for the descriptor.
 func checkOpened(g *guard, fd int, real string, st *unix.Stat_t, kind func(string, *unix.Stat_t) error) error {
 	if kind != nil {
 		if err := kind(real, st); err != nil {
@@ -302,8 +271,6 @@ func checkOpened(g *guard, fd int, real string, st *unix.Stat_t, kind func(strin
 	return g.checkHandle(handle, real)
 }
 
-// checkFS refuses a descriptor (or a directory whose children are about to
-// be opened) that lives on a kernel pseudo-filesystem.
 func checkFS(fd int, real string) error {
 	var sfs unix.Statfs_t
 	if err := unix.Fstatfs(fd, &sfs); err != nil {
@@ -435,7 +402,6 @@ func kindName(st *unix.Stat_t) string {
 	}
 }
 
-// statInfo adapts an lstat result to fs.FileInfo the way package os does.
 func statInfo(name string, st *unix.Stat_t) fs.FileInfo {
 	mode := fs.FileMode(st.Mode & 0o777)
 	switch st.Mode & unix.S_IFMT {

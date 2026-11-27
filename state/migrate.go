@@ -10,10 +10,8 @@ import (
 
 var domainPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-// Step is one schema migration step, run inside the domain's transaction.
 type Step func(ctx context.Context, tx *Tx) error
 
-// SQL returns a Step that executes each statement in order.
 func SQL(statements ...string) Step {
 	return func(ctx context.Context, tx *Tx) error {
 		for _, stmt := range statements {
@@ -25,17 +23,11 @@ func SQL(statements ...string) Step {
 	}
 }
 
-// Migration is the append-only schema history of one domain (for example
-// "authority", "scheduler", "memory"). The domain's version is the number of
-// Steps applied so far.
 type Migration struct {
 	Domain string
 	Steps  []Step
 }
 
-// Migrate applies the steps of m not yet recorded for m.Domain, atomically.
-// It is idempotent and safe to call on every start. It fails if the database
-// records more steps than m declares (a newer binary migrated it).
 func (s *Store) Migrate(ctx context.Context, m Migration) error {
 	if !domainPattern.MatchString(m.Domain) {
 		return fmt.Errorf("state: invalid migration domain %q", m.Domain)

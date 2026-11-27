@@ -5,8 +5,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newRecoveryCalculateCommand checks exact decimal arithmetic. It opens no
-// state, configuration or executor.
 func newRecoveryCalculateCommand() *cobra.Command {
 	var path string
 	command := &cobra.Command{Use: "calculate", Short: "Check exact arithmetic, units and integer rounding without a model", Args: cobra.NoArgs,

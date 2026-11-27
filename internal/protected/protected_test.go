@@ -72,8 +72,6 @@ func TestFoldingOnEveryOS(t *testing.T) {
 		home = `C:\home\op`
 	}
 	set := New(home)
-	// Review C2: APFS and NTFS open these spellings as the protected names,
-	// and strings.ToLower folds none of the non-ASCII ones.
 	for _, rel := range []string{
 		".SSH/id_rsa", ".cvkeharne\u017fs/db", ".\u017f\u017fh/config", ".doc\u212aer/config.json",
 		"Library/\u212aeychains/login.keychain-db", ".\uff53\uff53\uff48/config",
@@ -93,7 +91,6 @@ func TestMacOSAliasesOnEveryOS(t *testing.T) {
 		t.Skip("system entries are Unix paths")
 	}
 	set := New("/Users/alice")
-	// Review I1: the data-volume firmlink and /private spellings of one file.
 	for _, p := range []string{
 		"/System/Volumes/Data/Users/alice/Library/Keychains/login.keychain-db",
 		"/System/Volumes/Data/Users/alice/.ssh/id_ed25519",
@@ -118,8 +115,6 @@ func TestGlobCharactersInHomeAreLiteral(t *testing.T) {
 		t.Skip("glob characters are not valid in Windows names")
 	}
 	base := t.TempDir()
-	// Review I2: path.Match treated these homes as patterns, so no
-	// home-relative entry matched the real home any more.
 	for _, name := range []string{"dev[1", "team[ops]", "a*b", "q?", "back\\slash", "x]y"} {
 		home := filepath.Join(base, name)
 		set := New(home)

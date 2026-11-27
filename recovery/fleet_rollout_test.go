@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// gatedFleet is a fleet whose clock and probe answers the test controls.
-// unhealthy names the host whose fingerprint probe reports drift;
-// service, when set, is every host's service answer.
 type gatedFleet struct {
 	*fleetFixture
 	sleeps    []time.Duration
@@ -90,9 +87,6 @@ func TestFleetSoakGatePassesBetweenHostsOnly(t *testing.T) {
 	}
 }
 
-// The plan's verify step: a soak-gate failure on host 1 prevents dispatch
-// to host 2, the batch says exactly which hosts are where, and the applied
-// host still restores in reverse order.
 func TestFleetSoakGateFailureHaltsBeforeNextHost(t *testing.T) {
 	g := makeGatedFleet(t, 3)
 	g.unhealthy = "host0"
@@ -135,11 +129,10 @@ func TestFleetSoakGateUncertainOrUnhealthyServiceHalts(t *testing.T) {
 		cancel  bool
 		want    string
 	}{
-		"inactive":   {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "inactive", SubState: "dead"}, want: HealthFailed},
-		"failed":     {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "failed", SubState: "failed", Result: "exit-code"}, want: HealthFailed},
-		"not found":  {service: &ServiceDiagnostic{LoadState: "not-found", ActiveState: "inactive", SubState: "dead"}, want: HealthFailed},
-		"activating": {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "activating", SubState: "start"}, want: HealthUncertain},
-		// A sub-state this harness does not know is shown, never trusted.
+		"inactive":          {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "inactive", SubState: "dead"}, want: HealthFailed},
+		"failed":            {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "failed", SubState: "failed", Result: "exit-code"}, want: HealthFailed},
+		"not found":         {service: &ServiceDiagnostic{LoadState: "not-found", ActiveState: "inactive", SubState: "dead"}, want: HealthFailed},
+		"activating":        {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "activating", SubState: "start"}, want: HealthUncertain},
 		"unknown sub-state": {service: &ServiceDiagnostic{LoadState: "loaded", ActiveState: "active", SubState: "future-state"}, want: HealthUncertain},
 		"unsupported":       {want: HealthUncertain},
 		"unreachable":       {probe: context.DeadlineExceeded, want: HealthUncertain},
@@ -168,8 +161,6 @@ func TestFleetSoakGateUncertainOrUnhealthyServiceHalts(t *testing.T) {
 	}
 }
 
-// The rollout is reviewed plan: validated, bounded, digest-covered, and
-// refused when its soaks would outlive a later host's prepared operation.
 func TestFleetRolloutIsReviewedPlan(t *testing.T) {
 	g := makeGatedFleet(t, 2)
 	for _, bad := range []FleetRollout{{SoakSeconds: -1, HealthFiles: true}, {SoakSeconds: FleetMaxSoakSeconds + 1, HealthFiles: true}, {SoakSeconds: 10}, {HealthUnit: "-H"}, {HealthUnit: "a;b"}} {
@@ -177,7 +168,6 @@ func TestFleetRolloutIsReviewedPlan(t *testing.T) {
 			t.Fatalf("accepted %+v", bad)
 		}
 	}
-	// Target operations expire after 900 s by default.
 	if _, err := g.controller.PrepareBatch(context.Background(), g.refs, FleetRollout{SoakSeconds: FleetMaxSoakSeconds, HealthFiles: true}); err == nil || !strings.Contains(err.Error(), "expires") {
 		t.Fatalf("soak schedule beyond the target approval window accepted: %v", err)
 	}
@@ -190,8 +180,6 @@ func TestFleetRolloutIsReviewedPlan(t *testing.T) {
 	}
 }
 
-// After reverse-order recovery the old failed probe is history: the host is
-// recovered now, never "halted at".
 func TestFleetRecoveredHostIsNotLabelledHalted(t *testing.T) {
 	g := makeGatedFleet(t, 2)
 	g.unhealthy = "host0"
@@ -217,7 +205,6 @@ func TestFleetRolloutApplyBudget(t *testing.T) {
 	if got := (FleetRollout{}).ApplyBudget(hosts); got != 60*time.Second {
 		t.Fatalf("ungated budget %s", got)
 	}
-	// Two soaks (none after the last host) plus one transport timeout per host.
 	if got := (FleetRollout{SoakSeconds: 120, HealthFiles: true}).ApplyBudget(hosts); got != 300*time.Second {
 		t.Fatalf("gated budget %s", got)
 	}

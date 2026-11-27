@@ -95,8 +95,6 @@ func TestRefuseSymlinksOption(t *testing.T) {
 	if _, err := strict.OpenFile(filepath.Join(f.work, "alias")); !errors.Is(err, ErrSymlink) {
 		t.Errorf("err = %v, want ErrSymlink", err)
 	}
-	// Ancestors that are symlinks (macOS /var -> /private/var) are refused
-	// too unless the real path is used.
 	realWork, _ := filepath.EvalSymlinks(f.work)
 	file, err := strict.OpenFile(filepath.Join(realWork, "notes.txt"))
 	if err != nil {
@@ -167,8 +165,6 @@ func TestHardLinkRefused(t *testing.T) {
 	}
 }
 
-// A protected entry that is created (as a symlink to an innocuous-looking
-// directory) after the Set was built is still caught by identity.
 func TestIdentityCheckCatchesLateAlias(t *testing.T) {
 	base := t.TempDir()
 	home := filepath.Join(base, "home")
@@ -201,9 +197,6 @@ func TestCaseVariantDenied(t *testing.T) {
 	}
 }
 
-// openSame is the primitive that closes the check/open race: once a component
-// has been examined, a symlink swapped into its place is refused, not
-// followed.
 func TestSwapBetweenCheckAndOpenRefused(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(f.work, "sub")
@@ -219,7 +212,6 @@ func TestSwapBetweenCheckAndOpenRefused(t *testing.T) {
 	if err := unix.Fstatat(parent, "sub", &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		t.Fatal(err)
 	}
-	// Attacker swaps the checked directory for a symlink to ~/.ssh.
 	if err := os.Remove(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -230,8 +222,6 @@ func TestSwapBetweenCheckAndOpenRefused(t *testing.T) {
 		unix.Close(fd)
 		t.Fatal("swapped symlink was followed")
 	}
-	// Swapping in a different real directory is detected by identity. The
-	// replacement is created before the swap so its inode cannot be a reuse.
 	other := filepath.Join(f.work, "other")
 	if err := os.Mkdir(other, 0o700); err != nil {
 		t.Fatal(err)
@@ -248,13 +238,8 @@ func TestSwapBetweenCheckAndOpenRefused(t *testing.T) {
 	}
 }
 
-// Stress the same race end to end: a goroutine flips a path component between
-// a real directory and a symlink to ~/.ssh while readers open through it. No
-// read may ever return the protected content.
 func TestConcurrentSwapNeverLeaks(t *testing.T) {
 	f := newFixture(t)
-	// The benign name must itself be allowed, or every open fails by name
-	// and the test passes without ever reading through the flipping path.
 	write(t, filepath.Join(f.work, "real", "notes.txt"), "public")
 	write(t, filepath.Join(f.home, ".ssh", "notes.txt"), "PRIVATE notes")
 	flip := filepath.Join(f.work, "flip")

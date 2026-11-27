@@ -27,11 +27,8 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// sessionHost labels the local machine when its hostname is unknown.
 const sessionHost = "localhost"
 
-// localHostName is the host label every local session uses (run, tui and
-// daemon alike): the OS hostname, or sessionHost when it is unavailable.
 func localHostName() string {
 	if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
 		return strings.TrimSpace(h)
@@ -41,30 +38,24 @@ func localHostName() string {
 
 var closeWait = 5 * time.Second
 
-// newSandboxRunner is the Tier A runner (a test seam).
 var newSandboxRunner = sandbox.Default
 
-// newRegistry builds the tool registry (a test seam).
 var newRegistry = tools.NewDefaultRegistry
 
 var newSessionProvider = providerFactory
 
 type session struct {
-	agent   *agent.Agent
-	store   *state.Store // owned by the session, if it opened the store
-	auth    authority.Authority
-	target  approval.Target
-	sandbox sandbox.Status
-	mode    config.SandboxMode
-	policy  sp.EffectivePolicy
-	model   string
-	notices []string
-	// turns tracks running turn goroutines; close waits for them.
-	turns sync.WaitGroup
-	// auditLost is the automatic audit failure count already reported.
-	auditLost uint64
-	// targetVerified is set when the configured target is enrolled in
-	// memory and its record's MAC verifies.
+	agent          *agent.Agent
+	store          *state.Store
+	auth           authority.Authority
+	target         approval.Target
+	sandbox        sandbox.Status
+	mode           config.SandboxMode
+	policy         sp.EffectivePolicy
+	model          string
+	notices        []string
+	turns          sync.WaitGroup
+	auditLost      uint64
 	targetVerified bool
 }
 
@@ -88,7 +79,6 @@ func (s *session) close() {
 	}
 }
 
-// collectAuditFailures reports automatic audit events lost since the last check.
 func (s *session) collectAuditFailures() []string {
 	rep, ok := s.auth.(authority.AuditFailureReporter)
 	if !ok {
@@ -112,10 +102,9 @@ type sessionOptions struct {
 	unattended                bool
 	observer                  agent.Observer
 	broker                    approval.Broker
-	// Scheduled sessions borrow the daemon store and bind approvals to the claim.
-	store       *state.Store
-	pinnedTools []string
-	bindQueue   func(authority.Authority) (*scheduler.QueueBroker, authority.Authority)
+	store                     *state.Store
+	pinnedTools               []string
+	bindQueue                 func(authority.Authority) (*scheduler.QueueBroker, authority.Authority)
 }
 
 func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions) (_ *session, err error) {
@@ -123,8 +112,6 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	if err != nil {
 		return nil, fmt.Errorf("security policy: %w; fix the security: section of config.yaml", err)
 	}
-	// Refuse an unusable configuration before creating any state or the
-	// grant key.
 	if err := cfg.CheckReady(); err != nil {
 		return nil, fmt.Errorf("%w; fix connections: or models: in config.yaml and check it with \"cvkeharness doctor\"", err)
 	}
@@ -206,9 +193,6 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	return s, nil
 }
 
-// sessionToolTimeout is the agent's deadline on one tool run. The registry
-// gets the same value so tools that plan long work (recovery_fleet) size it
-// to the deadline that will actually apply.
 const sessionToolTimeout = agent.DefaultToolTimeout
 
 func (s *session) buildRegistry(ctx context.Context, db *state.Store, cfg *config.Config,
@@ -258,8 +242,6 @@ func (s *session) buildRegistry(ctx context.Context, db *state.Store, cfg *confi
 	return reg, env, reference, err
 }
 
-// enrolledAndVerified reports whether target is enrolled in memory with
-// exactly this ID and environment and its stored record's MAC verifies.
 func enrolledAndVerified(ctx context.Context, mem *memory.Store, target memory.TargetRef) bool {
 	enrolled, err := mem.Targets(ctx)
 	if err != nil {
@@ -297,8 +279,6 @@ func resolveWorkDir(dir string, set protected.Set) (string, error) {
 	return abs, nil
 }
 
-// providerFactory builds providers for config connections, resolving API
-// keys through the Authority (which registers them for masking).
 func providerFactory(auth authority.Authority) func(context.Context, string, config.Connection) (provider.Provider, error) {
 	return func(ctx context.Context, id string, conn config.Connection) (provider.Provider, error) {
 		var key string

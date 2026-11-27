@@ -11,11 +11,6 @@ import (
 	"testing"
 )
 
-// Read every production file, including platform variants. The dispatcher
-// necessarily depends on the generic tool registry, which also constructs
-// memory tools. Unlike the policy packages it cannot be tested for a
-// transitive package dependency, so constrain its source imports and
-// memory-specific tool references instead.
 func TestAuthorizationImportGraph(t *testing.T) {
 	const module = "github.com/glebenator/cvkeharness/"
 	seen := map[string]bool{}

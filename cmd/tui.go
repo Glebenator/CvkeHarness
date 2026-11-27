@@ -29,7 +29,6 @@ type tuiOptions struct {
 	maxSteps            int
 }
 
-// Test seams for cmd/tui_test.go.
 var (
 	runTUIProgram = func(m tea.Model, in io.Reader, out io.Writer) error {
 		_, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen()).Run()
@@ -76,10 +75,6 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 
 	plain := tui.PlainEnvironment()
 	theme := tui.NewTheme(plain, nil)
-	// The only terminal query the binary makes: before Bubble Tea takes
-	// the terminal, bounded so a terminal that never answers cannot hold
-	// start-up. Fixing the answer on Lip Gloss keeps later renders from
-	// querying while the program owns the input.
 	dark := true
 	if fin, ok := in.(*os.File); ok && !plain {
 		if fout, ok := out.(*os.File); ok {
@@ -132,7 +127,6 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		notices = sess.notices
 	}
 
-	// Open scheduler and optional recovery backend for Jobs & Config views.
 	if sess != nil && sess.store != nil {
 		sched, schedErr = scheduler.New(ctx, sess.store, nil)
 		recEng, recConf, recNote = openTUIRecovery(ctx, cfg, sess.store, sess.policy.Hash)
@@ -281,8 +275,6 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	return runTUIProgram(shell, in, out)
 }
 
-// tuiBreakerLimits is the configured probe-breaker cap, or the defaults
-// before a configuration loads.
 func tuiBreakerLimits(cfg *config.Config) scheduler.BreakerLimits {
 	if cfg == nil {
 		cfg = &config.Config{}
@@ -312,8 +304,6 @@ func openTUISessionForConfig(ctx context.Context, cfg *config.Config, o tuiOptio
 	if err != nil {
 		return nil, tui.StatusInfo{}, err
 	}
-	// The status bar shows the policy the live Authority enforces, never
-	// the config view's copy.
 	live := s.auth.Policy()
 	status := tui.StatusInfo{
 		Target: s.target, Sandbox: s.sandbox, SandboxMode: s.mode,
@@ -325,8 +315,6 @@ func openTUISessionForConfig(ctx context.Context, cfg *config.Config, o tuiOptio
 	return s, status, nil
 }
 
-// tuiTurns runs TUI turns on a session and tracks them, so closing a
-// replaced session waits for a cancelled turn to unwind first.
 type tuiTurns struct{ s *session }
 
 func (t tuiTurns) Run(ctx context.Context, prompt string) (agent.TurnResult, error) {

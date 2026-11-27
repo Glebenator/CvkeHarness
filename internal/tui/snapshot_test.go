@@ -150,7 +150,6 @@ func TestGoldenSnapshots(t *testing.T) {
 					Kind: agent.EventToolFinished,
 					Tool: &agent.ToolEvent{CallID: "c1", Name: "shell", Summary: "ls -la /etc/nginx", Confinement: "confined", Decision: "allow", Status: agent.ToolOK, Bytes: 1842, Lines: 42, Truncated: true, Taint: "log_inspect:/var/log/nginx/error.log"},
 				})
-				// Expand the selected tool call via keyboard.
 				s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 				return s
 			},
@@ -242,7 +241,7 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		Kind: agent.EventToolFinished,
 		Tool: &agent.ToolEvent{CallID: "c1", Name: "shell", Summary: strings.Repeat("arg ", 60), Confinement: "confined", Decision: "allow", Status: agent.ToolFailed, Detail: strings.Repeat("errdetail", 30), Bytes: 9999, Lines: 120, Truncated: true, Taint: "log_inspect:/var/log/syslog"},
 	})
-	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}}) // expand tool
+	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 	s.Chat().ApplyEvent(agent.Event{Kind: agent.EventText, Text: strings.Repeat("word ", 120)})
 	s.Chat().ApplyEvent(agent.Event{Kind: agent.EventUsage, Usage: &provider.Usage{InputTokens: 54200, OutputTokens: 1830}})
 
@@ -255,7 +254,6 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		assertFrameBounds(t, frame, sz[0], sz[1])
 	}
 
-	// Also test resize with Help modal open and on placeholder tabs.
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 	for _, sz := range [][2]int{{100, 30}, {60, 20}, {45, 14}} {
 		s.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
@@ -346,7 +344,6 @@ func TestHostileStringsSanitizedAndSecretsMasked(t *testing.T) {
 				if tc.plain && strings.Contains(frame, "\x1b") {
 					t.Errorf("%s: plain frame must contain no ESC bytes", label)
 				}
-				// Even in colored mode, OSC / DCS / title / hyperlink attacks must never appear.
 				for _, bad := range []string{"\x1b]", "\x1bP", "evil.invalid", "PWNED-TITLE", "TMUX", rawSecret, "secret-literal-99887766"} {
 					if strings.Contains(frame, bad) {
 						t.Errorf("%s: forbidden substring %q leaked into rendered frame", label, bad)
@@ -372,9 +369,7 @@ func TestHostileStringsSanitizedAndSecretsMasked(t *testing.T) {
 				}
 			}
 
-			// Check collapsed view.
 			checkFrame("collapsed", s.View())
-			// Expand tool call and check expanded view too.
 			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 			checkFrame("expanded", s.View())
 		})
@@ -391,7 +386,6 @@ func TestPlainEnvironmentDetection(t *testing.T) {
 	})
 	t.Run("TERM_dumb", func(t *testing.T) {
 		t.Setenv("TERM", "dumb")
-		// Ensure NO_COLOR is unset for this check.
 		prev, had := os.LookupEnv("NO_COLOR")
 		_ = os.Unsetenv("NO_COLOR")
 		t.Cleanup(func() {
@@ -405,8 +399,6 @@ func TestPlainEnvironmentDetection(t *testing.T) {
 	})
 }
 
-// I5: a refused call with a long summary still shows its outcome at 60
-// columns; the status leads the row, so clipping takes the summary instead.
 func TestToolRowKeepsStatusWhenClipped(t *testing.T) {
 	th := plainTheme()
 	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 60, Height: 20})

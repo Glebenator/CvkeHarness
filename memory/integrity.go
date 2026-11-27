@@ -16,9 +16,6 @@ import (
 
 const targetItemsDomain = "memory/target-items/v1"
 
-// The seal detects partial rollback and deletions. A same-user process
-// can roll back a whole database to an earlier consistent state, or
-// restore a target's entire matching item set and seal together.
 func (t TargetInspection) sealFields() [][]byte {
 	return fields(t.ID, t.Environment, strconv.FormatInt(t.generation, 10), t.itemsDigest)
 }
@@ -107,10 +104,6 @@ func (s *Store) seal(ctx context.Context, tx *state.Tx, t TargetInspection) erro
 	return err
 }
 
-// Reseal authenticates the reviewed set of remaining rows. confirm receives
-// a snapshot outside the transaction. Invalid rows shown in that snapshot
-// are discarded, and valid rows retain their original MAC and status.
-// ResealDiscardReason marks the reviewed rows Reseal will discard.
 const ResealDiscardReason = "invalid item; reseal will discard it"
 
 func (s *Store) Reseal(ctx context.Context, id string, confirm func([]Inspection) (bool, error)) (bool, error) {
@@ -173,8 +166,6 @@ func (s *Store) Reseal(ctx context.Context, id string, confirm func([]Inspection
 			return err
 		}
 		if !validSeal {
-			// An unauthenticated generation is not a reliable counter.
-			// Terminal review establishes a new starting point.
 			current.generation = 0
 		}
 		return s.seal(ctx, tx, current)

@@ -23,54 +23,33 @@ import (
 )
 
 const (
-	// seatbeltBinary is the fixed absolute path to macOS sandbox-exec.
-	// It is never resolved via PATH.
-	seatbeltBinary = "/usr/bin/sandbox-exec"
-	probeTimeout   = 5 * time.Second
-	// probeRetryInterval bounds how often a failed probe is repeated; a
-	// successful probe is cached for the life of the process.
+	seatbeltBinary     = "/usr/bin/sandbox-exec"
+	probeTimeout       = 5 * time.Second
 	probeRetryInterval = 30 * time.Second
 
-	// tierATempPrefix names every private per-invocation TMPDIR.
-	tierATempPrefix = "cvkeharness-tier-a-"
-	// staleTempAge is how old a leftover private TMPDIR (from a crashed or
-	// killed run that never reached Cleanup) must be before Prepare removes it.
-	staleTempAge = 24 * time.Hour
-	// staleSweepInterval limits the sweep to once per parent directory.
+	tierATempPrefix    = "cvkeharness-tier-a-"
+	staleTempAge       = 24 * time.Hour
 	staleSweepInterval = time.Hour
 )
 
-// darwinTierAWarnings are the known limits of the Tier A profile, reported
-// through Status().Warnings so doctor, the shell tool and the UI can say
-// what confined commands can still do or cannot run.
 var darwinTierAWarnings = []string{
 	"Tier A on macOS can see other processes' command lines: Seatbelt does not mediate sysctl(KERN_PROCARGS2), so a confined program can read the arguments of other processes of the same user (pgrep and pkill are blocked because their sysmond lookup is denied)",
 	"ps, top and lsof are unavailable in Tier A on macOS: setuid binaries cannot be executed and other processes' file and task information is denied",
 	"Tier A on macOS can reach localhost TCP services when the command needs sockets: outbound TCP is not confined, so a container-engine API on 127.0.0.1:2375/2376 or any other unauthenticated local service is reachable",
 }
 
-// platformRunner implements Tier A confinement on macOS using Seatbelt
-// (/usr/bin/sandbox-exec) and leaves Tier B unconfined for process hardening
-// via internal/proc.
 type platformRunner struct{}
 
 var (
-	darwinStatusMu sync.Mutex
-	// darwinStatusOK is the cached successful probe, nil until one succeeds.
-	darwinStatusOK *Status
-	// darwinStatusFailed and darwinFailedAt hold the last failed probe.
+	darwinStatusMu     sync.Mutex
+	darwinStatusOK     *Status
 	darwinStatusFailed Status
 	darwinFailedAt     time.Time
 
-	// darwinProbeFunc and darwinNow are replaced by tests.
 	darwinProbeFunc = probeSeatbelt
 	darwinNow       = time.Now
 )
 
-// Status probes Seatbelt once and caches a success for the life of the
-// process. A failure (for example a probe that timed out under load) is
-// cached for at most probeRetryInterval, so a transient problem does not
-// leave Tier A refused until restart.
 func (platformRunner) Status() Status {
 	darwinStatusMu.Lock()
 	defer darwinStatusMu.Unlock()
@@ -237,8 +216,6 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 		return nil, err
 	}
 
-	// Podman machine publishes its API socket under the operator's TMPDIR,
-	// which the child no longer sees, so collect it before replacing it.
 	hostTemps := []string{hostTmp}
 	for _, kv := range spec.Env {
 		if k, v, ok := strings.Cut(kv, "="); ok && k == "TMPDIR" && filepath.IsAbs(v) {
@@ -284,10 +261,6 @@ var (
 	lastSweep = map[string]time.Time{}
 )
 
-// sweepStaleTierATempDirs removes private TMPDIRs left behind by runs that
-// never reached Cleanup. It only touches real directories (never symlinks)
-// named with tierATempPrefix, owned by this user and untouched for
-// staleTempAge; os.RemoveAll unlinks symlinks inside them without following.
 func sweepStaleTierATempDirs(parent string) {
 	now := time.Now()
 	sweepMu.Lock()
@@ -320,8 +293,6 @@ func sweepStaleTierATempDirs(parent string) {
 	}
 }
 
-// buildTierAEnv ensures cmd.Env is always explicit and non-nil (required by
-// internal/proc) and always points TMPDIR at the private writable TempDir.
 func buildTierAEnv(specEnv []string, tempDir string) ([]string, error) {
 	if len(specEnv) == 0 {
 		env, err := proc.Env(proc.TierA, proc.EnvOptions{TempDir: tempDir})
@@ -348,9 +319,6 @@ func buildTierAEnv(specEnv []string, tempDir string) ([]string, error) {
 	return out, nil
 }
 
-// collectHomes gathers the current process's home directory plus any distinct
-// absolute HOME from the child environment so protected credential directories
-// under either spelling are denied.
 func collectHomes(childEnv []string) []string {
 	var homes []string
 	seen := map[string]bool{}
@@ -379,46 +347,30 @@ type seatbeltProfileConfig struct {
 	TempDir        string
 	TempDirLexical string
 	Homes          []string
-	// HostTempDirs are the operator's TMPDIR spellings (not the child's
-	// private one); Podman machine keeps its API socket in <TMPDIR>/podman.
-	HostTempDirs []string
-	ReadRoots    []string
-	Local        bool
-	Loopback     bool
+	HostTempDirs   []string
+	ReadRoots      []string
+	Local          bool
+	Loopback       bool
 }
 
-// darwinExtraHomeSocketDirs are additional macOS-specific container runtime
-// socket locations beyond the shared internal/protected home entries.
 var darwinExtraHomeSocketDirs = []string{
 	".rd",
 	"Library/Containers/com.docker.docker/Data",
 }
 
-// darwinHomeSocketDirs are the home-relative directories whose Unix sockets
-// are denied for connect (network-outbound), not just for file-read.
 var darwinHomeSocketDirs = []string{
 	".docker", ".colima", ".orbstack", ".lima", ".rd",
 	".local/share/containers/podman/machine",
 	"Library/Containers/com.docker.docker/Data",
 }
 
-// darwinExtraSystemSockets are macOS-specific container socket paths beyond
-// internal/protected system entries.
 var darwinExtraSystemSockets = []string{
 	"/var/run/podman/podman.sock",
 	"/private/var/run/podman/podman.sock",
 }
 
-// darwinUserTempPodman matches <per-user TMPDIR>/podman for every user, so
-// Podman machine sockets stay denied even when the harness itself runs with
-// a different TMPDIR (for example under launchd).
 const darwinUserTempPodman = `^(/private)?/var/folders/[^/]+/[^/]+/T/podman(/|$)`
 
-// credentialReadDenyRegexes mirror secrets.IsCredentialTarget (directory
-// components and file names anywhere in the path; matched case-insensitively
-// as on APFS). They deny file-read-data only, so `ls -la`, `find` and
-// `git status` still stat these files; their contents stay unreadable.
-// TestDarwinTierACredentialParityWithSecretsMatcher keeps the two in step.
 var credentialReadDenyRegexes = []string{
 	sbplFold(`/\.(ssh|aws|azure|kube|gnupg|codex|cvkeharness|docker)(/|$)`),
 	sbplFold(`/\.config/gcloud(/|$)`),
@@ -427,17 +379,10 @@ var credentialReadDenyRegexes = []string{
 	sbplFold(`\.(pem|key|p12|pfx)$`),
 }
 
-// credentialReadAllowRegexes are the exceptions secrets.IsCredentialTarget
-// also makes: .env templates. They are emitted before the protected-path
-// denies, so they never reopen a file inside ~/.ssh, ~/.cvkeharness, ...
 var credentialReadAllowRegexes = []string{
 	sbplFold(`/\.env\.([^/]*\.)?(example|sample|template)$`),
 }
 
-// trustStoreAllow keeps public CA bundles readable despite the *.pem deny:
-// the macOS bundle, Homebrew's ca-certificates / openssl cert.pem, and
-// Python certifi bundles. This is the one deliberate divergence from
-// secrets.IsCredentialTarget, which flags these by extension.
 var trustStoreAllow = []string{
 	`  (literal "/private/etc/ssl/cert.pem")`,
 	`  (literal "/etc/ssl/cert.pem")`,
@@ -448,8 +393,6 @@ var trustStoreAllow = []string{
 	`  (regex #"^/Library/Frameworks/Python\.framework/Versions/[0-9.]+/lib/python[0-9.]+/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")`,
 }
 
-// sbplFold makes the ASCII letters of a regex case-insensitive ([aA]); SBPL
-// regexes have no (?i) flag.
 func sbplFold(rx string) string {
 	var b strings.Builder
 	for _, c := range rx {
@@ -462,15 +405,6 @@ func sbplFold(rx string) string {
 	return b.String()
 }
 
-// buildSeatbeltArgs constructs the /usr/bin/sandbox-exec argument list:
-//
-//	-D KEY=VALUE ... -p <profile> --
-//
-// All dynamic paths (TMPDIR, home-derived protected paths, container socket
-// paths) are passed exclusively via -D parameters and referenced as
-// (param "KEY") in SBPL so untrusted path characters (quotes, parens,
-// newlines, semicolons) can never alter the profile syntax. The static
-// regexes in the profile are compile-time constants.
 func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	if cfg.TempDir == "" {
 		return nil, "", errors.New("sandbox: empty TempDir")
@@ -526,8 +460,6 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 		}
 		return nil
 	}
-	// addSocketDir denies reads and connects under p, in both its lexical
-	// and resolved spelling: network-outbound matches the resolved path only.
 	addSocketDir := func(p string) error {
 		for _, candidate := range []string{p, resolveSymlinkAlias(p)} {
 			if candidate == "" {
@@ -553,7 +485,6 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 		}
 	}
 
-	// 1. Static system protected entries from internal/protected.
 	sysSet := protected.New("")
 	sysEntries := map[string]bool{}
 	for _, e := range sysSet.Entries() {
@@ -593,9 +524,6 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 		}
 	}
 
-	// 2. Operator home-relative protected entries (both lexical and resolved
-	// spellings from protected.New). Always passed via -D parameters — never
-	// interpolated into SBPL text or converted to regexes.
 	for _, home := range cfg.Homes {
 		homeSet := protected.New(home)
 		for _, e := range homeSet.Entries() {
@@ -618,7 +546,6 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 		}
 	}
 
-	// Build -D parameter list and static SBPL profile referencing only (param "...").
 	var args []string
 	var sb strings.Builder
 
@@ -635,8 +562,6 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	sb.WriteString("(version 1)\n")
 	sb.WriteString("(allow default)\n")
 
-	// Global write deny; allow writes strictly to private per-invocation TMPDIR
-	// and standard sink/terminal device nodes.
 	sb.WriteString("(deny file-write*)\n")
 	sb.WriteString("(allow file-write*\n")
 	sb.WriteString("  (subpath (param \"TMPDIR\"))\n")
@@ -647,27 +572,15 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	sb.WriteString("  (literal \"/dev/tty\")\n")
 	sb.WriteString("  (literal \"/dev/dtracehelper\"))\n")
 
-	// Writes the file-write deny cannot see: cfprefsd persists `defaults
-	// write` on the client's behalf, and POSIX shared memory lives outside
-	// the filesystem. Preference reads stay allowed.
 	sb.WriteString("(deny user-preference-write)\n")
 	sb.WriteString("(deny ipc-posix-shm-write-create)\n")
 
-	// macOS escape-vector denies (plan 2.2).
 	sb.WriteString("(deny lsopen)\n")
 	sb.WriteString("(deny appleevent-send)\n")
 	sb.WriteString("(deny job-creation)\n")
 	sb.WriteString("(deny system-fsctl)\n")
 	sb.WriteString("(deny file-mount)\n")
 
-	// Same-UID cross-process isolation: signals and proc_info (pid lists,
-	// fds, task info) are limited to the process itself and its children.
-	// This does NOT hide other processes' command lines: Darwin 25 does not
-	// route sysctl(KERN_PROCARGS2) through a Seatbelt operation (neither
-	// process-info* nor sysctl-read filters stop it), so a confined program
-	// can still read them; Status().Warnings says so. pgrep/pkill, which get
-	// argv from the root sysmond daemon, are cut off by the mach-lookup deny
-	// below.
 	sb.WriteString("(deny process-info*)\n")
 	sb.WriteString("(allow process-info* (target self))\n")
 	sb.WriteString("(allow process-info* (target children))\n")
@@ -675,10 +588,6 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	sb.WriteString("(allow signal (target self))\n")
 	sb.WriteString("(allow signal (target children))\n")
 
-	// Mach service lookup denies: LaunchServices, AppleEvents,
-	// Keychain/SecurityServer IPC, the pasteboard server (reads were already
-	// refused; this also stops pbcopy replacing the clipboard) and sysmond
-	// (process listings with full argv, served by a root daemon).
 	sb.WriteString("(deny mach-lookup\n")
 	sb.WriteString("  (global-name \"com.apple.lsd.open\")\n")
 	sb.WriteString("  (global-name \"com.apple.lsd.mapdb\")\n")
@@ -690,9 +599,6 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	sb.WriteString("  (global-name \"com.apple.sysmond\")\n")
 	sb.WriteString("  (global-name-prefix \"com.apple.SecurityServer\"))\n")
 
-	// Credential files by name anywhere (secrets.IsCredentialTarget), then
-	// the template and trust-store exceptions. Later rules win in SBPL, so
-	// the protected-path denies below override both exceptions.
 	sb.WriteString("(deny file-read-data\n")
 	for _, rx := range credentialReadDenyRegexes {
 		sb.WriteString("  (regex #\"" + rx + "\")\n")
@@ -707,7 +613,6 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	}
 	sb.WriteString(")\n")
 
-	// Credential, state, and socket file-read* denies.
 	if len(readDenyPaths) > 0 || len(readDenyRegexes) > 0 {
 		sb.WriteString("(deny file-read*\n")
 		for i, p := range readDenyPaths {
@@ -725,13 +630,9 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 		sb.WriteString(")\n")
 	}
 
-	// Local reads have no network access. Commands that need sockets keep
-	// the narrower container-runtime Unix socket deny rules.
 	if cfg.Local {
 		sb.WriteString("(deny network*)\n")
 		if cfg.Loopback {
-			// Seatbelt's "localhost" matches this machine's own addresses
-			// (loopback and its interfaces), never another host.
 			sb.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
 		}
 	} else if len(socketDenyPaths) > 0 || len(socketDenyRegexes) > 0 {
@@ -767,8 +668,6 @@ func hasGlobMeta(p string) bool {
 	return strings.ContainsAny(p, "*?[")
 }
 
-// isHomeSocketSubtree reports whether the protected home entry p (in either
-// spelling) is a container-engine socket directory or a socket itself.
 func isHomeSocketSubtree(p string) bool {
 	slashed := filepath.ToSlash(p)
 	for _, rel := range darwinHomeSocketDirs {
@@ -779,10 +678,6 @@ func isHomeSocketSubtree(p string) bool {
 	return strings.HasSuffix(strings.ToLower(slashed), ".sock")
 }
 
-// globPathToSBPLRegex converts a static system glob entry from internal/protected
-// (e.g. /etc/ssh/ssh_host_*) into a validated POSIX ERE suitable for SBPL
-// (regex #"..."). It rejects any control or quote characters so SBPL string
-// boundaries can never be broken.
 func globPathToSBPLRegex(pattern string) (string, error) {
 	var b strings.Builder
 	b.WriteByte('^')
@@ -807,8 +702,6 @@ func globPathToSBPLRegex(pattern string) (string, error) {
 	return b.String(), nil
 }
 
-// resolveSymlinkAlias resolves the longest existing ancestor symlink of p,
-// returning "" if unchanged or unresolvable.
 func resolveSymlinkAlias(p string) string {
 	p = filepath.Clean(p)
 	dir, rest := p, ""

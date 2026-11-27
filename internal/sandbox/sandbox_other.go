@@ -4,7 +4,6 @@ package sandbox
 
 import "context"
 
-// Platforms outside the v2.0 support matrix never get Tier A confinement.
 type platformRunner struct{}
 
 func (platformRunner) Status() Status {

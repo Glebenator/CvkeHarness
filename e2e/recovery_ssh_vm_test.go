@@ -27,8 +27,6 @@ func (v *recoveryVM) opPort(port int, command string) recovery.Operation {
 		v.t.Fatalf("SSH %d command %s: %v\n%s", port, command, err, out)
 	}
 	var op recovery.Operation
-	// First contact on a new forwarded port can print a host-key notice on
-	// stderr. Command errors were checked above; decode the CLI JSON body.
 	i := strings.IndexByte(string(out), '{')
 	if i < 0 {
 		v.t.Fatalf("missing operation JSON: %s", out)
@@ -99,7 +97,6 @@ func TestRecoveryVMSSHGuard(t *testing.T) {
 	}
 
 	t.Run("new_transport_confirmation_and_offline_restore", func(t *testing.T) {
-		// Keep a genuinely old authenticated transport alive across the reload.
 		v.mustDocker("exec", v.container, "ssh", "-F", "/dev/null", "-i", "/keys/id_ed25519", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/keys/known_hosts", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ControlMaster=yes", "-S", "/keys/old-control", "-fNT", "-p", "2222", "root@127.0.0.1")
 		op := prepare()
 		op = v.opPort(2222, cli+"apply "+vmQuote(op.ID)+" --confirm "+vmQuote(op.Digest))
@@ -178,8 +175,6 @@ func TestRecoveryVMSSHGuard(t *testing.T) {
 		if op.Status != recovery.Committed {
 			t.Fatalf("watchdog undid confirmed operation: %s", op.Status)
 		}
-		// An unrelated preparation proves the committed guard reference was
-		// cleared after expiry, even though the confirming client died first.
 		request, _ := json.Marshal(recovery.Request{Changes: []recovery.Change{{Action: "create", Path: "/persist/ssh/after-confirmation", Content: "prepared only"}}})
 		out, err = v.docker(request, "exec", "-e", "CVKE_LAB_SSH_PORT=2223", "-i", v.container, "guest-ssh", "cat > /persist/request.json")
 		if err != nil {
@@ -242,8 +237,6 @@ func TestRecoveryVMSSHGuard(t *testing.T) {
 		if err != nil || string(out) != "external writer\n" {
 			t.Fatalf("conflicting writer was overwritten: %v\n%s", err, out)
 		}
-		// Resolve the fixture explicitly to the reviewed candidate, then ask
-		// the model-independent recovery CLI to restore the original service.
 		candidate := strings.Replace(baseline, "Port 22\n", "Port 2223\n", 1)
 		out, err = v.docker([]byte(candidate), "exec", "-e", "CVKE_LAB_SSH_PORT=2223", "-i", v.container, "guest-ssh", "cat > /persist/ssh/sshd_config")
 		if err != nil {

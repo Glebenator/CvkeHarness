@@ -26,9 +26,6 @@ func policyFor(t testing.TB, profile sp.Profile) sp.EffectivePolicy {
 	return p
 }
 
-// assessmentOptions uses a project directory inside a fake home, as an
-// operator's shell normally would. Listing or walking the home itself is
-// escalated (TestReviewI3WorkingDirectoryAndHomeRoots).
 func assessmentOptions(t testing.TB) Options {
 	t.Helper()
 	home := t.TempDir()
@@ -206,28 +203,16 @@ func TestSSHOptionAritiesAndReadEffects(t *testing.T) {
 func TestAuditBypassesA1ThroughA9(t *testing.T) {
 	opts := assessmentOptions(t)
 	p := policyFor(t, sp.ProfileReasonable)
-	// The v2 plan does not enumerate A1–A9 separately. These names match
-	// the nine reported defect families and point at their v1 code paths.
 	cases := []struct{ name, command, setting, target string }{
-		// v1 tools/shell.go ParseShellCommand and shell_test.go parser regressions.
 		{"A1_ParserDesynchronization", "cat\x00 /tmp/test", sp.SettingUnknownCommands, ""},
-		// Bash reads ((...)) as arithmetic; POSIX sh runs cat in nested subshells.
 		{"A1_BashPOSIXDifferential", "((cat - /tmp/test))", sp.SettingUnknownCommands, ""},
-		// v1 tools/shell_policy.go classifyShellEffects admitted "set" as a read.
 		{"A2_SetPositionalParameters", "set -- ls", sp.SettingUnknownCommands, ""},
-		// v1 tools/shell_policy.go classifyShellEffects shadowed later predicates.
 		{"A3_FindPredicateShadowing", "find / -name x -delete -exec touch /tmp/marker \\; -fprint /tmp/list", sp.SettingFileOverwrite, "/tmp/list"},
-		// v1 tools/shell_policy.go nestedAfterWrapper dropped command-only xargs.
 		{"A4_XargsTargetWithZeroArguments", "xargs -0 -n 1 rm", sp.SettingFileDelete, ""},
-		// v1 tools/shell.go shell_test.go descriptor and ampersand parsing.
 		{"A5_RedirectionToFile", "printf '%s' ok >& /tmp/target", sp.SettingFileOverwrite, "/tmp/target"},
-		// v1 tools/shell_policy.go counted nonFlagArgs rather than SSH option arity.
 		{"A6_SSHOptionArity", "ssh -p 2222 -o 'ProxyCommand=printf ok' edge.test uname", sp.SettingRemoteMutation, "edge.test"},
-		// v1 tools/shell_policy.go resolvePolicyTarget and isRawDeviceTarget.
 		{"A7_RawDeviceGlob", "cat /dev/../dev/*", sp.SettingRawDeviceAccess, "/dev/*"},
-		// v1 tools/shell_policy.go isCriticalPath and v1 docs/security-controls.md.
 		{"A8_ProtectedStartupDotfiles", "touch ~/.zshenv /tmp/last", sp.SettingCredentialAccess, "/.zshenv"},
-		// v1 tools/shell_policy.go dropped effects after executableNeedsReview.
 		{"A9_HomebrewEffectsRetained", "/opt/homebrew/bin/sort -o /tmp/target /tmp/input", sp.SettingFileOverwrite, "/tmp/target"},
 	}
 	for _, tc := range cases {
@@ -238,13 +223,9 @@ func TestAuditBypassesA1ThroughA9(t *testing.T) {
 			}
 		})
 	}
-	// The differential is a hard stop, and the POSIX reading's read of the
-	// operand is still classified.
 	if a := AssessShellCommand("((cat - /tmp/test))", p, opts); !a.Blocked || !targetHas(a, sp.SettingReadCommands, "/tmp/test") {
 		t.Errorf("parse differential: %+v", a)
 	}
-	// A3: no find predicate shadows another; all three effects are on one
-	// assessment, including the nested -exec command's own effect.
 	a := AssessShellCommand("find / -name x -delete -exec touch /tmp/marker \\; -fprint /tmp/list", p, opts)
 	if !targetHas(a, sp.SettingFileDelete, "/") || !effectsHave(a, sp.SettingScriptExecution) ||
 		!targetHas(a, sp.SettingFileOverwrite, "/tmp/marker") || !targetHas(a, sp.SettingFileOverwrite, "/tmp/list") ||
@@ -270,8 +251,6 @@ func TestDefenseRegressions(t *testing.T) {
 			t.Errorf("forgot protected target %s: %+v", name, a)
 		}
 	}
-	// I7a: startup files that hold no tokens by convention are readable for
-	// diagnosis, and never writable.
 	for _, name := range []string{".config/systemd/user/test.service", ".local/share/systemd/user/test.service", ".local/bin/helper",
 		"Library/LaunchAgents/test.plist", "project/.git/HEAD", "project/.git/hooks/pre-commit", ".inputrc", ".config/autostart/x.desktop"} {
 		if a := AssessShellCommand("cat ~/"+name, p, opts); a.Decision != sp.DecisionAllow || effectsHave(a, sp.SettingCredentialAccess) {

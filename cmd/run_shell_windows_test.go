@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// On Windows the shell resolver never attests a system-owned rm, so the
-// mutation is refused before any approval card; the file stays.
 func TestRunCommandShellMutationRefusedOnWindows(t *testing.T) {
 	chat := &fakeChat{}
 	srv := httptest.NewServer(chat)

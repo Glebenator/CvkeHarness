@@ -9,21 +9,15 @@ import (
 	"github.com/muesli/termenv"
 )
 
-// Theme holds all lipgloss styles bound to a specific lipgloss.Renderer so
-// tests can pin a deterministic color profile without mutating global state.
 type Theme struct {
 	Plain    bool
 	Renderer *lipgloss.Renderer
 
-	// Text & chrome styles.
-	Body, Bold, Muted, Subtle, Accent, AccentUL, OK, Warn, WarnBold, Err, ErrBold lipgloss.Style
-	// High-contrast security badges and selection highlight.
-	BadgeAlert, BadgeTainted, Selected lipgloss.Style
-	// Borders.
+	Body, Bold, Muted, Subtle, Accent, AccentUL, OK, Warn, WarnBold, Err, ErrBold   lipgloss.Style
+	BadgeAlert, BadgeTainted, Selected                                              lipgloss.Style
 	InputBorder, InputBorderActive, ModalBorder, Tier1ModalBorder, Tier2ModalBorder lipgloss.Style
 }
 
-// PlainEnvironment reports whether NO_COLOR is set or TERM is "dumb".
 func PlainEnvironment() bool {
 	if _, set := os.LookupEnv("NO_COLOR"); set {
 		return true
@@ -31,8 +25,6 @@ func PlainEnvironment() bool {
 	return strings.TrimSpace(strings.ToLower(os.Getenv("TERM"))) == "dumb"
 }
 
-// NewTheme builds a Theme using adaptive colors (safe on light and dark
-// terminals). When plain is true, all styles render without ANSI escapes.
 func NewTheme(plain bool, r *lipgloss.Renderer) Theme {
 	if r == nil {
 		r = lipgloss.NewRenderer(io.Discard)

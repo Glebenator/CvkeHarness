@@ -24,25 +24,17 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// SchemaVersion is the current v2 configuration schema version.
 const SchemaVersion = 2
 
-const maxConfigFileBytes = 1 << 20 // 1 MiB
+const maxConfigFileBytes = 1 << 20
 
-// SandboxMode controls how Tier A confinement degrades when the platform
-// sandbox is unavailable (plan 2.2).
 type SandboxMode string
 
 const (
-	// SandboxRequired refuses to execute Tier A commands if confinement is
-	// unavailable. Required for all unattended runs.
-	SandboxRequired SandboxMode = "required"
-	// SandboxPreferred uses Tier A confinement when available and degrades with
-	// per-command approval for unconfined reads otherwise. Default for interactive runs.
+	SandboxRequired  SandboxMode = "required"
 	SandboxPreferred SandboxMode = "preferred"
 )
 
-// Connection is one named LLM backend endpoint and credential reference.
 type Connection struct {
 	Name     string    `yaml:"name,omitempty"`
 	Provider string    `yaml:"provider"`
@@ -50,33 +42,24 @@ type Connection struct {
 	APIKey   SecretRef `yaml:"api_key,omitempty"`
 }
 
-// ModelBinding pairs a named Connection ID with a provider-native model ID.
 type ModelBinding struct {
 	Connection string `yaml:"connection,omitempty"`
 	Model      string `yaml:"model,omitempty"`
 }
 
-// IsZero reports whether both Connection and Model are empty.
 func (b ModelBinding) IsZero() bool {
 	return strings.TrimSpace(b.Connection) == "" && strings.TrimSpace(b.Model) == ""
 }
 
-// ModelsConfig holds v2's two model bindings (plan 2.7):
-//
-//   - Primary runs the agent loop.
-//   - Fast is the cheaper model also used as the approval Advisor. When Fast is
-//     unset (zero value), ResolveModel(provider.Fast) falls back to Primary.
 type ModelsConfig struct {
 	Primary ModelBinding `yaml:"primary,omitempty"`
 	Fast    ModelBinding `yaml:"fast,omitempty"`
 }
 
-// ToolsConfig holds operator-authored credentials for built-in tools.
 type ToolsConfig struct {
 	TavilyAPIKey SecretRef `yaml:"tavily_api_key,omitempty"`
 }
 
-// TargetConfig pins the session to an operator-enrolled memory identity.
 type TargetConfig struct {
 	ID          string `yaml:"id"`
 	Environment string `yaml:"environment"`
@@ -103,12 +86,10 @@ func (c *TargetConfig) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// TaintConfig identifies content that mode bits alone cannot classify.
 type TaintConfig struct {
 	UntrustedRoots []string `yaml:"untrusted_roots,omitempty"`
 }
 
-// Config is the v2 operator configuration loaded strictly from config.yaml.
 type Config struct {
 	Version        int                       `yaml:"version"`
 	Connections    map[string]Connection     `yaml:"connections,omitempty"`
@@ -119,29 +100,21 @@ type Config struct {
 	Scheduler      SchedulerConfig           `yaml:"scheduler,omitempty"`
 	Notifications  NotificationsConfig       `yaml:"notifications,omitempty"`
 	Tools          ToolsConfig               `yaml:"tools,omitempty"`
-	// Recovery is the operator-authored recovery engine section (roots,
-	// budgets, NGINX/SSH/snapshot adapters, fleet hosts). It is validated
-	// when the recovery engine opens, so a mistake there never blocks run.
-	Recovery *recovery.Config `yaml:"recovery,omitempty"`
-	Target   *TargetConfig    `yaml:"target,omitempty"`
-	Taint    TaintConfig      `yaml:"taint,omitempty"`
+	Recovery       *recovery.Config          `yaml:"recovery,omitempty"`
+	Target         *TargetConfig             `yaml:"target,omitempty"`
+	Taint          TaintConfig               `yaml:"taint,omitempty"`
 
 	sourcePath string
 }
 
-// ResolvedModel is one resolved model slot ready to construct a provider.Model.
 type ResolvedModel struct {
 	Slot         provider.Binding
 	ConnectionID string
 	Connection   Connection
 	ModelID      string
-	// Fallback is true when provider.Fast was unset and inherited provider.Primary.
-	Fallback bool
+	Fallback     bool
 }
 
-// DefaultConfig returns a minimal, safe v2 configuration template. Sandbox
-// is left unset so interactive runs default to preferred. Unattended runs
-// always require confinement.
 func DefaultConfig() *Config {
 	return &Config{
 		Version:  SchemaVersion,
@@ -149,9 +122,6 @@ func DefaultConfig() *Config {
 	}
 }
 
-// Load reads, permission-checks, strictly decodes, and validates
-// ~/.cvkeharness/config.yaml. It never reads configuration or .env files from
-// the current working directory or repository.
 func Load() (*Config, error) {
 	dir, err := Dir()
 	if err != nil {
@@ -160,12 +130,6 @@ func Load() (*Config, error) {
 	return LoadFromDir(dir)
 }
 
-// LoadFromDir reads and validates config.yaml from dir. On Unix every
-// directory above dir must be owned by root or the current uid and not be
-// group/other-writable, dir must be a real (non-symlink) owner-owned 0700
-// directory, and config.yaml a real, single-link, owner-owned 0600 file. The
-// checks are made on what is actually opened: the walk is
-// descriptor-relative and the file's owner and mode come from fstat.
 func LoadFromDir(dir string) (*Config, error) {
 	td, err := openConfigDir(dir)
 	if err != nil {
@@ -191,7 +155,6 @@ func LoadFromDir(dir string) (*Config, error) {
 	return DecodeStrict(data, path)
 }
 
-// ErrNoConfig is returned when the config directory or file is missing.
 var ErrNoConfig error = missingConfigError{}
 
 type missingConfigError struct{}
@@ -202,8 +165,6 @@ func (missingConfigError) Error() string {
 
 func (missingConfigError) Unwrap() error { return fs.ErrNotExist }
 
-// openConfigDir opens dir after the ancestor walk, without judging dir's own
-// mode (Load requires 0700, and the save path tightens it).
 func openConfigDir(dir string) (*trustedDir, error) {
 	td, err := openTrustedDir(dir)
 	if err == nil {
@@ -219,8 +180,6 @@ func openConfigDir(dir string) (*trustedDir, error) {
 	}
 }
 
-// openConfigFile opens config.yaml inside td without following a symlink
-// and returns the descriptor's fstat.
 func openConfigFile(td *trustedDir) (*safefs.File, fs.FileInfo, error) {
 	path := filepath.Join(td.path, FileName)
 	f, err := td.OpenFile(FileName)
@@ -253,8 +212,6 @@ func readCapped(r io.Reader, limit int, path string) ([]byte, error) {
 	return data, nil
 }
 
-// DecodeStrict parses YAML bytes with unknown-field rejection and validates
-// the resulting v2 Config. sourcePath is included in operator-facing errors.
 func DecodeStrict(data []byte, sourcePath string) (*Config, error) {
 	if sourcePath == "" {
 		sourcePath = FileName
@@ -281,8 +238,6 @@ func DecodeStrict(data []byte, sourcePath string) (*Config, error) {
 	return &cfg, nil
 }
 
-// Save validates and atomically writes c to ~/.cvkeharness/config.yaml (see
-// SaveToDir).
 func (c *Config) Save() error {
 	dir, err := Dir()
 	if err != nil {
@@ -291,9 +246,6 @@ func (c *Config) Save() error {
 	return c.SaveToDir(dir)
 }
 
-// SaveToDir validates and atomically writes c to dir/config.yaml. The
-// ancestor walk and symlink refusal of LoadFromDir run first; only then is
-// dir created (0700) or tightened to 0700 through a no-follow descriptor.
 func (c *Config) SaveToDir(dir string) error {
 	if c == nil {
 		return errors.New("configuration is required")
@@ -358,7 +310,6 @@ func saveConfigFile(dir string, data []byte, createOnly bool) (string, error) {
 	return path, nil
 }
 
-// createPrivateDir creates dir with mode 0700 inside its verified parent.
 func createPrivateDir(dir string) error {
 	parent, err := openTrustedDir(filepath.Dir(filepath.Clean(dir)))
 	if err != nil {
@@ -377,7 +328,6 @@ func createPrivateDir(dir string) error {
 	return nil
 }
 
-// SourcePath returns the path this Config was loaded from or saved to, if any.
 func (c *Config) SourcePath() string {
 	if c == nil {
 		return ""
@@ -385,8 +335,6 @@ func (c *Config) SourcePath() string {
 	return c.sourcePath
 }
 
-// Normalize canonicalizes non-semantic formatting in place without hiding
-// invalid values (Validate still rejects unknown values).
 func (c *Config) Normalize() {
 	if c == nil {
 		return
@@ -423,9 +371,6 @@ func (c *Config) Normalize() {
 	}
 }
 
-// Validate checks every section of c, resolves the effective security policy
-// via securitypolicy.Resolve, validates all secret_ref fields, verifies model
-// bindings, sandbox mode, and env_passthrough hygiene.
 func (c *Config) Validate() error {
 	if c == nil {
 		return errors.New("configuration is required")
@@ -459,7 +404,6 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Validate connections in deterministic order.
 	connIDs := make([]string, 0, len(c.Connections))
 	for id := range c.Connections {
 		connIDs = append(connIDs, id)
@@ -489,13 +433,10 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Validate tool secret_ref fields.
 	if err := c.Tools.TavilyAPIKey.Validate(); err != nil {
 		return fmt.Errorf("%s: tools.tavily_api_key: %w", loc, err)
 	}
 
-	// Validate model bindings when configured (a freshly initialized default
-	// config may not have connections/models yet, but partial bindings are rejected).
 	if len(c.Connections) > 0 || !c.Models.Primary.IsZero() || !c.Models.Fast.IsZero() {
 		if err := c.validateModelBinding(loc, "models.primary", c.Models.Primary, true); err != nil {
 			return err
@@ -507,7 +448,6 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// env_passthrough: internal/proc is the single authority (plan 2.1).
 	if _, err := proc.ValidatePassthrough(c.EnvPassthrough, c.ReferencedEnvVars()); err != nil {
 		return &passthroughError{loc: loc, err: err}
 	}
@@ -515,8 +455,6 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// passthroughError reports every rejected env_passthrough name on one line
-// and keeps proc.ErrPassthroughDenied in the chain.
 type passthroughError struct {
 	loc string
 	err error
@@ -530,11 +468,6 @@ func (e *passthroughError) Error() string {
 
 func (e *passthroughError) Unwrap() error { return e.err }
 
-// EnvPassthroughWarnings lists env_passthrough entries that are allowed for
-// Tier B but deserve the operator's attention (proxy variables and daemon
-// selectors such as DOCKER_HOST or SSH_AUTH_SOCK), as "NAME: reason", so
-// doctor and the UI can show them. It is empty for an invalid passthrough
-// list, which Validate rejects.
 func (c *Config) EnvPassthroughWarnings() []string {
 	if c == nil {
 		return nil
@@ -546,9 +479,6 @@ func (c *Config) EnvPassthroughWarnings() []string {
 	return warnings
 }
 
-// EffectiveSecurity resolves the current Security selection into the
-// immutable policy. It is the one accessor: it re-resolves on every call, so
-// it always reflects the current c.Security selection.
 func (c *Config) EffectiveSecurity() (securitypolicy.EffectivePolicy, error) {
 	if c == nil {
 		return securitypolicy.EffectivePolicy{}, errors.New("configuration is required")
@@ -575,8 +505,6 @@ func (c *Config) untrustedRoots() ([]string, error) {
 	return roots, nil
 }
 
-// CheckReady validates the model bindings and credentials needed to start an
-// agent. It checks secret references without resolving them.
 func (c *Config) CheckReady() error {
 	if c == nil {
 		return errors.New("configuration is required")
@@ -606,12 +534,8 @@ func (c *Config) checkReadyBinding(field string, binding ModelBinding) error {
 	return nil
 }
 
-// KeylessProvider reports whether provider is a local server that runs
-// without an API key (LM Studio); its connection may omit api_key.
 func KeylessProvider(provider string) bool { return provider == "lmstudio" }
 
-// EffectiveSandboxMode returns the active Tier A sandbox mode. Unattended
-// runs always require confinement. Interactive runs default to preferred.
 func (c *Config) EffectiveSandboxMode(unattended bool) SandboxMode {
 	if unattended {
 		return SandboxRequired
@@ -622,9 +546,6 @@ func (c *Config) EffectiveSandboxMode(unattended bool) SandboxMode {
 	return SandboxPreferred
 }
 
-// ReferencedEnvVars returns the sorted, deduplicated list of environment
-// variable names referenced by any env:// secret_ref in c. The process layer
-// must scrub every name in this list from child environments (plan 2.1/2.4).
 func (c *Config) ReferencedEnvVars() []string {
 	if c == nil {
 		return nil
@@ -642,8 +563,6 @@ func (c *Config) ReferencedEnvVars() []string {
 	return slices.Compact(names)
 }
 
-// ResolveModel resolves provider.Primary or provider.Fast. When models.fast is
-// unset, provider.Fast falls back to provider.Primary with Fallback set to true.
 func (c *Config) ResolveModel(slot provider.Binding) (ResolvedModel, error) {
 	if c == nil {
 		return ResolvedModel{}, errors.New("configuration is required")
@@ -678,10 +597,6 @@ func (c *Config) resolveSlot(slot provider.Binding, binding ModelBinding, fallba
 	}, nil
 }
 
-// BuildProviderBindings constructs provider.Bindings for Primary and Fast using
-// factory to instantiate each distinct connection once. When Fast falls back to
-// Primary (or shares Primary's connection), the same provider.Provider instance
-// is reused.
 func (c *Config) BuildProviderBindings(
 	ctx context.Context,
 	factory func(ctx context.Context, connID string, conn Connection) (provider.Provider, error),
@@ -725,7 +640,6 @@ func (c *Config) BuildProviderBindings(
 	}, nil
 }
 
-// Clone returns a deep copy of c.
 func (c *Config) Clone() *Config {
 	if c == nil {
 		return nil
@@ -747,11 +661,6 @@ func (c *Config) Clone() *Config {
 	return &out
 }
 
-// MaskedYAML returns a YAML representation of c safe to print to an operator:
-// every SecretRef is rendered through SafeDisplay (never resolving secret
-// values), and every field value passes through secrets.Mask so embedded URI
-// credentials or registered literals are redacted without hiding valid
-// secret_ref pointers.
 func (c *Config) MaskedYAML() ([]byte, error) {
 	if c == nil {
 		return nil, errors.New("configuration is required")
@@ -863,8 +772,6 @@ func writeFileAtomic(path string, data []byte, createOnly bool) error {
 		return err
 	}
 	if createOnly {
-		// Publish the completed file without replacing an entry created by
-		// another writer after the existence check.
 		if err := os.Link(tmpPath, path); err != nil {
 			return err
 		}

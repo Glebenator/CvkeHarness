@@ -195,7 +195,6 @@ func TestTransientNetworkErrorRetried(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
-			// Drop the connection without a response.
 			hj, _ := w.(http.Hijacker)
 			conn, _, _ := hj.Hijack()
 			conn.Close()
@@ -243,7 +242,6 @@ func TestLimitReader(t *testing.T) {
 	}
 }
 
-// infiniteReader streams 'x' forever, simulating a hostile endless response.
 type infiniteReader struct{}
 
 func (infiniteReader) Read(p []byte) (int, error) {
@@ -333,9 +331,6 @@ func TestRedirectSameOriginAllowed(t *testing.T) {
 	}
 }
 
-// processThenDrop fully reads and "processes" the request, then closes the
-// connection before any response header: the client cannot tell whether
-// the work happened.
 func processThenDrop(calls *atomic.Int32, failFirst int32) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
@@ -391,7 +386,6 @@ func TestReplaySafeOptIn(t *testing.T) {
 			}
 		})
 	}
-	// A per-request false overrides a replay-safe client.
 	var calls atomic.Int32
 	srv := httptest.NewServer(processThenDrop(&calls, 1))
 	defer srv.Close()
@@ -405,8 +399,6 @@ func TestReplaySafeOptIn(t *testing.T) {
 	}
 }
 
-// flakyDial fails the first n round trips with a dial error (the request
-// never left the client) and then delegates.
 type flakyDial struct {
 	n     atomic.Int32
 	fails int32

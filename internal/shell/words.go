@@ -16,32 +16,16 @@ import (
 
 const maxExpandedArgs = 2048
 
-// maxBraceWords bounds the Bash brace expansion of one word.
 const maxBraceWords = 64
 
-// dynMark stands for a part of a word that is only known at run time:
-// parameter, command and arithmetic expansion, process substitution,
-// extended globs. It cannot occur in decoded literal text, because
-// displayable rejects NUL in commands. Path inspection reads it as "*", so a
-// static prefix still decides (cat ~/.ssh/$KEY, dd of=/dev/$DISK), and a
-// word containing it is never executed directly.
 const dynMark = "\x00"
 
 type decodedWord struct {
 	text, pattern string
 	tilde         bool
-	// dynamic marks a word that is not exact literal text: it holds dynMark,
-	// an assumed variable value ($HOME, a prefix assignment) or ANSI-C
-	// quoting. Its text is for effect inspection only.
-	dynamic bool
+	dynamic       bool
 }
 
-// decodeWord decodes literal AST nodes exactly; escaping is decoded within
-// literal nodes, and quote provenance is kept for glob metacharacters.
-// Every other part becomes dynMark, except a plain $NAME or ${NAME} the
-// analyzer can assume a value for (see analyzer.lookup). Brace syntax is
-// left as literal text, which is how a POSIX sh reads it; braceWords
-// supplies the Bash reading.
 func (a *analyzer) decodeWord(w *syntax.Word) decodedWord {
 	if w == nil {
 		return decodedWord{text: dynMark, dynamic: true}
@@ -121,9 +105,6 @@ func simpleParam(pe *syntax.ParamExp) bool {
 		pe.Repl == nil && pe.Names == 0 && pe.Exp == nil
 }
 
-// lookup returns the value the analyzer assumes for a variable: a prefix or
-// env assignment in scope, the operator's home for HOME and the working
-// directory for PWD. Anything else is unknown.
 func (a *analyzer) lookup(name string) (string, bool) {
 	if v, ok := a.vars[name]; ok {
 		return v, true
@@ -137,7 +118,6 @@ func (a *analyzer) lookup(name string) (string, bool) {
 	return "", false
 }
 
-// heredocText decodes a here-document body. Expansions become dynMark.
 func (a *analyzer) heredocText(w *syntax.Word) (string, bool) {
 	var b strings.Builder
 	dynamic := false
@@ -153,7 +133,6 @@ func (a *analyzer) heredocText(w *syntax.Word) (string, bool) {
 	return b.String(), dynamic
 }
 
-// ansiC decodes Bash $'...' escapes. Unknown escapes are kept as written.
 func ansiC(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -213,9 +192,6 @@ func ansiC(s string) string {
 	return strings.ToValidUTF8(b.String(), "?")
 }
 
-// braceWords returns the Bash brace expansions of w. braced reports whether
-// w has brace syntax at all; alts is nil when expanding it would exceed
-// maxBraceWords or a sequence is malformed.
 func braceWords(w *syntax.Word) (alts []*syntax.Word, braced bool) {
 	c := *w
 	if !syntax.SplitBraces(&c) {
@@ -273,8 +249,6 @@ func expandBraces(parts []syntax.WordPart) ([][]syntax.WordPart, bool) {
 	return out, true
 }
 
-// braceSequence expands {x..y[..step]} over integers (with Bash's zero
-// padding) or single ASCII letters.
 func braceSequence(br *syntax.BraceExp) ([]string, bool) {
 	if len(br.Elems) < 2 || len(br.Elems) > 3 {
 		return nil, false
@@ -336,8 +310,6 @@ func braceSequence(br *syntax.BraceExp) ([]string, bool) {
 	return out, true
 }
 
-// Use path.Match's pattern syntax, including on Windows where shell input
-// still uses slash separators and backslash escapes.
 var globQuoter = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]", "*", "\\*", "?", "\\?", "-", "\\-", "^", "\\^")
 
 func quoteGlob(s string) string { return globQuoter.Replace(s) }
@@ -347,15 +319,8 @@ var (
 	errProtectedGlob = errors.New("glob would enumerate a protected path")
 )
 
-// glob is globChecked without a deny list.
 func glob(dir, pattern string) ([]string, error) { return globChecked(dir, pattern, nil) }
 
-// globChecked bounds directory reads and matches. A wildcard component
-// cannot match leading dots implicitly. No match leaves the original operand
-// intact. denied is asked, with the absolute path, before any directory is
-// opened and before any match is stat'ed; a true answer fails the whole
-// expansion with errProtectedGlob, so no name inside a protected directory
-// is ever read into the harness.
 func globChecked(dir, pattern string, denied func(string) bool) ([]string, error) {
 	volume := filepath.VolumeName(pattern)
 	tail := strings.TrimPrefix(pattern, volume)
@@ -432,7 +397,6 @@ func (w *globWalk) walk(prefix string, parts []string) error {
 			}
 			match, matchErr := path.Match(p, n)
 			if matchErr != nil {
-				// A malformed bracket expression is an ambiguous operand.
 				return matchErr
 			}
 			if match {
@@ -453,8 +417,6 @@ func (w *globWalk) walk(prefix string, parts []string) error {
 	}
 }
 
-// globMeta reports whether a pattern component has an unescaped
-// metacharacter.
 func globMeta(p string) bool {
 	for i := 0; i < len(p); i++ {
 		switch p[i] {
@@ -467,8 +429,6 @@ func globMeta(p string) bool {
 	return false
 }
 
-// literalGlobPrefix returns the leading components of pattern that contain
-// no metacharacter, unquoted ("" when the first component is a pattern).
 func literalGlobPrefix(pattern string) string {
 	parts := strings.Split(pattern, "/")
 	n := 0

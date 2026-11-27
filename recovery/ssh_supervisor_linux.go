@@ -17,10 +17,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
-// SuperviseSSH owns one dedicated foreground sshd. An init manager must restart
-// this supervisor and start it on boot. Its startup path reconciles a pending
-// operation before launching the listener; it never relies on an SSH session,
-// an in-memory timer from a prior process, or a provider to do the restoration.
 func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("managed SSH supervisor requires root")
@@ -116,9 +112,6 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	if err = e.validateSSHConfig(ctx, s, s.ConfigPath); err != nil {
 		return err
 	}
-	// Linux's parent-death signal is bound to the creating thread. Pin this
-	// goroutine for the lifetime of the child instead of assuming Go preserves
-	// that thread while an arbitrary goroutine migrates between OS threads.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	env, cleanupTemp, err := subprocessEnv(proc.TierB, e.assets)
@@ -128,10 +121,6 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	defer cleanupTemp()
 	command := exec.CommandContext(ctx, s.Binary, "-D", "-e", "-f", s.ConfigPath)
 	command.Env = env.Vars
-	// stdout/stderr stay nil (the null device). proc.Harden gives the
-	// listener its own session (Setsid only) and kills that whole group on
-	// cancel or exit; Pdeathsig, kept by Harden, stops it if this
-	// supervisor dies first.
 	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	listener := proc.Harden(proc.TierB, command)
 	if err = listener.Start(); err != nil {
@@ -194,9 +183,6 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 			reaped = true
 			return fmt.Errorf("managed SSH listener exited; init must restart supervisor for pending recovery: %v", err)
 		case <-ticker.C:
-			// Heartbeats only update the lease column. Take the executor
-			// lock when a deadline actually needs reconciliation, avoiding
-			// contention with ordinary file operations while SSH is idle.
 			_, raw, err := e.journal.guard(ctx, e.target, s.Name)
 			if err != nil {
 				return err
@@ -250,8 +236,6 @@ func (e *Engine) sshGuardTick(ctx context.Context, lease *SSHLease) error {
 	if op.Status == Committed || op.Status == Recovered {
 		return e.journal.clearGuard(ctx, e.target, lease.Config.Name, raw)
 	}
-	// Failed automatic restoration is sticky. Do not keep repairing or
-	// overwriting a conflicting writer every time the watchdog wakes up.
 	if op.Status == RecoveryFailed {
 		return nil
 	}
@@ -264,8 +248,6 @@ func (e *Engine) sshGuardTick(ctx context.Context, lease *SSHLease) error {
 		defer cancel()
 		_, err := e.rollbackSSH(recoveryCtx, op, lease)
 		if err != nil {
-			// The journal records the failure. Keep the existing listener and
-			// watchdog alive for explicit operator recovery when possible.
 			return nil
 		}
 	}

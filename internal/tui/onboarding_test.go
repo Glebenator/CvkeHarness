@@ -39,8 +39,6 @@ func privateTempHome(t *testing.T) (home, cfgDir string) {
 	return base, filepath.Join(base, config.DirName)
 }
 
-// driveCmd executes a tea.Cmd synchronously (unpacking tea.BatchMsg recursively)
-// and feeds every resulting message back into s, skipping ApprovalModal timer ticks.
 func driveCmd(s *tui.Shell, cmd tea.Cmd) {
 	if cmd == nil {
 		return
@@ -57,7 +55,7 @@ func driveCmd(s *tui.Shell, cmd tea.Cmd) {
 	}
 	_, next := s.Update(msg)
 	if _, isOpenApproval := msg.(tui.OpenApprovalMsg); isOpenApproval {
-		return // next is ApprovalModal's 1s countdown tea.Tick
+		return
 	}
 	if next != nil {
 		driveCmd(s, next)
@@ -94,7 +92,6 @@ func TestOnboardingHappyPathEndToEnd(t *testing.T) {
 	clk := newFakeClock()
 	th := plainTheme()
 	const envSecret = "sk-or-v1-must-never-appear-in-config-998877665544332211"
-	// The doctor resolves env:// against the process environment.
 	t.Setenv("OPENROUTER_API_KEY", envSecret)
 	lookup := func(name string) (string, bool) {
 		if name == "OPENROUTER_API_KEY" {
@@ -122,11 +119,9 @@ func TestOnboardingHappyPathEndToEnd(t *testing.T) {
 		Height: 30,
 	})
 
-	// Step 1: pick OpenRouter (down once from openai).
 	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Step 2: env://OPENROUTER_API_KEY should show "currently set" and never leak secret.
 	step2Frame := s.View()
 	if !strings.Contains(step2Frame, "env://OPENROUTER_API_KEY") || !strings.Contains(step2Frame, "currently set") {
 		t.Fatalf("step 2 missing default env ref / status:\n%s", step2Frame)
@@ -136,20 +131,17 @@ func TestOnboardingHappyPathEndToEnd(t *testing.T) {
 	}
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Step 3: enter Primary model and optional Fast model.
 	sendRunes(s, "anthropic/claude-sonnet-4.6")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 	sendRunes(s, "anthropic/claude-haiku-4.5")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Step 4: security profile (default reasonable) + live sandbox status.
 	step4Frame := s.View()
 	if !strings.Contains(step4Frame, "reasonable (recommended)") || !strings.Contains(step4Frame, "confined (seatbelt)") {
 		t.Fatalf("step 4 missing default profile or sandbox line:\n%s", step4Frame)
 	}
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Step 5: review screen shows exact YAML; nothing written yet.
 	reviewFrame := s.View()
 	for _, want := range []string{"Setup · Step 5 of 5", "version: 2", "provider: openrouter", "api_key: env://OPENROUTER_API_KEY", "model: anthropic/claude-sonnet-4.6", "model: anthropic/claude-haiku-4.5", "profile: reasonable"} {
 		if !strings.Contains(reviewFrame, want) {
@@ -160,7 +152,6 @@ func TestOnboardingHappyPathEndToEnd(t *testing.T) {
 		t.Fatalf("config written before final confirmation: %v", err)
 	}
 
-	// Confirm save -> writes 0600 file, runs doctor, lands in Chat view.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
 	cfgPath := config.PathIn(cfgDir)
@@ -199,8 +190,6 @@ func TestOnboardingHappyPathEndToEnd(t *testing.T) {
 	}
 }
 
-// n7: the onboarding doctor resolves an env:// key, so an unset variable is
-// reported with its fix instead of passing and then blocking Chat.
 func TestOnboardingDoctorReportsUnsetEnvKey(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	th := plainTheme()
@@ -211,14 +200,14 @@ func TestOnboardingDoctorReportsUnsetEnvKey(t *testing.T) {
 		RunDoctor:     stubDoctorOK(home, cfgDir),
 	})
 	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewChat: ov}, Theme: &th, Width: 100, Height: 30})
-	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // OpenAI
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
 	sendRunes(s, "CVKE_ONBOARDING_TEST_UNSET_KEY")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	sendRunes(s, "gpt-test")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
-	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // profile
-	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // write
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	frame := s.View()
 	if !strings.Contains(frame, "doctor found 1 problem") || !strings.Contains(frame, "CVKE_ONBOARDING_TEST_UNSET_KEY is not set") ||
 		!strings.Contains(frame, "Next: Export CVKE_ONBOARDING_TEST_UNSET_KEY") {
@@ -237,9 +226,8 @@ func TestOnboardingRefusesPastedKeyAndValidatesFileRef(t *testing.T) {
 		LookupEnv: func(string) (string, bool) { return "", false },
 	})
 	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewChat: ov}, Theme: &th, Width: 100, Height: 30})
-	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // Step 2
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Clear default env var and paste a key-shaped string.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
 	const pastedKey = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(pastedKey), Paste: true})
@@ -251,7 +239,6 @@ func TestOnboardingRefusesPastedKeyAndValidatesFileRef(t *testing.T) {
 		t.Fatalf("expected kind refusal message:\n%s", frame)
 	}
 
-	// Switch to file:// and test relative path validation + chmod 600 hint.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 	sendRunes(s, "relative/key.txt")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
@@ -275,31 +262,26 @@ func TestOnboardingBackNavigationPreservesStateAndCancelWritesNothing(t *testing
 	})
 	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewChat: ov}, Theme: &th, Width: 100, Height: 30})
 
-	// Step 1: pick OpenRouter, set custom Base URL.
-	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})                      // focus openrouter
-	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")}) // select it
+	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
 	for i := 0; i < 3; i++ {
-		sendKey(s, tea.KeyMsg{Type: tea.KeyDown}) // focus base URL
+		sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 	}
 	sendRunes(s, "https://gateway.example.com/v1")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Step 2: custom env var name.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
 	sendRunes(s, "MY_CUSTOM_KEY")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Step 3: primary & fast models.
 	sendRunes(s, "model-primary")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 	sendRunes(s, "model-fast")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Step 4: choose llm_advisor (down once from reasonable).
 	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-	// Now at Step 5; go back all the way to Step 1 and forward again.
 	for i := 0; i < 4; i++ {
 		sendKey(s, tea.KeyMsg{Type: tea.KeyEsc})
 	}
@@ -316,7 +298,6 @@ func TestOnboardingBackNavigationPreservesStateAndCancelWritesNothing(t *testing
 		}
 	}
 
-	// Cancel all the way out: nothing written.
 	for i := 0; i < 5; i++ {
 		sendKey(s, tea.KeyMsg{Type: tea.KeyEsc})
 	}
@@ -365,21 +346,19 @@ func TestOnboardingExistingAndNonV2ConfigBranches(t *testing.T) {
 				t.Fatalf("expected %q on existing-config screen:\n%s", tc.wantText, s.View())
 			}
 
-			// Approve replace, complete wizard, confirm write.
-			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // pre-step -> step 1
-			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // step 1 -> step 2 (openai)
-			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // step 2 -> step 3 (OPENAI_API_KEY)
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 			sendRunes(s, "gpt-4o")
-			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // step 3 -> step 4
-			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // step 4 -> step 5
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
-			// Still untouched before final confirm.
 			before, _ := os.ReadFile(cfgPath)
 			if string(before) != tc.initial {
 				t.Fatal("existing file modified before final confirmation")
 			}
 
-			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // save!
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
 			bakPath := filepath.Join(cfgDir, "config.yaml.bak-20261126-120000")
 			bakBytes, err := os.ReadFile(bakPath)
@@ -420,7 +399,7 @@ func TestOnboardingStaysOnDoctorWhenProblemsExist(t *testing.T) {
 	sendRunes(s, "gpt-4o")
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
-	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter}) // save -> stays on doctor result
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
 	frame := s.View()
 	if !strings.Contains(frame, "doctor found 1 problem") || !strings.Contains(frame, "Enable Landlock.") {
@@ -445,14 +424,12 @@ func TestOnboardingGoldenSnapshots(t *testing.T) {
 			Views:  map[tui.ViewID]tui.View{tui.ViewChat: ov},
 			Theme:  &th, Now: clk.Now, Width: w, Height: h,
 		})
-		// Step 1 -> OpenRouter -> Step 2.
 		sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 		sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 		frame2 := s.View()
 		assertFrameBounds(t, frame2, w, h)
 		assertGolden(t, fmt.Sprintf("onboarding_step2_%dx%d", w, h), frame2)
 
-		// Step 2 -> Step 3 (models) -> Step 4 (reasonable) -> Step 5 (review).
 		sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 		sendRunes(s, "anthropic/claude-sonnet-4.6")
 		sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
@@ -465,11 +442,8 @@ func TestOnboardingGoldenSnapshots(t *testing.T) {
 	}
 }
 
-// Keep unused time import out if needed.
 var _ = time.Second
 
-// onboardingAtSecretStep opens the wizard at step 2 (env:// selected, the
-// field pre-filled with OPENAI_API_KEY).
 func onboardingAtSecretStep(t *testing.T) (*tui.Shell, string, string) {
 	t.Helper()
 	home, cfgDir := privateTempHome(t)
@@ -490,7 +464,6 @@ func pasteKey(s *tui.Shell, text string) {
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text), Paste: true})
 }
 
-// TestOnboardingPasteBypassesRefused covers the reviewer's three I1 probes.
 func TestOnboardingPasteBypassesRefused(t *testing.T) {
 	const key = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
 	groq := "gsk_" + strings.Repeat("Ab3dE6gH9jK2mN5pQ8sT", 3)
@@ -502,17 +475,14 @@ func TestOnboardingPasteBypassesRefused(t *testing.T) {
 		if strings.Contains(frame, "abcdefghij") || !strings.Contains(frame, "never stores raw keys") {
 			t.Fatalf("pasted key kept in the env field:\n%s", frame)
 		}
-		// A name-shaped paste replaces the field instead of appending.
 		pasteKey(s, "MY_PROVIDER_KEY")
 		if frame := s.View(); !strings.Contains(frame, "env://MY_PROVIDER_KEY_") || strings.Contains(frame, "OPENAI_API_KEYMY") {
 			t.Fatalf("paste did not replace the env name:\n%s", frame)
 		}
-		// A non-name paste is refused even without a known key shape.
 		pasteKey(s, "my provider key")
 		if frame := s.View(); strings.Contains(frame, "my provider key") || !strings.Contains(frame, "Paste only the variable name") {
 			t.Fatalf("non-name paste accepted:\n%s", frame)
 		}
-		// Typed input obeys the same pattern at validation.
 		sendRunes(s, "lower_case")
 		sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 		if frame := s.View(); strings.Contains(frame, "Step 3 of 5") || !strings.Contains(frame, "start with a capital letter") {
@@ -529,7 +499,6 @@ func TestOnboardingPasteBypassesRefused(t *testing.T) {
 			if frame := s.View(); strings.Contains(frame, tok[:12]) || strings.Contains(frame, "Step 3 of 5") {
 				t.Fatalf("token %q accepted as an env name:\n%s", tok[:8], frame)
 			}
-			// Typed one character at a time it is refused too.
 			sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
 			sendRunes(s, tok)
 			if frame := s.View(); strings.Contains(frame, tok[:16]) {
@@ -540,8 +509,7 @@ func TestOnboardingPasteBypassesRefused(t *testing.T) {
 
 	t.Run("file and keychain fields, newline and length tricks", func(t *testing.T) {
 		s, home, _ := onboardingAtSecretStep(t)
-		sendKey(s, tea.KeyMsg{Type: tea.KeyDown}) // file://
-		// A key after a newline (stripped later) or past the 256-byte cap.
+		sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 		for _, raw := range []string{home + "\n" + key, strings.Repeat("a", 300) + key, "/wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY+abc9"} {
 			sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
 			pasteKey(s, raw)
@@ -555,7 +523,7 @@ func TestOnboardingPasteBypassesRefused(t *testing.T) {
 		if frame := s.View(); !strings.Contains(frame, "Paste a single line") {
 			t.Fatalf("multi-line path paste accepted:\n%s", frame)
 		}
-		sendKey(s, tea.KeyMsg{Type: tea.KeyDown}) // keychain://
+		sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 		for _, raw := range []string{"svc/" + groq, "dGhpcyBpcyBub3QgYSByZWFs/IGtleSAxMjM0NQ==", "my service/acct"} {
 			sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
 			pasteKey(s, raw)
@@ -573,8 +541,6 @@ func TestOnboardingPasteBypassesRefused(t *testing.T) {
 	})
 }
 
-// I6: moving down to the Base URL field moves focus only, so a gateway user
-// keeps the provider they chose instead of landing on the last one.
 func TestOnboardingBaseURLKeepsSelectedProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -597,7 +563,7 @@ func TestOnboardingBaseURLKeepsSelectedProvider(t *testing.T) {
 			})
 			s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewChat: ov}, Theme: &th, Width: 100, Height: 30})
 			tc.keys(s)
-			for range 6 { // past every provider to the Base URL field
+			for range 6 {
 				sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 			}
 			if frame := s.View(); !strings.Contains(frame, "▸ Base URL for") {

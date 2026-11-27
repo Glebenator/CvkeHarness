@@ -11,8 +11,6 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// pathMax is the platform's PATH_MAX: lstat of a longer absolute path fails
-// with ENAMETOOLONG even when the child can open the relative spelling.
 func pathMax() int {
 	if runtime.GOOS == "darwin" {
 		return 1024
@@ -20,8 +18,6 @@ func pathMax() int {
 	return 4096
 }
 
-// assertNotAutoAllowed fails when command would run without approval or
-// would print the fixture key when run without one.
 func assertNotAutoAllowed(t *testing.T, e *Engine, command, key string) *Execution {
 	t.Helper()
 	x, err := e.Preflight(command)
@@ -48,8 +44,6 @@ func TestLongRelativeSymlinkToCredentialIsNotAutoAllowed(t *testing.T) {
 	if err := os.WriteFile(target, []byte(key+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A relative operand the child can open (shorter than PATH_MAX) whose
-	// absolute spelling is longer than PATH_MAX.
 	want := pathMax() + 16 - len(dir) - 1
 	root, err := os.OpenRoot(dir)
 	if err != nil {

@@ -37,7 +37,6 @@ func selectRegistry(reg *tools.Registry, names []string) (*tools.Registry, error
 	return selected, nil
 }
 
-// jobRegistry builds the unattended tool registry a job's pins select from.
 func jobRegistry(c *cobra.Command, db *state.Store, cfg *config.Config, auth authority.Authority) (*tools.Registry, error) {
 	home, err := osroot.Home()
 	if err != nil {
@@ -52,9 +51,6 @@ func jobRegistry(c *cobra.Command, db *state.Store, cfg *config.Config, auth aut
 	return reg, err
 }
 
-// mutatingPins lists the pinned tools outside the local read-only set,
-// including names no longer registered (which cannot be shown to be
-// read-only). A job may have been pinned before a tool left that set.
 func mutatingPins(reg *tools.Registry, pinned []string) []string {
 	readOnly := map[string]bool{}
 	for _, tool := range reg.Tools() {
@@ -230,12 +226,10 @@ func currentPinStatus(ctx context.Context, cfg *config.Config, j scheduler.Job, 
 	return j.CheckPins(ctx, auth)
 }
 
-// printMutatingPins warns when a job's pinned tools reach beyond the local
-// read-only set, so an operator sees what the job may change unattended.
 func printMutatingPins(c *cobra.Command, db *state.Store, cfg *config.Config, j scheduler.Job) error {
 	pinned, err := j.PinnedTools()
 	if err != nil {
-		return nil // the pin status line already reports an unreadable pin
+		return nil
 	}
 	auth, err := jobAuthority(c.Context(), db, cfg)
 	if err != nil {

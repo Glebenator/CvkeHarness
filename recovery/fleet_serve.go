@@ -10,22 +10,8 @@ import (
 	"github.com/glebenator/cvkeharness/internal/termui"
 )
 
-// FleetAuthorizer is the target's own gate for a prepare, apply or recover
-// a controller requested: the dispatcher evaluates the target's policy
-// (including remote.mutations) and records the decision in the target's
-// audit log. verb is FleetPrepare, FleetApply or FleetRecover. For apply
-// and recover op is the verified journaled operation; for prepare it is
-// the unprepared request: only Target and each Plan.Entries' Action and
-// Path are set, and Plan.Service names the requested instance. A
-// *FleetAuthError refusal is answered with its code; any other error with
-// CodeNotAuthorized. Nothing runs unless it returns nil.
 type FleetAuthorizer func(ctx context.Context, verb string, op Operation) error
 
-// ServeFleet runs one parsed protocol request against this executor's own
-// engine and returns the single response to write. The controller's
-// opinion is never trusted: identities, digests, plan kinds and every
-// engine rule are checked here, under this executor's configuration and
-// lock. payload is read only by verbs that take one.
 func (e *Engine) ServeFleet(ctx context.Context, c FleetCommand, payload io.Reader, authorize FleetAuthorizer) FleetResponse {
 	if c.validate() != nil {
 		return FleetRefusal(FleetRefused, CodeBadCommand)
@@ -47,10 +33,6 @@ func (e *Engine) ServeFleet(ctx context.Context, c FleetCommand, payload io.Read
 	return FleetRefusal(FleetRefused, CodeBadCommand)
 }
 
-// servePrepare reads one plan (a Request without the SSH adapter) from
-// payload, at most FleetMaxPayload bytes, and prepares it under this
-// executor's own rules: roots, protected paths, budgets, service scopes
-// and the NGINX grammar are all checked here.
 func (e *Engine) servePrepare(ctx context.Context, payload io.Reader, authorize FleetAuthorizer) FleetResponse {
 	if payload == nil {
 		return FleetRefusal(FleetRefused, CodeBadPayload)
@@ -115,8 +97,6 @@ func (e *Engine) serveOperation(ctx context.Context, c FleetCommand, authorize F
 	return e.fleetOperation(op, err)
 }
 
-// authorized asks authorize about verb on op and returns the refusal to
-// answer when it does not allow it. Without an authorizer nothing runs.
 func authorized(ctx context.Context, authorize FleetAuthorizer, verb string, op Operation) (FleetResponse, bool) {
 	if authorize == nil {
 		return FleetRefusal(FleetRefused, CodeNotAuthorized), false
@@ -133,7 +113,6 @@ func authorized(ctx context.Context, authorize FleetAuthorizer, verb string, op 
 	return fleetFailure(FleetRefused, code, err), false
 }
 
-// requestedOperation is the unprepared form of req the authorizer sees.
 func requestedOperation(target string, req Request) Operation {
 	var op Operation
 	op.Target = target
@@ -146,24 +125,18 @@ func requestedOperation(target string, req Request) Operation {
 	return op
 }
 
-// fleetOperation answers with op, the durable state an engine call left,
-// even when the call failed: an error is never proof nothing changed.
 func (e *Engine) fleetOperation(op Operation, err error) FleetResponse {
 	r := FleetResponse{Protocol: FleetProtocol, Status: FleetOK}
 	if err != nil {
 		r = fleetFailure(FleetFailed, CodeOperationFailed, err)
 	}
 	if op.ID != "" {
-		// The manifest bytes duplicate Plan; the controller re-derives
-		// and verifies the digest from Plan.
 		op.Manifest = nil
 		r.Operation = &op
 	}
 	return r
 }
 
-// fleetFailure carries the engine's explanation as bounded, masked,
-// single-line display text.
 func fleetFailure(status, code string, err error) FleetResponse {
 	r := FleetRefusal(status, code)
 	r.Detail = boundedNote(err.Error())
@@ -172,8 +145,6 @@ func fleetFailure(status, code string, err error) FleetResponse {
 
 const maxRemoteNote = 256
 
-// boundedNote masks text, strips terminal controls and cuts it to
-// maxRemoteNote bytes on a rune boundary.
 func boundedNote(text string) string {
 	text = termui.SanitizeLine(secrets.Mask(text))
 	if len(text) > maxRemoteNote {

@@ -13,11 +13,8 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// captureMargin is how far beyond the model-facing limit each stream is
-// captured, so masking sees complete lines past the clip point.
 const captureMargin = 4096
 
-// noteReserve keeps room in the limit for the trailing notes.
 const noteReserve = 256
 
 func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Output {
@@ -91,7 +88,6 @@ func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Out
 	}
 	truncated := outOmitted+errOmitted > 0
 	if len(text) > limit {
-		// Everything here is already masked, so a hard clip is safe.
 		text, truncated = clipRunes(text, limit), true
 	}
 	return Output{
@@ -100,13 +96,6 @@ func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Out
 	}
 }
 
-// clipStream returns the masked part of one captured stream that fits in
-// budget bytes and how many bytes of the stream it leaves out (counting
-// the uncaptured tail). The capture is masked before it is clipped. When the
-// capture itself was cut off, its final partial line is dropped first (a
-// secret may straddle the capture boundary). The kept text ends on a line
-// boundary where one exists, and a trailing PEM block whose END line was
-// clipped away is dropped.
 func clipStream(data []byte, total int64, captureClipped bool, budget int) (string, int64) {
 	d := data
 	if captureClipped {
@@ -132,8 +121,6 @@ func clipStream(data []byte, total int64, captureClipped bool, budget int) (stri
 	return shown, max(omitted, 0)
 }
 
-// dropOpenPEM removes a trailing "-----BEGIN ...-----" block that has no
-// END line after it, from the start of its BEGIN line.
 func dropOpenPEM(s string) string {
 	i := strings.LastIndex(s, "-----BEGIN ")
 	if i < 0 || strings.Contains(s[i:], "-----END ") {

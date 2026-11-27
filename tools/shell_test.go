@@ -288,7 +288,6 @@ func TestShellToolDigestDriftNeedsFreshReview(t *testing.T) {
 
 func TestShellToolNeedsApprovalIsNeverTier0(t *testing.T) {
 	requireSystem(t, "ls", "cat")
-	// Policy ask for reads: confined, yet a broker must prompt.
 	f := newShellFixture(t, config.SandboxRequired, true, map[string]string{sp.SettingReadCommands: "ask"})
 	review, err := f.tool.Preflight(json.RawMessage(`{"command":"ls"}`))
 	if err != nil || !review.NeedsApproval || !review.Card.Confined || review.Card.Tier < approval.Tier1 ||
@@ -298,8 +297,6 @@ func TestShellToolNeedsApprovalIsNeverTier0(t *testing.T) {
 	if _, err := f.tool.Run(t.Context(), json.RawMessage(`{"command":"ls"}`)); !errors.Is(err, shell.ErrApprovalRequired) {
 		t.Fatalf("ask read ran without a grant: %v", err)
 	}
-	// Unconfined fallback: every read needs a Tier 1+ approval labelled
-	// UNCONFINED, on the card and in the result.
 	f = newShellFixture(t, config.SandboxPreferred, false, nil)
 	if err := os.WriteFile(filepath.Join(f.dir, "f"), []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -354,9 +351,6 @@ func TestShellToolRefusalsNeverReachACard(t *testing.T) {
 		{f.tool, `{"command":"sudo id; true"}`, shell.ErrDenied},
 		{makeShellTool(t, config.SandboxRequired, false), `{"command":"cat f"}`, sandbox.ErrUnavailable},
 	}
-	// An allowlisted direct-exec command missing from the trusted PATH is a
-	// final refusal. The lookup is injected so the case is real on every
-	// host (uname exists everywhere).
 	missing := newShellFixture(t, config.SandboxRequired, true, nil).tool
 	missing.engine.Resolve = func(name string) (proc.Resolved, error) {
 		if name == "uname" {
@@ -383,13 +377,9 @@ func TestShellToolRefusalsNeverReachACard(t *testing.T) {
 			t.Errorf("%s: Run = %v", tc.args, err)
 		}
 	}
-	// Needing approval is not a refusal.
 	if err := f.tool.Precheck(json.RawMessage(`{"command":"rm f"}`)); err != nil {
 		t.Errorf("approvable command refused: %v", err)
 	}
-	// rg is not direct-exec (recursive search belongs in file_search): it
-	// needs approval, whether or not it is installed, and is never refused
-	// for a failed lookup.
 	if review, err := f.tool.Preflight(json.RawMessage(`{"command":"rg x"}`)); err != nil || !review.NeedsApproval || review.Card.Confined {
 		t.Errorf("rg: %+v %v, want an approvable unconfined command", review.Card, err)
 	}
@@ -400,8 +390,6 @@ func TestShellToolRefusalsNeverReachACard(t *testing.T) {
 
 func TestShellToolChangeSubjects(t *testing.T) {
 	f := newShellFixture(t, config.SandboxPreferred, false, nil)
-	// Make the working directory long enough that absolute paths exceed
-	// the broker's 64-byte re-type limit.
 	long := filepath.Join(f.dir, "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc", "dddddddddddddddd", "project")
 	if err := os.MkdirAll(long, 0o700); err != nil {
 		t.Fatal(err)
@@ -440,7 +428,6 @@ func TestShellToolChangeSubjects(t *testing.T) {
 	if len(review.Card.Changes) == 0 || review.Card.Changes[0].Subject != ".../"+strings.Repeat("p", 40)+"/victim" {
 		t.Fatalf("outside path subject: %+v", review.Card.Changes)
 	}
-	// A long system path keeps its root, so the re-type rule ranks it.
 	system := "/etc/" + strings.Repeat("q", 30) + "/" + strings.Repeat("r", 30) + "/app.conf"
 	args, _ = json.Marshal(map[string]string{"command": "rm " + system})
 	review, _ = tool.Preflight(args)
@@ -457,8 +444,6 @@ func TestShellToolProtectedSymlinkRedaction(t *testing.T) {
 	const leaf = "fixture-private-filename"
 	for _, tc := range []struct{ store, file, detail string }{
 		{".ssh", leaf, "path resolves into ~/.ssh"},
-		// Token-bearing startup paths (a repository config) are checked by
-		// shell after safefs resolves them.
 		{".git", filepath.Join(leaf, "config"), "path resolves to a protected or credential-bearing path"},
 	} {
 		t.Run(tc.store, func(t *testing.T) {
@@ -516,7 +501,7 @@ func TestShellToolOperationSubjects(t *testing.T) {
 	f := newShellFixture(t, config.SandboxPreferred, false, nil)
 	for _, tc := range []struct{ command, subject, salient string }{
 		{"systemctl restart nginx", "nginx", "nginx"},
-		{"brew upgrade jq", "jq", "localhost"}, // jq is shorter than the broker's minimum.
+		{"brew upgrade jq", "jq", "localhost"},
 		{"apt-get install -y curl", "curl", "curl"},
 		{"docker restart web", "web", "web"},
 		{"docker rm web", "web", "web"},
@@ -533,8 +518,6 @@ func TestShellToolOperationSubjects(t *testing.T) {
 	}
 }
 
-// swappableAuthority serves a replaceable policy snapshot on top of a real
-// Authority, standing in for a configuration reload.
 type swappableAuthority struct {
 	authority.Authority
 	mu     sync.Mutex
@@ -573,7 +556,6 @@ func TestShellToolGrantRequiredMarker(t *testing.T) {
 	if _, err := f.tool.Run(marked, args); !errors.Is(err, shell.ErrApprovalRequired) {
 		t.Fatalf("marked run without a grant: %v", err)
 	}
-	// The unmarked context still runs the allowed confined read.
 	if out, err := f.tool.Run(t.Context(), args); err != nil || !strings.HasSuffix(out.Output, "a\n") {
 		t.Fatalf("unmarked read: %+v %v", out, err)
 	}
@@ -586,7 +568,6 @@ func TestShellToolGrantRequiredMarker(t *testing.T) {
 	if _, err := f.tool.Run(marked, args); !errors.Is(err, shell.ErrApprovalRequired) {
 		t.Fatalf("grant was not consumed: %v", err)
 	}
-	// A target swapped between review and run is refused.
 	review, err = f.tool.Preflight(args)
 	if err != nil {
 		t.Fatal(err)
@@ -624,7 +605,6 @@ func TestShellToolFollowsPolicyReload(t *testing.T) {
 	if review, err := tool.Preflight(read); err != nil || review.NeedsApproval {
 		t.Fatalf("read before reload: %+v %v", review, err)
 	}
-	// Reads now ask: decisions follow the reload.
 	auth.set(shellPolicy(t, map[string]string{sp.SettingReadCommands: "ask"}))
 	if review, err := tool.Preflight(read); err != nil || !review.NeedsApproval {
 		t.Fatalf("read after reload to ask: %+v %v", review, err)
@@ -632,12 +612,10 @@ func TestShellToolFollowsPolicyReload(t *testing.T) {
 	if _, err := tool.Run(t.Context(), read); !errors.Is(err, shell.ErrApprovalRequired) {
 		t.Fatalf("read ran under the stale allow: %v", err)
 	}
-	// Reads are denied: the refusal follows the reload too.
 	auth.set(shellPolicy(t, map[string]string{sp.SettingReadCommands: "deny"}))
 	if _, err := tool.Run(t.Context(), read); !errors.Is(err, ErrNotApprovable) {
 		t.Fatalf("read ran under a stale policy: %v", err)
 	}
-	// Limits follow the reload: a smaller command limit refuses.
 	auth.set(shellPolicy(t, map[string]string{sp.SettingMaxCommandBytes: "256"}))
 	long, _ := json.Marshal(map[string]string{"command": "printf " + strings.Repeat("x", 300)})
 	if _, err := tool.Preflight(long); !errors.Is(err, ErrNotApprovable) {
@@ -659,9 +637,9 @@ func TestShellToolResultFailed(t *testing.T) {
 		{"cat f", false, ""},
 		{"cat missing", true, ""},
 		{"grep beta f", false, "no lines matched"},
-		{"grep alpha missing", true, ""}, // grep exits 2 on an error
+		{"grep alpha missing", true, ""},
 		{"printf x | grep beta", false, "no lines matched"},
-		{"grep beta f | cat", false, ""}, // the last stage decides
+		{"grep beta f | cat", false, ""},
 	} {
 		args, _ := json.Marshal(map[string]string{"command": tc.command})
 		res, err := f.tool.Run(t.Context(), args)

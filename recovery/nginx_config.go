@@ -17,41 +17,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// The NGINX service grammar: a tokenizer that mirrors ngx_conf_read_token
-// (src/core/ngx_conf_file.c) so this walk and NGINX always split a file into
-// the same directives, and an allowlist walk over the resulting tree.
-//
-// What it accepts is a production HTTP reverse proxy / static site: upstream
-// blocks, proxy and FastCGI passes, TLS, logging, rate limits, maps, rewrites,
-// nested and regex locations, and includes of files inside the service
-// prefix. Unknown directives fail closed. Blocked outright, with the
-// directive and line named: anything that runs code or loads modules
-// (load_module, lua/perl/js/njs/mruby), process control (env,
-// working_directory, ssl_engine, rlimits; user/daemon/master_process/pid
-// stay pinned), stream/mail, directives that write files, and every file or
-// socket reference outside the operator-configured places:
-//
-//   - include: inside the service prefix only, resolved, parsed and
-//     validated in place, and bound by content into the plan.
-//   - ssl_* keys/certificates, ssl_password_file, auth_basic_user_file:
-//     inside the prefix or a certificate_directories entry. NGINX reads
-//     these; the engine only references them and never reads or writes key
-//     material (checkPath refuses *.key/*.pem targets).
-//   - root/alias: inside a content_directories entry.
-//   - access_log/error_log: inside a log_directories entry, /dev/stdout,
-//     /dev/stderr, stderr (error_log) or off (access_log); never syslog:.
-//   - unix: upstream sockets: exact upstream_sockets entries, never a
-//     container engine socket.
-//
-// Variables are refused in every file path and in upstream hosts: NGINX
-// would resolve them per request.
-//
-// The service invariants hold for both the installed and the candidate
-// config: the exact PID file and temp paths, explicit listeners, and one
-// server on the health address with a single `location = <health path>`
-// carrying `add_header X-Cvke-Worker $pid always;`. The pinned directives
-// (user) must be unchanged by the candidate.
-
 const (
 	nginxMaxTokens       = 1 << 16
 	nginxMaxDepth        = 16
@@ -73,8 +38,6 @@ func (d *nginxDirective) errorf(format string, args ...any) error {
 	return fmt.Errorf("%s:%d: directive %q %s", d.File, d.Line, short(d.Name), fmt.Sprintf(format, args...))
 }
 
-// short bounds names echoed in errors, on a rune boundary: they may come
-// from a mistaken include.
 func short(s string) string {
 	if len(s) > 64 {
 		cut := 64
@@ -86,15 +49,8 @@ func short(s string) string {
 	return s
 }
 
-// nginxMaxIncludeErrorBytes bounds the text of an NGINXIncludeError.
 const nginxMaxIncludeErrorBytes = 512
 
-// NGINXIncludeError is a validation error that may name files a glob
-// include matched or quote text from an included file: third-party text,
-// since anyone who can write an include directory chooses both. Its text is
-// sanitised (control, format and invalid characters escaped) and bounded to
-// nginxMaxIncludeErrorBytes, and a tool showing it must taint the session
-// (errors.As). See also ServicePlan.ListsGlobIncludes.
 type NGINXIncludeError struct{ Err error }
 
 func (e *NGINXIncludeError) Error() string {
@@ -103,7 +59,6 @@ func (e *NGINXIncludeError) Error() string {
 
 func (e *NGINXIncludeError) Unwrap() error { return e.Err }
 
-// includeError marks err as quoting include names or content.
 func includeError(err error) error {
 	var inc *NGINXIncludeError
 	if err == nil || errors.As(err, &inc) {
@@ -112,10 +67,6 @@ func includeError(err error) error {
 	return &NGINXIncludeError{Err: err}
 }
 
-// sanitizeFragment escapes every rune that is not printable (controls,
-// bidi and other format characters) as \uXXXX and invalid UTF-8 as \xXX,
-// and cuts the result to at most max bytes on a rune boundary, marking the
-// cut.
 func sanitizeFragment(s string, max int) string {
 	var b strings.Builder
 	for len(s) > 0 {
@@ -141,19 +92,13 @@ func sanitizeFragment(s string, max int) string {
 	return out[:cut] + "..."
 }
 
-// nginxIncludedFile is one file an include pattern resolves to.
 type nginxIncludedFile struct {
 	Path string
 	Data []byte
 }
 
-// nginxIncluder resolves a clean absolute include pattern (a glob only in
-// its final component) to the regular files NGINX would read, in its order.
 type nginxIncluder func(pattern string) ([]nginxIncludedFile, error)
 
-// ServiceInclude binds one include pattern of a reviewed config to the files
-// it resolved to. verifyServiceIdentity resolves it again before NGINX reads
-// the configuration, so a changed, added or removed file refuses execution.
 type ServiceInclude struct {
 	Pattern string                `json:"pattern"`
 	Files   []ServiceIncludedFile `json:"files"`
@@ -169,14 +114,9 @@ type nginxConfig struct {
 	Includes  []ServiceInclude
 	pinned    []string
 	tree      []*nginxDirective
-	// refs are the file, directory and socket references the grammar
-	// admitted lexically; resolveReferences verifies what they resolve to.
-	refs []nginxRef
+	refs      []nginxRef
 }
 
-// validateNGINXChange parses the installed and candidate configs and checks
-// the candidate keeps the pinned directives. It returns the candidate and the
-// include binding for both configs (rollback reloads the original).
 func validateNGINXChange(s NGINXService, before, after []byte, include nginxIncluder) (nginxConfig, []ServiceInclude, error) {
 	a, err := parseNGINXConfig(s, before, include)
 	if err != nil {
@@ -198,7 +138,6 @@ func validateNGINXChange(s NGINXService, before, after []byte, include nginxIncl
 		}
 	}
 	sort.Slice(includes, func(i, j int) bool { return includes[i].Pattern < includes[j].Pattern })
-	// Rollback reloads the original: both configs' references are bound.
 	b.refs = append(slices.Clone(a.refs), b.refs...)
 	return b, includes, nil
 }
@@ -217,8 +156,6 @@ func parseNGINXConfig(s NGINXService, input []byte, include nginxIncluder) (ngin
 	w.cfg.tree = tree
 	if err = w.walk(tree, ngxMain, 0); err != nil {
 		if w.files > 0 {
-			// Directives from included files were walked: the error may
-			// quote one of them.
 			err = includeError(err)
 		}
 		return nginxConfig{}, err
@@ -237,15 +174,8 @@ func parseNGINXConfig(s NGINXService, input []byte, include nginxIncluder) (ngin
 	return w.cfg, nil
 }
 
-// nginxTokens splits input exactly as ngx_conf_read_token does: a token
-// starts after whitespace; quotes, '#' and '\' are only special at its
-// start (and '\' anywhere); ';' and '{' end an unquoted word, '}' is
-// punctuation only at a token start; "${" stays inside a word; a closing
-// quote must be followed by whitespace, ';', '{' or ')'. Words are
-// unescaped like NGINX does (\" \' \\ only); control characters, which
-// NGINX would accept from \t \r \n escapes or raw bytes, are refused.
 type nginxToken struct {
-	kind byte // 'w' (word), ';', '{', '}'
+	kind byte
 	text string
 	line int
 }
@@ -385,9 +315,6 @@ func nginxUnescape(raw []byte) (string, error) {
 	return b.String(), nil
 }
 
-// parseNGINXFile builds the directive tree with ngx_conf_parse's structural
-// rules: ';' or '{' need a directive name, '}' closes only an open block and
-// never follows unterminated words, and the file must end at top level.
 func parseNGINXFile(file string, input []byte) ([]*nginxDirective, error) {
 	tokens, err := nginxTokens(file, input)
 	if err != nil {
@@ -485,14 +412,10 @@ func (c nginxCtx) String() string {
 
 type nginxRule struct {
 	ctx      nginxCtx
-	min, max int // max < 0: unbounded
+	min, max int
 	check    func(*nginxWalk, *nginxDirective) error
 }
 
-// nginxRules is the directive allowlist. Each line groups the directives
-// sharing a context set, arity and value check; values without a check are
-// syntax NGINX validates itself at nginx -t and carry no file, socket or
-// process reference.
 var nginxRules = map[string]nginxRule{}
 
 func init() {
@@ -504,7 +427,6 @@ func init() {
 		min, max int
 		check    func(*nginxWalk, *nginxDirective) error
 	}{
-		// main and events
 		{"worker_processes", ngxMain, 1, 1, checkWorkerProcesses},
 		{"pid", ngxMain, 1, 1, checkPID},
 		{"user", ngxMain, 1, 2, checkUser},
@@ -516,7 +438,6 @@ func init() {
 		{"multi_accept accept_mutex", ngxEvents, 1, 1, checkOnOff},
 		{"accept_mutex_delay", ngxEvents, 1, 1, nil},
 		{"use", ngxEvents, 1, 1, oneOf("epoll", "kqueue", "poll", "select")},
-		// http core
 		{"client_body_temp_path proxy_temp_path fastcgi_temp_path uwsgi_temp_path scgi_temp_path", ngxHTTP, 1, 1, checkTempPath},
 		{"log_format", ngxHTTP, 2, -1, nil},
 		{"server_names_hash_max_size server_names_hash_bucket_size variables_hash_max_size variables_hash_bucket_size map_hash_max_size map_hash_bucket_size", ngxHTTP, 1, 1, nil},
@@ -549,13 +470,11 @@ func init() {
 		{"auth_basic_user_file", ngxHSL | ngxLimitExcept, 1, 1, checkKeyRef},
 		{"try_files", ngxServer | ngxLocation, 2, -1, nil},
 		{"internal", ngxLocation, 0, 0, nil},
-		// rewrite module
 		{"return", ngxRW, 1, 2, checkReturn},
 		{"rewrite", ngxRW, 2, 3, checkRewrite},
 		{"set", ngxRW, 2, 2, checkSet},
 		{"break", ngxRW, 0, 0, nil},
 		{"rewrite_log uninitialized_variable_warn", ngxHSL | ngxServerIf | ngxLocationIf, 1, 1, checkOnOff},
-		// server and TLS; key and certificate files are referenced, never read
 		{"listen", ngxServer, 1, -1, checkListen},
 		{"server_name", ngxServer, 1, -1, nil},
 		{"ssl_certificate ssl_certificate_key ssl_password_file ssl_trusted_certificate ssl_client_certificate ssl_crl ssl_dhparam ssl_stapling_file ssl_session_ticket_key", ngxHS, 1, 1, checkKeyRef},
@@ -564,7 +483,6 @@ func init() {
 		{"ssl_session_cache", ngxHS, 1, 2, nil},
 		{"ssl_prefer_server_ciphers ssl_session_tickets ssl_stapling ssl_stapling_verify ssl_early_data ssl_reject_handshake", ngxHS, 1, 1, checkOnOff},
 		{"ssl_verify_client", ngxHS, 1, 1, oneOf("on", "off", "optional", "optional_no_ca")},
-		// proxy and application servers
 		{"proxy_pass", pass, 1, 1, checkProxyPass},
 		{"fastcgi_pass uwsgi_pass scgi_pass", pass, 1, 1, checkAppPass},
 		{"proxy_set_header proxy_buffers fastcgi_buffers", ngxHSL, 2, 2, nil},
@@ -577,7 +495,6 @@ func init() {
 		{"proxy_ssl_trusted_certificate proxy_ssl_certificate proxy_ssl_certificate_key proxy_ssl_crl", ngxHSL, 1, 1, checkKeyRef},
 		{"fastcgi_param uwsgi_param scgi_param", ngxHSL, 2, 3, nil},
 		{"fastcgi_split_path_info", ngxLocation, 1, 1, nil},
-		// upstream
 		{"server", ngxUpstream, 1, -1, checkUpstreamServer},
 		{"keepalive", ngxUpstream, 1, 1, nil},
 		{"least_conn ip_hash", ngxUpstream, 0, 0, nil},
@@ -592,8 +509,6 @@ func init() {
 	}
 }
 
-// nginxBlocked names the directives that are refused with a specific reason
-// in every context; unknown directives are refused generically.
 func nginxBlocked(name string) (string, bool) {
 	switch name {
 	case "load_module":
@@ -605,10 +520,6 @@ func nginxBlocked(name string) (string, bool) {
 	case "proxy_store", "fastcgi_store", "uwsgi_store", "scgi_store", "dav_methods", "client_body_in_file_only":
 		return "writes files outside the managed temp paths", true
 	case "proxy_cache_path", "fastcgi_cache_path", "uwsgi_cache_path", "scgi_cache_path":
-		// Deliberately blocked: a cache is a directory tree NGINX (and its
-		// cache manager and loader processes) write request data into; it
-		// would need its own managed, identity-pinned path like the temp
-		// directories. Configure caching outside the harness.
 		return "writes a response cache outside the managed temp paths (proxy_cache_path and the other *_cache_path directives are deliberately unsupported)", true
 	case "js", "njs", "perl":
 		return "executes embedded code", true
@@ -645,8 +556,6 @@ func (w *nginxWalk) walk(ds []*nginxDirective, c nginxCtx, depth int) error {
 	return w.walkList(ds, c, depth)
 }
 
-// expand replaces include directives with the directives of the files they
-// resolve to, recursively, recording each pattern and file digest.
 func (w *nginxWalk) expand(ds []*nginxDirective, depth int) ([]*nginxDirective, error) {
 	var out []*nginxDirective
 	for _, d := range ds {
@@ -796,13 +705,8 @@ func (w *nginxWalk) block(d *nginxDirective, c nginxCtx, depth int) error {
 	return d.errorf("block is not supported in %s context (unknown directives fail closed)", c)
 }
 
-// nginxLimitMethods are the methods limit_except accepts.
 var nginxLimitMethods = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "DELETE": true, "MKCOL": true, "COPY": true, "MOVE": true, "OPTIONS": true, "PROPFIND": true, "PROPPATCH": true, "LOCK": true, "UNLOCK": true, "PATCH": true}
 
-// entries checks a map or types body: plain key/value lines. NGINX reads a
-// key named include there as a file include; it is resolved like any
-// include (inside the service prefix, bound by digest) and its lines must
-// be entries too.
 func (w *nginxWalk) entries(d *nginxDirective, min, max int) error {
 	children, err := w.expand(d.Children, 0)
 	if err != nil {
@@ -881,8 +785,6 @@ func (w *nginxWalk) once(d *nginxDirective) error {
 
 func checkWorkerProcesses(w *nginxWalk, d *nginxDirective) error {
 	if d.Args[0] == "auto" {
-		// NGINX starts one worker per available CPU; the executor counts
-		// them the same way for the resource budget.
 		if n := runtime.NumCPU(); n > 16 {
 			return fmt.Errorf("auto means %d workers here; set an explicit count in 1..16", n)
 		} else {
@@ -897,8 +799,6 @@ func checkWorkerProcesses(w *nginxWalk, d *nginxDirective) error {
 	return w.once(d)
 }
 
-// checkDisableSymlinks accepts off, on and if_not_owner, optionally with
-// from=$document_root (a literal from= path is not supported).
 func checkDisableSymlinks(_ *nginxWalk, d *nginxDirective) error {
 	if err := checkOneOf("off", "on", "if_not_owner")(nil, &nginxDirective{Args: d.Args[:1]}); err != nil {
 		return err
@@ -993,9 +893,6 @@ func (w *nginxWalk) logTarget(arg string, errorLog bool) error {
 	return nil
 }
 
-// checkKeyRef accepts certificate, key, password and htpasswd references
-// inside the service prefix or a certificate directory. NGINX resolves
-// relative ones against the directory of the main config file.
 func checkKeyRef(w *nginxWalk, d *nginxDirective) error {
 	arg := d.Args[0]
 	switch {
@@ -1019,7 +916,6 @@ func checkKeyRef(w *nginxWalk, d *nginxDirective) error {
 }
 
 func checkContentRef(w *nginxWalk, d *nginxDirective) error {
-	// Directory references conventionally end in "/" (alias /srv/www/x/).
 	arg := d.Args[0]
 	if len(arg) > 1 {
 		arg = strings.TrimSuffix(arg, "/")
@@ -1035,10 +931,6 @@ func checkContentRef(w *nginxWalk, d *nginxDirective) error {
 	return nil
 }
 
-// includePattern resolves an include argument (relative to the main config
-// directory, as NGINX does) and keeps it strictly inside the service prefix.
-// Globs are limited to * and ? in the final component, which match no
-// leading dot (glob(3) without GLOB_PERIOD, as NGINX calls it).
 func (w *nginxWalk) includePattern(arg string) (string, error) {
 	p, err := nginxPath(w.confDir, arg)
 	if err != nil {
@@ -1065,8 +957,6 @@ func (w *nginxWalk) includePattern(arg string) (string, error) {
 	return p, nil
 }
 
-// nginxPath resolves an NGINX file argument against base and requires the
-// result to be clean, so lexical containment sees the path NGINX opens.
 func nginxPath(base, arg string) (string, error) {
 	if arg == "" || strings.ContainsAny(arg, "$\\") {
 		return "", fmt.Errorf("file path %q must be literal: variables and escapes are not supported", short(arg))
@@ -1121,8 +1011,6 @@ func checkListen(w *nginxWalk, d *nginxDirective) error {
 	return nil
 }
 
-// nginxListenAddress accepts port, *:port, IPv4[:port] and [IPv6][:port]
-// with literal addresses only; NGINX would resolve host names at load.
 func nginxListenAddress(a string) (string, string, error) {
 	host, port := a, "80"
 	switch {
@@ -1160,8 +1048,6 @@ func nginxListenAddress(a string) (string, string, error) {
 	return host, strconv.Itoa(n), nil
 }
 
-// checkProxyPass accepts http(s)://host[:port][/uri] with a literal host or
-// upstream name (variables only in the URI) or an allowlisted unix socket.
 func checkProxyPass(w *nginxWalk, d *nginxDirective) error {
 	scheme, rest, ok := strings.Cut(d.Args[0], "://")
 	if !ok || scheme != "http" && scheme != "https" {
@@ -1175,7 +1061,6 @@ func checkProxyPass(w *nginxWalk, d *nginxDirective) error {
 	return nginxUpstreamHost(host)
 }
 
-// checkAppPass accepts host:port, an upstream name or an allowlisted socket.
 func checkAppPass(w *nginxWalk, d *nginxDirective) error {
 	if socket, ok := strings.CutPrefix(d.Args[0], "unix:"); ok {
 		return w.socket(socket)

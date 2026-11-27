@@ -60,7 +60,6 @@ func TestProtectedTargetsRefusedInEverySpelling(t *testing.T) {
 			t.Errorf("ordinary target %s refused: %v", path, err)
 		}
 	}
-	// Prepare refuses before reading: no plan is journaled for a protected path.
 	put(t, filepath.Join(root, "server.key"), "key")
 	if _, err := e.Prepare(context.Background(), Request{Changes: []Change{{Action: "replace", Path: filepath.Join(root, "server.key"), Content: "x"}}}); err == nil || !strings.Contains(err.Error(), "protected") {
 		t.Fatalf("prepare of private key: %v", err)
@@ -68,9 +67,6 @@ func TestProtectedTargetsRefusedInEverySpelling(t *testing.T) {
 	content(t, filepath.Join(root, "server.key"), "key")
 }
 
-// A shell startup file runs before the forced fleet-dispatch command on the
-// next SSH session (OpenSSH runs command= through the login shell), so no
-// recovery plan may write one, in any home inside the roots.
 func TestShellStartupFilesRefused(t *testing.T) {
 	e, root := fixture(t)
 	for _, rel := range []string{
@@ -79,8 +75,6 @@ func TestShellStartupFilesRefused(t *testing.T) {
 		".config/fish/config.fish", ".config/systemd/user/evil.service", ".config/systemd/evil.conf",
 		".config/autostart/evil.desktop", ".local/bin/cvkeharness", "Library/LaunchAgents/evil.plist", ".ssh/rc",
 		"other/.ZSHENV", "home/alice/.BashRC",
-		// Item 2 additions (also refused by fleet apply, which runs this
-		// engine on each target).
 		".bashrc.d/10-x.sh", ".bash_aliases", ".bash_completion", ".gitconfig", ".config/git/config",
 		".local/share/systemd/user/evil.service", ".config/environment.d/10-x.conf", ".xprofile", ".xsessionrc",
 		".xsession", ".xinitrc", ".inputrc", ".config/plasma-workspace/env/x.sh", "repo/.git/hooks/pre-commit",
@@ -103,8 +97,6 @@ func TestShellStartupFilesRefused(t *testing.T) {
 	content(t, rc, "# rc\n")
 }
 
-// The name-based credential refusal keeps protecting *.pem and .env files
-// and says why an ordinary-looking file under such a name is refused.
 func TestCredentialNameRefusalIsExplained(t *testing.T) {
 	e, root := fixture(t)
 	for _, name := range []string{"chain.pem", ".env"} {

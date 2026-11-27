@@ -14,7 +14,6 @@ import (
 	"golang.org/x/term"
 )
 
-// DoctorStatus is the severity of one diagnostic check.
 type DoctorStatus = doctor.Status
 
 const (
@@ -23,13 +22,10 @@ const (
 	DoctorProblem = doctor.StatusProblem
 )
 
-// DoctorReport is the structured result of RunDoctor.
 type DoctorReport = doctor.Report
 
-// HostPrivileges describes the current process's Unix privilege state.
 type HostPrivileges = doctor.HostPrivileges
 
-// DoctorOptions overrides host probes for tests or alternative environments.
 type DoctorOptions = doctor.Options
 
 func init() {
@@ -82,14 +78,10 @@ is detected.`,
 	return cmd
 }
 
-// RunDoctor executes all runtime diagnostic checks and returns a structured
-// report. Every dynamic string is masked and terminal-sanitized so CLI and TUI
-// callers can render checks safely.
 func RunDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 	return doctor.Run(ctx, opts)
 }
 
-// FormatDoctorJSON encodes report as indented JSON followed by a newline.
 func FormatDoctorJSON(report DoctorReport) ([]byte, error) {
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
@@ -98,8 +90,6 @@ func FormatDoctorJSON(report DoctorReport) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// FormatDoctorText renders report as an aligned, grouped human-readable summary.
-// When useColor is false, zero ANSI escape sequences are emitted.
 func FormatDoctorText(report DoctorReport, useColor bool) string {
 	var b strings.Builder
 	b.WriteString("CvkeHarness Doctor (")
@@ -111,7 +101,6 @@ func FormatDoctorText(report DoctorReport, useColor bool) string {
 		b.WriteByte('\n')
 	}
 
-	// Compute a consistent label width for clean alignment across groups.
 	nameWidth := 0
 	for _, c := range report.Checks {
 		n := len(termui.SanitizeLine(c.Name))

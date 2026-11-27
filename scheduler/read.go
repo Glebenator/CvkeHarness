@@ -127,7 +127,6 @@ func (s *Store) decorate(ctx context.Context, j *Job) error {
 	return nil
 }
 
-// Runs lists up to limit recent runs, for all jobs when jobID is empty.
 func (s *Store) Runs(ctx context.Context, jobID string, limit int) ([]Run, error) {
 	if limit <= 0 {
 		limit = 50
@@ -144,8 +143,6 @@ type Owner struct {
 	LeaseUntil time.Time `json:"lease_until"`
 }
 
-// Daemon is a live "daemon run" process, from its own heartbeat: a daemon
-// with no job leased is still running.
 type Daemon struct {
 	Token      string    `json:"token"`
 	Host       string    `json:"host"`
@@ -218,7 +215,6 @@ func (s *Store) Status(ctx context.Context) (Snapshot, error) {
 	return status, err
 }
 
-// DaemonRunning reports whether any daemon heartbeat is live.
 func (s Snapshot) DaemonRunning() bool { return len(s.Daemons) > 0 }
 
 type WebhookFailure struct {
@@ -230,7 +226,6 @@ func (s *Store) RecordWebhookFailure(ctx context.Context) error {
 	return s.RecordWebhookFailures(ctx, 1)
 }
 
-// RecordWebhookFailures adds the discarded deliveries in one transaction.
 func (s *Store) RecordWebhookFailures(ctx context.Context, count int) error {
 	if count <= 0 {
 		return nil

@@ -14,16 +14,13 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// Report records contract checks on the registered tools.
 type Report struct {
 	Tools    []ToolInventory `json:"tools"`
 	Failures []string        `json:"failures"`
 }
 
-// Passed reports whether every tool contract check passed.
 func (r Report) Passed() bool { return len(r.Tools) > 0 && len(r.Failures) == 0 }
 
-// ToolInventory lists the effects declared for a tool's inventory call.
 type ToolInventory struct {
 	Name     string   `json:"name"`
 	Settings []string `json:"settings"`
@@ -33,9 +30,6 @@ type ToolInventory struct {
 
 var inventoryName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-// Built-in fixtures are valid inputs with only the arguments they need.
-// The shell fixture exercises its write classification using a local name.
-// New tools can publish a minimal inventory call as their first schema example.
 var inventoryCalls = map[string]json.RawMessage{
 	"compose_manage":         json.RawMessage(`{"action":"up","project_dir":` + string(inventoryProjectDir()) + `,"services":["app"]}`),
 	tools.RecoveryManageName: json.RawMessage(`{"action":"list"}`),
@@ -70,8 +64,6 @@ type toolSchema struct {
 	Examples   []json.RawMessage          `json:"examples"`
 }
 
-// InventoryRegistry checks metadata and calls only Effects. A registry with
-// a new tool needs a built-in fixture or an object in schema.examples.
 func InventoryRegistry(reg *tools.Registry) Report {
 	report := Report{Tools: []ToolInventory{}, Failures: []string{}}
 	if reg == nil {
@@ -155,7 +147,6 @@ func inspectTool(tool tools.Tool) (ToolInventory, []string) {
 		var refusal *tools.RefusalError
 		if runtime.GOOS == "windows" && entry.Name == tools.ShellActionKind &&
 			len(effects) > 0 && errors.As(err, &refusal) {
-			// Windows shell preflight cannot certify a system-owned sh.
 			entry.Refusal = refusal.Reason
 		} else {
 			failures = append(failures, "Effects rejected the valid fixture: "+err.Error())

@@ -18,8 +18,6 @@ import (
 	"github.com/creack/pty"
 )
 
-// TestRunREPLHelperProcess is the child of TestRunREPLOnPTY: it runs the
-// command tree on the pseudo-terminal it was started on.
 func TestRunREPLHelperProcess(t *testing.T) {
 	if os.Getenv("CVKE_RUN_HELPER") != "1" {
 		return
@@ -32,9 +30,6 @@ func TestRunREPLHelperProcess(t *testing.T) {
 	os.Exit(Execute())
 }
 
-// replChat answers the REPL's requests: the first completes, the second
-// streams a partial answer and then waits to be cancelled, later ones
-// complete and are recorded.
 type replChat struct {
 	mu     sync.Mutex
 	bodies []map[string]any
@@ -72,7 +67,6 @@ func (c *replChat) body(i int) map[string]any {
 	return c.bodies[i]
 }
 
-// ptySession drives one child on a pseudo-terminal.
 type ptySession struct {
 	t    *testing.T
 	cmd  *exec.Cmd
@@ -82,9 +76,6 @@ type ptySession struct {
 	done chan struct{}
 }
 
-// startREPL runs the command tree on a pseudo-terminal that, like a real
-// terminal emulator, advertises a normal TERM. It transports bytes but never
-// answers terminal queries; no command may need it to.
 func startREPL(t *testing.T, args ...string) *ptySession {
 	t.Helper()
 	return startPTY(t, []string{"NO_COLOR=1", "TERM=xterm-256color"}, args...)
@@ -98,7 +89,6 @@ func startPTY(t *testing.T, env []string, args ...string) *ptySession {
 	}
 	argv, _ := json.Marshal(args)
 	cmd := exec.Command(exe, "-test.run=^TestRunREPLHelperProcess$")
-	// env entries override inherited ones; a bare KEY removes it.
 	override := map[string]bool{}
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
@@ -146,10 +136,9 @@ func (s *ptySession) output() string {
 	return s.out.String()
 }
 
-// waitFor waits until want occurs at least n times in the output.
 func (s *ptySession) waitFor(want string, n int) {
 	s.t.Helper()
-	deadline := time.Now().Add(2 * time.Minute) // hang guard: returns on the first match
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
 		if strings.Count(s.output(), want) >= n {
 			return
@@ -192,7 +181,6 @@ func TestRunREPLOnPTY(t *testing.T) {
 	}
 	chat := &replChat{}
 	srv := httptest.NewServer(chat)
-	// Registered first, so it runs after the children are killed.
 	t.Cleanup(srv.Close)
 	_, work := setupRunHome(t, srv, "")
 
@@ -202,7 +190,6 @@ func TestRunREPLOnPTY(t *testing.T) {
 	s.waitFor("answer-one", 1)
 	s.waitFor("› ", 2)
 
-	// Ctrl-C while the answer streams cancels the turn, not the session.
 	s.send("second\r")
 	s.waitFor("partial-two", 1)
 	s.send("\x03")
@@ -212,8 +199,6 @@ func TestRunREPLOnPTY(t *testing.T) {
 	s.send("third\r")
 	s.waitFor("answer-three", 1)
 	s.waitFor("› ", 4)
-	// The next request carries the completed history, including the
-	// cancelled turn's prompt.
 	var seen []string
 	if body := chat.body(2); body != nil {
 		msgs, _ := body["messages"].([]any)
@@ -233,13 +218,11 @@ func TestRunREPLOnPTY(t *testing.T) {
 		t.Fatalf("history out of order: %v", seen)
 	}
 
-	// Ctrl-D on an empty line leaves with status 0.
 	s.send("\x04")
 	if code := s.exitCode(); code != 0 {
 		t.Fatalf("EOF exit code %d; output:\n%s", code, s.output())
 	}
 
-	// So does /exit.
 	s = startREPL(t, "run", "--workdir", work)
 	s.waitFor("› ", 1)
 	s.send("/exit\r")

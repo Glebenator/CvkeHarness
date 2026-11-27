@@ -77,8 +77,6 @@ func TestTypedEffectCardsMaskAndSanitize(t *testing.T) {
 				t.Fatalf("incomplete card %+v", card)
 			}
 			t.Logf("clean example\n%s", approval.FormatCard(approval.Request{Card: card}, approval.FormatOptions{Width: 100}))
-			// Use real tool cards, then exercise every renderer ingress,
-			// including fields whose parsers already reject these bytes.
 			card.Target.Host, card.Target.Environment = hostile, "prod"+hostile
 			card.Summary, card.Command, card.Undo = hostile, hostile, hostile
 			card.Action, card.PlanDigest, card.SalientTarget = hostile, hostile, hostile

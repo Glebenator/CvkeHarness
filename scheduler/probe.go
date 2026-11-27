@@ -18,19 +18,15 @@ const (
 	MaxProbeOutputBytes  = 8 << 10
 )
 
-// ProbeSpec is the exact operator-pinned process and health check.
 type ProbeSpec struct {
 	Argv          []string      `json:"argv"`
 	Timeout       time.Duration `json:"timeout_ns"`
 	ExitCode      int           `json:"exit_code"`
 	StdoutPattern string        `json:"stdout_pattern,omitempty"`
 	Limits        BreakerLimits `json:"limits"`
-	// Network is "" (no sockets) or ProbeNetworkLoopback. It is part of the
-	// pinned spec, so changing it needs a repin.
-	Network string `json:"network,omitempty"`
+	Network       string        `json:"network,omitempty"`
 }
 
-// ProbeNetworkLoopback lets the probe connect to this machine only.
 const ProbeNetworkLoopback = "loopback"
 
 func (p ProbeSpec) Validate() error {
@@ -82,7 +78,6 @@ func decodeProbe(spec *string) (*ProbeSpec, error) {
 	if spec == nil {
 		return nil, nil
 	}
-	// A JSON string can expand to six bytes per input byte.
 	if len(*spec) > 64*4096*6+4096 {
 		return nil, errors.New("stored probe specification exceeds the size limit")
 	}
@@ -126,7 +121,6 @@ func (h ProbeHealth) Summary() string {
 	}
 }
 
-// ProbeResult records health and timing. Child output is never persisted here.
 type ProbeResult struct {
 	Health   ProbeHealth `json:"health"`
 	At       time.Time   `json:"at"`

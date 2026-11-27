@@ -1,7 +1,5 @@
 package config
 
-// Init creates a commented v2 config.yaml in the operator's config directory.
-// It returns the path and refuses to overwrite any existing entry.
 func Init() (string, error) {
 	dir, err := Dir()
 	if err != nil {

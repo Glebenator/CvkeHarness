@@ -47,10 +47,8 @@ type chatItem struct {
 	approval *approvalRecord
 }
 
-// SubmitPromptMsg is emitted by ChatView when the operator submits a prompt.
 type SubmitPromptMsg struct{ Prompt string }
 
-// ChatView implements the primary Chat & Activity workspace view (plan 2.7).
 type ChatView struct {
 	theme                            Theme
 	items                            []chatItem
@@ -59,17 +57,15 @@ type ChatView struct {
 	input                            textarea.Model
 	spin                             spinner.Model
 	transcriptFocus, running, cancel bool
-	// cancelText is the status shown while a turn is cancelling.
-	cancelText                  string
-	usage                       provider.Usage
-	width, height, scrollOffset int
-	follow, hasNewOutput, dirty bool
-	toolLineRange               map[int][2]int
-	approvalIdx                 map[string]int
-	cachedLines                 []string
+	cancelText                       string
+	usage                            provider.Usage
+	width, height, scrollOffset      int
+	follow, hasNewOutput, dirty      bool
+	toolLineRange                    map[int][2]int
+	approvalIdx                      map[string]int
+	cachedLines                      []string
 }
 
-// NewChatView constructs a ChatView bound to theme.
 func NewChatView(theme Theme) *ChatView {
 	ta := textarea.New()
 	ta.ShowLineNumbers, ta.CharLimit = false, 0
@@ -115,7 +111,6 @@ func (c *ChatView) Init() tea.Cmd {
 	return textarea.Blink
 }
 
-// SetRunning toggles running/cancelling state and disables/enables the composer.
 func (c *ChatView) SetRunning(running, cancelling bool) tea.Cmd {
 	c.running, c.cancel = running, cancelling
 	if running {
@@ -156,21 +151,16 @@ func (c *ChatView) markDirty() {
 	}
 }
 
-// ClearDisplay clears the visible transcript without resetting agent history.
 func (c *ChatView) ClearDisplay() {
 	c.items, c.toolIndices, c.approvalIdx = nil, nil, nil
 	c.selectedTool, c.activeToolIdx, c.scrollOffset = -1, -1, 0
 	c.follow, c.hasNewOutput, c.dirty = true, false, true
 }
 
-// MarkApprovalWaiting inserts an inline "waiting for your approval" line
-// deduplicated by req.ID.
 func (c *ChatView) MarkApprovalWaiting(req approval.Request) {
 	c.upsertApproval(req.ID, req.Card.Action, "")
 }
 
-// MarkApprovalOutcome records a one-line outcome ("approved once", "rejected",
-// "expired", or "cancelled") for reqID.
 func (c *ChatView) MarkApprovalOutcome(reqID, action, outcome string) {
 	c.upsertApproval(reqID, action, fallback(SafeLine(strings.TrimSpace(outcome)), "rejected"))
 }
@@ -196,7 +186,6 @@ func (c *ChatView) upsertApproval(reqID, action, outcome string) {
 	c.markDirty()
 }
 
-// ApplyEvent ingests one agent.Event into the transcript in order.
 func (c *ChatView) ApplyEvent(e agent.Event) {
 	switch e.Kind {
 	case agent.EventText:
@@ -547,7 +536,6 @@ func (c *ChatView) renderToolLines(t *toolRecord, selected bool, width int) []st
 	if t.expanded {
 		fold = "[-]"
 	}
-	// The confinement badge sits by the name so clipping keeps it.
 	header := t.name
 	if t.confinement == "confined" {
 		header += " (confined)"
@@ -607,9 +595,6 @@ func (c *ChatView) renderToolLines(t *toolRecord, selected bool, width int) []st
 	return out
 }
 
-// formatToolOutcome returns a short status for the start of the tool row,
-// the detail that follows the summary, and the row style. The status comes
-// first so clipping at width never hides it.
 func (c *ChatView) formatToolOutcome(t *toolRecord) (status, detail string, st lipgloss.Style) {
 	if t.running {
 		return "running…", "", c.theme.Accent

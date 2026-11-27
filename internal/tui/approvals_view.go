@@ -11,8 +11,6 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 )
 
-// ApprovalsView implements the "2 Approvals" tab, aggregating pending requests
-// from the live session broker and any additional ApprovalSource.
 type ApprovalsView struct {
 	theme    Theme
 	sources  []ApprovalSource
@@ -20,7 +18,6 @@ type ApprovalsView struct {
 	selected int
 }
 
-// NewApprovalsView constructs an ApprovalsView bound to theme and sources.
 func NewApprovalsView(theme Theme, now func() time.Time, sources ...ApprovalSource) *ApprovalsView {
 	if now == nil {
 		now = time.Now
@@ -32,14 +29,12 @@ func NewApprovalsView(theme Theme, now func() time.Time, sources ...ApprovalSour
 	return v
 }
 
-// AddSource registers an additional source of pending approval requests.
 func (v *ApprovalsView) AddSource(src ApprovalSource) {
 	if src != nil {
 		v.sources = append(v.sources, src)
 	}
 }
 
-// Pending returns all currently awaiting requests across registered sources.
 func (v *ApprovalsView) Pending() []PendingApproval {
 	var out []PendingApproval
 	for _, src := range v.sources {

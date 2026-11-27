@@ -17,8 +17,6 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// gitFixture is a superproject with a submodule where every repository-,
-// user- and attribute-selected program is a script that appends to marker.
 type gitFixture struct {
 	git, home, super, marker string
 	base                     []string
@@ -91,7 +89,6 @@ func newGitFixture(t *testing.T) *gitFixture {
 	setup(f.super, "commit", "-q", "-m", "base")
 	setup(f.super, "submodule", "add", "-q", sub, "sub")
 	setup(f.super, "commit", "-q", "-m", "add submodule")
-	// Move the gitlink in a commit, as the reviewer did.
 	inner := filepath.Join(f.super, "sub")
 	write(filepath.Join(inner, "a.txt"), "two\n")
 	setup(inner, "commit", "-q", "-am", "two")
@@ -99,12 +96,10 @@ func newGitFixture(t *testing.T) *gitFixture {
 	setup(f.super, "add", ".")
 	setup(f.super, "commit", "-q", "-m", "bump")
 	f.commits = []string{setup(f.super, "rev-parse", "HEAD"), setup(f.super, "rev-parse", "--short=7", "HEAD~1")}
-	// And stage another move for diff --cached.
 	write(filepath.Join(inner, "a.txt"), "three\n")
 	setup(inner, "commit", "-q", "-am", "three")
 	write(filepath.Join(f.super, "f.txt"), "three\n")
 	setup(f.super, "add", ".")
-	// Arm every program only now, in every config the read could consult.
 	write(filepath.Join(f.super, ".gitattributes"), "* diff=evil\n")
 	write(filepath.Join(f.super, ".git", "info", "attributes"), "* diff=evil\n")
 	for _, cfg := range []string{filepath.Join(f.super, ".git", "config"), filepath.Join(f.super, ".git", "modules", "sub", "config")} {
@@ -114,7 +109,6 @@ func newGitFixture(t *testing.T) *gitFixture {
 		}
 		write(cfg, string(data)+evilConfig)
 	}
-	// Git before 2.32 ignores GIT_CONFIG_GLOBAL and reads these.
 	write(filepath.Join(f.home, ".gitconfig"), evilConfig)
 	write(filepath.Join(f.home, ".config", "git", "config"), evilConfig)
 	write(filepath.Join(f.home, ".config", "git", "attributes"), "* diff=evil\n")
@@ -140,9 +134,6 @@ func (f *gitFixture) fired() string {
 	return string(data)
 }
 
-// TestGitReadsAreHermetic runs every admitted Git read form, exactly as
-// direct execution would (gitArgv and gitEnv), in a repository whose
-// configuration, attributes and submodule all select a marker script.
 func TestGitReadsAreHermetic(t *testing.T) {
 	f := newGitFixture(t)
 	forms := []string{
@@ -156,8 +147,6 @@ func TestGitReadsAreHermetic(t *testing.T) {
 	opts := Options{Dir: f.super, Home: f.home, Protected: protected.New(f.home), GOOS: "linux"}
 	p := policyFor(t, sp.ProfileReasonable)
 
-	// Control: the pre-review argv and environment (review C1) still ran
-	// the submodule's diff driver through diff.submodule=diff.
 	old := []string{f.git, "--no-pager", "show", "--no-ext-diff", "--no-textconv", "--format=medium", "--no-show-signature", "--no-notes", "HEAD"}
 	oldEnv := append(slices.Clone(f.base), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1")
 	oldOverrides := [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", os.DevNull}, {"core.sshCommand", "false"},
@@ -190,8 +179,6 @@ func TestGitReadsAreHermetic(t *testing.T) {
 		if got := f.fired(); got != "" {
 			t.Errorf("%q ran a configured program: %s", form, got)
 		}
-		// Git before 2.31/2.32 ignores GIT_CONFIG_COUNT and
-		// GIT_CONFIG_GLOBAL; the -c arguments alone must suffice.
 		legacy := slices.DeleteFunc(env, func(kv string) bool {
 			return strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") || strings.HasPrefix(kv, "GIT_CONFIG_KEY_") ||
 				strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") || strings.HasPrefix(kv, "GIT_CONFIG_GLOBAL=")

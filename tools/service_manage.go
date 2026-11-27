@@ -36,25 +36,19 @@ var (
 	systemdUnitSuffixes   = []string{".service", ".socket", ".target", ".timer", ".mount", ".automount", ".swap", ".path", ".slice", ".scope", ".device"}
 )
 
-// ServiceManageConfig configures service_manage. Policy supplies services.allow,
-// services.deny (exact unit names or simple trailing-"*" prefixes; on Linux
-// exact names without a unit-type suffix also match ".service"), and limits.
 type ServiceManageConfig struct {
 	Policy         securitypolicy.EffectivePolicy
-	Authority      authority.Authority // when set, takes precedence over Policy
+	Authority      authority.Authority
 	OutputBytes    int
 	CommandTimeout time.Duration
 	VerifyTimeout  time.Duration
 	VerifyInterval time.Duration
-	// QueryTimeout bounds one state query made outside the verification
-	// loop (the card's current state, the pre-restart probe); default 3s.
-	QueryTimeout time.Duration
-	SelfUnit     string   // refused for stop/disable/restart; default cvkeharness.service
-	Host         string   // Effect Card host override; default os.Hostname()
-	TrustedPath  []string // fixed binary search dirs; empty uses proc.Resolve
-	// SudoArgv optionally supplies a trusted elevation adapter.
-	SudoArgv func(proc.Tier, []string) ([]string, error)
-	GOOS     string // backend selector (linux, darwin, windows); default runtime.GOOS
+	QueryTimeout   time.Duration
+	SelfUnit       string
+	Host           string
+	TrustedPath    []string
+	SudoArgv       func(proc.Tier, []string) ([]string, error)
+	GOOS           string
 }
 
 type serviceManageArgs struct {
@@ -82,9 +76,6 @@ var (
 	_ Prechecker = (*serviceManageTool)(nil)
 )
 
-// NewServiceManage builds the service_manage tool: fixed-argv systemd (Linux)
-// and launchd (macOS) lifecycle mutations with unit allow/deny lists, built-in
-// critical-unit refusals, Effect Card previews, and post-action verification.
 func NewServiceManage(cfg ServiceManageConfig) (Tool, error) {
 	for _, dir := range cfg.TrustedPath {
 		if !filepath.IsAbs(dir) {
@@ -213,8 +204,6 @@ func (t *serviceManageTool) needsSudo(a serviceManageArgs) bool {
 	return (t.goos == "linux" || t.goos == "darwin") && a.Scope == "system" && t.geteuid() != 0
 }
 
-// Precheck refuses unsupported OSes/actions, built-in critical units, and
-// services.deny / services.allow violations before any approval card is shown.
 func (t *serviceManageTool) Precheck(raw json.RawMessage) error {
 	a, err := t.parse(raw)
 	if err != nil {
@@ -237,9 +226,6 @@ func (t *serviceManageTool) Precheck(raw json.RawMessage) error {
 	return t.listRefusal(a, a.Unit, []string{a.Unit})
 }
 
-// listRefusal applies the built-in refusals and services.deny to every
-// name of the unit (its requested name, canonical Id and aliases), and
-// services.allow to the requested name or the canonical Id.
 func (t *serviceManageTool) listRefusal(a serviceManageArgs, id string, names []string) error {
 	refuse := func(reason string) error {
 		return &RefusalError{Tool: serviceManageName, Target: a.Unit, Reason: reason, Cause: errServiceRefused}
@@ -263,23 +249,15 @@ func (t *serviceManageTool) listRefusal(a serviceManageArgs, id string, names []
 	return nil
 }
 
-// identify resolves the unit as the service manager knows it before it is
-// shown or changed: on systemd its canonical Id and every alias (Names),
-// to which the refusal lists apply, and its load and unit-file state
-// (masked, static, not-found units are refused for actions that cannot
-// work on them). It returns the probe, which also records the state the
-// action starts from.
 func (t *serviceManageTool) identify(ctx context.Context, a serviceManageArgs, extraEnv []string) (unitProbe, error) {
 	if a.Unit == "" {
 		return unitProbe{}, nil
 	}
-	// The identity is required (a failed probe refuses), so it gets the
-	// command timeout rather than the short display-only query timeout.
 	qctx, cancel := context.WithTimeout(ctx, t.cmdTimeout)
 	defer cancel()
 	p, err := t.probeUnit(qctx, a, extraEnv)
 	if t.goos != "linux" {
-		return p, nil // launchd labels have no aliases; an unreadable state is shown as unknown
+		return p, nil
 	}
 	refuse := func(reason string) error {
 		return &RefusalError{Tool: serviceManageName, Target: a.Unit, Reason: reason, Cause: errServiceRefused}
@@ -297,17 +275,9 @@ func (t *serviceManageTool) identify(ctx context.Context, a serviceManageArgs, e
 	return p, t.listRefusal(a, p.id, append([]string{a.Unit, p.id}, p.names...))
 }
 
-// Built-in refusals: units whose state change could cut the operator off
-// from the host (or the harness off from itself). They apply whatever the
-// operator's lists say, to every name of the unit; changes to them belong
-// in an operator session with out-of-band access.
 var (
-	// firewallUnits can cut off access when they start, restart, reload
-	// or are enabled, as much as when they stop: every action is refused.
 	firewallUnits = stringSet("ufw", "firewalld", "nftables", "iptables", "ip6tables", "netfilter-persistent", "shorewall", "csf", "lfd")
-	// accessUnits carry the operator's session, network path or logging:
-	// stop, restart and disable are refused.
-	accessUnits = stringSet("ssh", "sshd", "systemd-logind", "dbus", "dbus-broker", "dbus-daemon", "systemd-journald",
+	accessUnits   = stringSet("ssh", "sshd", "systemd-logind", "dbus", "dbus-broker", "dbus-daemon", "systemd-journald",
 		"networkmanager", "systemd-networkd", "systemd-resolved", "networking", "network", "wpa_supplicant",
 		"tailscaled", "zerotier-one", "openvpn", "openvpn-client", "openvpn-server", "wg-quick", "strongswan", "ipsec",
 		"user", "getty", "serial-getty", "autovt", "polkit", "com.openssh.sshd")
@@ -359,11 +329,6 @@ func unitStem(lower string) string {
 	return lower
 }
 
-// matchesServiceDeny is the deny-side match, deliberately broader than the
-// allow side: besides matchesServiceList, on Linux a denied name without a
-// unit suffix covers that name with any suffix ("nginx" denies
-// nginx.service, nginx.socket, nginx.timer, ...) and a denied template
-// ("app@.service") covers every instance of it.
 func matchesServiceDeny(unit string, patterns []string, goos string) bool {
 	if matchesServiceList(unit, patterns, goos) {
 		return true
@@ -394,8 +359,6 @@ func matchesServiceDeny(unit string, patterns []string, goos string) bool {
 	return false
 }
 
-// matchesServiceList matches exact names and simple trailing-"*" prefixes.
-// On Linux, exact names canonicalize bare units to ".service".
 func matchesServiceList(unit string, patterns []string, goos string) bool {
 	canon := func(u string) string {
 		if goos != "linux" {
@@ -438,8 +401,6 @@ func (t *serviceManageTool) Effects(raw json.RawMessage) ([]securitypolicy.Effec
 	return t.effects(a), nil
 }
 
-// Review previews the exact argv, live before-state, expected after-state,
-// reversibility, and Tier as an Effect Card without mutating state.
 func (t *serviceManageTool) Review(ctx context.Context, raw json.RawMessage) (approval.EffectCard, error) {
 	if err := t.Precheck(raw); err != nil {
 		return approval.EffectCard{}, err
@@ -506,10 +467,6 @@ func (t *serviceManageTool) serviceSubject(a serviceManageArgs) string {
 	return a.Unit + ".service"
 }
 
-// resolveBinary finds name with proc.Resolve and returns the real path that
-// is executed. On the default trusted PATH the binary must be system-owned:
-// it runs with the operator's approval, often through sudo. An
-// operator-configured TrustedPath is trusted as given.
 func (t *serviceManageTool) resolveBinary(name string) (string, error) {
 	if len(t.trustedPath) == 0 {
 		r, err := proc.Resolve(name)
@@ -602,8 +559,6 @@ func (t *serviceManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	// The unit is resolved and checked again right before the change; the
-	// probe is also the state a restart must move away from.
 	before, err := t.identify(ctx, a, extraEnv)
 	if err != nil {
 		return Result{}, err
@@ -631,14 +586,11 @@ func (t *serviceManageTool) run(ctx context.Context, raw json.RawMessage) (Resul
 	return t.verify(ctx, a, argv, extraEnv, before)
 }
 
-// restartEvidence reports whether p proves that a restart replaced the
-// process that ran before ("" when it does), "inconclusive: ..." when the
-// manager gave no evidence either way, or why p is still the old process.
 func (t *serviceManageTool) restartEvidence(before, p unitProbe) string {
 	if t.goos == "darwin" {
 		switch {
 		case before.pid == "" || before.active != "running":
-			return "" // it was not running: running now is the evidence
+			return ""
 		case p.pid == "":
 			return "inconclusive: launchd reported no pid after the restart"
 		case p.pid == before.pid:
@@ -648,7 +600,7 @@ func (t *serviceManageTool) restartEvidence(before, p unitProbe) string {
 	}
 	switch {
 	case before.active != "active":
-		return "" // a restart of an inactive unit starts it: active is the evidence
+		return ""
 	case !invocationID.MatchString(before.invocation):
 		return "inconclusive: systemd reported no InvocationID before the restart"
 	case !invocationID.MatchString(p.invocation):
@@ -660,19 +612,14 @@ func (t *serviceManageTool) restartEvidence(before, p unitProbe) string {
 }
 
 type unitProbe struct {
-	summary, want string
-	ok, failed    bool
-	// invocation is systemd's InvocationID, pid launchd's PID ("" when
-	// unknown); a restart must change it.
-	invocation, pid string
-	// id and names are systemd's canonical unit name and aliases.
+	summary, want     string
+	ok, failed        bool
+	invocation, pid   string
 	id                string
 	names             []string
 	load, active, ufs string
 }
 
-// probeTimeout is how long one state query may take: until ctx's deadline
-// (the caller bounds it), else the short display query timeout.
 func (t *serviceManageTool) probeTimeout(ctx context.Context) time.Duration {
 	if d, ok := ctx.Deadline(); ok {
 		return max(time.Until(d), time.Millisecond)
@@ -785,14 +732,11 @@ func (t *serviceManageTool) verify(ctx context.Context, a serviceManageArgs, arg
 		return finish("", fmt.Sprintf("action: %s (%s scope)\ncommand: %s\nverified: %s\n", what, a.Scope, strings.Join(argv, " "), verified), false, false, t.outputBytes)
 	}
 	if a.Action == "daemon-reload" {
-		// systemctl daemon-reload is synchronous; its zero exit is the
-		// only evidence systemd offers.
 		return okRes("systemd manager configuration reloaded (systemctl exited 0)"), nil
 	}
 	if t.goos == "darwin" && (a.Action == "enable" || a.Action == "disable") {
 		return t.verifyLaunchdOverride(ctx, a, okRes)
 	}
-	// One hard deadline bounds the whole loop, probes included.
 	vctx, cancel := context.WithTimeout(ctx, t.verifyTimeout)
 	defer cancel()
 	var last unitProbe
@@ -811,7 +755,6 @@ func (t *serviceManageTool) verify(ctx context.Context, a serviceManageArgs, arg
 					inconclusive = why
 				}
 				if strings.Contains(why, "before the restart") && inconclusive != "" {
-					// Nothing later can supply the missing starting point.
 					return t.failWithJournal(ctx, a, extraEnv, p.summary, fmt.Sprintf("%s %s ran, but the restart is unverified (%s)", a.Action, a.Unit, inconclusive))
 				}
 			}
@@ -820,8 +763,6 @@ func (t *serviceManageTool) verify(ctx context.Context, a serviceManageArgs, arg
 			last, lastErr = p, nil
 			switch {
 			case p.ok && t.goos == "darwin" && a.Action == "stop" && !settled:
-				// launchd relaunches a KeepAlive job right after a kill:
-				// a stop holds only if it is still down one interval later.
 				settled = true
 			case p.ok:
 				return okRes(p.summary), nil
@@ -850,17 +791,11 @@ func (t *serviceManageTool) verify(ctx context.Context, a serviceManageArgs, arg
 	}
 }
 
-// failed marks res as an action that ran but did not succeed.
 func failed(res Result, detail string) Result {
 	res.Failed, res.FailDetail = true, clipHead(detail, 160)
 	return res
 }
 
-// verifyLaunchdOverride verifies launchctl enable/disable against the
-// override launchd records, read with fixed argv
-// (launchctl print-disabled <domain>) and a strict parser. A label missing
-// from the list, or output the parser does not recognise, means the new
-// state could not be verified, and the result says so.
 func (t *serviceManageTool) verifyLaunchdOverride(ctx context.Context, a serviceManageArgs, okRes func(string) Result) (Result, error) {
 	domain, _, _ := strings.Cut(t.launchdTarget(a), "/"+a.Unit)
 	unverified := func(why string) (Result, error) {
@@ -895,10 +830,6 @@ func (t *serviceManageTool) verifyLaunchdOverride(ctx context.Context, a service
 
 var launchdDisabledRow = regexp.MustCompile(`^"([A-Za-z0-9][A-Za-z0-9._-]{0,254})" => (enabled|disabled|true|false)$`)
 
-// parseLaunchdDisabled parses launchctl print-disabled: blank lines, then
-// one "disabled services = {" block of `"label" => enabled|disabled` rows
-// (older releases print true for disabled and false for enabled), then
-// "}". Anything else fails closed.
 func parseLaunchdDisabled(out string) (map[string]string, error) {
 	errShape := errors.New("unrecognised launchctl print-disabled output")
 	states := map[string]string{}

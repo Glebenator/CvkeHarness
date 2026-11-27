@@ -35,7 +35,6 @@ func testNGINXService() NGINXService {
 	return NGINXService{Name: "test", Binary: "/usr/sbin/nginx", Prefix: "/lab", ConfigPath: "/lab/nginx.conf", PIDFile: "/lab/nginx.pid", HealthURL: "http://127.0.0.1:8080/health", HealthStatus: 200, HealthSHA256: sum([]byte("healthy")), TimeoutSeconds: 3}
 }
 
-// prodNGINXService adds the operator reference lists production configs use.
 func prodNGINXService() NGINXService {
 	s := testNGINXService()
 	s.CertificateDirectories = []string{"/etc/letsencrypt/live"}
@@ -45,7 +44,6 @@ func prodNGINXService() NGINXService {
 	return s
 }
 
-// prodNGINXConfig wraps http-level content with the service invariants.
 func prodNGINXConfig(main, http string) string {
 	return `user root;
 worker_processes 2;
@@ -219,8 +217,6 @@ func TestNGINXAcceptsProductionConfigs(t *testing.T) {
 			if got.Resources != (NGINXResources{Workers: 2, ConnectionsPerWorker: 1024}) {
 				t.Fatalf("resources %+v", got.Resources)
 			}
-			// Any accepted config may replace any other: structure, upstreams,
-			// listeners and TLS are reviewable values, not pinned shape.
 			if _, _, err = validateNGINXChange(s, []byte(acceptedNGINX["HTTP to HTTPS redirect"]), []byte(cfg), nil); err != nil {
 				t.Fatal(err)
 			}
@@ -234,7 +230,6 @@ func TestNGINXAcceptsProductionConfigs(t *testing.T) {
 	}
 }
 
-// Each rejected config names the directive and the line it is on.
 func TestNGINXRejectsWithDirectiveAndLine(t *testing.T) {
 	s := prodNGINXService()
 	for _, tc := range []struct {
@@ -309,8 +304,6 @@ func TestNGINXRejectsWithDirectiveAndLine(t *testing.T) {
 		{"server", "location / { return ok; }", "return", "status code"},
 		{"server", "location / { set upstream x; }", "set", "$variable"},
 		{"location", "location /nested { lua_need_request_body on; }", "lua_need_request_body", "embedded code"},
-		// Includes in map and types bodies are resolved like any include
-		// (see the versioned fixtures); this table parses without a resolver.
 		{"http", "map $a $b { include /lab/map.conf; }", "include", "cannot be resolved here"},
 		{"http", "types { include /lab/mime.types; }", "include", "cannot be resolved here"},
 		{"http", "upstream u { server 10.0.0.1; } upstream u2 { location / {} }", "location", "not supported in upstream"},
@@ -328,7 +321,6 @@ func TestNGINXRejectsWithDirectiveAndLine(t *testing.T) {
 			case "location":
 				cfg = prodNGINXConfig("", "    server {\n        listen 8443;\n        location / {\n            "+tc.snippet+"\n        }\n    }")
 			}
-			// The directive's own line: the snippet's line in the full file.
 			index := strings.Index(cfg, tc.snippet)
 			if tc.directive != tc.snippet[:min(len(tc.directive), len(tc.snippet))] {
 				index += strings.Index(tc.snippet, tc.directive)
@@ -376,8 +368,6 @@ func TestNGINXPinnedAndHealthInvariants(t *testing.T) {
 	}
 }
 
-// The tokenizer follows ngx_conf_read_token, so quoting, escapes and
-// comments can never make this walk and NGINX disagree about structure.
 func TestNGINXTokenizerMatchesNGINX(t *testing.T) {
 	for input, want := range map[string]string{
 		`a "b c" 'd;e' f\;g;`:       `a|b c|d;e|f\;g|;`,
@@ -420,15 +410,12 @@ func TestNGINXTokenizerMatchesNGINX(t *testing.T) {
 			t.Errorf("parsed %q", input)
 		}
 	}
-	// A quoted brace is a value, never structure.
 	ds, err := parseNGINXFile("t", []byte(`return 200 "}"; add_header X "{";`))
 	if err != nil || len(ds) != 2 || ds[0].Args[1] != "}" {
 		t.Fatalf("%v %+v", err, ds)
 	}
 }
 
-// Includes resolve inside the prefix, are validated in place, and bind the
-// exact files so a later change, addition or removal refuses execution.
 func TestNGINXIncludesAreResolvedValidatedAndBound(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -453,7 +440,7 @@ func TestNGINXIncludesAreResolvedValidatedAndBound(t *testing.T) {
 	cfg = strings.Replace(cfg, `location / { return 200 "original"; }`, `location / { include snippets/proxy?.conf; return 200 "original"; }`, 1)
 	write("mime.types", "types {\n    text/html html htm;\n    application/json json;\n}\n")
 	write("snippets/proxy1.conf", "proxy_set_header Host $host;\nproxy_http_version 1.1;\n")
-	write("snippets/.proxy2.conf", "lua_code_cache off;\n") // hidden: glob(3) skips it
+	write("snippets/.proxy2.conf", "lua_code_cache off;\n")
 	write("conf.d/b.conf", "server { listen 8081; location / { return 204; } }\n")
 	write("conf.d/a.conf", "upstream app { server 127.0.0.1:9000; }\n")
 	got, includes, err := validateNGINXChange(s, []byte(cfg), []byte(cfg), readNGINXInclude)
@@ -466,8 +453,6 @@ func TestNGINXIncludesAreResolvedValidatedAndBound(t *testing.T) {
 	if err = verifyIncludes(includes); err != nil {
 		t.Fatal(err)
 	}
-	// Directives inside included files are walked in their context and
-	// reported with the included file and line.
 	write("snippets/proxy3.conf", "# extra\nproxy_set_header A b;\nlua_code_cache off;\n")
 	if _, err = parseNGINXConfig(s, []byte(cfg), readNGINXInclude); err == nil || !strings.Contains(err.Error(), filepath.Join(prefix, "snippets", "proxy3.conf")+`:3: directive "lua_code_cache" is blocked`) {
 		t.Fatalf("included blocked directive: %v", err)
@@ -482,7 +467,6 @@ func TestNGINXIncludesAreResolvedValidatedAndBound(t *testing.T) {
 	if err = verifyIncludes(includes); err == nil {
 		t.Fatal("changed include content not detected")
 	}
-	// Symlinked include targets are refused by the descriptor walk.
 	if err = os.Remove(filepath.Join(prefix, "conf.d", "a.conf")); err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +476,6 @@ func TestNGINXIncludesAreResolvedValidatedAndBound(t *testing.T) {
 	if _, err = parseNGINXConfig(s, []byte(cfg), readNGINXInclude); err == nil {
 		t.Fatal("followed a symlinked include")
 	}
-	// Self-inclusion and missing literal includes fail closed.
 	if _, err = parseNGINXConfig(s, []byte(strings.Replace(cfg, "include mime.types;", "include nginx.conf;", 1)), readNGINXInclude); err == nil {
 		t.Fatal("self include accepted")
 	}
@@ -677,7 +660,6 @@ func FuzzNGINXConfigBoundary(f *testing.F) {
 				case "events", "http", "server", "location", "if", "upstream", "map", "types", "limit_except":
 					known = true
 				case "include":
-					// Resolved by the fixture includer inside the prefix.
 					target := ""
 					if len(d.Args) == 1 {
 						target = d.Args[0]
@@ -737,10 +719,6 @@ func TestNGINXBlockDepthLimit(t *testing.T) {
 	}
 }
 
-// U5: a preview that names files a glob include matched, or an error that
-// quotes an included file, carries third-party text (anyone who can write
-// the include directory chooses it): it is marked so the tool taints the
-// session, and the quoted fragments are bounded and sanitised.
 func TestNGINXIncludePreviewsAreMarkedUntrusted(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -783,7 +761,6 @@ func TestNGINXIncludePreviewsAreMarkedUntrusted(t *testing.T) {
 		t.Fatal("glob include matches are not marked")
 	}
 
-	// An error quoting an included file is marked, sanitised and bounded.
 	hostile := "/x/\x1b]0;pwned\x07‮" + strings.Repeat("A", 2000)
 	write("conf.d/b.conf", "root \""+hostile+"\";\n")
 	_, err = parseNGINXConfig(s, []byte(globbed), readNGINXInclude)
@@ -798,17 +775,14 @@ func TestNGINXIncludePreviewsAreMarkedUntrusted(t *testing.T) {
 	if err := os.Remove(filepath.Join(prefix, "conf.d", "b.conf")); err != nil {
 		t.Fatal(err)
 	}
-	// A file name a glob would list may not carry control characters.
 	write("conf.d/evil\x1b[2J.conf", "upstream x { server 127.0.0.1:9001; }\n")
 	_, err = parseNGINXConfig(s, []byte(globbed), readNGINXInclude)
 	if err == nil || !errors.As(err, &inc) || strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "control character") {
 		t.Fatalf("control-character include name: %v", err)
 	}
-	// A changed include at apply time is marked too.
 	if err := verifyIncludes(includes); err == nil || !errors.As(err, &inc) {
 		t.Fatalf("verifyIncludes = %v, want an NGINXIncludeError", err)
 	}
-	// An error in the service config itself, with no include, is not.
 	blocked := strings.Replace(plain, " default_type text/plain;", " lua_code_cache off;", 1)
 	if _, err := parseNGINXConfig(s, []byte(blocked), readNGINXInclude); err == nil || errors.As(err, &inc) {
 		t.Fatalf("main-config error = %v, want an unmarked error", err)

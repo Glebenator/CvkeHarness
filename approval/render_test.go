@@ -12,9 +12,6 @@ import (
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// conservativeWidth is an upper bound on terminal columns, independent of the
-// renderer's table: the renderer's own narrow punctuation counts as one
-// column and every other non-ASCII rune as two.
 func conservativeWidth(s string) int {
 	w := 0
 	for _, r := range s {
@@ -84,7 +81,6 @@ func TestFormatCardCapsUntrustedFields(t *testing.T) {
 	req.Advice = strings.Repeat("v", 5000)
 	req.Card.Command = strings.Repeat("c", 20000)
 	req.Card.Changes[0].Diff = strings.Repeat("d", 20000)
-	// A very wide terminal keeps each marker on one physical line.
 	out := FormatCard(req, FormatOptions{Now: fixedNow, Width: 1 << 20})
 	for _, want := range []string{
 		fmt.Sprintf("… (%d more characters)", 5000-maxLineField),
@@ -181,8 +177,6 @@ func TestFormatCardShowsEachPathOnce(t *testing.T) {
 		},
 	}}
 	card := FormatCard(req, FormatOptions{Now: fixedNow, Width: 100})
-	// The Tier 2 "Targets:" row lists every target up front by design;
-	// below it each path is printed once.
 	if !strings.Contains(card, "Targets:       "+path+" (re-type), /srv/other") {
 		t.Errorf("Targets row:\n%s", card)
 	}
@@ -209,10 +203,6 @@ func TestFormatCardListsTargetsOfAMultiTargetTier1Action(t *testing.T) {
 	}
 }
 
-// A tool may qualify the reversibility level with a short honest note (a
-// restart is "reversible" only in that the unit runs again); the level word
-// and its colour stay the renderer's, and the note is untrusted display
-// text like any other field (U15).
 func TestFormatCardReversibilityNote(t *testing.T) {
 	req := sampleTier1Request()
 	req.Card.ReversibilityNote = "Restart — the previous process state is not restored"
@@ -242,8 +232,6 @@ func TestFormatCardReversibilityNote(t *testing.T) {
 	}
 }
 
-// A long command would push the changes below the fold: they come first
-// then; a short command keeps its place above them (U15).
 func TestFormatCardPutsChangesBeforeALongCommand(t *testing.T) {
 	order := func(cmd string) (int, int) {
 		req := sampleTier1Request()

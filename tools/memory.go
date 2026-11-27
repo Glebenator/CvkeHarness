@@ -19,10 +19,9 @@ const (
 )
 
 type MemoryToolsConfig struct {
-	Store     *memory.Store
-	Target    memory.TargetRef
-	SessionID string
-	// Taint returns a snapshot of the session's taint at write time.
+	Store       *memory.Store
+	Target      memory.TargetRef
+	SessionID   string
 	Taint       func() []approval.TaintSource
 	OutputBytes int
 }
@@ -176,7 +175,6 @@ func (t *memoryTool) Run(ctx context.Context, raw json.RawMessage) (Result, erro
 	return t.bound(out, false), nil
 }
 
-// Status output is ASCII and never contains the submitted body.
 func (t *memoryTool) bound(out string, truncated bool) Result {
 	return Result{Output: out[:min(len(out), t.cfg.OutputBytes)], Truncated: truncated || len(out) > t.cfg.OutputBytes}
 }

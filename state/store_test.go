@@ -140,7 +140,6 @@ func TestMigrateAppliesStepsOnceAndAppends(t *testing.T) {
 	if err := s.Migrate(ctx, notesMigration(createNotes)); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
-	// Re-running must be a no-op (CREATE TABLE would fail if re-applied).
 	if err := s.Migrate(ctx, notesMigration(createNotes)); err != nil {
 		t.Fatalf("idempotent migrate: %v", err)
 	}
@@ -148,7 +147,6 @@ func TestMigrateAppliesStepsOnceAndAppends(t *testing.T) {
 		t.Fatalf("version = %d, want 1", got)
 	}
 
-	// Reopen and append a step, as a newer binary would.
 	path := s.Path()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -168,7 +166,6 @@ func TestMigrateAppliesStepsOnceAndAppends(t *testing.T) {
 		t.Fatalf("insert after migration: %v", err)
 	}
 
-	// An older binary must refuse a database migrated past it.
 	if err := s.Migrate(ctx, notesMigration(createNotes)); err == nil {
 		t.Fatal("older migration set accepted a newer schema")
 	}
@@ -215,8 +212,6 @@ func TestMigrateRejectsInvalidDomainAndNilStep(t *testing.T) {
 	}
 }
 
-// TestEveryWritePathIsMasked proves Store.Exec, Tx.Exec and migration steps
-// all reach the single masking hook S1-03 makes real.
 func TestEveryWritePathIsMasked(t *testing.T) {
 	orig := maskText
 	maskText = func(s string) string { return strings.ReplaceAll(s, "hunter2", "[MASKED]") }

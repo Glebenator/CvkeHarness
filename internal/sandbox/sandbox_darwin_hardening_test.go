@@ -24,15 +24,12 @@ import (
 
 func init() { probeMain = darwinProbe }
 
-// darwinProbe runs inside the test binary when it is re-executed with
-// probeArg, usually under Tier A, and reports through its exit code.
 func darwinProbe(args []string) int {
 	if len(args) == 0 {
 		return 2
 	}
 	switch args[0] {
 	case "shm-create":
-		// shm-create NAME: create (and immediately remove) a POSIX shm object.
 		fd, errno := darwinShmOpen(args[1], os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if errno != 0 {
 			fmt.Fprintf(os.Stderr, "shm_open(%s): %v\n", args[1], errno)
@@ -42,7 +39,6 @@ func darwinProbe(args []string) int {
 		darwinShmUnlink(args[1])
 		return 0
 	case "procinfo":
-		// procinfo OTHER_PID OTHER_MARK: print one line per observation.
 		return darwinProcInfoProbe(args[1:])
 	}
 	return 2
@@ -66,7 +62,6 @@ func darwinShmUnlink(name string) {
 	}
 }
 
-// darwinProcArgs reads sysctl {CTL_KERN, KERN_PROCARGS2, pid}.
 func darwinProcArgs(pid int) ([]byte, error) {
 	const kernProcArgs2 = 49
 	mib := [3]int32{unix.CTL_KERN, kernProcArgs2, int32(pid)}
@@ -81,8 +76,6 @@ func darwinProcArgs(pid int) ([]byte, error) {
 	return buf[:n], nil
 }
 
-// darwinPidInfo calls proc_pidinfo(pid, PROC_PIDTBSDINFO) and reports
-// whether the kernel returned data.
 func darwinPidInfo(pid int) bool {
 	const (
 		procInfoCallPidInfo = 2
@@ -129,7 +122,6 @@ func darwinProcInfoProbe(args []string) int {
 	return 0
 }
 
-// runProbeTierA re-executes the test binary under Tier A in probe mode.
 func runProbeTierA(t *testing.T, args ...string) ([]byte, []byte, int) {
 	t.Helper()
 	exe, err := os.Executable()
@@ -140,8 +132,6 @@ func runProbeTierA(t *testing.T, args ...string) ([]byte, []byte, int) {
 	return res.Stdout, res.Stderr, res.ExitCode()
 }
 
-// Finding 1: cfprefsd writes preferences on the client's behalf, so the
-// global file-write deny does not stop `defaults write`.
 func TestDarwinTierABlocksUserPreferenceWriteAllowsRead(t *testing.T) {
 	realHome, _ := os.UserHomeDir()
 	nano := strconv.FormatInt(time.Now().UnixNano(), 10)
@@ -158,7 +148,6 @@ func TestDarwinTierABlocksUserPreferenceWriteAllowsRead(t *testing.T) {
 		removeDomain(confDomain)
 	})
 
-	// Unconfined control: a throwaway domain can be written and read back.
 	if out, err := exec.Command("/usr/bin/defaults", "write", ctrlDomain, "k", "ctrl-val").CombinedOutput(); err != nil {
 		t.Fatalf("unconfined defaults write failed: %v\n%s", err, out)
 	}
@@ -176,7 +165,6 @@ func TestDarwinTierABlocksUserPreferenceWriteAllowsRead(t *testing.T) {
 
 	read, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, "/usr/bin/defaults", "read", "-g", "AppleLocale")
 	if read.ExitCode() != 0 {
-		// A host without AppleLocale still has a readable global domain.
 		global, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, "/usr/bin/defaults", "read", "NSGlobalDomain")
 		if global.ExitCode() != 0 {
 			t.Fatalf("confined defaults read failed: AppleLocale rc=%d (%q), NSGlobalDomain rc=%d (%q)",
@@ -185,15 +173,12 @@ func TestDarwinTierABlocksUserPreferenceWriteAllowsRead(t *testing.T) {
 	}
 }
 
-// credentialFixture is one path fed through both secrets.IsCredentialTarget
-// and the live profile, so the two cannot drift apart.
 type credentialFixture struct {
-	rel  string // relative to the fake home
+	rel  string
 	deny bool
 }
 
 var credentialFixtures = []credentialFixture{
-	// Home credential directories.
 	{".kube/config", true},
 	{".azure/accessTokens.json", true},
 	{".config/gcloud/credentials.db", true},
@@ -204,7 +189,6 @@ var credentialFixtures = []credentialFixture{
 	{".gnupg/secring.gpg", true},
 	{".codex/auth.json", true},
 	{".cvkeharness/authority.key", true},
-	// Home credential files.
 	{".netrc", true},
 	{".git-credentials", true},
 	{".vault-token", true},
@@ -212,7 +196,6 @@ var credentialFixtures = []credentialFixture{
 	{".npmrc", true},
 	{".bash_history", true},
 	{".zsh_history", true},
-	// Name patterns anywhere.
 	{"proj/.env", true},
 	{"proj/upper/.ENV", true},
 	{"proj/.env.local", true},
@@ -230,7 +213,6 @@ var credentialFixtures = []credentialFixture{
 	{"proj/.config/gcloud/active_config", true},
 	{"proj/.ssh/id_rsa.pub", true},
 	{"proj/nested/.zsh_history", true},
-	// Neighbours that must stay readable.
 	{"proj/README.md", false},
 	{"proj/.env.example", false},
 	{"proj/.env.sample", false},
@@ -246,10 +228,7 @@ var credentialFixtures = []credentialFixture{
 	{".config/gcloudish/x", false},
 }
 
-// Finding 2: credential files outside the seven protected directories.
 func TestDarwinTierACredentialParityWithSecretsMatcher(t *testing.T) {
-	// /tmp is a symlink to /private/tmp, so the lexical and resolved HOME
-	// spellings differ and both must be covered.
 	fakeHome, err := os.MkdirTemp("/tmp", "cvke-cred-")
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +261,6 @@ func TestDarwinTierACredentialParityWithSecretsMatcher(t *testing.T) {
 		}
 	}
 
-	// One shell reports every target so the test runs one sandbox, not 90.
 	const script = `for f do if /bin/cat "$f" >/dev/null 2>&1; then echo "R $f"; else echo "D $f"; fi; done`
 	parse := func(out []byte) map[string]bool {
 		denied := map[string]bool{}
@@ -318,8 +296,6 @@ func TestDarwinTierACredentialParityWithSecretsMatcher(t *testing.T) {
 	}
 }
 
-// The *.pem deny must leave public CA bundles readable; IsCredentialTarget
-// flags them by extension, which is the one deliberate divergence.
 func TestDarwinTierAKeepsSystemTrustStoresReadable(t *testing.T) {
 	bundles := []string{"/etc/ssl/cert.pem", "/private/etc/ssl/cert.pem"}
 	for _, prefix := range []string{"/opt/homebrew", "/usr/local"} {
@@ -387,9 +363,7 @@ func startUnixPong(t *testing.T, sockPath string) {
 	}
 }
 
-// Finding 3: Lima and Podman-machine sockets.
 func TestDarwinTierABlocksLimaAndPodmanSockets(t *testing.T) {
-	// Unix socket paths are limited to 104 bytes, so stay under /tmp.
 	fakeHome, err := os.MkdirTemp("/tmp", "cvke-h-")
 	if err != nil {
 		t.Fatal(err)
@@ -437,7 +411,6 @@ func TestDarwinSeatbeltProfileDeniesPodmanUserTempDirs(t *testing.T) {
 	}
 }
 
-// Finding 4: other processes' command lines.
 func TestDarwinTierAHidesOtherProcessCommandLinesFromTools(t *testing.T) {
 	mark := "CVKE-SIBLING-SECRET-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	victim := exec.Command("/usr/bin/perl", "-e", "sleep 30", "--", "--password="+mark)
@@ -447,7 +420,6 @@ func TestDarwinTierAHidesOtherProcessCommandLinesFromTools(t *testing.T) {
 	t.Cleanup(func() { _ = victim.Process.Kill(); _ = victim.Wait() })
 	time.Sleep(200 * time.Millisecond)
 
-	// Unconfined control: pgrep -lf gets argv from sysmond.
 	if out, err := exec.Command("/usr/bin/pgrep", "-lf", mark).CombinedOutput(); err != nil || !strings.Contains(string(out), mark) {
 		t.Fatalf("unconfined pgrep -lf: err=%v out=%q", err, out)
 	}
@@ -481,8 +453,6 @@ func TestDarwinTierAHidesOtherProcessCommandLinesFromTools(t *testing.T) {
 			t.Errorf("confined probe missing %q:\n%s", line, out)
 		}
 	}
-	// sysctl(KERN_PROCARGS2) is not mediated by Seatbelt on Darwin 25; the
-	// limitation must be surfaced rather than claimed away.
 	if bytes.Contains(out, []byte("procargs-other=true")) {
 		if !strings.Contains(strings.Join(Default().Status().Warnings, "\n"), "can see other processes' command lines") {
 			t.Fatalf("raw KERN_PROCARGS2 leaks under Tier A but Status().Warnings does not say so: %v", Default().Status().Warnings)
@@ -490,7 +460,6 @@ func TestDarwinTierAHidesOtherProcessCommandLinesFromTools(t *testing.T) {
 	}
 }
 
-// Finding 6 and the localhost TCP follow-up.
 func TestDarwinStatusWarningsDescribeTierALimits(t *testing.T) {
 	st := Default().Status()
 	if !st.Available {
@@ -520,7 +489,6 @@ func TestDarwinStatusWarningsDescribeTierALimits(t *testing.T) {
 	}
 }
 
-// Finding 7: a failed probe is retried, a successful one is cached.
 func TestDarwinStatusRetriesFailedProbe(t *testing.T) {
 	origProbe, origNow := darwinProbeFunc, darwinNow
 	resetDarwinStatusCache()
@@ -558,7 +526,6 @@ func TestDarwinStatusRetriesFailedProbe(t *testing.T) {
 	}
 }
 
-// Finding 8: Argv[0] must be absolute.
 func TestDarwinPrepareRejectsRelativeArgv0(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "ran")
@@ -584,9 +551,6 @@ func TestDarwinPrepareRejectsRelativeArgv0(t *testing.T) {
 	}
 }
 
-// machLookupHelper compiles a tiny C program that only performs
-// bootstrap_look_up(name) and exits 0 when the service was found. It never
-// sends a message, so no pasteboard or daemon state changes.
 func machLookupHelper(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -616,7 +580,6 @@ int main(int argc, char **argv) {
 	return bin
 }
 
-// Finding 9 (and the sysmond half of finding 4).
 func TestDarwinTierADeniesPasteboardAndSysmondLookups(t *testing.T) {
 	helper := machLookupHelper(t)
 	for _, svc := range []string{"com.apple.pasteboard.1", "com.apple.sysmond", "com.apple.cfprefsd.daemon"} {
@@ -629,13 +592,11 @@ func TestDarwinTierADeniesPasteboardAndSysmondLookups(t *testing.T) {
 			t.Errorf("Tier A looked up %s", svc)
 		}
 	}
-	// Preference reads go through cfprefsd and must keep working.
 	if res, _ := runTierA(t, "", tierAEnv(t, nil), 15*time.Second, helper, "com.apple.cfprefsd.daemon"); res.ExitCode() != 0 {
 		t.Errorf("Tier A lookup of com.apple.cfprefsd.daemon failed: %s %s", res.Stdout, res.Stderr)
 	}
 }
 
-// Finding 10: POSIX shared memory outside TMPDIR, without breaking tools.
 func TestDarwinTierABlocksPosixShmCreateAndAllowsCommonTools(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano()%1_000_000_000, 36)
 	ctrlShm, confShm := "/cvke_c_"+suffix, "/cvke_s_"+suffix
@@ -681,7 +642,6 @@ func TestDarwinTierABlocksPosixShmCreateAndAllowsCommonTools(t *testing.T) {
 	}
 }
 
-// Finding 11: stale private TMPDIRs are swept without following symlinks.
 func TestDarwinPrepareSweepsStaleTierATempDirs(t *testing.T) {
 	parent := t.TempDir()
 	outside := t.TempDir()

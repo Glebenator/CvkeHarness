@@ -6,8 +6,6 @@ import (
 	"fmt"
 )
 
-// Resource budgets are operator inputs, bound to the reviewed service config.
-// They bound configured impact; they are not CPU/RAM consumption predictions.
 type NGINXResourceLimits struct {
 	MaxWorkers              int `json:"max_workers" yaml:"max_workers"`
 	MaxConnectionsPerWorker int `json:"max_connections_per_worker" yaml:"max_connections_per_worker"`
@@ -38,7 +36,6 @@ func validateNGINXResourceBudget(r NGINXResources, l NGINXResourceLimits) error 
 	if r.Workers < 1 || r.Workers > 16 || r.ConnectionsPerWorker < 1 || r.ConnectionsPerWorker > 65536 {
 		return fmt.Errorf("NGINX resource manifest is missing or invalid; prepare again")
 	}
-	// Operands are bounded before multiplication; no model-provided total is used.
 	if r.Workers > l.MaxWorkers || r.ConnectionsPerWorker > l.MaxConnectionsPerWorker || r.Workers*r.ConnectionsPerWorker > l.MaxTotalConnections {
 		return fmt.Errorf("NGINX candidate exceeds operator worker/connection impact limits")
 	}

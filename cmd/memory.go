@@ -30,8 +30,6 @@ func openMemory(ctx context.Context) (*memory.Store, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// Record authentication is independent of the effective grant policy.
-	// The operator can inspect memory even when config.yaml needs repair.
 	policy, err := config.DefaultConfig().EffectiveSecurity()
 	if err != nil {
 		return nil, nil, err
@@ -121,8 +119,6 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 			listOpts.Kind = memory.Kind(filterKind)
 			list := memoryRows
 			if listOpts.All {
-				// --all also lists the rows of a target that fails its
-				// integrity check, marked in the INTEGRITY column.
 				issues, err := s.IntegrityIssues(c.Context())
 				if err != nil {
 					return err
@@ -255,7 +251,6 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 				return err
 			}
 			for _, i := range rows {
-				// Indent every field, so stored text cannot inject Markdown.
 				body := strings.ReplaceAll(strings.TrimSuffix(memoryDetails(i), "\n"), "\n", "\n    ")
 				if _, err := fmt.Fprintf(out, "\n    %s\n", body); err != nil {
 					return err
@@ -360,7 +355,6 @@ func memoryJSON(w io.Writer, value any) error {
 
 func memoryTable(w io.Writer) *tabwriter.Writer { return tabwriter.NewWriter(w, 0, 4, 2, ' ', 0) }
 
-// resealCard describes a reseal: discarding rows cannot be undone.
 func resealCard(rows []memory.Inspection, target string) (string, approval.Reversibility) {
 	discard := 0
 	for _, r := range rows {

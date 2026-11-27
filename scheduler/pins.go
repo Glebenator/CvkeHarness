@@ -27,7 +27,6 @@ const (
 	PinsPolicyChanged   PinStatus = "needs repin (policy hash mismatch)"
 )
 
-// CurrentPromptDigest returns the SHA-256 digest of the exact stored prompt.
 func (j Job) CurrentPromptDigest() string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(j.Prompt)))
 }
@@ -51,8 +50,6 @@ func (j Job) verifyPinMAC(ctx context.Context, auth authority.Authority) (bool, 
 	return auth.VerifyRecordMAC(ctx, pinDomain, j.pinFields(), j.pinMAC)
 }
 
-// CheckPins verifies the stored record and compares it with the prompt and
-// effective policy that would be used by this run.
 func (j Job) CheckPins(ctx context.Context, auth authority.Authority) (PinStatus, error) {
 	ok, err := j.verifyPinMAC(ctx, auth)
 	if err != nil {
@@ -78,7 +75,6 @@ func (j Job) PinnedTools() ([]string, error) {
 	return names, nil
 }
 
-// Ensure pinned text is stored byte-for-byte without bypassing state masking.
 func validatePinnedText(prompt string) error {
 	if strings.TrimSpace(prompt) == "" || len(prompt) > 1<<20 || secrets.Mask(prompt) != prompt {
 		return errors.New("provide a nonempty prompt of at most 1 MiB without secrets")
@@ -125,12 +121,10 @@ func (s *Store) writePins(ctx context.Context, tx *state.Tx, j Job, names []stri
 	return nil
 }
 
-// Repin replaces pins for the exact definition reviewed by the operator.
 func (s *Store) Repin(ctx context.Context, reviewed Job, names []string, auth authority.Authority) error {
 	return s.repin(ctx, reviewed, names, nil, false, auth)
 }
 
-// RepinProbe replaces or removes the probe as part of the same pin update.
 func (s *Store) RepinProbe(ctx context.Context, reviewed Job, names []string, probe *ProbeSpec, auth authority.Authority) error {
 	spec, err := encodeProbe(probe)
 	if err != nil {
@@ -170,8 +164,6 @@ func (s *Store) repin(ctx context.Context, reviewed Job, names []string, spec *s
 				return errors.New("probe integrity check failed; supply a replacement probe or remove it explicitly")
 			}
 		}
-		// A damaged record cannot establish the operator's enable setting.
-		// Repair it in a paused state so an explicit resume is required.
 		valid, err := j.verifyPinMAC(ctx, auth)
 		if err != nil {
 			return err
@@ -186,9 +178,6 @@ func (s *Store) repin(ctx context.Context, reviewed Job, names []string, spec *s
 	})
 }
 
-// Pause with a new MAC only if the stored record still authenticates. An
-// invalid definition loses its old MAC so a later edit to enabled alone
-// cannot restore the previously runnable state.
 func pauseForPinRefusal(ctx context.Context, tx *state.Tx, c Claim, reason ErrorCode, now int64) error {
 	var mac []byte
 	if c.pinAuthority != nil {
@@ -232,14 +221,11 @@ type runRefusal struct {
 
 func (e runRefusal) Error() string { return e.reason }
 
-// IsRunRefusal reports whether err carries a closed scheduler reason.
 func IsRunRefusal(err error) bool {
 	var refusal runRefusal
 	return errors.As(err, &refusal)
 }
 
-// RunNowPinned queues a manual run only when the job's pins are current: a
-// run queued on stale pins could not start and would block jobs repin.
 func (s *Store) RunNowPinned(ctx context.Context, id string, auth authority.Authority) (string, error) {
 	job, err := s.Get(ctx, id)
 	if err != nil {

@@ -78,7 +78,6 @@ func TestLoadFromDirValidAndFastFallback(t *testing.T) {
 		t.Fatalf("unexpected primary: %+v", primary)
 	}
 
-	// Fast unset -> falls back to Primary.
 	fast, err := cfg.ResolveModel(provider.Fast)
 	if err != nil {
 		t.Fatalf("ResolveModel(Fast) error: %v", err)
@@ -87,7 +86,6 @@ func TestLoadFromDirValidAndFastFallback(t *testing.T) {
 		t.Fatalf("expected Fast->Primary fallback, got: %+v", fast)
 	}
 
-	// BuildProviderBindings builds connection once when Primary and Fast share it.
 	factoryCalls := 0
 	bindings, err := cfg.BuildProviderBindings(context.Background(), func(_ context.Context, connID string, conn Connection) (provider.Provider, error) {
 		factoryCalls++
@@ -214,7 +212,6 @@ func TestStrictUnknownFieldsRejected(t *testing.T) {
 			wantSubstrings: []string{"mystery_option"},
 		},
 		{
-			// F1: v2 has no codex connection kind and no auth_file field.
 			name: "codex auth_file",
 			yaml: `version: 2
 connections:
@@ -369,7 +366,6 @@ tools:
 }
 
 func TestSandboxModeValidationAndDefaults(t *testing.T) {
-	// Unset sandbox defaults to required for daemon, preferred for interactive.
 	y := `version: 2
 connections:
   openrouter:
@@ -391,7 +387,6 @@ models:
 		t.Fatalf("EffectiveSandboxMode(daemon=false) = %q, want preferred", got)
 	}
 
-	// Explicit invalid sandbox value rejected.
 	_, err = LoadFromDir(writeSecureConfig(t, y+"sandbox: disabled\n"))
 	if err == nil || !strings.Contains(err.Error(), "sandbox") {
 		t.Fatalf("expected sandbox validation error, got: %v", err)
@@ -399,7 +394,6 @@ models:
 }
 
 func TestLoadIgnoresRepoLocalConfig(t *testing.T) {
-	// Create a fake home with no config and a repo cwd WITH a config.yaml & .env.
 	fakeHome := t.TempDir()
 	repoDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repoDir, "config.yaml"), []byte(minimalValidYAML), 0o600); err != nil {
@@ -458,7 +452,6 @@ func TestSaveToDirRoundTripAndRejectsPlaintext(t *testing.T) {
 		t.Fatalf("loaded fast = (%+v, %v)", fast, err)
 	}
 
-	// Refuses to save plaintext API key.
 	bad := cfg.Clone()
 	bad.Connections["openrouter"] = Connection{
 		Provider: "openrouter",
@@ -468,7 +461,6 @@ func TestSaveToDirRoundTripAndRejectsPlaintext(t *testing.T) {
 		t.Fatalf("expected plaintext rejection on SaveToDir, got: %v", err)
 	}
 
-	// MaskedYAML masks unvalidated plaintext keys while preserving valid secret_refs.
 	masked, err := bad.MaskedYAML()
 	if err != nil {
 		t.Fatalf("MaskedYAML error: %v", err)
@@ -499,7 +491,6 @@ func TestCheckReady(t *testing.T) {
 			c.Connections["fast"] = Connection{Provider: "anthropic"}
 			c.Models.Fast = ModelBinding{Connection: "fast", Model: "fixture"}
 		}, "connections.fast.api_key"},
-		// Local providers run without a key, as onboarding offers.
 		{"keyless local primary", func(c *Config) { c.Connections["main"] = Connection{Provider: "lmstudio"} }, ""},
 		{"keyless local fast", func(c *Config) {
 			c.Connections["fast"] = Connection{Provider: "lmstudio", BaseURL: "http://127.0.0.1:1234/v1"}

@@ -14,9 +14,6 @@ import (
 	"github.com/glebenator/cvkeharness/recovery"
 )
 
-// The CLI's request files are decoded as strictly as the agent's
-// arguments: a duplicate key in any spelling is refused, never resolved to
-// the last value.
 func TestRecoveryRequestFileRefusesDuplicateKeys(t *testing.T) {
 	dir := t.TempDir()
 	write := func(body string) string {
@@ -46,7 +43,6 @@ func TestRecoveryRequestFileRefusesDuplicateKeys(t *testing.T) {
 	}
 }
 
-// The enrol snippet tells the operator what enrolling delegates.
 func TestFleetEnrollSnippetExplainsDelegation(t *testing.T) {
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -72,7 +68,6 @@ func TestFleetEnrollSnippetExplainsDelegation(t *testing.T) {
 	}
 }
 
-// A refused preparation prints no operation JSON, only the refusal.
 func TestRecoveryPrepareRefusalPrintsNoOperation(t *testing.T) {
 	home, root := recoveryHome(t, nil)
 	request := filepath.Join(home, "request.json")
@@ -86,7 +81,6 @@ func TestRecoveryPrepareRefusalPrintsNoOperation(t *testing.T) {
 	}
 }
 
-// At a terminal the dispatcher explains itself; the wire keeps the code.
 func TestFleetDispatchAtTerminalExplains(t *testing.T) {
 	_, _, _, resp, err := dispatchWith(t, "", false)
 	if resp.Code != recovery.CodeNoCommand || err == nil || err.Error() != `This command is reserved for enrolled fleet SSH sessions. Use "recovery fleet --help" for operator commands.` {

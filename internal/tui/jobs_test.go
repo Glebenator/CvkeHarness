@@ -133,7 +133,6 @@ func TestJobsEmptyStatesAndDaemonNotRunning(t *testing.T) {
 	}
 }
 
-// n10: at 80 columns the Jobs view wraps its help text instead of clipping.
 func TestJobsHelpTextWrapsAt80Columns(t *testing.T) {
 	clk := newFakeClock()
 	b := &fakeJobsBackend{snap: tui.JobsSnapshot{DaemonRunning: false, RecoveryConfigured: false}}
@@ -183,18 +182,15 @@ func TestJobsPauseResumeAndRunNowConfirmation(t *testing.T) {
 		}
 	}
 
-	// Pause with 'p'.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	if len(b.setEnabled) != 1 || b.setEnabled[0] != "job-1=false" {
 		t.Fatalf("setEnabled = %v, want [job-1=false]", b.setEnabled)
 	}
-	// Resume with 'p'.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	if len(b.setEnabled) != 2 || b.setEnabled[1] != "job-1=true" {
 		t.Fatalf("setEnabled = %v, want [job-1=false job-1=true]", b.setEnabled)
 	}
 
-	// Run now opens confirm modal; cancel does not run.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	if !s.HasModal() || !strings.Contains(s.View(), "Run job now?") || !strings.Contains(s.View(), "nightly-disk-check") {
 		t.Fatalf("expected Run Now confirm modal:\n%s", s.View())
@@ -205,7 +201,6 @@ func TestJobsPauseResumeAndRunNowConfirmation(t *testing.T) {
 		t.Fatalf("cancelled run-now should not call RunNow (calls=%d)", b.runNowCalls)
 	}
 
-	// Confirming calls RunNow once.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	_ = s.View()
 	clk.Advance(tui.DefaultInputGuard)
@@ -229,7 +224,6 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 	}}
 	s, _ := newJobsTestShell(clk, b, 100, 30)
 
-	// Approvals badge shows 1 from the scheduler ApprovalSource.
 	if badge := s.Approvals().Badge(); badge != "1" {
 		t.Fatalf("Approvals badge = %q, want 1", badge)
 	}
@@ -237,23 +231,20 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 		t.Fatalf("expected badge and blocked item:\n%s", s.View())
 	}
 
-	// Switch to Blocked work section and open Effect Card.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	if !s.HasModal() {
 		t.Fatal("expected Effect Card modal")
 	}
-	_ = s.View() // render first for input guard
+	_ = s.View()
 	clk.Advance(tui.DefaultInputGuard)
 
-	// Tier 2 refuses bare 'a' and wrong target.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	if !s.HasModal() || len(b.decideCalls) != 0 {
 		t.Fatalf("Tier 2 approved without exact salient target (calls=%d)", len(b.decideCalls))
 	}
 
-	// Clear and type exact salient target + Enter -> DecideApproval called once, entry disappears.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
 	sendRunes(s, salient)
 	reviewWholeCard(t, s)
@@ -268,7 +259,6 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 		t.Fatalf("Approvals badge after approval = %q, want empty", badge)
 	}
 
-	// Expired & policy-changed entries cannot be approved.
 	t.Run("expired_and_policy_changed_blocked", func(t *testing.T) {
 		expReq := sampleTier1Req(clk.Now())
 		expReq.ExpiresAt = clk.Now().Add(-1 * time.Minute)
@@ -285,7 +275,6 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 		if !strings.Contains(frame, "[EXPIRED]") || !strings.Contains(frame, "[POLICY CHANGED]") {
 			t.Fatalf("expected EXPIRED and POLICY CHANGED badges:\n%s", frame)
 		}
-		// Open expired item and press 'a' -> must NOT approve.
 		sendKey(s2, tea.KeyMsg{Type: tea.KeyRight})
 		sendKey(s2, tea.KeyMsg{Type: tea.KeyEnter})
 		_ = s2.View()
@@ -296,7 +285,6 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 				t.Fatalf("expired approval must never call Decide with Approved: %+v", d)
 			}
 		}
-		// Open policy-changed item and press 'a' -> stays open and never approves.
 		sendKey(s2, tea.KeyMsg{Type: tea.KeyEnter})
 		_ = s2.View()
 		clk.Advance(tui.DefaultInputGuard)
@@ -342,7 +330,6 @@ func TestJobsStoreBackendSchedulerApprovalEndToEnd(t *testing.T) {
 	if _, err := sched.RunNow(ctx, job.ID); err != nil {
 		t.Fatal(err)
 	}
-	// Run a single worker tick with a scripted model that triggers a Tier 1 deferred approval.
 	runCtx, cancel := context.WithCancel(ctx)
 	var runErr error
 	go func() {
@@ -365,8 +352,6 @@ func TestJobsStoreBackendSchedulerApprovalEndToEnd(t *testing.T) {
 	}()
 	<-runCtx.Done()
 	_ = runErr
-	// Wait for the worker to persist waiting_approval (the test deadline
-	// bounds a worker that never does).
 	for {
 		if pend, _ := sched.Pending(ctx); len(pend) == 1 {
 			break
@@ -374,8 +359,6 @@ func TestJobsStoreBackendSchedulerApprovalEndToEnd(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// A card reviewed under another policy is flagged before Decide would
-	// refuse it.
 	strictPol, err := sp.Resolve(&sp.Selection{Version: sp.SchemaVersion, Profile: sp.ProfileExtraStrict})
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +380,6 @@ func TestJobsStoreBackendSchedulerApprovalEndToEnd(t *testing.T) {
 	if s.Approvals().Badge() != "1" {
 		t.Fatalf("expected 1 real scheduled pending approval, got badge %q", s.Approvals().Badge())
 	}
-	// Approve via Jobs -> Blocked work -> Effect Card modal.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	_ = s.View()
@@ -461,11 +443,9 @@ func TestJobsRecoveryInspectAndApprovalGatedRecover(t *testing.T) {
 		inspectOp: op,
 	}
 	s, _ := newJobsTestShell(clk, b, 100, 30)
-	// Switch to Recovery section (2 rights).
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
 
-	// 'i' opens read-only inspection modal with digests & sizes.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
 	if !s.HasModal() {
 		t.Fatal("expected recovery inspect modal")
@@ -481,7 +461,6 @@ func TestJobsRecoveryInspectAndApprovalGatedRecover(t *testing.T) {
 		t.Fatal("inspect modal should close on Esc")
 	}
 
-	// 'R' MUST open Effect Card modal and NEVER run recover directly.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
 	if !s.HasModal() || b.recoverCalls != 0 {
 		t.Fatalf("R must open approval modal without running recover (hasModal=%v calls=%d)", s.HasModal(), b.recoverCalls)
@@ -490,13 +469,11 @@ func TestJobsRecoveryInspectAndApprovalGatedRecover(t *testing.T) {
 	if !strings.Contains(modalFrame, "APPROVAL REQUIRED") && !strings.Contains(modalFrame, "HIGH-RISK") {
 		t.Fatalf("expected Effect Card modal on R:\n%s", modalFrame)
 	}
-	// Rejecting does not execute recover.
 	clk.Advance(tui.DefaultInputGuard)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
 	if b.recoverCalls != 0 {
 		t.Fatalf("rejected recovery should not run (calls=%d)", b.recoverCalls)
 	}
-	// Re-open and approve -> executes recover once.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
 	_ = s.View()
 	clk.Advance(tui.DefaultInputGuard)
@@ -591,7 +568,6 @@ func TestHostileStringsInJobsAndRecoveryNeverLeak(t *testing.T) {
 		}
 	}
 	check("jobs_main", s.View())
-	// Also inspect recovery modal.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
@@ -600,9 +576,6 @@ func TestHostileStringsInJobsAndRecoveryNeverLeak(t *testing.T) {
 
 var _ = errors.New
 
-// TestJobsStoreBackendReportsIdleDaemonPinsProbeAndDrift reads a real store:
-// an idle daemon is running, pins are verified against the current policy,
-// the probe breaker is filled in, and a policy change shows as a repin.
 func TestJobsStoreBackendReportsIdleDaemonPinsProbeAndDrift(t *testing.T) {
 	ctx := t.Context()
 	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
@@ -780,9 +753,6 @@ func TestRecoverAuditRecordsTierAndChannel(t *testing.T) {
 	}
 }
 
-// TestJobsPollsAfterOnboardingAttachesBackend is Q5 through the shell: a
-// Jobs view created without a backend starts polling once onboarding
-// attaches one and the session is rebuilt.
 func TestJobsPollsAfterOnboardingAttachesBackend(t *testing.T) {
 	th := plainTheme()
 	jv := tui.NewJobsView(tui.JobsOptions{Theme: th, PollInterval: -1})

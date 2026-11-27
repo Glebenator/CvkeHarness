@@ -26,7 +26,6 @@ func TestCheckPublicURL(t *testing.T) {
 		{"https://example.com/docs?q=1", true},
 		{"http://Docs.Example.COM.:8080/x", true},
 		{"https://xn--bcher-kva.de/", true},
-		// IP literals, public or not.
 		{"http://8.8.8.8/", false},
 		{"http://127.0.0.1/", false},
 		{"http://10.0.0.5:8080/admin", false},
@@ -37,14 +36,12 @@ func TestCheckPublicURL(t *testing.T) {
 		{"http://[fd00:ec2::254]/", false},
 		{"http://[::ffff:127.0.0.1]/", false},
 		{"http://[2606:4700::1111]/", false},
-		// Encoded IPv4.
 		{"http://0x7f.1/", false},
 		{"http://0x7f000001/", false},
 		{"http://017700000001/", false},
 		{"http://2130706433/", false},
 		{"http://0177.0.0.1/", false},
 		{"http://127.1/", false},
-		// Internal names.
 		{"http://localhost/", false},
 		{"http://LOCALHOST./", false},
 		{"http://app.localhost/", false},
@@ -58,7 +55,6 @@ func TestCheckPublicURL(t *testing.T) {
 		{"http://nas.lan/", false},
 		{"http://%6c%6fcalhost/", false},
 		{"http://ｌｏｃａｌｈｏｓｔ/", false},
-		// Scheme, userinfo and parser differentials.
 		{"ftp://example.com/", false},
 		{"file:///etc/passwd", false},
 		{"https://user:pw@example.com/", false},
@@ -66,14 +62,12 @@ func TestCheckPublicURL(t *testing.T) {
 		{`http://example.com\@10.0.0.1/`, false},
 		{"https:///nohost", false},
 		{"example.com", false},
-		// Root dots and empty labels.
 		{"https://example.com./docs", true},
 		{"https://pg.example.internal../docs", false},
 		{"https://pg.example.internal./docs", false},
 		{"https://example.com../docs", false},
 		{"https://a..example.com/", false},
 		{"https://.example.com/", false},
-		// URL-valued query parameters are destinations too.
 		{"https://example.com/login?next=https%3A%2F%2Fexample.org%2Fdocs", true},
 		{"https://example.com/search?q=nginx+1.29&page=2", true},
 		{"https://example.com/login?next=http%3A%2F%2Fpg.example.internal%2Fdocs", false},
@@ -113,18 +107,15 @@ func TestCheckQuery(t *testing.T) {
 		{"max value 2147483647 int32", true},
 		{"how to configure nginx localhost proxy_pass", true},
 		{"error 0xc0000005 windows", true},
-		// Bare IP literals, public ones included (plan 2.4).
 		{"what is 8.8.8.8", false},
 		{"dns 1.1.1.1 slow", false},
 		{"2606:4700::1111 unreachable", false},
 		{"release 1.2.3.4", false},
-		// Integers and encodings in host positions.
 		{"connect to 2130706433", false},
 		{"ssh 3232235777 timeout", false},
 		{"curl 0x7f000001", false},
 		{"@2130706433", false},
 		{"site:2130706433", false},
-		// Internal names: root dots, paths, host positions.
 		{"connect to localhost.", false},
 		{"ping localhost", false},
 		{"pg.example.internal/docs", false},
@@ -136,7 +127,6 @@ func TestCheckQuery(t *testing.T) {
 		{"Service1.svc 404", false},
 		{"file api.default.svc.cluster.local", false},
 		{"10.0.0.0/8 routing", false},
-		// Private IPv4/IPv6 literals.
 		{"why is 10.0.0.12 unreachable", false},
 		{"ssh 192.168.1.20 permission denied", false},
 		{"curl 127.0.0.1:9200 refused", false},
@@ -145,13 +135,11 @@ func TestCheckQuery(t *testing.T) {
 		{"connect [::1]:5432 failed", false},
 		{"fe80::1%eth0 neighbor", false},
 		{"fd12:3456:789a::1 route", false},
-		// Encoded IPs.
 		{"open 0x7f.1 port", false},
 		{"ping 017700000001", false},
 		{"ping 0177.0.0.1", false},
 		{"http://2130706433/ login", false},
 		{"2130706433:8080 dashboard", false},
-		// Internal hosts and TLDs.
 		{"db01.prod.internal connection reset", false},
 		{"grafana.monitoring.svc dashboards", false},
 		{"node.tail1234.ts.net ssh", false},
@@ -244,7 +232,7 @@ func TestWebSearchRun(t *testing.T) {
 }
 
 func TestWebFetchRunAndTruncation(t *testing.T) {
-	long := strings.Repeat("é", 2000) // 4000 bytes
+	long := strings.Repeat("é", 2000)
 	f := &tavilyFake{reply: `{"results":[{"url":"https://example.com/p","raw_content":"` + long + `"}]}`}
 	_, fetch := newWebTools(t, f, 1024)
 	args := json.RawMessage(`{"url":"https://Example.com/p"}`)
@@ -320,9 +308,9 @@ func TestWebToolErrorsAndReview(t *testing.T) {
 
 func TestNonPublicAddrEmbedded(t *testing.T) {
 	for addr, want := range map[string]bool{
-		"64:ff9b::a00:1":       true,  // NAT64 of 10.0.0.1
-		"64:ff9b::808:808":     false, // NAT64 of 8.8.8.8
-		"2002:7f00:1::1":       true,  // 6to4 of 127.0.0.1
+		"64:ff9b::a00:1":       true,
+		"64:ff9b::808:808":     false,
+		"2002:7f00:1::1":       true,
 		"2606:4700:4700::1111": false,
 		"0.1.2.3":              true,
 		"198.18.0.1":           true,
@@ -439,12 +427,10 @@ func TestWebFetchCardShowsEverythingSent(t *testing.T) {
 	if n := utf8.RuneCountInString(card.Command); n > 4000 {
 		t.Errorf("command is %d runes; the card would hide its end", n)
 	}
-	// URLs are bounded.
 	long, _ := json.Marshal(map[string]string{"url": "https://docs.example.com/" + strings.Repeat("a", 2048)})
 	if _, err := fetch.Effects(long); err == nil {
 		t.Fatal("overlong url accepted")
 	}
-	// Escapes cannot inflate the reviewed command past the card's cap.
 	escaped := `{"url":"https://docs.example.com/x","query":"` + strings.Repeat(`\u00e9`, 400) + `"}`
 	if card, err := rv.Review(context.Background(), json.RawMessage(escaped)); err != nil || utf8.RuneCountInString(card.Command) > 1000 {
 		t.Fatalf("escaped query: %d runes, %v", utf8.RuneCountInString(card.Command), err)

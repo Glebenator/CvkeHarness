@@ -13,10 +13,6 @@ import (
 	"time"
 )
 
-// Fleet deliberately supports one pre-prepared file or NGINX operation per
-// distinct target, serial dispatch, and explicit reverse-order recovery. SSH
-// listener changes and snapshots have separate lifecycle/coverage and are not
-// silently coerced into this workflow.
 type FleetLimits struct {
 	MaxHosts          int   `json:"max_hosts" yaml:"max_hosts"`
 	MaxFiles          int   `json:"max_files" yaml:"max_files"`
@@ -58,15 +54,11 @@ func fleetPath(s string) bool {
 	return filepath.IsAbs(s) && filepath.Clean(s) == s && len(s) <= 1024 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-") == ""
 }
 
-// validate checks f and that every fleet credential lives inside the
-// protected state directory base.
 func (f FleetConfig) validate(base string) error {
 	if err := f.validateStatic(); err != nil {
 		return err
 	}
 	for _, h := range f.Hosts {
-		// The controller's recovery root protection also protects these credentials
-		// from typed file, service and snapshot workflows.
 		if !within(h.IdentityFile, base) || !within(h.KnownHostsFile, base) {
 			return fmt.Errorf("fleet identity and host-key files must be inside the protected state directory")
 		}
@@ -74,8 +66,6 @@ func (f FleetConfig) validate(base string) error {
 	return nil
 }
 
-// validateStatic checks f without reference to the state directory. Zero
-// limits select DefaultFleetLimits.
 func (f FleetConfig) validateStatic() error {
 	if f.Limits == (FleetLimits{}) {
 		f.Limits = DefaultFleetLimits()
@@ -123,7 +113,7 @@ type FleetEntry struct {
 type FleetImpact struct {
 	Hosts    int   `json:"hosts"`
 	Files    int   `json:"files"`
-	Bytes    int64 `json:"bytes"` // original plus candidate logical bytes; no deletion credit
+	Bytes    int64 `json:"bytes"`
 	Services int   `json:"services"`
 }
 type FleetPlan struct {
@@ -139,27 +129,17 @@ type FleetOutcome struct {
 	State            string `json:"state"`
 	Repairs          int    `json:"repairs"`
 	ObservedRevision int64  `json:"observed_revision,omitempty"`
-	// Health is the inter-host gate's result for this host (HealthPassed,
-	// HealthFailed, HealthUncertain), empty when no gate ran.
-	Health string `json:"health,omitempty"`
-	// Rollout is this host's derived position (RolloutApplied, ...).
-	Rollout string `json:"rollout,omitempty"`
+	Health           string `json:"health,omitempty"`
+	Rollout          string `json:"rollout,omitempty"`
 }
 type FleetBatch struct {
 	BatchRecord
-	Plan     FleetPlan      `json:"plan"`
-	Outcomes []FleetOutcome `json:"outcomes"`
-	// Summary states which hosts are applied, where the rollout halted
-	// and which hosts were never dispatched (derived, not persisted).
-	Summary string `json:"rollout_summary,omitempty"`
-	// Remote holds what target executors said in their free-form problem
-	// field during this call, for display only: bounded, masked and
-	// stripped of terminal controls. It is remote-derived (untrusted) text,
-	// never persisted and never part of the reviewed plan.
-	Remote []FleetRemoteNote `json:"remote_diagnostics,omitempty"`
+	Plan     FleetPlan         `json:"plan"`
+	Outcomes []FleetOutcome    `json:"outcomes"`
+	Summary  string            `json:"rollout_summary,omitempty"`
+	Remote   []FleetRemoteNote `json:"remote_diagnostics,omitempty"`
 }
 
-// FleetRemoteNote is one target executor's diagnostic for display.
 type FleetRemoteNote struct {
 	Host      string `json:"host"`
 	Operation string `json:"operation"`
@@ -167,9 +147,6 @@ type FleetRemoteNote struct {
 	Problem   string `json:"problem"`
 }
 
-// note keeps a bounded, sanitised display copy of what a target said in
-// free form: op's problem field and the response detail. The status shown
-// is the protocol-validated one.
 func (b *FleetBatch) note(host string, op Operation, detail string) {
 	for _, text := range []string{op.Problem, detail} {
 		if text == "" || len(b.Remote) >= 64 {
@@ -193,10 +170,6 @@ func batchDigest(target, policy string, p FleetPlan) string {
 	return sum(b)
 }
 
-// saveBatch journals status/problem and the current outcomes of b. The
-// plan is encoded and written once, with the first record. On failure the
-// outcomes revert to the last durable evidence, so a caller never reports
-// progress that was not persisted.
 func (e *Engine) saveBatch(ctx context.Context, b *FleetBatch, status, problem string, claims []BatchClaim) error {
 	if b.Revision == 0 {
 		var err error
@@ -217,9 +190,6 @@ func (e *Engine) saveBatch(ctx context.Context, b *FleetBatch, status, problem s
 	return err
 }
 
-// encodeOutcomes is the journaled form of the per-entry evidence: one
-// [dispatched, status code, repairs, observed revision, health code]
-// integer tuple per entry, which secret masking cannot alter.
 func encodeOutcomes(outcomes []FleetOutcome) (json.RawMessage, error) {
 	rows := make([][5]int64, len(outcomes))
 	for i, o := range outcomes {
@@ -290,9 +260,6 @@ func (e *Engine) ListBatches(ctx context.Context) ([]BatchRecord, error) {
 	return e.journal.listBatches(ctx)
 }
 
-// fleetRequest sends c to h's executor (bound to h's expected identity) and
-// validates the response envelope. A refusal or failure is returned as a
-// response; the error is for transport and protocol failures only.
 func (e *Engine) fleetRequest(ctx context.Context, h FleetHostPlan, c FleetCommand, payload []byte) (FleetResponse, error) {
 	if c.Verb != FleetIdentity {
 		c.Target = h.Config.ExpectedTarget
@@ -313,10 +280,6 @@ func (e *Engine) fleetRequest(ctx context.Context, h FleetHostPlan, c FleetComma
 	return r, err
 }
 
-// callFleet runs an operation verb on h. It returns the operation the
-// target reported (possibly alongside a failure: an error is never proof
-// nothing changed) and the target's free-form detail for display. The
-// error text carries only typed codes, never remote text.
 func (e *Engine) callFleet(ctx context.Context, h FleetHostPlan, verb, id, digest string) (Operation, string, error) {
 	r, err := e.fleetRequest(ctx, h, FleetCommand{Verb: verb, ID: id, Digest: digest}, nil)
 	if err != nil {
@@ -337,8 +300,6 @@ func validateFleetOperation(op Operation, ref FleetReference, target string) err
 	if op.Plan.SSH != nil || op.Plan.Snapshot != nil || len(op.Plan.Entries) < 1 || len(op.Plan.Entries) > 10000 {
 		return fmt.Errorf("fleet supports bounded regular-file and NGINX plans only")
 	}
-	// The status is outside the verified digest: accept only the protocol's
-	// closed set.
 	if !KnownStatus(op.Status) || op.Revision < 1 {
 		return fmt.Errorf("remote executor reported a status or revision outside the recovery protocol")
 	}
@@ -371,8 +332,6 @@ func (i FleetImpact) within(l FleetLimits) bool {
 	return i.Hosts <= l.MaxHosts && i.Files <= l.MaxFiles && i.Bytes <= l.MaxBytes && i.Services <= l.MaxServices
 }
 
-// PrepareBatch binds exact prepared target operations, the aggregate
-// impact and the reviewed rollout gate into one batch.
 func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference, rollout FleetRollout) (FleetBatch, error) {
 	if err := rollout.Validate(); err != nil {
 		return FleetBatch{}, err
@@ -414,8 +373,6 @@ func (e *Engine) PrepareBatch(ctx context.Context, refs []FleetReference, rollou
 		if op.Status != Ready {
 			return b, fmt.Errorf("remote operation must be ready")
 		}
-		// Avoid retaining duplicate encoded manifests and volatile measurement
-		// history, and never persist remote free-form text in the plan.
 		op.Manifest = nil
 		op.Checks = nil
 		op.Problem = ""
@@ -469,8 +426,6 @@ func (e *Engine) currentFleetPlan(b FleetBatch) error {
 	return nil
 }
 
-// inspectFleetEntry reads and validates en's operation on its target,
-// noting the target's free-form text on b for display.
 func (e *Engine) inspectFleetEntry(ctx context.Context, b *FleetBatch, en FleetEntry) (Operation, error) {
 	op, detail, err := e.callFleet(ctx, en.Host, FleetInspect, en.Operation.ID, en.Operation.Digest)
 	if err == nil {
@@ -508,9 +463,6 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 	if err = e.currentFleetPlan(b); err != nil {
 		return b, err
 	}
-	// Inspect every target before the first dispatch, then re-inspect each one
-	// immediately before its dispatch. The target executor enforces live file,
-	// service, policy, age and capacity preconditions under its own local lock.
 	for _, en := range b.Plan.Entries {
 		op, err := e.inspectFleetEntry(ctx, &b, en)
 		if err != nil {
@@ -552,8 +504,6 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 			b.note(en.Host.Config.Name, Operation{}, detail)
 		}
 		if authRefusal(callErr) {
-			// The target's own policy refused before its executor ran
-			// anything: this host was never dispatched.
 			b.Outcomes[i].Dispatched, b.Outcomes[i].State = false, Ready
 			return b, errors.Join(fmt.Errorf("host %s: %w", en.Host.Config.Name, callErr), e.saveBatch(context.WithoutCancel(ctx), &b, FleetStopped, "the target's policy refused the dispatch before anything ran; rollout stopped; later hosts untouched", nil))
 		}
@@ -570,8 +520,6 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 		if err = e.checkpoint("fleet_recorded", i); err != nil {
 			return b, err
 		}
-		// The inter-host gate: the next host is dispatched only after this
-		// one soaked and answered healthy.
 		if i == len(b.Plan.Entries)-1 || !b.Plan.Rollout.Gated() {
 			continue
 		}
@@ -587,9 +535,6 @@ func (e *Engine) ApplyBatch(ctx context.Context, id, digest string) (FleetBatch,
 	return b, err
 }
 
-// ReconcileBatch only inspects. It never retries apply and never resumes a
-// stopped rollout. A fresh target CLI read cannot prove an in-flight command
-// will never finish, so Ready after dispatch is still an unknown outcome.
 func (e *Engine) ReconcileBatch(ctx context.Context, id string) (FleetBatch, error) {
 	unlock, err := e.locked()
 	if err != nil {
@@ -631,8 +576,6 @@ func (e *Engine) ReconcileBatch(ctx context.Context, id string) (FleetBatch, err
 	if pending := undispatchedHosts(b); len(pending) > 0 {
 		problem += "; operations still prepared (never dispatched): " + strings.Join(pending, ", ")
 	}
-	// Recovered needs evidence: at least one dispatched host, and every
-	// dispatched host verified restored.
 	switch {
 	case allCommitted:
 		status, problem = Committed, ""
@@ -646,8 +589,6 @@ func (e *Engine) ReconcileBatch(ctx context.Context, id string) (FleetBatch, err
 	return b, errors.Join(append(problems, err)...)
 }
 
-// undispatchedHosts names the hosts whose prepared operations the batch
-// never dispatched.
 func undispatchedHosts(b FleetBatch) []string {
 	var out []string
 	for i, en := range b.Plan.Entries {
@@ -683,9 +624,6 @@ func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatc
 	if err = e.noArmedSSH(ctx); err != nil {
 		return b, err
 	}
-	// Recovery keeps the saved transport/identity and does not require model
-	// configuration or a fresh application TTL. Current limits can only lower
-	// the persisted repair ceiling. Read-only inspection never consumes repairs.
 	for i := len(b.Plan.Entries) - 1; i >= 0; i-- {
 		if !b.Outcomes[i].Dispatched {
 			continue
@@ -717,7 +655,6 @@ func (e *Engine) RecoverBatch(ctx context.Context, id, digest string) (FleetBatc
 			return b, faultErr
 		}
 		if authRefusal(err) {
-			// Refused before anything ran: no repair was attempted.
 			b.note(en.Host.Config.Name, Operation{}, detail)
 			b.Outcomes[i].Repairs--
 			b.Outcomes[i].State, b.Outcomes[i].ObservedRevision = inspected.Status, inspected.Revision

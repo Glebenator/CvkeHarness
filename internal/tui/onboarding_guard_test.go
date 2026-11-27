@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// fakeToken builds a deterministic high-entropy-looking string of n
-// characters from alphabet (test data only, not a real credential).
 func fakeToken(alphabet string, n int) string {
 	var b strings.Builder
 	x := uint32(2463534242)
@@ -54,8 +52,6 @@ func TestLooksLikeToken(t *testing.T) {
 	}
 }
 
-// n8: a URL's path segments are not secrets (Cloudflare AI Gateway puts a
-// 32-hex account ID there); its userinfo, query and fragment still are.
 func TestFieldSecretLikeURL(t *testing.T) {
 	const alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	account := fakeToken("0123456789abcdef", 32)
@@ -66,7 +62,7 @@ func TestFieldSecretLikeURL(t *testing.T) {
 	if fieldSecretLike(gateway, fieldURL) {
 		t.Errorf("gateway URL refused: %q", gateway)
 	}
-	for i := 1; i <= len(gateway); i++ { // typed one key at a time
+	for i := 1; i <= len(gateway); i++ {
 		if fieldSecretLike(gateway[:i], fieldURL) {
 			t.Fatalf("prefix refused: %q", gateway[:i])
 		}

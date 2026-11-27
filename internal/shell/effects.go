@@ -30,9 +30,6 @@ func under(name, root string) bool {
 	return name == root || strings.HasPrefix(name, strings.TrimSuffix(root, "/")+"/")
 }
 
-// pathKey is the comparison form of a cleaned path: secrets.PathKey with
-// slash separators, so case and Unicode variants and the macOS
-// /System/Volumes/Data and /private aliases compare equal.
 func pathKey(name string) string { return secrets.PathKey(filepath.ToSlash(name)) }
 
 func keyUnder(name, root string) bool { return under(pathKey(name), pathKey(root)) }
@@ -42,21 +39,6 @@ func rawPath(name string) bool {
 	return under(k, "/dev") || under(k, "/private/dev")
 }
 
-// startupEntries is the one list of shell, session and tool startup files
-// and trees, relative to a home directory: a login or interactive shell,
-// PAM, systemd's user manager, the X or desktop session, readline, git or
-// launchd reads or runs them, and OpenSSH runs a forced command through the
-// account's login shell, so a written one runs code (or rewrites what the
-// operator types or commits) on the operator's next shell, login, commit or
-// connection. Writing any of them is refused; reading is refused only for
-// the token-bearing ones (startupSecretEntries). Entries are
-// slash-separated and compared case-folded. Checked against the default
-// dotfiles of Fedora (/etc/skel .bashrc sources ~/.bashrc.d), Debian
-// (.bashrc sources ~/.bash_aliases; Xsession reads ~/.xsessionrc and
-// ~/.xsession; bash-completion reads ~/.bash_completion), macOS (zsh, bash,
-// LaunchAgents) and the systemd user manager (~/.config/systemd/user,
-// ~/.local/share/systemd/user, ~/.config/environment.d). Zsh reads no
-// .zshrc.d or ~/.zsh directory by default, so neither is listed.
 var startupEntries = []string{
 	".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
 	".bashrc.d", ".bash_aliases", ".bash_completion", ".local/share/bash-completion",
@@ -69,12 +51,6 @@ var startupEntries = []string{
 	".local/bin", "Library/LaunchAgents",
 }
 
-// startupSecretEntries are the startup entries that commonly hold tokens
-// (exported in rc and environment files, embedded in git remote URLs and
-// credential helpers): reading them is refused too. The rest (unit files,
-// LaunchAgent plists, hooks, scripts in ~/.local/bin, readline and
-// completion files) stay readable for diagnosis. Every entry is in
-// startupEntries.
 var startupSecretEntries = []string{
 	".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
 	".bashrc.d", ".bash_aliases",
@@ -85,24 +61,10 @@ var startupSecretEntries = []string{
 	".config/fish", ".config/environment.d", ".config/plasma-workspace/env",
 }
 
-// StartupEntries returns a copy of the startup list (see startupEntries),
-// for callers that also refuse a path above an entry in a given home
-// (compose_manage refuses a bind mount of the home itself).
 func StartupEntries() []string { return slices.Clone(startupEntries) }
 
-// StartupPath reports a path at or beneath a startup entry anywhere on the
-// path (~/.bashrc, ~/.zshrc, ~/.gitconfig, ~/.config/systemd, ~/.local/bin,
-// ~/Library/LaunchAgents, ...; see startupEntries) or anything under a .git
-// directory (config, hooks). While filesystem.protect_critical_paths is on
-// the classifier treats writing one as credential access, and recovery,
-// fleet apply and compose_manage bind mounts refuse them, from this list.
-// Reads are refused only for StartupSecretPath.
 func StartupPath(name string) bool { return startupPath(name) }
 
-// StartupSecretPath reports a startup path that commonly holds tokens (rc
-// and environment files, git configuration and credentials, a .git
-// directory's config): the classifier and the typed read tools refuse to
-// read it as well as to write it.
 func StartupSecretPath(name string) bool { return startupSecretPath(name) }
 
 func startupKey(name string) string {
@@ -117,8 +79,6 @@ func startupPath(name string) bool {
 func startupSecretPath(name string) bool {
 	s := startupKey(name)
 	if i := strings.LastIndex(s, "/.git/"); i >= 0 {
-		// .git/config, .git/config.worktree, .git/modules/<m>/config,
-		// .git/worktrees/<w>/config.worktree: remote URLs and helpers.
 		base := path.Base(strings.TrimSuffix(s[i:], "/"))
 		if base == "config" || strings.HasPrefix(base, "config.") {
 			return true
@@ -136,17 +96,6 @@ func hasEntry(s string, entries []string) bool {
 	return false
 }
 
-// CriticalMutation reports a write or delete target that is a critical or
-// system path: the root, $HOME itself, any glob, or a path under the OS
-// roots (/etc, /usr, /bin, /sbin, /lib*, /boot, /var, /run, /proc, /sys,
-// /root, macOS /System, /Library, /Applications, /Volumes) or the
-// application and service data roots /opt and /srv. A subdirectory of
-// $HOME outside the working directory is not critical (it is the
-// operator's own data): such a mutation still needs approval, and the card
-// lists it as a target outside the working directory, which outranks any
-// ./ path for the Tier 2 re-type rule. Startup files and VCS internals are
-// protected separately (startupPath). Callers apply it to the lexical path
-// and, through checkPaths, to the resolved real path.
 func CriticalMutation(name, home string) bool {
 	return criticalMutation(name, home, true)
 }
@@ -162,8 +111,6 @@ func CriticalMutationEffect(e sp.Effect) bool {
 	return false
 }
 
-// startupWriteEffect is the credential-access detail of a write to a
-// startup file that may be read (StartupPath but not StartupSecretPath).
 const startupWriteEffect = "write to a shell, session or tool startup file"
 const startupResolutionEffect = "write resolves to a shell, session or tool startup file"
 const criticalResolutionEffect = "mutation resolves to a critical path"
@@ -188,8 +135,6 @@ func criticalMutation(name, home string, local bool) bool {
 	return false
 }
 
-// privateTempRoot checks the actual per-user temp root, including its
-// directory chain. A sticky ancestor protects the next owned entry.
 func privateTempRoot() (lexical, real string) {
 	lexical = osroot.TempDir()
 	if !filepath.IsAbs(lexical) {
@@ -241,8 +186,6 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	}
 }
 
-// inspectPath applies the path checks to one possible path. A dynamic part
-// is read as "*", so a static protected or /dev prefix still decides.
 func (a *analyzer) inspectPath(value string, remote bool) {
 	dynamic := strings.Contains(value, dynMark)
 	value = shown(value)
@@ -275,8 +218,6 @@ func (a *analyzer) inspectPath(value string, remote bool) {
 	}
 }
 
-// inspectArg inspects an argv word that may be a path, and the value of an
-// option or name=value word that does (dd of=/dev/disk0, --file=~/x).
 func (a *analyzer) inspectArg(arg string, remote bool) {
 	if !strings.HasPrefix(arg, "-") {
 		a.inspectPath(arg, remote)
@@ -300,7 +241,6 @@ func (a *analyzer) inspectArgs(args []string, remote bool) {
 }
 
 func deniedPath(target string, opts Options, protectCritical bool) bool {
-	// procfs includes environment, memory and inherited descriptor aliases.
 	k := pathKey(target)
 	if under(k, "/proc") || under(k, "/sys") {
 		return true
@@ -308,13 +248,10 @@ func deniedPath(target string, opts Options, protectCritical bool) bool {
 	if protectCritical && startupSecretPath(target) {
 		return true
 	}
-	// Protected matching is lexical here, including for remote paths.
 	_, denied := opts.Protected.Denied(target)
 	return denied
 }
 
-// commandKey is the name a command is dispatched on: case-insensitive
-// volumes run /bin/SH as sh, and Windows adds .exe.
 func commandKey(base string) string {
 	k := secrets.FoldName(base)
 	for _, ext := range []string{".exe", ".com"} {
@@ -338,15 +275,11 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 		}
 	}
 	if baseName(argv[0], false) == "ps" && psShowsEnvironment(argv[1:]) {
-		// ps can print the environment of every process the user owns,
-		// which is where tokens and passwords usually live.
 		a.add(sp.SettingCredentialAccess, "ps environment listing", "")
 	}
 	if strings.Contains(argv[0], dynMark) {
 		a.unknown("command name is only known at run time")
 		a.inspectArgs(argv[1:], remote)
-		// An unquoted expansion may be empty, making the next word the
-		// command.
 		a.nested(argv[1:], remote, depth)
 		return false, false
 	}
@@ -369,8 +302,6 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 	if base == "ssh" && !remote {
 		return a.ssh(args, depth), true
 	}
-	// The read grammar identifies strict path operands. The remaining
-	// words are possible paths only when expanded or slash-bearing.
 	attached := make(map[int]string)
 	if operands, ok := readOperands(base, args, attached); ok {
 		for i, arg := range args {
@@ -385,7 +316,6 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 				}
 			}
 		}
-		// Commands that default to the working directory read it.
 		targets, roots := operands, operands
 		switch base {
 		case "ls", "du":
@@ -393,7 +323,6 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 				targets, roots = []string{"."}, []string{"."}
 			}
 		case "git":
-			// Git reads the repository around the working directory.
 			targets, roots = append(slices.Clone(operands), "."), []string{"."}
 		}
 		if !remote {
@@ -414,7 +343,6 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 			}
 		}
 		if remote && (base == "git" || strings.Contains(argv[0], "/")) {
-			// Remote Git cannot inherit the locally controlled git environment.
 			return false, false
 		}
 		return true, false
@@ -428,22 +356,6 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 	return false, false
 }
 
-// enumerationRules escalates admitted reads that would print protected
-// names even though they read no protected file:
-//
-//   - find, du without -s (and du -a), and git (which reads the repository
-//     around the working directory) walk their roots recursively. A root
-//     that is $HOME, an ancestor of it, or an ancestor of any protected
-//     entry (/, /etc, /run...) asks; recursive search belongs in file_search.
-//   - ls lists the children of each operand (the working directory when
-//     there is none) unless -d is given. At or beneath $HOME it asks when a
-//     protected entry would be among the names shown: any of them for a
-//     non-dot entry (ls ~/Library shows Keychains), the dot entries only
-//     with -a or -A (ls -a ~ shows .ssh, plain ls ~ does not). System
-//     directories are not covered: their protected names are fixed public
-//     knowledge and ls /etc is a routine diagnostic.
-//
-// Reads inside a protected path are already denied by inspectPath.
 func (a *analyzer) enumerationRules(base string, args, roots []string) {
 	recursive := false
 	switch base {
@@ -494,7 +406,6 @@ func (a *analyzer) listsProtected(dir string, dot bool) bool {
 	return false
 }
 
-// shortFlag reports whether a short option cluster before "--" contains c.
 func shortFlag(args []string, c byte) bool {
 	for _, arg := range args {
 		if arg == "--" {
@@ -580,8 +491,6 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		a.operationEffects(sp.SettingPackageChanges, key+" package operation", packageTargets(key, args))
 		a.add(sp.SettingNetworkAccess, "package registry access", "")
 	case "curl", "wget", "ping", "traceroute", "dig", "nslookup", "nc", "ncat", "telnet":
-		// Every destination is the effect target, so the card names the
-		// host contacted and the Tier 2 re-type rule can rank it.
 		dests := networkDestinations(key, args)
 		if len(dests) == 0 {
 			dests = []string{""}
@@ -659,8 +568,6 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			}
 		}
 	}
-	// For non-subset arguments, identify any otherwise unmodeled paths,
-	// including attached option values.
 	for _, arg := range args {
 		if strings.HasPrefix(arg, "-") {
 			if _, value, ok := strings.Cut(arg, "="); ok {
@@ -701,8 +608,6 @@ func looseOperands(args []string) []string {
 	return out
 }
 
-// optionTargets returns the value of every occurrence of an option, so a
-// later -o cannot hide behind an earlier benign one.
 func optionTargets(args []string, short, long string) []string {
 	var out []string
 	for i := 0; i < len(args); i++ {
@@ -724,11 +629,8 @@ func optionTargets(args []string, short, long string) []string {
 	return out
 }
 
-// findEffects accumulates every predicate's effects (no else-if shadowing).
 func (a *analyzer) findEffects(args []string, remote bool, depth int) {
 	var roots []string
-	// BSD (-H -L -P -E -X -d -s -x, -f path) and GNU (-D opts, -Olevel)
-	// options precede the starting points.
 	for len(args) > 0 {
 		arg := args[0]
 		switch {
@@ -774,7 +676,6 @@ func (a *analyzer) findEffects(args []string, remote bool, depth int) {
 			for j < len(args) && args[j] != ";" && args[j] != "+" {
 				j++
 			}
-			// {} is a path find supplies at run time.
 			inner := make([]string, 0, j-i-1)
 			for _, arg := range args[i+1 : j] {
 				inner = append(inner, strings.ReplaceAll(arg, "{}", dynMark))
@@ -793,8 +694,6 @@ var sortGrammar = optGrammar{value: "koTtS", long: map[string]optKind{
 	"parallel": optValue, "batch-size": optValue, "sort": optValue,
 }}
 
-// sortEffects covers sort forms outside the read rule: every -o output, a
-// temporary directory, input lists and the --compress-program helper.
 func (a *analyzer) sortEffects(args []string, remote bool) {
 	opts, operands := scanPermuted(sortGrammar, args)
 	readRule := readRules["sort"]
@@ -825,7 +724,6 @@ var uniqGrammar = optGrammar{value: "fsw", long: map[string]optKind{
 	"group": optOptional, "all-repeated": optOptional,
 }}
 
-// uniqEffects: uniq's second operand is its output file.
 func (a *analyzer) uniqEffects(args []string, remote bool) {
 	opts, operands := scanPermuted(uniqGrammar, args)
 	for _, o := range opts {
@@ -865,16 +763,10 @@ func (a *analyzer) gitEffects(args []string, remote bool) {
 	}
 }
 
-// psShowsEnvironment reports whether ps arguments ask for process
-// environments: the BSD "e" keyword in an undashed group (ps e, ps eww,
-// ps auxe), macOS -E, or the Linux --env spelling. A dashed -e only selects
-// every process and is not an environment request, and the value that
-// follows an option such as -u or -o is not a keyword group.
 func psShowsEnvironment(args []string) bool {
 	skip := false
 	for _, arg := range args {
 		if skip {
-			// The value of an option such as -u alice is not a keyword group.
 			skip = false
 			continue
 		}
@@ -902,8 +794,6 @@ func psShowsEnvironment(args []string) bool {
 	return false
 }
 
-// networkValueOptions are the options of the network commands whose next
-// word is a value rather than a destination.
 var networkValueOptions = map[string]map[string]bool{
 	"curl": setOf("-o", "--output", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "-H", "--header",
 		"-X", "--request", "-u", "--user", "-A", "--user-agent", "-e", "--referer", "-T", "--upload-file", "-w",
@@ -933,11 +823,6 @@ func setOf(items ...string) map[string]bool {
 	return m
 }
 
-// networkDestinations returns the hosts a network command contacts, as far
-// as its words show them: the host of every URL, the value of --url and
-// --proxy/-x (a proxy is contacted too), and every other operand that looks
-// like a host name or address. Values of options that take one are
-// skipped. A destination only known at run time is reported as "*".
 func networkDestinations(key string, args []string) []string {
 	valueOpts := networkValueOptions[key]
 	var out []string
@@ -971,7 +856,7 @@ func networkDestinations(key string, args []string) []string {
 			continue
 		case !literal && strings.HasPrefix(arg, "-"):
 			continue
-		case strings.HasPrefix(arg, "@"): // dig @server
+		case strings.HasPrefix(arg, "@"):
 			add(destinationHost(arg[1:]))
 			continue
 		}
@@ -982,7 +867,6 @@ func networkDestinations(key string, args []string) []string {
 	return out
 }
 
-// destinationHost extracts the host of a URL or host[:port][/path] word.
 func destinationHost(word string) string {
 	if strings.Contains(word, dynMark) {
 		return "*"
@@ -1008,8 +892,6 @@ func destinationHost(word string) string {
 	return word
 }
 
-// hostLike reports a word that names a host: a dotted name with a letter
-// in its last label, an IPv4 address, an IPv6 literal, or localhost.
 func hostLike(word string) bool {
 	if word == "localhost" || strings.Count(word, ":") >= 2 {
 		return true

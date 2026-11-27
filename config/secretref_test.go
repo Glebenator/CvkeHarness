@@ -16,8 +16,6 @@ import (
 
 const testExecHelperEnv = "CVKE_TEST_EXEC_HELPER"
 
-// TestExecHelperProcess is invoked as a subprocess by exec:// tests via os.Args[0].
-// It exits immediately during normal test runs unless CVKE_TEST_EXEC_HELPER is set.
 func TestExecHelperProcess(t *testing.T) {
 	mode := os.Getenv(testExecHelperEnv)
 	if mode == "" {
@@ -27,7 +25,6 @@ func TestExecHelperProcess(t *testing.T) {
 	case "echo-secret":
 		fmt.Print("exec-resolved-secret-value-987654321\n")
 	case "echo-args":
-		// Find args after "--" and print them joined by "|" to prove exact argv without shell expansion.
 		var args []string
 		for i, a := range os.Args {
 			if a == "--" {
@@ -67,13 +64,11 @@ func TestExecHelperProcess(t *testing.T) {
 		wd, _ := os.Getwd()
 		fmt.Print("helper-cwd:" + wd + "\n")
 	case "orphan-holds-stdout":
-		// Leave a process outside our group holding stdout open, then hang.
 		if err := spawnDetachedSleeper(); err != nil {
 			os.Exit(5)
 		}
 		time.Sleep(30 * time.Second)
 	case "empty":
-		// prints nothing
 	case "fail-stderr":
 		fmt.Fprint(os.Stderr, "helper failed with token sk-or-v1-abcdefghijklmnopqrstuvwxyz123456\n")
 		os.Exit(1)
@@ -222,7 +217,6 @@ func TestResolveFileRef(t *testing.T) {
 		t.Fatalf("resolved file secret was not registered with secrets.RegisterLiteral: %q", masked)
 	}
 
-	// Read-only 0400 (systemd LoadCredential style) should also work.
 	roFile := filepath.Join(dir, "ro.key")
 	if err := os.WriteFile(roFile, []byte(secretVal+"\n"), 0o400); err != nil {
 		t.Fatal(err)
@@ -235,7 +229,6 @@ func TestResolveFileRef(t *testing.T) {
 		t.Fatalf("Resolve(file 0400) = (%q, %v), want (%q, nil)", got, err, secretVal)
 	}
 
-	// Empty file rejected.
 	emptyFile := filepath.Join(dir, "empty.key")
 	if err := os.WriteFile(emptyFile, []byte("\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -245,7 +238,6 @@ func TestResolveFileRef(t *testing.T) {
 		t.Fatal("expected error for empty secret file")
 	}
 
-	// Over 64 KiB rejected.
 	bigFile := filepath.Join(dir, "big.key")
 	if err := os.WriteFile(bigFile, []byte(strings.Repeat("x", MaxSecretFileBytes+10)), 0o600); err != nil {
 		t.Fatal(err)

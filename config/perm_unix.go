@@ -11,15 +11,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ownershipChecks reports whether POSIX owner and mode rules apply.
 const ownershipChecks = true
 
-// currentUID is a test seam so unit tests can simulate wrong-owner files
-// without requiring root privileges.
 var currentUID = os.Geteuid
 
-// statOwner returns the owner uid recorded in fi, which may come from
-// package os (fstat) or from internal/safefs (fstatat).
 func statOwner(fi fs.FileInfo) (uint32, bool) {
 	switch st := fi.Sys().(type) {
 	case *syscall.Stat_t:
@@ -30,7 +25,6 @@ func statOwner(fi fs.FileInfo) (uint32, bool) {
 	return 0, false
 }
 
-// statIdentity returns fi's device and inode.
 func statIdentity(fi fs.FileInfo) (dev, ino uint64, ok bool) {
 	switch st := fi.Sys().(type) {
 	case *syscall.Stat_t:
@@ -41,7 +35,6 @@ func statIdentity(fi fs.FileInfo) (dev, ino uint64, ok bool) {
 	return 0, 0, false
 }
 
-// checkAncestorDir applies the ancestor trust rule (see trust.go).
 func checkAncestorDir(path string, fi fs.FileInfo) error {
 	uid, ok := statOwner(fi)
 	if !ok {
@@ -64,7 +57,6 @@ func stickyBits(fi fs.FileInfo) fs.FileMode {
 	return 0
 }
 
-// checkOwner requires fi to be owned by the current uid.
 func checkOwner(kind, path string, fi fs.FileInfo) error {
 	uid, ok := statOwner(fi)
 	if !ok {
@@ -77,7 +69,6 @@ func checkOwner(kind, path string, fi fs.FileInfo) error {
 	return nil
 }
 
-// checkPrivateDir requires an owner-owned directory with mode 0700.
 func checkPrivateDir(kind, path string, fi fs.FileInfo) error {
 	if err := checkOwner(kind, path, fi); err != nil {
 		return err
@@ -88,8 +79,6 @@ func checkPrivateDir(kind, path string, fi fs.FileInfo) error {
 	return nil
 }
 
-// checkConfigFileInfo requires an owner-owned regular file with mode 0600.
-// fi must describe the opened descriptor (fstat).
 func checkConfigFileInfo(path string, fi fs.FileInfo) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("config file %s is not a regular file", path)
@@ -103,9 +92,6 @@ func checkConfigFileInfo(path string, fi fs.FileInfo) error {
 	return nil
 }
 
-// checkSecretFileInfo applies the file:// rule to the opened descriptor's
-// fstat: owner-only 0600/0400 for ordinary files; root- or owner-owned
-// 0400/0440 inside the service's verified systemd credentials directory.
 func checkSecretFileInfo(path string, fi fs.FileInfo, inCredentialsDir bool) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("secret file %s is not a regular file", path)
@@ -134,9 +120,6 @@ func checkSecretOwnerMode(path string, uid uint32, perm fs.FileMode, me int, inC
 	return nil
 }
 
-// checkHelperFile applies the exec:// trust rule to a helper that is not
-// SystemOwned: a regular file owned by you or root that nobody else can
-// write. Its directories are checked separately with the ancestor rule.
 func checkHelperFile(path string, fi fs.FileInfo) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", path)
@@ -155,10 +138,6 @@ func checkHelperFile(path string, fi fs.FileInfo) error {
 	return nil
 }
 
-// chmodVerifiedDir sets mode on the directory at path, which must be the
-// directory want describes (checked through a no-follow descriptor, so a
-// swapped-in symlink is never chmodded). The caller has already verified
-// path's ancestors.
 func chmodVerifiedDir(path string, want fs.FileInfo, mode fs.FileMode) error {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
@@ -177,5 +156,4 @@ func chmodVerifiedDir(path string, want fs.FileInfo, mode fs.FileMode) error {
 	return f.Chmod(mode)
 }
 
-// chmodOpenFile sets mode through an open descriptor (fchmod).
 func chmodOpenFile(f *os.File, mode fs.FileMode) error { return f.Chmod(mode) }

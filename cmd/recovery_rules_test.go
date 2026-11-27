@@ -17,10 +17,6 @@ import (
 	"github.com/glebenator/cvkeharness/state"
 )
 
-// journalInterruptedCheckpoint records an interrupted native checkpoint for
-// the executor that prepared like (same target and policy), as a crashed
-// apply_snapshot would leave it. Btrfs is not needed: finishing it would
-// create the checkpoint, which the CLI must classify before touching it.
 func journalInterruptedCheckpoint(t *testing.T, home string, like recovery.Operation, root string) recovery.Operation {
 	t.Helper()
 	plan := recovery.Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: recovery.DefaultLimits(), Snapshot: &recovery.SnapshotPlan{
@@ -42,7 +38,6 @@ func journalInterruptedCheckpoint(t *testing.T, home string, like recovery.Opera
 		t.Fatal(err)
 	}
 	defer store.Close()
-	// Schema of recovery.Migration; a status name is accepted for a row.
 	if _, err = store.Exec(context.Background(), `INSERT INTO recovery_operations(id,target,policy,status,digest,manifest,revision,updated_at,problem) VALUES(?,?,?,?,?,?,3,?,'')`,
 		op.ID, op.Target, op.Policy, recovery.Unknown, op.Digest, manifest, time.Now().UTC().UnixNano()); err != nil {
 		t.Fatal(err)
@@ -61,9 +56,6 @@ func breakAuditFallback(t *testing.T, home string) {
 	}
 }
 
-// Restoring prior state stays available when the policy denies the change
-// kind or the approval audit cannot be written; a recover that would finish
-// forward work (an interrupted checkpoint) follows apply's rules.
 func TestRecoveryCLIRestoreVersusForwardRules(t *testing.T) {
 	home, root := recoveryHome(t, nil)
 	path := filepath.Join(root, "app.conf")
@@ -89,8 +81,6 @@ func TestRecoveryCLIRestoreVersusForwardRules(t *testing.T) {
 		t.Fatalf("restored content %q", got)
 	}
 
-	// Under a policy that denies the change kinds, the forward recover is
-	// refused; restoration is not.
 	cfg, err := config.LoadFromDir(filepath.Join(home, config.DirName))
 	if err != nil {
 		t.Fatal(err)

@@ -276,14 +276,9 @@ func (e *Engine) ApplySSH(ctx context.Context, id, digest string) (Operation, er
 	window := time.Duration(p.Config.ConfirmationSeconds) * time.Second
 	ref := SSHPending{ID: op.ID, Digest: op.Digest, Boot: boot, DeadlineNS: now + int64(window), EstimatedRevertAt: time.Now().UTC().Add(window)}
 	raw, _ := json.Marshal(ref)
-	// The durable guard reference is installed before either journal arming or
-	// target mutation. A crash in between still leaves the watchdog an exact
-	// plan to reconcile; the shared executor lock prevents premature handling.
 	if err = e.journal.armGuard(ctx, e.target, p.Config.Name, raw); err != nil {
 		return op, err
 	}
-	// Persist the same deadline in inspectable operation evidence. The UTC
-	// estimate is for display only; boot-relative time governs every decision.
 	deadlineCheck, err := e.journal.recordCheck(ctx, op.OperationRecord, "ssh_deadline", raw)
 	if err != nil {
 		return e.sshApplyFailure(ctx, op, err)
@@ -414,7 +409,6 @@ func (e *Engine) ConfirmSSH(ctx context.Context, id, digest string) (Operation, 
 		return op, err
 	}
 	op.Checks = append(op.Checks, check)
-	// Recheck the deadline after the proof, before committing the decision.
 	_, now, err = sshClock()
 	if err != nil || now >= ref.DeadlineNS {
 		return op, fmt.Errorf("SSH confirmation deadline expired during verification")
@@ -466,9 +460,6 @@ func (e *Engine) RecoverSSH(ctx context.Context, id, digest string) (Operation, 
 	return e.rollbackSSH(ctx, op, &lease)
 }
 
-// rollbackSSH is also used by the boot path, with no master yet. That path
-// leaves RollingBack until the supervisor has started and checked the original
-// listener; restored bytes alone never become a recovered running service.
 func (e *Engine) rollbackSSH(ctx context.Context, op Operation, lease *SSHLease) (Operation, error) {
 	p := op.Plan.SSH
 	if p == nil || len(op.Plan.Entries) != 1 {

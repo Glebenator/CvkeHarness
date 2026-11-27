@@ -15,22 +15,15 @@ const (
 )
 
 type readRule struct {
-	short  string
-	values map[byte]flagValue
-	long   map[string]flagValue
-	// skip is the number of non-path positionals. -1 means no positionals,
-	// -2 means all positionals are literals.
+	short   string
+	values  map[byte]flagValue
+	long    map[string]flagValue
 	skip    int
 	min     int
-	max     int // zero means unlimited
+	max     int
 	pattern bool
 }
 
-// readRules is the direct-exec table. Every flag must mean the same,
-// read-only thing in GNU and BSD userlands. rg is deliberately absent: with
-// no operand it searches the working directory recursively, it honours
-// .ignore/.rgignore un-ignores, and -L means --follow there (S1-09 review);
-// recursive search is the file_search tool's job.
 var readRules = map[string]readRule{
 	"ls":       {short: "1aAdFlhinqrStU", long: flags("all", "almost-all", "directory", "human-readable", "reverse")},
 	"cat":      {short: "benstuv", long: flags("number", "number-nonblank", "squeeze-blank")},
@@ -56,9 +49,7 @@ var readRules = map[string]readRule{
 	"cut":      {short: "s", values: map[byte]flagValue{'b': text, 'c': text, 'd': text, 'f': text}},
 	"tr":       {short: "cdsC", skip: -2, min: 1, max: 2},
 	"printf":   {skip: -2, min: 1},
-	// echo prints its operands; -n (no newline) is the one option GNU and
-	// BSD echo share. Any other option leaves it unclassified.
-	"echo": {short: "n", skip: -2},
+	"echo":     {short: "n", skip: -2},
 }
 
 func flags(names ...string) map[string]flagValue {
@@ -102,9 +93,6 @@ func validValue(kind flagValue, value string) bool {
 	}
 }
 
-// scanRead consumes only the declared options and their exact values. Keep
-// flags before operands to avoid BSD and GNU option-permutation differences.
-// When requested, record attached values by their option word index.
 func scanRead(rule readRule, args []string, attachedValues map[int]string) ([]string, bool) {
 	var operands []string
 	afterDash, hasPattern := false, false
@@ -187,7 +175,6 @@ func scanRead(rule readRule, args []string, attachedValues map[int]string) ([]st
 func readOperands(command string, args []string, attachedValues map[int]string) ([]string, bool) {
 	switch command {
 	case "date":
-		// Bare numeric operands set the time on both BSD and GNU date.
 		operands := args
 		if len(operands) != 0 && operands[0] == "-u" {
 			operands = operands[1:]
@@ -195,8 +182,6 @@ func readOperands(command string, args []string, attachedValues map[int]string) 
 		return nil, len(operands) == 0 ||
 			(len(operands) == 1 && strings.HasPrefix(operands[0], "+"))
 	case "ps":
-		// BSD ps flags also work without a dash. Never admit e, E,
-		// -o (arbitrary fields), --cols aliases, or Linux --env.
 		if len(args) == 1 && args[0] != "" && strings.Trim(args[0], "axu") == "" {
 			return nil, true
 		}
@@ -265,7 +250,6 @@ func gitReads(args []string) ([]string, bool) {
 	case "show":
 		return nil, len(args) == 0 || (len(args) == 1 && revision(args[0]))
 	case "diff":
-		// Worktree comparisons can run clean/smudge/process filters.
 		if len(args) == 0 || args[0] != "--cached" {
 			return nil, false
 		}

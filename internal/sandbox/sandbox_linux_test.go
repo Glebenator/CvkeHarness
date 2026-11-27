@@ -24,10 +24,9 @@ import (
 
 func init() { probeMain = probe }
 
-// probe runs inside the sandbox as the target (the test binary re-executed).
 func probe(args []string) int {
 	switch args[0] {
-	case "fds": // print the target of every fd >= 3
+	case "fds":
 		entries, err := os.ReadDir("/proc/self/fd")
 		if err != nil {
 			fmt.Println("readdir:", err)
@@ -39,7 +38,7 @@ func probe(args []string) int {
 				fmt.Println(n, target)
 			}
 		}
-	case "unix": // unix PATH: socket(AF_UNIX) + connect
+	case "unix":
 		fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 		if err != nil {
 			fmt.Print("socket: ", err)
@@ -56,7 +55,7 @@ func probe(args []string) int {
 			return 1
 		}
 		fmt.Print("ok")
-	case "tcp": // tcp ADDR
+	case "tcp":
 		c, err := net.DialTimeout("tcp", args[1], 5*time.Second)
 		if err != nil {
 			fmt.Print(err)
@@ -64,7 +63,7 @@ func probe(args []string) int {
 		}
 		_ = c.Close()
 		fmt.Print("connected")
-	case "otrunc": // otrunc PATH: openat(PATH, O_RDONLY|O_TRUNC)
+	case "otrunc":
 		fd, err := unix.Open(args[1], unix.O_RDONLY|unix.O_TRUNC, 0)
 		if err != nil {
 			fmt.Print("openat: ", err)
@@ -72,7 +71,7 @@ func probe(args []string) int {
 		}
 		_ = unix.Close(fd)
 		fmt.Print("opened")
-	case "openat2": // openat2 PATH: openat2(PATH, O_RDONLY)
+	case "openat2":
 		fd, err := unix.Openat2(unix.AT_FDCWD, args[1], &unix.OpenHow{Flags: unix.O_RDONLY})
 		if err != nil {
 			fmt.Print("openat2: ", err)
@@ -80,7 +79,7 @@ func probe(args []string) int {
 		}
 		_ = unix.Close(fd)
 		fmt.Print("opened")
-	case "otrunc-legacy": // otrunc-legacy PATH: open(2) (amd64), O_RDONLY|O_TRUNC
+	case "otrunc-legacy":
 		p, err := unix.BytePtrFromString(args[1])
 		if err != nil {
 			return 1
@@ -92,7 +91,7 @@ func probe(args []string) int {
 		}
 		_ = unix.Close(int(fd))
 		fmt.Print("opened")
-	case "socketpair-dgram": // socketpair-dgram PATH: unnamed datagram pair, sendto PATH
+	case "socketpair-dgram":
 		fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
 		if err != nil {
 			fmt.Print("socketpair: ", err)
@@ -103,7 +102,7 @@ func probe(args []string) int {
 			return 1
 		}
 		fmt.Print("sent")
-	case "truncate": // truncate PATH: truncate(2) by path, no open
+	case "truncate":
 		if err := syscall.Truncate(args[1], 0); err != nil {
 			fmt.Print("truncate: ", err)
 			return 1
@@ -139,8 +138,6 @@ func (r result) String() string {
 	return fmt.Sprintf("exit %d stdout %q stderr %q", r.code, r.out, r.err)
 }
 
-// fakeHome builds a home with credentials and points $HOME (and so the
-// protected set) at it.
 func fakeHome(t *testing.T) string {
 	t.Helper()
 	return fakeHomeAt(t, filepath.Join(realTemp(t), "home", "u"))
@@ -256,16 +253,13 @@ func TestTierAProtectedThroughSymlinkedRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cwd := realTemp(t) // neutral: the links are the only route to $HOME
+	cwd := realTemp(t)
 	spec := func(argv ...string) Spec { return Spec{Argv: argv, Dir: cwd, ReadRoots: []string{homeLink, sshLink}} }
 	wantOK(t, "notes via symlinked root", runA(t, spec("/bin/cat", homeLink+"/notes.txt")), "hello notes")
 	wantDenied(t, "key via symlinked home", runA(t, spec("/bin/cat", homeLink+"/.ssh/id_ed25519")), "PRIVATE-KEY")
 	wantDenied(t, "key via symlink to .ssh", runA(t, spec("/bin/cat", sshLink+"/id_ed25519")), "PRIVATE-KEY")
 }
 
-// TestTierAWritesOnlyTmpdir runs on the kernel's ABI and again capped to
-// ABI 1, 2 and 3, so the masks, the v1 struct size and the truncate(2)
-// seccomp fallback are exercised on a real kernel too.
 func TestTierAWritesOnlyTmpdir(t *testing.T) {
 	st := requireLandlock(t)
 	for _, abi := range []int{0, 1, 2, 3} {
@@ -291,7 +285,7 @@ func writesOnlyTmpdir(t *testing.T) {
 	wantOK(t, "write TMPDIR", sh(t, proj, `echo tmpdata > "$TMPDIR/f" && cat "$TMPDIR/f" && mkdir "$TMPDIR/d" && mv "$TMPDIR/f" "$TMPDIR/d/g" && ls "$TMPDIR/d"`), "g")
 	wantOK(t, "read notes", runA(t, Spec{Argv: []string{"/bin/cat", notes}, Dir: home}), "hello notes")
 	wantDenied(t, "home not granted from proj", runA(t, Spec{Argv: []string{"/bin/cat", notes}, Dir: proj}), "hello notes")
-	outside := filepath.Join(realTemp(t), "outside") // under /tmp, not ours to write
+	outside := filepath.Join(realTemp(t), "outside")
 	for what, script := range map[string]string{
 		"write cwd":         `echo x > ./w`,
 		"write /tmp":        `echo x > ` + outside,
@@ -327,8 +321,6 @@ func TestTierAShadowAndRootCwd(t *testing.T) {
 		t.Log("not root: /etc/shadow denial above is also DAC; root-only checks skipped")
 		return
 	}
-	// Capabilities: TestTierARootCapabilities.
-	// cwd == / under root: everything minus the protected set.
 	wantDenied(t, "shadow with cwd /", runA(t, Spec{Argv: []string{"/bin/cat", "etc/shadow"}, Dir: "/"}), "root:")
 	wantOK(t, "passwd with cwd /", runA(t, Spec{Argv: []string{"/bin/cat", "etc/passwd"}, Dir: "/"}), "root")
 }
@@ -339,14 +331,13 @@ func TestTierADoesNotInheritParentFDs(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("TOPSECRET"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fd, err := unix.Open(secret, unix.O_RDONLY, 0) // no O_CLOEXEC: leaks into children
+	fd, err := unix.Open(secret, unix.O_RDONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unix.Close(fd)
 	fdPath := "/proc/self/fd/" + strconv.Itoa(fd)
 
-	// Control: an unconfined child does inherit it, so the test is meaningful.
 	ctl, err := exec.Command("/bin/cat", fdPath).Output()
 	if err != nil || string(ctl) != "TOPSECRET" {
 		t.Fatalf("control child did not inherit fd %d: %q %v", fd, ctl, err)
@@ -367,8 +358,6 @@ func TestTierAOtherProcessEnvironHidden(t *testing.T) {
 	}
 	defer func() { _ = other.Process.Kill(); _ = other.Wait() }()
 	pid := strconv.Itoa(other.Process.Pid)
-	// Control: unconfined, the same UID can read it, so the denial below is
-	// Landlock's. Hardened hosts (yama, hidepid) can block the control.
 	if ctl := tierB(t, "/", "/bin/cat", "/proc/"+pid+"/environ"); ctl.code != 0 || !strings.Contains(ctl.out, "hunter2") {
 		t.Skipf("control: unconfined same-UID read of /proc/%s/environ fails here (yama ptrace_scope or hidepid?): %v", pid, ctl)
 	}
@@ -409,8 +398,6 @@ func TestTierALocalDeniesSockets(t *testing.T) {
 	spec := func(local bool, args ...string) Spec {
 		return Spec{Argv: append([]string{exe, probeArg}, args...), Dir: "/", Local: local}
 	}
-	// Without Local a pathname socket is reachable: the gap the docker
-	// warning describes (Landlock < ABI 9 does not mediate connect).
 	wantOK(t, "unix connect, not local", runA(t, spec(false, "unix", sock)), "connected")
 	r := runA(t, spec(true, "unix", sock))
 	if r.code == 0 || !strings.Contains(r.out, "socket: permission denied") {
@@ -487,7 +474,7 @@ func TestPrepareTierAValidatesAndCleansUp(t *testing.T) {
 	if got := p.Cmd.Env[len(p.Cmd.Env)-1]; got != "TMPDIR="+p.TempDir || strings.Contains(strings.Join(p.Cmd.Env, " "), "TMPDIR=/home") {
 		t.Fatalf("env %q", p.Cmd.Env)
 	}
-	p.Cleanup() // never started: must not leak the writer or the dir
+	p.Cleanup()
 	p.Cleanup()
 	if _, err := os.Stat(p.TempDir); !os.IsNotExist(err) {
 		t.Fatalf("TempDir not removed: %v", err)
@@ -529,7 +516,6 @@ func TestABIRightsMasking(t *testing.T) {
 	}
 }
 
-// runBPF interprets the subset of classic BPF buildFilter emits.
 func runBPF(t *testing.T, prog []unix.SockFilter, arch, nr uint32, args ...uint64) uint32 {
 	t.Helper()
 	data := map[uint32]uint32{seccompDataNr: nr, seccompDataArch: arch}
@@ -643,7 +629,6 @@ func TestSeccompFilterSemantics(t *testing.T) {
 	}
 }
 
-// tierB runs argv unconfined: the control for a "denied" assertion.
 func tierB(t *testing.T, dir string, argv ...string) result {
 	t.Helper()
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -667,8 +652,6 @@ func TestTierABaselineDevices(t *testing.T) {
 	wantOK(t, "read /dev/urandom", sh(t, dir, `dd if=/dev/urandom bs=8 count=1 2>/dev/null | wc -c`), "8")
 }
 
-// TestTierAGitReadOnly runs read-only git in a hermetic temporary repo:
-// git opens /dev/null read-write and must work under Tier A.
 func TestTierAGitReadOnly(t *testing.T) {
 	requireLandlock(t)
 	git, err := exec.LookPath("git")
@@ -698,9 +681,6 @@ func TestTierAGitReadOnly(t *testing.T) {
 	wantOK(t, "git diff", run("diff", "--stat", "HEAD"), "")
 }
 
-// TestTierAOpenTruncateBelowABI3 covers open(O_RDONLY|O_TRUNC): Landlock
-// below ABI 3 checks only READ_FILE for it, so it would truncate any
-// DAC-writable readable file.
 func TestTierAOpenTruncateBelowABI3(t *testing.T) {
 	st := requireLandlock(t)
 	for _, abi := range []int{0, 1, 2, 3} {
@@ -732,16 +712,13 @@ func TestTierAOpenTruncateBelowABI3(t *testing.T) {
 	}
 }
 
-// TestTierAProtectsChildHome: the protected home comes from every source,
-// not only the parent's $HOME, which may be unset (systemd, cron) or
-// another user's (sudo with a preserved HOME).
 func TestTierAProtectsChildHome(t *testing.T) {
 	requireLandlock(t)
 	for name, parentHome := range map[string]*string{"unset": nil, "mismatched": ptr(filepath.Join(realTemp(t), "other"))} {
 		t.Run(name, func(t *testing.T) {
 			home := fakeHome(t)
 			if parentHome == nil {
-				os.Unsetenv("HOME") // t.Setenv in fakeHome restores it
+				os.Unsetenv("HOME")
 			} else {
 				t.Setenv("HOME", *parentHome)
 			}
@@ -757,8 +734,6 @@ func TestTierAProtectsChildHome(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
-// TestTierAGlobCharsInHomePath: a home whose path contains glob
-// metacharacters must still be split around its protected entries.
 func TestTierAGlobCharsInHomePath(t *testing.T) {
 	requireLandlock(t)
 	home := fakeHomeAt(t, filepath.Join(realTemp(t), "backup[2026]", "u*?"))
@@ -775,9 +750,6 @@ func TestTierAGlobCharsInHomePath(t *testing.T) {
 	wantOK(t, "cat notes", runA(t, Spec{Argv: []string{"/bin/cat", "notes.txt"}, Dir: home}), "hello notes")
 }
 
-// TestTierABindMountWithGlobChars bind-mounts $HOME at a path containing
-// glob metacharacters (root with CAP_SYS_ADMIN only, e.g. a --privileged
-// container).
 func TestTierABindMountWithGlobChars(t *testing.T) {
 	requireLandlock(t)
 	home := fakeHome(t)
@@ -800,8 +772,6 @@ func TestTierABindMountWithGlobChars(t *testing.T) {
 		t.Fatalf("bind mount %s at %s: %v", home, point, err)
 	}
 	t.Cleanup(func() { _ = unix.Unmount(point, unix.MNT_DETACH) })
-	// Library/Keychains: protected, but unknown to the credential-name
-	// matcher, so only the escaped alias can withhold it.
 	kc := filepath.Join(home, "Library", "Keychains", "login.keychain-db")
 	mkfile(t, kc)
 	if err := os.WriteFile(kc, []byte("KEYCHAIN"), 0o600); err != nil {
@@ -816,8 +786,6 @@ func TestTierABindMountWithGlobChars(t *testing.T) {
 	wantOK(t, "cat notes through bind mount", runA(t, Spec{Argv: []string{"/bin/cat", filepath.Join(point, "notes.txt")}, Dir: base}), "hello notes")
 }
 
-// TestTierAInvalidUTF8 checks that argv and grant paths reach the helper
-// byte for byte (JSON strings would turn \x80 into U+FFFD).
 func TestTierAInvalidUTF8(t *testing.T) {
 	requireLandlock(t)
 	base := realTemp(t)
@@ -838,10 +806,6 @@ func TestTierAInvalidUTF8(t *testing.T) {
 	}
 }
 
-// TestTierACredentialLocations: credential directories known to the
-// canonical matcher are split around even when the granted root is their
-// parent, and credential-named files directly under a granted directory
-// are withheld.
 func TestTierACredentialLocations(t *testing.T) {
 	requireLandlock(t)
 	home := fakeHome(t)
@@ -875,10 +839,6 @@ func TestTierACredentialLocations(t *testing.T) {
 	wantOK(t, "ls cwd with withheld files", runA(t, Spec{Argv: []string{"/bin/ls", "-a"}, Dir: proj}), "main.go")
 }
 
-// TestTierARootCapabilities: root keeps only CAP_DAC_OVERRIDE (bit 1) and
-// no_new_privs is set. Without CAP_SETPCAP (docker run --cap-drop=SETPCAP)
-// the bounding set cannot shrink, but Tier A must still run with at most
-// CAP_DAC_OVERRIDE.
 func TestTierARootCapabilities(t *testing.T) {
 	requireLandlock(t)
 	if os.Geteuid() != 0 {
@@ -992,7 +952,6 @@ func TestPrepareReusesProcTempDir(t *testing.T) {
 	if _, err := os.Stat(env.TempDir); err != nil {
 		t.Fatalf("Cleanup removed the caller's TMPDIR: %v", err)
 	}
-	// Not proc's: a symlink to it, a 0755 look-alike, an unrelated 0700 dir.
 	tmpRoot, err := filepath.EvalSymlinks(os.TempDir())
 	if err != nil {
 		t.Fatal(err)

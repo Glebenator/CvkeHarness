@@ -12,7 +12,6 @@ import (
 	"github.com/glebenator/cvkeharness/recovery"
 )
 
-// countingBackend counts Poll calls and returns a snapshot naming itself.
 type countingBackend struct {
 	note  string
 	polls atomic.Int32
@@ -34,10 +33,6 @@ func (*countingBackend) RecoverOperation(context.Context, recovery.Operation, ap
 	return recovery.Operation{}, "", nil
 }
 
-// TestJobsPollLoopOneReadAndSupersededBackends is Q5: one read in flight,
-// results from a replaced backend are dropped, and a backend attached
-// after start (first-run onboarding) starts its own loop while the old
-// loop's ticks die out.
 func TestJobsPollLoopOneReadAndSupersededBackends(t *testing.T) {
 	v := NewJobsView(JobsOptions{PollInterval: time.Hour})
 	if v.Init() != nil {
@@ -51,19 +46,16 @@ func TestJobsPollLoopOneReadAndSupersededBackends(t *testing.T) {
 	}
 	read1 := v.pollCmd()
 	if read1 == nil {
-		// The loop's own read is outstanding: a second read must wait.
 		if !v.inFlight || !v.pollAgain {
 			t.Fatalf("overlapping read not deferred: inFlight=%v pollAgain=%v", v.inFlight, v.pollAgain)
 		}
 	} else {
 		t.Fatal("a second read started while one was in flight")
 	}
-	// Run the outstanding first-backend read only after the backend changed.
 	first := v.pollCmdFor(b1, v.gen)
 	b2 := &countingBackend{note: "second"}
 	v.SetBackend(b2, approval.Target{})
 	staleGen := v.gen - 1
-	// The first message after the switch starts the new loop.
 	_, cmd := v.Update(first())
 	if v.loaded || v.snap.RecoveryNote == "first" {
 		t.Fatalf("result of a superseded backend was applied: %+v", v.snap)
@@ -81,13 +73,10 @@ func TestJobsPollLoopOneReadAndSupersededBackends(t *testing.T) {
 	}
 }
 
-// pollCmdFor builds a read of b tagged with gen (as pollCmd would have).
 func (v *JobsView) pollCmdFor(b JobsBackend, gen uint64) tea.Cmd {
 	return func() tea.Msg { s, err := b.Poll(context.Background()); return jobsPollResultMsg{s, err, gen} }
 }
 
-// firstPollResult runs cmd (a batch of a poll and a long tick) and returns
-// the poll's result without waiting for the tick.
 func firstPollResult(t *testing.T, cmd tea.Cmd) tea.Msg {
 	t.Helper()
 	ch := make(chan tea.Msg, 8)

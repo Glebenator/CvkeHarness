@@ -6,10 +6,6 @@ import (
 	"fmt"
 )
 
-// ReserveModelRepair is called after the tool's exact scoped authorization but
-// before repair dispatch. Every failed/uncertain attempt consumes a durable
-// slot. CLI operator recovery stays available when this automation budget is
-// exhausted; models cannot raise it through tool arguments.
 func (e *Engine) ReserveModelRepair(ctx context.Context, id, digest string) error {
 	unlock, err := e.locked()
 	if err != nil {

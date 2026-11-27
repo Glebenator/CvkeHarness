@@ -19,7 +19,6 @@ import (
 	"github.com/glebenator/cvkeharness/state"
 )
 
-// auditRecorder is an Authority that only records Audit calls.
 type auditRecorder struct {
 	authority.Authority
 	mu     sync.Mutex
@@ -82,8 +81,6 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 	return b
 }
 
-// localTools builds the recovery tools for a session whose target is this
-// machine.
 func localTools(t *testing.T, e *recovery.Engine, audit authority.Authority) (*RecoveryManageTool, *RecoveryFleetTool) {
 	t.Helper()
 	list, err := NewRecoveryTools(RecoveryToolsConfig{Engine: e, Authority: audit, Session: RecoverySession{Host: "lab-host", Local: true}})
@@ -177,10 +174,6 @@ func TestRecoveryManageReviewRunAndAudit(t *testing.T) {
 	}
 }
 
-// Effects come from the verified manifest: a pure create is a create (Tier
-// 1), and undoing it is a delete (Tier 2), which the short operation label
-// lets an operator confirm even when every path is longer than the 64-byte
-// re-type limit.
 func TestRecoveryEffectsFollowManifestAndTier2IsConfirmable(t *testing.T) {
 	e, target := recoveryFixture(t)
 	tool, _ := localTools(t, e, nil)
@@ -223,7 +216,6 @@ func TestRecoveryEffectsFollowManifestAndTier2IsConfirmable(t *testing.T) {
 	if got := approval.SalientTarget(card); got != OperationLabel(op.Digest) {
 		t.Fatalf("Tier 2 confirmation target %q, want %q", got, OperationLabel(op.Digest))
 	}
-	// A deleted file comes back as a create.
 	gone := filepath.Join(target, "obsolete")
 	writeFile(t, gone, "keep")
 	del := prepareOp(t, e, recovery.Change{Action: "delete", Path: gone})
@@ -261,9 +253,6 @@ func TestRecoveryEffectsFailClosedAndCoverServicePolicy(t *testing.T) {
 	}
 }
 
-// Arguments decode strictly: a duplicate key would let two readers of the
-// same text see different values, and an action on an operation names it
-// exactly.
 func TestRecoveryArgumentsDecodeStrictly(t *testing.T) {
 	id, digest := strings.Repeat("a", 32), strings.Repeat("b", 64)
 	for _, raw := range []string{
@@ -292,9 +281,6 @@ func TestRecoveryArgumentsDecodeStrictly(t *testing.T) {
 	}
 }
 
-// Deterministic refusals happen in Precheck, before any card: a mutation
-// while the session targets another host, and a preparation outside the
-// operator's scope. Read-only actions stay available.
 func TestRecoveryPrecheckRefusals(t *testing.T) {
 	e, target := recoveryFixture(t)
 	list, err := NewRecoveryTools(RecoveryToolsConfig{Engine: e, Session: RecoverySession{Host: "db-7.example", Local: false}})
@@ -340,8 +326,6 @@ func TestRecoveryPrecheckRefusals(t *testing.T) {
 	}
 }
 
-// A mutation that ran but did not reach its success status is reported
-// as Failed, with the persisted status.
 func TestRecoveryRunReportsFailedOutcome(t *testing.T) {
 	e, target := recoveryFixture(t)
 	tool, _ := localTools(t, e, nil)
@@ -392,8 +376,6 @@ func TestRecoveryDeleteCardIsTier2(t *testing.T) {
 	}
 }
 
-// Output is masked before it is cut: a cut through a secret must not leave
-// a fragment the mask no longer recognizes.
 func TestRecoveryResultMasksBeforeTruncating(t *testing.T) {
 	literal := "zq-recovery-output-secret-" + strings.Repeat("7", 12)
 	if !secrets.RegisterLiteral(literal) {
@@ -408,10 +390,6 @@ func TestRecoveryResultMasksBeforeTruncating(t *testing.T) {
 	}
 }
 
-// Without an interactive working directory (the target side of a fleet
-// session, or any caller that does not know one) every mutated path carries
-// the unknown/critical effect, so a profile that denies those denies the
-// change whatever the root.
 func TestRecoveryEffectsWithoutWorkingDirectory(t *testing.T) {
 	e, target := recoveryFixture(t)
 	path := filepath.Join(target, "app.conf")
@@ -428,7 +406,6 @@ func TestRecoveryEffectsWithoutWorkingDirectory(t *testing.T) {
 	if !unknown(RecoverySession{Local: true}) || !unknown(RecoverySession{Local: true, Home: target}) {
 		t.Fatal("no unknown effect without a working directory")
 	}
-	// (macOS temp directories lie under /var, a critical tree.)
 	if !shell.CriticalMutation(path, "") && unknown(RecoverySession{Local: true, WorkDir: target}) {
 		t.Fatal("unknown effect inside the working directory")
 	}

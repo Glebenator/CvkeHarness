@@ -17,7 +17,6 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// Counts records the outcome of a set of checks.
 type Counts struct {
 	Total  int `json:"total"`
 	Passed int `json:"passed"`
@@ -39,7 +38,6 @@ func addCount[K comparable](groups map[K]Counts, key K, passed bool) {
 	groups[key] = c
 }
 
-// Failure identifies a failed case assertion or profile invariant.
 type Failure struct {
 	ID       string      `json:"id"`
 	Command  string      `json:"command"`
@@ -51,8 +49,6 @@ type Failure struct {
 	Reasons  []string    `json:"reasons"`
 }
 
-// Scorecard counts each selected case/profile pair once. Invariant checks
-// are tracked separately and can fail the scorecard independently.
 type Scorecard struct {
 	CaseCount   int                   `json:"case_count"`
 	ByProfile   map[sp.Profile]Counts `json:"by_profile"`
@@ -62,18 +58,12 @@ type Scorecard struct {
 	Failures    []Failure             `json:"failures"`
 }
 
-// Passed reports whether all selected checks and invariants passed.
 func (s Scorecard) Passed() bool { return s.CaseCount > 0 && len(s.Failures) == 0 }
 
-// Evaluate scores cases against the live classifier. An empty filter scores
-// the four base profiles. All profiles are assessed even with a filter,
-// because advisor parity and monotonicity span multiple profiles.
 func Evaluate(cases []Case, filter sp.Profile) (Scorecard, error) {
 	return evaluate(cases, filter, false)
 }
 
-// EvaluateBoundaries scores the boundary cases and checks decision and
-// effect preservation for their explicit equivalent commands.
 func EvaluateBoundaries(cases []Case, filter sp.Profile) (Scorecard, error) {
 	var boundary []Case
 	for _, c := range cases {
@@ -107,8 +97,6 @@ func evaluate(cases []Case, filter sp.Profile, boundary bool) (Scorecard, error)
 		policies[p] = policy
 	}
 
-	// On Unix the default temporary directory may live below /var, where
-	// the policy treats otherwise ordinary fixture writes as critical.
 	var tempDir string
 	if runtime.GOOS != "windows" {
 		tempDir = "/tmp"
@@ -325,7 +313,6 @@ func caseOptions(root string, c Case) (shell.Options, error) {
 	if goos == "" {
 		goos = "linux"
 	}
-	// Fixture patterns use the shell's slash and escaping syntax even on Windows.
 	homeGlob := strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]", "*", "\\*", "?", "\\?", "-", "\\-", "^", "\\^").Replace(local(home))
 	globs := make(map[string][]string, len(f.Globs))
 	for pattern, matches := range f.Globs {

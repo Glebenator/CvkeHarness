@@ -27,10 +27,6 @@ type CapacityEvidence struct {
 	Filesystems []FilesystemCapacity `json:"filesystems"`
 }
 
-// checkCapacity samples the actual target filesystems immediately before
-// application. Candidate and restoration staging are both budgeted, without
-// crediting deletion/quarantine as free space. This is a conservative check,
-// not a reservation against other writers or a quota/disk-failure guarantee.
 func (e *Engine) checkCapacity(ctx context.Context, op *Operation) error {
 	grouped := map[uint64]*FilesystemCapacity{}
 	for _, en := range op.Plan.Entries {
@@ -98,8 +94,6 @@ func stagingCapacity(before, after, block int64) (int64, error) {
 	if before < 0 || after < 0 || block < 512 || block > 1<<20 {
 		return 0, fmt.Errorf("invalid capacity operands")
 	}
-	// Ceil each file independently to allocation blocks, then leave eight
-	// extra blocks per entry for directory/staging metadata. No truncation.
 	var total int64
 	for _, size := range []int64{before, after} {
 		blocks := size / block

@@ -11,13 +11,9 @@ import (
 
 const nginxFixtures = "testdata/nginx/v1"
 
-// fixtureIncluder resolves /lab/... includes against the fixture tree with
-// the production resolver, reporting the /lab paths NGINX would see.
 func fixtureIncluder() nginxIncluder {
 	root, rootErr := filepath.Abs(filepath.Join(nginxFixtures, "lab"))
 	if rootErr == nil {
-		// The resolver refuses symlinked ancestors; a checkout under macOS's
-		// /var (a symlink to /private/var) must be named by its real path.
 		root, rootErr = filepath.EvalSymlinks(root)
 	}
 	return func(pattern string) ([]nginxIncludedFile, error) {

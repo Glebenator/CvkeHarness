@@ -14,8 +14,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// HardenProcess disables core dumps and same-UID ptrace on Linux. Call it
-// at startup before loading secrets or the grant key.
 func HardenProcess() error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return fmt.Errorf("authority: set PR_SET_DUMPABLE=0: %w", err)
@@ -24,15 +22,14 @@ func HardenProcess() error {
 }
 
 func writeJournal(ctx context.Context, socket string, event AuditEvent) error {
-	// Bound backpressure even for callers whose contexts lack a deadline.
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unixgram", socket)
 	if errors.Is(err, unix.ECONNREFUSED) {
-		return os.ErrNotExist // stale socket with no listening journal
+		return os.ErrNotExist
 	}
-	if err != nil { // the caller falls back to JSONL on any error
+	if err != nil {
 		return err
 	}
 	defer conn.Close()
@@ -44,8 +41,6 @@ func writeJournal(ctx context.Context, socket string, event AuditEvent) error {
 	defer stop()
 	var entry strings.Builder
 	entry.WriteString("SYSLOG_IDENTIFIER=cvkeharness\n")
-	// The native KEY=value form is unambiguous because auditText produces
-	// single-line values. journald attaches _PID and _EXE from sender metadata.
 	for _, field := range []struct{ name, value string }{
 		{"MESSAGE", event.Kind},
 		{"CVKE_EVENT_KIND", event.Kind},

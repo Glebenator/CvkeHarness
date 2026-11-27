@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// failUpdates makes every later status write to table fail, while reads
-// keep working.
 func failUpdates(t *testing.T, e *Engine, table string) {
 	t.Helper()
 	if _, err := e.journal.store.Exec(context.Background(), `CREATE TRIGGER fail_`+table+` BEFORE UPDATE ON `+table+` BEGIN SELECT RAISE(ABORT, 'injected journal failure'); END`); err != nil {
@@ -16,8 +14,6 @@ func failUpdates(t *testing.T, e *Engine, table string) {
 	}
 }
 
-// A failed journal write must leave the returned operation at its last
-// durable state: callers audit and display that status as the outcome.
 func TestFailedSaveReportsLastDurableStatus(t *testing.T) {
 	e, root := fixture(t)
 	ctx := context.Background()

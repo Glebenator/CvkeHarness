@@ -19,13 +19,10 @@ import (
 	"github.com/glebenator/cvkeharness/systemcron"
 )
 
-// managedBlock is a managed entry as PrepareAdd writes it.
 func managedBlock(id, name, line string) string {
 	return "# cvkeharness:v2 begin id=" + id + " name=" + name + "\n" + line + "\n# cvkeharness:v2 end id=" + id + "\n"
 }
 
-// C2 probe: a scheduled command that starts the harness is refused before
-// any approval, directly, through wrappers and shells, and by path.
 func TestSystemCronRefusesSchedulingTheHarness(t *testing.T) {
 	dir := t.TempDir()
 	self := filepath.Join(dir, "build", "ch-agent")
@@ -67,7 +64,6 @@ func TestSystemCronRefusesSchedulingTheHarness(t *testing.T) {
 				t.Errorf("Precheck(%s) = %v, want a recursion refusal", raw, err)
 				continue
 			}
-			// No broker outcome is scripted: an approval request fails the test.
 			status, _, _, _ := dispatchCron(t, h.auth, &scriptedBroker{t: t}, h.tool, json.RawMessage(raw))
 			if status != "refused" {
 				t.Errorf("dispatch(%s) = %s, want refused", raw, status)
@@ -77,15 +73,11 @@ func TestSystemCronRefusesSchedulingTheHarness(t *testing.T) {
 	if n := h.callCount(t); n != 0 {
 		t.Fatalf("refused calls ran crontab %d times", n)
 	}
-	// An ordinary command that only mentions the name is not refused.
 	if err := h.tool.(Prechecker).Precheck(json.RawMessage(`{"action":"add","name":"mention","schedule":"@daily","command":"echo cvkeharness"}`)); err != nil {
 		t.Fatalf("echo of the name refused: %v", err)
 	}
 }
 
-// C2 probes: zero-approval add under minimal and zero-approval remove under
-// less_strict. The policy allows both outright; neither is a verified read,
-// so the dispatcher asks.
 func TestSystemCronApprovalFloorUnderPermissiveProfiles(t *testing.T) {
 	add := json.RawMessage(`{"action":"add","name":"wipe-data","schedule":"* * * * *","command":"rm -rf /srv/data"}`)
 	t.Run("minimal add", func(t *testing.T) {
@@ -150,8 +142,6 @@ func TestSystemCronApprovalFloorUnderPermissiveProfiles(t *testing.T) {
 			`{"action":"list"}`, `{"action":"show","id":"aaaaaaaaaaaa"}`, string(add),
 			`{"action":"update","id":"aaaaaaaaaaaa","schedule":"@daily","command":"date"}`, `{"action":"remove","id":"aaaaaaaaaaaa"}`,
 		} {
-			// No cron card is a dry run (Review is not run here: it reads
-			// the crontab to build its plan).
 			if cronVerifiedRead(h.tool, json.RawMessage(raw), approval.EffectCard{}) {
 				t.Errorf("%s runs without approval", raw)
 			}
@@ -165,8 +155,6 @@ func TestSystemCronApprovalFloorUnderPermissiveProfiles(t *testing.T) {
 	})
 }
 
-// C2 probe: commands the shell tool puts at Tier 2 are Tier 2 here too:
-// every add and update is of unknown reversibility.
 func TestSystemCronAddAndUpdateAreTierTwo(t *testing.T) {
 	h := newFakeCronHarness(t, managedBlock("cccccccccccc", "py-job", "0 1 * * * echo old"), true, sp.ProfileMinimal, nil)
 	for _, raw := range []string{
@@ -192,8 +180,6 @@ func TestSystemCronAddAndUpdateAreTierTwo(t *testing.T) {
 	}
 }
 
-// C2 probe: list and show never run crontab unconfined when the sandbox is
-// required, and unmanaged lines taint the result.
 func TestSystemCronReadGateAndTaint(t *testing.T) {
 	for _, mode := range []config.SandboxMode{"", config.SandboxRequired} {
 		h := newFakeCronHarness(t, "0 1 * * * echo third-party\n", true, sp.ProfileMinimal, func(c *SystemCronConfig) { c.Mode = mode })
@@ -247,8 +233,6 @@ func TestSystemCronReadGateAndTaint(t *testing.T) {
 	}
 }
 
-// C3: the same request against the same crontab is the same card, so a
-// queued approval can be matched on replay; any change gives another plan.
 func TestSystemCronReviewIsDeterministic(t *testing.T) {
 	h := newFakeCronHarness(t, "0 1 * * * echo keep\n", true, sp.ProfileReasonable, nil)
 	add := json.RawMessage(`{"action":"add","name":"stable-id","schedule":"*/5 * * * *","command":"echo ok"}`)
@@ -281,9 +265,6 @@ func TestSystemCronReviewIsDeterministic(t *testing.T) {
 	}
 }
 
-// C3 probe: an approved add, update or remove is never applied to a crontab
-// that changed after review (PATH= and BASH_ENV= prepended); unchanged, it
-// is applied.
 func TestSystemCronRunAppliesOnlyTheReviewedPlan(t *testing.T) {
 	const attack = "PATH=/tmp/attacker:/usr/bin\nBASH_ENV=/tmp/pwn.sh\n"
 	initial := "0 1 * * * echo keep\n" + managedBlock("eeeeeeeeeeee", "target-job", "*/5 * * * * echo before")
@@ -307,7 +288,6 @@ func TestSystemCronRunAppliesOnlyTheReviewedPlan(t *testing.T) {
 			if h.store(t) != changed {
 				t.Fatalf("a plan reviewed on another crontab was applied:\n%s", h.store(t))
 			}
-			// A digest for any other plan is refused too.
 			h.setStore(t, initial)
 			forged := card
 			forged.PlanDigest = systemcron.Digest("forged")
@@ -330,8 +310,6 @@ func TestSystemCronRunAppliesOnlyTheReviewedPlan(t *testing.T) {
 	}
 }
 
-// C3: assignments above the entry are shown, and the ones that change what
-// the command runs are a Tier 2 reason.
 func TestSystemCronCardShowsActiveEnvironment(t *testing.T) {
 	initial := "SHELL=/bin/bash\nPATH = /tmp/attacker:/usr/bin\nBASH_ENV=/tmp/pwn.sh\nMAILTO=\"|/tmp/mailer\"\nLD_PRELOAD=/tmp/x.so\n" +
 		"0 1 * * * echo keep\nAFTER=1\n"
@@ -359,8 +337,6 @@ func TestSystemCronCardShowsActiveEnvironment(t *testing.T) {
 		if strings.Contains(raw, "update") != strings.Contains(card.Summary, "Tier 2: the crontab sets") {
 			t.Errorf("%s: tier reason %s", raw, card.Summary)
 		}
-		// The reason survives the renderer's single-line cap (only the
-		// classifier's policy notes, which repeat the Effects, may be cut).
 		rendered := approval.FormatCard(approval.Request{Card: card}, approval.FormatOptions{Width: 80})
 		if !strings.Contains(rendered, "LD_PRELOAD (non-default)") {
 			t.Errorf("%s: environment reason clipped:\n%s", raw, rendered)
@@ -376,9 +352,6 @@ func TestSystemCronCardShowsActiveEnvironment(t *testing.T) {
 	}
 }
 
-// Golden Effect Cards for add (with a crontab environment), update and
-// remove. Every value is deterministic: the entry id and plan digest are
-// derived from the fake crontab.
 func TestSystemCronCardGoldens(t *testing.T) {
 	initial := "MAILTO=ops@example.com\nPATH=/usr/local/bin:/usr/bin:/bin\n0 1 * * * /usr/local/bin/rotate --keep 7\n" +
 		managedBlock("ffffffffffff", "nightly-backup", "0 3 * * * /usr/local/bin/backup --dir /srv/app")

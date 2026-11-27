@@ -8,9 +8,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
-// Unsupported platforms must never fall back to path-based writes with weaker
-// identity, metadata or locking checks. These stubs also keep shared planning
-// and configuration types available to the rest of the application.
 func openDirectory(string) (*safefs.Dir, error) { return nil, ErrUnsupportedPlatform }
 func parentFor(string) (*safefs.Dir, error)     { return nil, ErrUnsupportedPlatform }
 func osFile(*safefs.Dir) *os.File               { return nil }

@@ -12,14 +12,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// selectPollInterval bounds how long a cancelled prompt waits before it
-// notices ctx is done.
 const selectPollInterval = 50 * time.Millisecond
 
-// selectPort reads a terminal only after select(2) reports pending input, so
-// no read is ever in flight once read returns: a cancelled prompt cannot
-// leave behind a read that would consume the next prompt's keystrokes.
-// select is used rather than poll because macOS poll does not support ttys.
 type selectPort struct {
 	fd int
 }

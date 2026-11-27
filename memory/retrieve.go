@@ -33,8 +33,6 @@ func (s *Store) readItems(ctx context.Context, tx *state.Tx, tail string, args .
 	return items, rows.Err()
 }
 
-// liveOperationalItem independently verifies the original fields at the
-// point of use. A load-time integrity flag cannot substitute for this check.
 func (s *Store) liveOperationalItem(ctx context.Context, i Inspection, t TargetInspection, now time.Time) (string, error) {
 	valid, err := s.verify(ctx, itemDomain, i.Item.fields(), i.MAC)
 	switch {
@@ -67,7 +65,6 @@ func (s *Store) assess(ctx context.Context, i Inspection, t TargetInspection, no
 	i.EffectiveStatus, i.EffectiveTrust = i.Status, i.Trust
 	switch reason {
 	case "", "retired", "awaiting operator confirmation":
-		// A lifecycle state, not a trust failure: report the stored values.
 	default:
 		i.EffectiveStatus, i.EffectiveTrust = Candidate, Untrusted
 	}
@@ -116,16 +113,12 @@ func (s *Store) List(ctx context.Context, opts ListOptions) ([]Inspection, error
 	return rows, errors.Join(append(issues, err)...)
 }
 
-// Export allows inspection of stored entries even when the target fails
-// verification. Entries from such targets are marked unusable.
 func (s *Store) Export(ctx context.Context, opts ListOptions) ([]Inspection, error) {
 	opts.All = true
 	rows, _, err := s.list(ctx, opts)
 	return rows, err
 }
 
-// IntegrityIssues reports target integrity failures separately from
-// database errors. It checks even targets with no remaining items.
 func (s *Store) IntegrityIssues(ctx context.Context) ([]error, error) {
 	_, issues, err := s.list(ctx, ListOptions{})
 	return issues, err

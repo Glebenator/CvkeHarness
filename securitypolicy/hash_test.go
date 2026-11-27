@@ -14,9 +14,6 @@ func sampleSelection() *Selection {
 	}
 }
 
-// TestPolicyHashGolden pins the encoding: if this changes, every operator's
-// pinned jobs and grants are invalidated on upgrade. Only update it together
-// with a deliberate policyHashDomain or bundleRevision bump.
 func TestPolicyHashGolden(t *testing.T) {
 	cases := map[string]struct {
 		selection *Selection
@@ -40,7 +37,6 @@ func TestPolicyHashIgnoresCatalogueOrder(t *testing.T) {
 	slices.Reverse(settings)
 	slices.Reverse(lists)
 	slices.Reverse(profileOrder)
-	// Display text is catalogue data too and must not feed the hash.
 	for i := range settings {
 		settings[i].Label += " (renamed)"
 		settings[i].Description = ""
@@ -70,7 +66,7 @@ func TestPolicyHashIgnoresInsignificantForm(t *testing.T) {
 			}
 		})
 	}
-	for i := 0; i < 20; i++ { // map iteration order is randomized per run
+	for i := 0; i < 20; i++ {
 		if got := mustResolve(t, sampleSelection()).Hash; got != base {
 			t.Fatalf("hash unstable across resolves: %s vs %s", base, got)
 		}
@@ -95,9 +91,7 @@ func TestPolicyHashChangesOnAnyPolicyChange(t *testing.T) {
 			s.Lists[ListServiceDeny] = []string{"nginx.service", "sshd.service"}
 		},
 		"list removed": func(s *Selection) { delete(s.Lists, ListServiceDeny) },
-		// Field boundaries are length-prefixed, so shifting bytes between an
-		// ID and a value (or entries) cannot collide.
-		"entry split": func(s *Selection) { s.Lists[ListServiceDeny] = []string{"sshd", ".service"} },
+		"entry split":  func(s *Selection) { s.Lists[ListServiceDeny] = []string{"sshd", ".service"} },
 	}
 	base := mustResolve(t, sampleSelection()).Hash
 	seen := map[string]string{base: "base"}

@@ -13,8 +13,6 @@ import (
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// The scheduler's broker journals an approved execution before the first
-// possible side effect and stores only the bounded, masked model response.
 type approvedActionJournal interface {
 	ReplayApprovedAction(context.Context, string) ([]byte, error)
 	BeginApprovedAction(context.Context, string, string) error
@@ -27,18 +25,11 @@ type approvedActionResult struct {
 	Event   ToolEvent
 }
 
-// replayCursor numbers identical calls within a turn, so the n-th repeat of
-// a call maps to the n-th journaled execution: mkdir A; rmdir A; mkdir A
-// replays the first mkdir once and asks again for the second.
 type replayCursor struct {
 	seen    map[string]int
 	current string
 }
 
-// This key identifies a previously answered request: the call and its
-// occurrence index in this turn. It never authorizes execution. New
-// execution still requires a grant for the current plan. dispatch derives it
-// once per call; runApprovedAction journals under the same key.
 func (a *Agent) nextApprovedActionKey(ctx context.Context, tool string, args json.RawMessage) (string, error) {
 	a.replay.current = ""
 	dec := json.NewDecoder(bytes.NewReader(args))

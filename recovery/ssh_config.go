@@ -7,9 +7,6 @@ import (
 	"strings"
 )
 
-// SSHService describes a dedicated OpenSSH instance owned by the target-local
-// supervisor. The first workflow changes only its listening port. Authentication,
-// host keys, accounts, addresses and command hooks cannot change in this workflow.
 type SSHService struct {
 	Name                string `json:"name" yaml:"name"`
 	Binary              string `json:"binary" yaml:"binary"`
@@ -39,9 +36,6 @@ func (s SSHService) validate() error {
 	return nil
 }
 
-// The daemon receives this entire standalone configuration with no includes or
-// command-line overrides. Refuse unknown/duplicate directives rather than
-// assuming sshd's first-value and Match/include semantics are interchangeable.
 func parseManagedSSHConfig(s SSHService, data []byte) (int, error) {
 	if err := s.validate(); err != nil {
 		return 0, err

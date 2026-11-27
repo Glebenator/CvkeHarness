@@ -16,14 +16,6 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-// Regression tests for the secret resolver findings (C1 file reads, C2, I2,
-// I3, I5).
-
-// helperTestResolver returns a resolver for cfg whose helpers also receive
-// the test-helper mode variable (and extra, if given).
-// helperDeadline is the helper timeout for tests that wait for a helper to
-// finish: far longer than any run takes, so machine load cannot turn the
-// start of a race-instrumented test binary into a timeout.
 const helperDeadline = 10 * time.Minute
 
 func helperTestResolver(cfg *Config, mode string, timeout time.Duration, extra ...string) *Resolver {
@@ -58,7 +50,6 @@ func skipNoExec(t *testing.T) {
 	}
 }
 
-// C2: a helper an untrusted account could have replaced must not run.
 func TestExecHelperInWritableDirRefused(t *testing.T) {
 	skipNoExec(t)
 	for _, mode := range []os.FileMode{0o775, 0o777} {
@@ -80,7 +71,6 @@ func TestExecHelperInWritableDirRefused(t *testing.T) {
 		}
 	}
 
-	// A group-writable helper file itself is refused too.
 	base := privateDir(t)
 	helper := filepath.Join(base, "helper")
 	copyFile(t, testBinary(t), helper, 0o775)
@@ -90,8 +80,6 @@ func TestExecHelperInWritableDirRefused(t *testing.T) {
 	}
 }
 
-// C2: helpers get proc.Env's environment minus the config's env:// names, a
-// trusted PATH and a fixed working directory.
 func TestExecHelperEnvironmentAndCwd(t *testing.T) {
 	skipNoExec(t)
 	cfg := &Config{Connections: map[string]Connection{
@@ -100,7 +88,7 @@ func TestExecHelperEnvironmentAndCwd(t *testing.T) {
 	t.Setenv("LANG", "xx_SCRUBBED.UTF-8")
 	sentinel := privateDir(t)
 	t.Setenv("PATH", sentinel+string(os.PathListSeparator)+os.Getenv("PATH"))
-	bin := testBinary(t) // before Chdir: os.Args[0] may be relative
+	bin := testBinary(t)
 	t.Chdir(privateDir(t))
 
 	out, err := helperTestResolver(cfg, "print-env", helperDeadline, "CVKE_TEST_PRINT_VAR=LANG").Resolve(context.Background(), helperRef(t, bin))
@@ -111,7 +99,6 @@ func TestExecHelperEnvironmentAndCwd(t *testing.T) {
 		t.Fatalf("helper saw LANG although env://LANG is referenced: %q", out)
 	}
 
-	// Without the env:// reference LANG is an ordinary locale variable.
 	out, err = helperTestResolver(&Config{}, "print-env", helperDeadline, "CVKE_TEST_PRINT_VAR=LANG").Resolve(context.Background(), helperRef(t, bin))
 	if err != nil || out != "value:xx_SCRUBBED.UTF-8" {
 		t.Fatalf("LANG without env:// ref = (%q, %v)", out, err)
@@ -202,7 +189,6 @@ func TestExecHelperTimeoutWithOrphanHoldingStdout(t *testing.T) {
 	expectHelperExit(t, conn)
 }
 
-// I2: references are displayed as metadata only; errors never carry values.
 func TestSecretRefDisplayAndErrorsCarryNoValues(t *testing.T) {
 	const opaque = "opaque-vault-token-0123456789"
 	ref := SecretRef("exec:///usr/local/bin/vault-helper?arg=read&arg=" + opaque)
@@ -246,7 +232,6 @@ func TestSecretRefDisplayAndErrorsCarryNoValues(t *testing.T) {
 	}
 }
 
-// I2: a failing helper's stderr is never echoed.
 func TestExecHelperFailureHidesStderr(t *testing.T) {
 	skipNoExec(t)
 	r := helperTestResolver(&Config{}, "fail-stderr", helperDeadline)
@@ -266,8 +251,6 @@ func TestExecHelperFailureHidesStderr(t *testing.T) {
 	}
 }
 
-// C1: file:// secrets are opened without following symlinks and only from
-// trusted directories.
 func TestSecretFileOpenedSafely(t *testing.T) {
 	skipOnWindows(t)
 	const value = "file-secret-value-safe-open-1234"
