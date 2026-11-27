@@ -13,7 +13,15 @@ import (
 // private temporary directory.
 func platformMachineID(run fixedCommand) ([]byte, error) {
 	run.tier, run.timeout, run.stdoutCap = proc.TierA, 10*time.Second, 1<<20
-	b, err := run.run(context.Background(), "/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice")
+	// ioreg occasionally dies on a signal when the machine is heavily
+	// loaded; the query is read-only, so a couple of retries are safe.
+	var b []byte
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if b, err = run.run(context.Background(), "/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read local machine identity: %w", err)
 	}
