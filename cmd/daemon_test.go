@@ -172,7 +172,7 @@ func TestScheduledSessionOffersConfiguredMemoryTools(t *testing.T) {
 }
 
 func TestDaemonUnitDirectives(t *testing.T) {
-	unit := systemdUnit("/usr/local/bin/cvkeharness")
+	unit := systemdUnit("/usr/local/bin/cvkeharness", 1000)
 	expected := map[string]string{
 		"WorkingDirectory": "%h", "ExecStart": `"/usr/local/bin/cvkeharness" daemon run`,
 		"UMask": "0077", "StateDirectoryMode": "0700", "LimitCORE": "0", "KillMode": "control-group",
@@ -200,8 +200,10 @@ func TestDaemonUnitDirectives(t *testing.T) {
 			t.Errorf("unit contains %s", name)
 		}
 	}
-	if !strings.Contains(unit, "# LoadCredential=") || !strings.Contains(unit, "file://") {
-		t.Fatal("missing credential example")
+	if !strings.Contains(unit, "# LoadCredential=provider-key:%h/.cvkeharness/secrets/provider-key\n") ||
+		!strings.Contains(unit, "#   api_key: file:///run/user/1000/credentials/cvkeharness-scheduler.service/provider-key\n") ||
+		!strings.Contains(unit, "directory (%d, exported to") || strings.Contains(unit, "%!") || strings.Contains(unit, "<uid>") {
+		t.Fatalf("credential example:\n%s", unit)
 	}
 	plist := launchdUnit("/example/<app>", "/example/a & b")
 	var parsed struct{ XMLName xml.Name }

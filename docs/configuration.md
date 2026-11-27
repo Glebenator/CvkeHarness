@@ -56,7 +56,7 @@ Plaintext API keys and tokens in `config.yaml` are always rejected. Resolved sec
 | Scheme | Platforms | Rules and behavior |
 | :--- | :--- | :--- |
 | `env://VAR` | Linux, macOS, Windows | Reads environment variable `VAR`. Automatically scrubbed from every child process (including `exec://` helpers) and rejected in `env_passthrough`. |
-| `file:///abs/path` | Linux, macOS (refused on Windows) | Reads a real, non-symlink, single-hard-link file owned by your user with mode `0600` or `0400` in trusted ancestor directories (max 64 KiB; trailing CR/LF trimmed). On Linux, root-owned `0400`/`0440` files inside systemd's `$CREDENTIALS_DIRECTORY` under `/run/credentials/` are also accepted. |
+| `file:///abs/path` | Linux, macOS (refused on Windows) | Reads a real, non-symlink, single-hard-link file owned by your user with mode `0600` or `0400` in trusted ancestor directories (max 64 KiB; trailing CR/LF trimmed). On Linux, root-owned `0400`/`0440` files inside systemd's `$CREDENTIALS_DIRECTORY` are also accepted when it is a unit directory directly under `/run/credentials/` (system manager) or `/run/user/<euid>/credentials/` (user manager). |
 | `exec:///abs/path?arg=...` | Linux, macOS (refused on Windows) | Runs a trusted binary (root-owned system binary or user-owned in trusted directories) with fixed `argv` and no shell. Uses a clean Tier B environment with no `env_passthrough`, scrubbed `env://` vars, 5-second timeout, 64 KiB stdout cap, stderr discarded. Arguments that look like inline credentials are rejected. |
 | `keychain://service/account` | macOS only | Reads a generic password via `/usr/bin/security` (5-second timeout, 64 KiB cap). |
 

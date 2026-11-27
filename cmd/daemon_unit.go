@@ -3,14 +3,16 @@ package cmd
 import (
 	"encoding/xml"
 	"fmt"
-	"github.com/glebenator/cvkeharness/internal/osroot"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 )
 
 func newDaemonUnitCmd() *cobra.Command {
@@ -29,7 +31,7 @@ func newDaemonUnitCmd() *cobra.Command {
 				return usageError("install the binary at a path that can be printed safely")
 			}
 			if runtime.GOOS == "linux" || systemd {
-				_, err = fmt.Fprint(c.OutOrStdout(), systemdUnit(binary))
+				_, err = fmt.Fprint(c.OutOrStdout(), systemdUnit(binary, os.Geteuid()))
 			} else {
 				home, homeErr := osroot.Home()
 				if homeErr != nil {
@@ -48,7 +50,11 @@ func newDaemonUnitCmd() *cobra.Command {
 	return c
 }
 
-func systemdUnit(binary string) string {
+// systemdUnit is the user unit for uid. Its LoadCredential= example names
+// the literal path of the unit's credentials directory (%d in the unit,
+// $CREDENTIALS_DIRECTORY in the service): config.yaml cannot expand %d,
+// and config.SecretResolver vouches for exactly that directory.
+func systemdUnit(binary string, uid int) string {
 	return fmt.Sprintf(`# Save as ~/.config/systemd/user/cvkeharness-scheduler.service.
 # systemctl --user daemon-reload
 # systemctl --user enable --now cvkeharness-scheduler.service
@@ -67,12 +73,18 @@ RestrictSUIDSGID=yes
 # Approved Tier B actions need the user's normal filesystem and privilege access.
 Restart=on-failure
 RestartPreventExitStatus=78
+# Optional: let systemd pass the provider key to the daemon.
 # LoadCredential=provider-key:%%h/.cvkeharness/secrets/provider-key
-# Point api_key at file:///run/user/<uid>/credentials/cvkeharness-scheduler.service/provider-key.
+# systemd copies it into this unit's credentials directory (%%d, exported to
+# the daemon as $CREDENTIALS_DIRECTORY). config.yaml cannot expand %%d, so set
+#   api_key: file://%[2]s/cvkeharness-scheduler.service/provider-key
+# The daemon accepts root-owned 0400/0440 credentials only inside the
+# directory $CREDENTIALS_DIRECTORY names; otherwise the file must be yours
+# with mode 0400 or 0600 like any file:// secret.
 
 [Install]
 WantedBy=default.target
-`, strings.ReplaceAll(binary, "%", "%%"))
+`, strings.ReplaceAll(binary, "%", "%%"), filepath.Join("/run/user", strconv.Itoa(uid), "credentials"))
 }
 
 func launchdUnit(binary, home string) string {

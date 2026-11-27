@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,9 +27,17 @@ const (
 	MaxSecretFileBytes = 64 << 10
 )
 
-// credentialsRoot is where systemd places per-service credential
-// directories ($CREDENTIALS_DIRECTORY). A test seam.
+// credentialsRoot is where the systemd system manager places per-service
+// credential directories ($CREDENTIALS_DIRECTORY). A test seam.
 var credentialsRoot = "/run/credentials"
+
+// userCredentialsRoot is where a systemd user manager places them: below
+// its runtime directory, /run/user/<uid>/credentials/<unit> (also
+// $CREDENTIALS_DIRECTORY, %d in the unit). It is derived from the
+// effective uid, never from $XDG_RUNTIME_DIR. A test seam.
+var userCredentialsRoot = func() string {
+	return filepath.Join("/run/user", strconv.Itoa(os.Geteuid()), "credentials")
+}
 
 // SecretRefKind identifies the scheme of a SecretRef.
 type SecretRefKind string
@@ -50,8 +59,9 @@ const (
 //   - file:///abs/path (Unix): read from a real (non-symlink, single-link) regular
 //     file owned by you with mode 0600 or 0400, in directories that pass the
 //     ancestor trust rule (see trust.go). Inside the service's systemd
-//     credentials directory ($CREDENTIALS_DIRECTORY under /run/credentials/,
-//     as LoadCredential= creates it) root-owned 0400/0440 files are accepted.
+//     credentials directory ($CREDENTIALS_DIRECTORY under /run/credentials/
+//     for a system unit or /run/user/<uid>/credentials/ for a user unit, as
+//     LoadCredential= creates it) root-owned 0400/0440 files are accepted.
 //     Trailing CR/LF is trimmed.
 //   - exec:///abs/path[?arg=<url-encoded>&arg=<url-encoded>...]: run an
 //     operator-authored fixed argv directly, without a shell or variable
@@ -368,17 +378,21 @@ func (r *Resolver) resolveFile(path string) (string, error) {
 
 // inCredentialsDir reports whether dir (a verified real path) is this
 // service's systemd credentials directory: $CREDENTIALS_DIRECTORY must be a
-// clean absolute path naming a directory directly under /run/credentials/.
+// clean absolute path naming a directory directly under /run/credentials/
+// (system manager) or /run/user/<euid>/credentials/ (user manager), and be
+// dir itself.
 func (r *Resolver) inCredentialsDir(dir string) bool {
 	v, ok := r.lookup("CREDENTIALS_DIRECTORY")
-	if !ok || v == "" || !filepath.IsAbs(v) || filepath.Clean(v) != v {
+	if !ok || v == "" || !filepath.IsAbs(v) || filepath.Clean(v) != v || v != dir {
 		return false
 	}
-	rel, err := filepath.Rel(credentialsRoot, v)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsRune(rel, filepath.Separator) {
-		return false
+	for _, root := range []string{credentialsRoot, userCredentialsRoot()} {
+		rel, err := filepath.Rel(root, v)
+		if err == nil && rel != "." && !strings.HasPrefix(rel, "..") && !strings.ContainsRune(rel, filepath.Separator) {
+			return true
+		}
 	}
-	return v == dir
+	return false
 }
 
 // runHelper runs a fixed argv secret helper under the rules documented on

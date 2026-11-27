@@ -80,4 +80,33 @@ func TestSystemdCredentialsDirectory(t *testing.T) {
 	if _, err := resolverWith(fake).Resolve(context.Background(), fakeRef); err == nil {
 		t.Fatal("accepted 0440 file in a $CREDENTIALS_DIRECTORY outside /run/credentials/")
 	}
+
+	// F2: a systemd user manager's credentials directory, directly under
+	// /run/user/<euid>/credentials/ (injected here), gets the same checks.
+	origUser := userCredentialsRoot
+	userRoot := filepath.Join(base, "run", "user", "1000", "credentials")
+	userCredentialsRoot = func() string { return userRoot }
+	t.Cleanup(func() { userCredentialsRoot = origUser })
+	userDir := filepath.Join(userRoot, "cvkeharness-scheduler.service")
+	mkdirMode(t, userDir, 0o700)
+	userKey := filepath.Join(userDir, "provider-key")
+	writeMode(t, userKey, "systemd-user-credential-67890", 0o440)
+	userRef, _ := formatFileRef(userKey)
+	if got, err := resolverWith(userDir).Resolve(context.Background(), userRef); err != nil || got != "systemd-user-credential-67890" {
+		t.Fatalf("0440 credential in a user unit's $CREDENTIALS_DIRECTORY = (%q, %v)", got, err)
+	}
+	if _, err := resolverWith("").Resolve(context.Background(), userRef); err == nil {
+		t.Fatal("accepted a 0440 user credential without $CREDENTIALS_DIRECTORY")
+	}
+	if _, err := resolverWith(userDir).Resolve(context.Background(), ref); err == nil {
+		t.Fatal("$CREDENTIALS_DIRECTORY of one unit vouched for another directory")
+	}
+	nested := filepath.Join(userDir, "nested")
+	mkdirMode(t, nested, 0o700)
+	nestedKey := filepath.Join(nested, "provider-key")
+	writeMode(t, nestedKey, "systemd-user-credential-67890", 0o440)
+	nestedRef, _ := formatFileRef(nestedKey)
+	if _, err := resolverWith(nested).Resolve(context.Background(), nestedRef); err == nil {
+		t.Fatal("accepted a $CREDENTIALS_DIRECTORY nested below a unit's directory")
+	}
 }

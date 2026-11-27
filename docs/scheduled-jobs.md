@@ -136,15 +136,21 @@ RestrictSUIDSGID=yes
 # Approved Tier B actions need the user's normal filesystem and privilege access.
 Restart=on-failure
 RestartPreventExitStatus=78
+# Optional: let systemd pass the provider key to the daemon.
 # LoadCredential=provider-key:%h/.cvkeharness/secrets/provider-key
-# Point api_key at file:///run/user/<uid>/credentials/cvkeharness-scheduler.service/provider-key.
+# systemd copies it into this unit's credentials directory (%d, exported to
+# the daemon as $CREDENTIALS_DIRECTORY). config.yaml cannot expand %d, so set
+#   api_key: file:///run/user/1000/credentials/cvkeharness-scheduler.service/provider-key
+# The daemon accepts root-owned 0400/0440 credentials only inside the
+# directory $CREDENTIALS_DIRECTORY names; otherwise the file must be yours
+# with mode 0400 or 0600 like any file:// secret.
 
 [Install]
 WantedBy=default.target
 ```
 
 > **Tip:** Generated units use `WorkingDirectory=%h` (systemd) or `$HOME` (launchd). For a tighter default read scope, set `WorkingDirectory` to a dedicated directory or pass `--workdir /path/to/dir` to `daemon run`.
-> **Note on systemd `LoadCredential=`:** For user units (`systemd --user`), credentials under `/run/user/<uid>/credentials/...` must be owned by your user with mode `0400`/`0600` to pass `file://` checks; root-owned `0400`/`0440` systemd credentials are only recognized under `/run/credentials/`.
+> **Note on systemd `LoadCredential=`:** `daemon unit` prints your own uid in place of `1000`. A `file://` secret inside the service's credentials directory gets the systemd-credential rule (root-owned `0400`/`0440` accepted) only when `$CREDENTIALS_DIRECTORY` names exactly that directory, directly under `/run/credentials/` (system manager) or `/run/user/<your uid>/credentials/` (user manager; derived from the effective uid, never from `$XDG_RUNTIME_DIR`). Anywhere else, including a user-manager credential owned by you, the ordinary `file://` rule applies (owned by you, mode `0400` or `0600`). The user-manager location follows systemd's documented `$CREDENTIALS_DIRECTORY` semantics but was not verified against a live user manager for this release; if the daemon refuses the key, run `cvkeharness doctor` under the unit to see which rule refused it.
 
 ### macOS (`launchd`)
 
