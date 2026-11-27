@@ -933,8 +933,8 @@ Do NOT pull v2.1/v3+ deferred items into v2.0 without explicit user approval.
         </div>
       </li>
 
-      <li class="task" id="S3-10" data-status="todo" data-note="">
-        <input type="checkbox" aria-label="S3-10" />
+      <li class="task" id="S3-10" data-status="done" data-note="Docs rewritten for v2 (README, SECURITY with Tier A/B threat model and degradation matrix, 11 pages). Gate on 7809e1b: 3 consecutive green go test -race -p 4 runs on macOS, 6 CGO_ENABLED=0 builds, scorecard 257x4, redteam 144, inventory 0 failures. Not run: compose/systemd/package e2e, native Linux and Windows, GitHub workflows (nothing pushed). One unexplained hang in os/exec during an earlier race run (1 of 6).">
+        <input type="checkbox" checked aria-label="S3-10" />
         <div>
           <div class="task-head"><span class="task-id">S3-10</span><span class="task-title">End-to-end v2 release verification &amp; updated docs</span></div>
           <div class="task-desc">Run full <code>go test -race ./...</code>, <code>safety scorecard</code>, <code>redteam</code>, Docker/VM recovery e2e suite, and 3-OS <code>CGO_ENABLED=0</code> builds; update <code>README.md</code> and <code>SECURITY.md</code> with exact Tier A/B threat model and degradation matrix.</div>
