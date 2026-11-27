@@ -13,16 +13,16 @@ Action:        system_cron_manage — Replace a command in your crontab, run dai
                Unknown com… (186 more characters)
 Plan SHA-256:  68af9acb6e3fd0790ad5b15e5544ad58977baa45e6f6bcb2f357d27f2beb3716
 
+Changes:
+  1. [schedule] update nightly-backup
+     0 3 * * * /usr/local/bin/backup --dir /srv/app -> 30 3 * * * /usr/local/bin/backup --dir
+       /srv/app --verify
+
 Command:
   30 3 * * * /usr/local/bin/backup --dir /srv/app --verify
   # crontab environment in effect for this entry (set above it):
   #   MAILTO=ops@example.com
   #   PATH=/usr/local/bin:/usr/bin:/bin   <- non-default: changes what the command runs
-
-Changes:
-  1. [schedule] update nightly-backup
-     0 3 * * * /usr/local/bin/backup --dir /srv/app -> 30 3 * * * /usr/local/bin/backup --dir
-       /srv/app --verify
 
 Effects:
   1. autonomy.scheduled_changes: update entry in your crontab (runs unattended after this session)

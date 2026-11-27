@@ -11,15 +11,15 @@ Action:        system_cron_manage — Remove scheduled command nightly-backup fr
                ran daily at 03:00). The crontab sets PATH (non-default).
 Plan SHA-256:  60314dd38eae0d6bbfabcea7ffe295baacce8ca231ba9c81f991467919fbaa36
 
+Changes:
+  1. [schedule] remove nightly-backup
+     before: 0 3 * * * /usr/local/bin/backup --dir /srv/app
+
 Command:
   0 3 * * * /usr/local/bin/backup --dir /srv/app
   # crontab environment in effect for this entry (set above it):
   #   MAILTO=ops@example.com
   #   PATH=/usr/local/bin:/usr/bin:/bin   <- non-default: changes what the command runs
-
-Changes:
-  1. [schedule] remove nightly-backup
-     before: 0 3 * * * /usr/local/bin/backup --dir /srv/app
 
 Effects:
   1. autonomy.scheduled_changes: remove entry in your crontab (runs unattended after this session)
