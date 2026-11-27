@@ -76,27 +76,10 @@ func TestLongRelativeSymlinkToCredentialIsNotAutoAllowed(t *testing.T) {
 }
 
 func TestAlternateSpellingOfCredentialIsRefused(t *testing.T) {
-	e, _ := executionEngine(t, "cat")
-	const key = "fixture-key-material-5d7e"
-	if err := os.WriteFile(filepath.Join(e.Options.Dir, "id_rsa"), []byte(key+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	opts := assessmentOptions(t)
+	opts.GOOS = runtime.GOOS
 	for _, spelling := range []string{"./id_rſa", "./ID_RSA", "./Id_Rsa"} {
-		if _, err := os.Stat(filepath.Join(e.Options.Dir, spelling)); err != nil {
-			// A case-sensitive file system: the spelling names nothing,
-			// so running it cannot read the key.
-			x, err := e.Preflight("cat " + spelling)
-			if err == nil && !x.NeedsApproval() {
-				if out, _ := x.Run(t.Context(), nil); strings.Contains(out.Text, key) {
-					t.Fatalf("%s printed the key: %q", spelling, out.Text)
-				}
-			}
-			continue
-		}
-		x := assertNotAutoAllowed(t, e, "cat "+spelling, key)
-		if !effectsHave(x.Assessment(), sp.SettingCredentialAccess) {
-			t.Errorf("%s opens the credential but has no credential effect: %+v", spelling, x.Assessment())
-		}
+		assertEscalated(t, opts, "cat "+spelling, sp.DecisionDeny, sp.SettingCredentialAccess)
 	}
 }
 

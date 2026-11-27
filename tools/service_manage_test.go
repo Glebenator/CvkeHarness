@@ -407,8 +407,10 @@ func TestServiceManageSudoPathAndPasswordFailure(t *testing.T) {
 		t.Fatalf("user scope effects = %v, err=%v", userEffs, err)
 	}
 
-	// 2. Real proc.SudoArgv check: verify execArgv produces [pinned-sudo, "-n", abs-systemctl, ...].
-	if _, err := proc.Resolve("sudo"); err == nil {
+	t.Run("resolved sudo argv", func(t *testing.T) {
+		if _, err := proc.Resolve("sudo"); err != nil {
+			t.Skipf("trusted sudo is unavailable: %v", err)
+		}
 		a, _ := tool.parse(json.RawMessage(`{"action":"restart","unit":"nginx.service"}`))
 		argv, _, err := tool.execArgv(a)
 		if err != nil {
@@ -417,7 +419,7 @@ func TestServiceManageSudoPathAndPasswordFailure(t *testing.T) {
 		if len(argv) < 4 || filepath.Base(argv[0]) != "sudo" || argv[1] != "-n" || argv[2] != filepath.Join(binDir, "systemctl") {
 			t.Fatalf("unexpected sudo argv: %q", argv)
 		}
-	}
+	})
 
 	// 3. Hermetic fake-sudo wrapper (named mock-elevate so proc.checkPrivilege
 	// lets a non-root test script run) verifies -n is passed and maps password errors.

@@ -122,9 +122,12 @@ func (a *localAuthority) Audit(ctx context.Context, event AuditEvent) error {
 
 	// Any journal failure (absent or stale socket, permissions, message
 	// size, timeout) falls back to the JSONL file so the event is kept.
-	journalErr := writeJournal(ctx, a.journalSocket, event)
-	if journalErr == nil {
-		return nil
+	journalErr := os.ErrNotExist
+	if a.journalSocket != "" {
+		journalErr = writeJournal(ctx, a.journalSocket, event)
+		if journalErr == nil {
+			return nil
+		}
 	}
 	err := appendJSONL(filepath.Join(a.stateDir, auditFile), event)
 	if err == nil {

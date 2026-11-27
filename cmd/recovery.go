@@ -38,6 +38,7 @@ func init() { rootCmd.AddCommand(newRecoveryCommand()) }
 type recoveryCLI struct {
 	statePath, expectedTarget string
 	roots                     []string
+	auditJSONLOnly            bool
 
 	cfg    *config.Config
 	policy sp.EffectivePolicy
@@ -103,7 +104,7 @@ func (r *recoveryCLI) authority(ctx context.Context) (authority.Authority, error
 	if r.auth != nil {
 		return r.auth, nil
 	}
-	auth, err := authority.New(ctx, r.store, authority.Options{Policy: r.policy, ResolveSecret: r.cfg.SecretResolver().ResolveSecret})
+	auth, err := authority.New(ctx, r.store, authority.Options{Policy: r.policy, ResolveSecret: r.cfg.SecretResolver().ResolveSecret, AuditJSONLOnly: r.auditJSONLOnly})
 	if err != nil {
 		return nil, fmt.Errorf("authority: %w", err)
 	}
@@ -407,7 +408,10 @@ func decodeFile(path string, limit int64, v any) error {
 }
 
 func newRecoveryCommand() *cobra.Command {
-	r := &recoveryCLI{}
+	return newRecoveryCLICommand(&recoveryCLI{})
+}
+
+func newRecoveryCLICommand(r *recoveryCLI) *cobra.Command {
 	root := &cobra.Command{Use: "recovery", Short: "Prepare, inspect and restore recoverable system changes without a model", Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVar(&r.statePath, "state", "", "State database path (defaults to ~/.cvkeharness/state.db)")
 	root.PersistentFlags().StringVar(&r.expectedTarget, "expect-target", "", "Refuse actions unless this executor identity matches")

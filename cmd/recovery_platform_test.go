@@ -18,7 +18,7 @@ import (
 func runRecovery(t *testing.T, stdin string, args ...string) (string, string, error) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	command := newRecoveryCommand()
+	command := newRecoveryCLICommand(&recoveryCLI{auditJSONLOnly: true})
 	command.SetIn(strings.NewReader(stdin))
 	command.SetOut(&out)
 	command.SetErr(&errOut)
@@ -168,17 +168,13 @@ func TestRecoveryCLIConfirmationAndOfflineRestore(t *testing.T) {
 	if out, _, err = runRecovery(t, "", "list"); err != nil || !strings.Contains(out, op.ID) {
 		t.Fatalf("list: %v\n%s", err, out)
 	}
-	// On macOS (and Linux without journald) audit events land in the JSONL
-	// fallback beside the state database.
 	b, err := os.ReadFile(filepath.Join(home, config.DirName, "audit.jsonl"))
-	if err != nil && runtime.GOOS == "darwin" {
+	if err != nil {
 		t.Fatalf("audit fallback missing: %v", err)
 	}
-	if err == nil {
-		for _, want := range []string{`"kind":"approval.decided"`, `"kind":"recovery.outcome"`, `"decision":"committed"`, `"decision":"recovered"`} {
-			if !bytes.Contains(b, []byte(want)) {
-				t.Fatalf("audit log lacks %s:\n%s", want, b)
-			}
+	for _, want := range []string{`"kind":"approval.decided"`, `"kind":"recovery.outcome"`, `"decision":"committed"`, `"decision":"recovered"`} {
+		if !bytes.Contains(b, []byte(want)) {
+			t.Fatalf("audit log lacks %s:\n%s", want, b)
 		}
 	}
 }

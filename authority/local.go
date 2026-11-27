@@ -27,7 +27,8 @@ type Options struct {
 	ResolveSecret func(ctx context.Context, ref string) (string, error)
 	// Now controls grant lifetimes and default audit timestamps. It defaults
 	// to time.Now.
-	Now func() time.Time
+	Now            func() time.Time
+	AuditJSONLOnly bool
 }
 
 type localAuthority struct {
@@ -68,10 +69,14 @@ func New(ctx context.Context, store *state.Store, opts Options) (Authority, erro
 	if err != nil {
 		return nil, fmt.Errorf("authority: open grant key: %w", err)
 	}
+	journalSocket := "/run/systemd/journal/socket"
+	if opts.AuditJSONLOnly {
+		journalSocket = ""
+	}
 	return &localAuthority{
 		store:         store,
 		stateDir:      dir,
-		journalSocket: "/run/systemd/journal/socket",
+		journalSocket: journalSocket,
 		key:           key,
 		policy:        policy,
 		resolveSecret: opts.ResolveSecret,

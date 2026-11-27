@@ -50,19 +50,15 @@ func journalInterruptedCheckpoint(t *testing.T, home string, like recovery.Opera
 	return op
 }
 
-// breakAuditFallback makes the JSONL audit fallback unwritable. It reports
-// false when journald would still accept events on this host.
-func breakAuditFallback(t *testing.T, home string) bool {
+func breakAuditFallback(t *testing.T, home string) {
 	t.Helper()
-	if _, err := os.Stat("/run/systemd/journal/socket"); err == nil {
-		return false
-	}
 	path := filepath.Join(home, config.DirName, "audit.jsonl")
-	_ = os.Remove(path)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return true
 }
 
 // Restoring prior state stays available when the policy denies the change
@@ -80,18 +76,17 @@ func TestRecoveryCLIRestoreVersusForwardRules(t *testing.T) {
 	}
 	checkpoint := journalInterruptedCheckpoint(t, home, op, root)
 
-	if breakAuditFallback(t, home) {
-		_, _, err := runRecovery(t, "", "recover", checkpoint.ID, "--confirm", checkpoint.Digest)
-		if err == nil || !strings.Contains(err.Error(), "audit log") {
-			t.Fatalf("forward recover ran without an audited approval: %v", err)
-		}
-		out, errOut, err := runRecovery(t, "", "recover", op.ID, "--confirm", op.Digest)
-		if err != nil || !strings.Contains(out, `"status": "recovered"`) || !strings.Contains(errOut, "warning: audit event not recorded") {
-			t.Fatalf("restoration blocked by a failed audit: %v\n%s\n%s", err, out, errOut)
-		}
-		if got, _ := os.ReadFile(path); string(got) != "old" {
-			t.Fatalf("restored content %q", got)
-		}
+	breakAuditFallback(t, home)
+	_, _, err := runRecovery(t, "", "recover", checkpoint.ID, "--confirm", checkpoint.Digest)
+	if err == nil || !strings.Contains(err.Error(), "audit log") {
+		t.Fatalf("forward recover ran without an audited approval: %v", err)
+	}
+	out, errOut, err := runRecovery(t, "", "recover", op.ID, "--confirm", op.Digest)
+	if err != nil || !strings.Contains(out, `"status": "recovered"`) || !strings.Contains(errOut, "warning: audit event not recorded") {
+		t.Fatalf("restoration blocked by a failed audit: %v\n%s\n%s", err, out, errOut)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "old" {
+		t.Fatalf("restored content %q", got)
 	}
 
 	// Under a policy that denies the change kinds, the forward recover is
