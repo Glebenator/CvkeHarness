@@ -10,7 +10,7 @@ credentials or a model.
 | Suite | Tags | Needs | What it proves |
 | --- | --- | --- | --- |
 | `TestRecoveryCLIJourneyWithoutModel` | `e2e` | Go toolchain | prepare, a piped "a" is never an approval, `apply --confirm`, offline `recover` without `config.yaml` |
-| `TestRecoveryDockerFaultLab` | `e2e,recoverydocker` | Docker, `alpine:latest` | process death at every journal stage, reconcile + recover, partial batches, parent symlink swap, measured capacity refusal, real ENOSPC, conflicting writer preserved |
+| `TestRecoveryDockerFaultLab` | `e2e,recoverydocker` | Docker, pinned `alpine:3.23.4@sha256:5b10…` | process death at every journal stage, reconcile + recover, partial batches, parent symlink swap, measured capacity refusal, real ENOSPC, conflicting writer preserved |
 | `TestRecoveryDockerNGINX` | `e2e,recoverydocker` | Docker, pinned `nginx:stable-alpine@sha256:dc50…` | real master/worker reload, descriptor and impact budgets, health rollback, crash stages, dead master |
 | `TestRecoveryDockerFleet` | `e2e,recoverydocker` | Docker, `cvkeharness-recovery-vm:alpine323` | snippet enrolment, forced `fleet-dispatch` refusing injected commands, remote prepare (no out-of-band target preparation) and target-side refusal, the target's own policy gating controller requests (`local_approval_required`, `policy_denied`), typed diagnostics against live targets, inter-host soak/health gate (pass, drift on the first host halts before the second, uncertain probe halts and recovers), pinned SSH dispatch to two targets, lost acknowledgement, controller crash stages, conflicts, budgets, host-key and executor identity |
 | `TestRecoveryVM*` | `e2e,recoveryvm` | arm64 Docker host, `cvkeharness-recovery-vm:alpine323` (QEMU guest) | kernel reboot persistence, native Btrfs checkpoints/restores, managed SSH guard with CLOCK_BOOTTIME watchdog |
@@ -84,6 +84,7 @@ with `policy_denied`. The lab targets run no systemd, so
 ```bash
 # lab image used by the fleet and VM suites (context: e2e/labvm only)
 bash scripts/build-recovery-vm.sh
+docker pull alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11
 docker pull nginx:stable-alpine@sha256:dc5069ad14f19660b141b21236140b91656bf89bbc3e2417c70ae650cd66104c
 
 go test -count=1 -tags=e2e ./e2e -run '^TestRecoveryCLIJourneyWithoutModel$' -v

@@ -27,7 +27,7 @@ jobs:
           cache-dependency-path: go.sum
       - name: Pull pinned images
         run: |
-          docker pull alpine:latest
+          docker pull alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11
           docker pull nginx:stable-alpine@sha256:dc5069ad14f19660b141b21236140b91656bf89bbc3e2417c70ae650cd66104c
       - name: Build the recovery lab image (fleet SSH payload)
         run: bash scripts/build-recovery-vm.sh

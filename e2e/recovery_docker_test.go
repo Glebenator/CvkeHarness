@@ -38,7 +38,7 @@ func TestRecoveryDockerFaultLab(t *testing.T) {
 		}
 		return out
 	}
-	must("create", "--name", container, "--label", "cvkeharness.test=recovery", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/smallstate/recovery:rw,size=64k,mode=0700", "--tmpfs", "/smalltarget:rw,size=64k,mode=0700", "alpine:latest", "sleep", "600")
+	must("create", "--name", container, "--label", "cvkeharness.test=recovery", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/smallstate/recovery:rw,size=64k,mode=0700", "--tmpfs", "/smalltarget:rw,size=64k,mode=0700", "alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11", "sleep", "600")
 	t.Cleanup(func() {
 		if out, err := docker("rm", "-f", "-v", container); err != nil {
 			t.Errorf("remove owned test container: %v\n%s", err, out)
