@@ -1,5 +1,4 @@
-// Command cvkeharness is a local-first operations agent that runs DevOps and
-// shell tools under an immutable security policy.
+// Package main starts the CvkeHarness command-line application.
 package main
 
 import (
