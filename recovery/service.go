@@ -434,15 +434,39 @@ func verifyIncludes(includes []ServiceInclude) error {
 	for _, inc := range includes {
 		files, err := readNGINXInclude(inc.Pattern)
 		if err != nil || len(files) != len(inc.Files) {
-			return errors.Join(fmt.Errorf("NGINX include %s changed since review; prepare again", inc.Pattern), err)
+			return includeError(errors.Join(fmt.Errorf("NGINX include %s changed since review; prepare again", inc.Pattern), err))
 		}
 		for i, f := range files {
 			if f.Path != inc.Files[i].Path || sum(f.Data) != inc.Files[i].SHA256 {
-				return fmt.Errorf("NGINX include %s changed since review; prepare again", f.Path)
+				return includeError(fmt.Errorf("NGINX include %s changed since review; prepare again", f.Path))
 			}
 		}
 	}
 	return nil
+}
+
+// ListsGlobIncludes reports whether a preview of p names files a glob
+// include matched (ServiceInclude.Files of a pattern with * or ?): names
+// whoever can write that directory chose, so a tool showing the plan must
+// taint the session. Included content is only ever shown as a digest.
+func (p *ServicePlan) ListsGlobIncludes() bool {
+	return p != nil && slices.ContainsFunc(p.Includes, func(inc ServiceInclude) bool { return strings.ContainsAny(inc.Pattern, "*?") })
+}
+
+// ListsGlobIncludes reports whether m's service plan lists glob matches.
+func (m Manifest) ListsGlobIncludes() bool { return m.Service.ListsGlobIncludes() }
+
+// ListsGlobIncludes reports whether the record's manifest lists glob
+// matches; a manifest that does not decode counts as listing them.
+func (r OperationRecord) ListsGlobIncludes() bool {
+	if len(r.Manifest) == 0 {
+		return false
+	}
+	var m Manifest
+	if err := json.Unmarshal(r.Manifest, &m); err != nil {
+		return true
+	}
+	return m.ListsGlobIncludes()
 }
 
 // readNGINXInclude is the production nginxIncluder: it lists and reads the
@@ -469,6 +493,9 @@ func readNGINXInclude(pattern string) ([]nginxIncludedFile, error) {
 			for i := 0; i < len(name); i++ {
 				if name[i] >= 0x80 {
 					return nil, fmt.Errorf("include directory %s holds a non-ASCII file name", dir)
+				}
+				if name[i] < 0x20 || name[i] == 0x7f {
+					return nil, fmt.Errorf("include directory %s holds a file name with a control character", dir)
 				}
 			}
 			if ok, _ := path.Match(base, name); ok && !strings.HasPrefix(name, ".") {

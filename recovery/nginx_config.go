@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -10,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
@@ -70,12 +73,72 @@ func (d *nginxDirective) errorf(format string, args ...any) error {
 	return fmt.Errorf("%s:%d: directive %q %s", d.File, d.Line, short(d.Name), fmt.Sprintf(format, args...))
 }
 
-// short bounds names echoed in errors: they may come from a mistaken include.
+// short bounds names echoed in errors, on a rune boundary: they may come
+// from a mistaken include.
 func short(s string) string {
 	if len(s) > 64 {
-		return s[:64] + "..."
+		cut := 64
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut] + "..."
 	}
 	return s
+}
+
+// nginxMaxIncludeErrorBytes bounds the text of an NGINXIncludeError.
+const nginxMaxIncludeErrorBytes = 512
+
+// NGINXIncludeError is a validation error that may name files a glob
+// include matched or quote text from an included file: third-party text,
+// since anyone who can write an include directory chooses both. Its text is
+// sanitised (control, format and invalid characters escaped) and bounded to
+// nginxMaxIncludeErrorBytes, and a tool showing it must taint the session
+// (errors.As). See also ServicePlan.ListsGlobIncludes.
+type NGINXIncludeError struct{ Err error }
+
+func (e *NGINXIncludeError) Error() string {
+	return sanitizeFragment(e.Err.Error(), nginxMaxIncludeErrorBytes)
+}
+
+func (e *NGINXIncludeError) Unwrap() error { return e.Err }
+
+// includeError marks err as quoting include names or content.
+func includeError(err error) error {
+	var inc *NGINXIncludeError
+	if err == nil || errors.As(err, &inc) {
+		return err
+	}
+	return &NGINXIncludeError{Err: err}
+}
+
+// sanitizeFragment escapes every rune that is not printable (controls,
+// bidi and other format characters) as \uXXXX and invalid UTF-8 as \xXX,
+// and cuts the result to at most max bytes on a rune boundary, marking the
+// cut.
+func sanitizeFragment(s string, max int) string {
+	var b strings.Builder
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, "\\x%02x", s[0])
+		case !unicode.IsPrint(r) && r != ' ':
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+		s = s[size:]
+	}
+	out := b.String()
+	if len(out) <= max {
+		return out
+	}
+	cut := max - len("...")
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	return out[:cut] + "..."
 }
 
 // nginxIncludedFile is one file an include pattern resolves to.
@@ -153,6 +216,11 @@ func parseNGINXConfig(s NGINXService, input []byte, include nginxIncluder) (ngin
 	w.cfg.Resources = NGINXResources{Workers: 1, ConnectionsPerWorker: 512}
 	w.cfg.tree = tree
 	if err = w.walk(tree, ngxMain, 0); err != nil {
+		if w.files > 0 {
+			// Directives from included files were walked: the error may
+			// quote one of them.
+			err = includeError(err)
+		}
 		return nginxConfig{}, err
 	}
 	if w.counts["pid"] != 1 {
@@ -601,7 +669,7 @@ func (w *nginxWalk) expand(ds []*nginxDirective, depth int) ([]*nginxDirective, 
 		}
 		files, err := w.include(pattern)
 		if err != nil {
-			return nil, d.errorf("%v", err)
+			return nil, includeError(d.errorf("%v", err))
 		}
 		bound := ServiceInclude{Pattern: pattern, Files: []ServiceIncludedFile{}}
 		for _, f := range files {

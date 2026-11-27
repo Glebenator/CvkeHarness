@@ -1,6 +1,8 @@
 package recovery
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -634,4 +636,82 @@ func FuzzNGINXConfigBoundary(f *testing.F) {
 			}
 		}
 	})
+}
+
+// U5: a preview that names files a glob include matched, or an error that
+// quotes an included file, carries third-party text (anyone who can write
+// the include directory chooses it): it is marked so the tool taints the
+// session, and the quoted fragments are bounded and sanitised.
+func TestNGINXIncludePreviewsAreMarkedUntrusted(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := filepath.Join(base, "nginx")
+	if err = os.MkdirAll(filepath.Join(prefix, "conf.d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(rel, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(prefix, rel), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := testNGINXService()
+	s.Prefix, s.ConfigPath, s.PIDFile = prefix, filepath.Join(prefix, "nginx.conf"), filepath.Join(prefix, "nginx.pid")
+	plain := strings.ReplaceAll(testNGINXConfig(), "/lab", prefix)
+	write("mime.types", "types {\n    text/html html;\n}\n")
+	literal := strings.Replace(plain, " default_type text/plain;", " include mime.types;", 1)
+	globbed := strings.Replace(plain, " default_type text/plain;", " include "+prefix+"/conf.d/*.conf;", 1)
+	write("conf.d/a.conf", "upstream app { server 127.0.0.1:9000; }\n")
+
+	_, includes, err := validateNGINXChange(s, []byte(literal), []byte(literal), readNGINXInclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if (&ServicePlan{Includes: includes}).ListsGlobIncludes() {
+		t.Fatal("a literal include was marked as listing glob matches")
+	}
+	_, includes, err = validateNGINXChange(s, []byte(globbed), []byte(globbed), readNGINXInclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &ServicePlan{Includes: includes}
+	m := Manifest{Service: p}
+	raw, _ := json.Marshal(m)
+	if !p.ListsGlobIncludes() || !m.ListsGlobIncludes() || !(OperationRecord{Manifest: raw}).ListsGlobIncludes() ||
+		(Manifest{}).ListsGlobIncludes() || (OperationRecord{Manifest: json.RawMessage(`{}`)}).ListsGlobIncludes() {
+		t.Fatal("glob include matches are not marked")
+	}
+
+	// An error quoting an included file is marked, sanitised and bounded.
+	hostile := "/x/\x1b]0;pwned\x07‮" + strings.Repeat("A", 2000)
+	write("conf.d/b.conf", "root \""+hostile+"\";\n")
+	_, err = parseNGINXConfig(s, []byte(globbed), readNGINXInclude)
+	var inc *NGINXIncludeError
+	if err == nil || !errors.As(err, &inc) {
+		t.Fatalf("included-file error = %v, want an NGINXIncludeError", err)
+	}
+	msg := err.Error()
+	if strings.ContainsAny(msg, "\x1b\x07‮") || len(msg) > nginxMaxIncludeErrorBytes || !strings.Contains(msg, "b.conf") {
+		t.Fatalf("included-file error not sanitised and bounded (%d bytes): %q", len(msg), msg)
+	}
+	if err := os.Remove(filepath.Join(prefix, "conf.d", "b.conf")); err != nil {
+		t.Fatal(err)
+	}
+	// A file name a glob would list may not carry control characters.
+	write("conf.d/evil\x1b[2J.conf", "upstream x { server 127.0.0.1:9001; }\n")
+	_, err = parseNGINXConfig(s, []byte(globbed), readNGINXInclude)
+	if err == nil || !errors.As(err, &inc) || strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "control character") {
+		t.Fatalf("control-character include name: %v", err)
+	}
+	// A changed include at apply time is marked too.
+	if err := verifyIncludes(includes); err == nil || !errors.As(err, &inc) {
+		t.Fatalf("verifyIncludes = %v, want an NGINXIncludeError", err)
+	}
+	// An error in the service config itself, with no include, is not.
+	blocked := strings.Replace(plain, " default_type text/plain;", " lua_code_cache off;", 1)
+	if _, err := parseNGINXConfig(s, []byte(blocked), readNGINXInclude); err == nil || errors.As(err, &inc) {
+		t.Fatalf("main-config error = %v, want an unmarked error", err)
+	}
 }

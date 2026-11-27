@@ -690,6 +690,7 @@ func (t *RecoveryManageTool) Run(ctx context.Context, raw json.RawMessage) (Resu
 			result, err = e.Reconcile(ctx, a.ID)
 		}
 	}
+	taint := recoveryTaint(a.Action, result, err)
 	failed, detail := err != nil, ""
 	if op, ok := result.(recovery.Operation); ok {
 		if recoveryMutation(a.Action) {
@@ -727,7 +728,39 @@ func (t *RecoveryManageTool) Run(ctx context.Context, raw json.RawMessage) (Resu
 	if failed {
 		out.Failed, out.FailDetail = true, oneLineDetail(detail)
 	}
+	out.Taint = taint
 	return out, mErr
+}
+
+// recoveryTaintNGINXInclude labels output that carries NGINX include names
+// or fragments.
+const recoveryTaintNGINXInclude = RecoveryManageName + ":nginx_include"
+
+// recoveryTaint is the taint label of what Run shows for action. Plans and
+// journal records show managed file paths, digests and sizes, never file
+// content, and are untainted, with one exception: an NGINX plan lists the
+// files a glob include matched, names anyone who can write that directory
+// chose. An error that quotes an included file (recovery.NGINXIncludeError,
+// already sanitised and bounded) taints too. Mutations and reconcile show
+// only the operation's status, never the plan.
+func recoveryTaint(action string, result any, err error) string {
+	var inc *recovery.NGINXIncludeError
+	if errors.As(err, &inc) {
+		return recoveryTaintNGINXInclude
+	}
+	switch r := result.(type) {
+	case recovery.Operation:
+		if !recoveryMutation(action) && action != "reconcile" && r.Plan.ListsGlobIncludes() {
+			return recoveryTaintNGINXInclude
+		}
+	case []recovery.OperationRecord:
+		for _, rec := range r {
+			if rec.ListsGlobIncludes() {
+				return recoveryTaintNGINXInclude
+			}
+		}
+	}
+	return ""
 }
 
 // recoveryResult renders result for the model: masked first, then cut to
