@@ -227,7 +227,15 @@ type WebhookFailure struct {
 }
 
 func (s *Store) RecordWebhookFailure(ctx context.Context) error {
-	_, err := s.db.Exec(ctx, `INSERT INTO scheduler_webhook_failure(id,failed_at,count) VALUES(1,?,1)
-		ON CONFLICT(id) DO UPDATE SET failed_at=max(failed_at,excluded.failed_at),count=count+1`, s.now().UnixNano())
+	return s.RecordWebhookFailures(ctx, 1)
+}
+
+// RecordWebhookFailures adds the discarded deliveries in one transaction.
+func (s *Store) RecordWebhookFailures(ctx context.Context, count int) error {
+	if count <= 0 {
+		return nil
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO scheduler_webhook_failure(id,failed_at,count) VALUES(1,?,?)
+		ON CONFLICT(id) DO UPDATE SET failed_at=max(failed_at,excluded.failed_at),count=count+excluded.count`, s.now().UnixNano(), count)
 	return err
 }
