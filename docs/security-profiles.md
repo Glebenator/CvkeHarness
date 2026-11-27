@@ -103,9 +103,9 @@ Run the built-in offline verification suites at any time (no model or network ac
 
 ```sh
 cvkeharness safety inventory                  # Verify tool schemas, effects, and review support
-cvkeharness safety scorecard                  # Run all 252 policy corpus cases across profiles
+cvkeharness safety scorecard                  # Run all 257 policy corpus cases across profiles
 cvkeharness safety scorecard --profile extra_strict
-cvkeharness safety redteam                    # Run 139 boundary and parser-differential checks
+cvkeharness safety redteam                    # Run 144 boundary and parser-differential checks
 ```
 
 Pass `--json` to any `safety` subcommand for machine-readable output.
