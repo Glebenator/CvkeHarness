@@ -4,6 +4,7 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -26,6 +27,15 @@ func checkMemoryIntegrity(ctx context.Context, dir string, add func(Check)) {
 	}
 	db, err := state.Open(path)
 	if err != nil {
+		var foreign *state.ForeignDatabaseError
+		if errors.As(err, &foreign) {
+			c := base
+			c.Name = "State database"
+			c.Message = "state.db was created by an earlier CvkeHarness version; v2 cannot read it."
+			c.NextStep = foreign.NextStep()
+			add(c)
+			return
+		}
 		problem(err)
 		return
 	}

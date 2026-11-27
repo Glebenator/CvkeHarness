@@ -90,7 +90,7 @@ func openJobs(ctx context.Context) (*state.Store, *scheduler.Store, error) {
 	}
 	db, err := state.Open(filepath.Join(dir, "state.db"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("open scheduler state: %w; run cvkeharness doctor", err)
+		return nil, nil, stateOpenError("open scheduler state", err)
 	}
 	s, err := scheduler.New(ctx, db, nil)
 	if err != nil {

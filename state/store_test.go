@@ -97,6 +97,10 @@ func TestOpenRefusesForeignDatabase(t *testing.T) {
 			if !errors.Is(err, errForeignDatabase) {
 				t.Fatalf("Open = %v, want %v", err, errForeignDatabase)
 			}
+			var foreign *ForeignDatabaseError
+			if !errors.As(err, &foreign) || !strings.Contains(err.Error(), "mv "+shellQuote(foreign.Path)+" "+shellQuote(foreign.Path+".pre-v2")) {
+				t.Fatalf("Open error lacks the exact recovery command: %v", err)
+			}
 			after, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,7 +141,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 		}
 		db, err = state.Open(filepath.Join(dir, "state.db"))
 		if err != nil {
-			return nil, fmt.Errorf("open state: %w; run \"cvkeharness doctor\"", err)
+			return nil, stateOpenError("open state", err)
 		}
 		s.store = db
 	}
@@ -311,4 +312,12 @@ func providerFactory(auth authority.Authority) func(context.Context, string, con
 			return nil, fmt.Errorf("connection %q: provider %q is not supported by \"cvkeharness run\"; use an anthropic, openai, openrouter or lmstudio connection", id, conn.Provider)
 		}
 	}
+}
+
+func stateOpenError(what string, err error) error {
+	var foreign *state.ForeignDatabaseError
+	if errors.As(err, &foreign) {
+		return err
+	}
+	return fmt.Errorf("%s: %w; run \"cvkeharness doctor\"", what, err)
 }

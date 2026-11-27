@@ -38,7 +38,7 @@ func openMemory(ctx context.Context) (*memory.Store, func(), error) {
 	}
 	db, err := state.Open(filepath.Join(dir, "state.db"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("open memory state: %w; run cvkeharness doctor", err)
+		return nil, nil, stateOpenError("open memory state", err)
 	}
 	auth, err := authority.New(ctx, db, authority.Options{Policy: policy})
 	if err == nil {

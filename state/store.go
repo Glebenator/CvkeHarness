@@ -70,7 +70,10 @@ func Open(path string) (_ *Store, err error) {
 	if err := verifyDatabase(ctx, db, emptyFile); err != nil {
 		var sqliteErr *sqlite.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_NOTADB {
-			return nil, errForeignDatabase
+			return nil, &ForeignDatabaseError{Path: abs}
+		}
+		if errors.Is(err, errForeignDatabase) {
+			return nil, &ForeignDatabaseError{Path: abs}
 		}
 		return nil, err
 	}
@@ -106,7 +109,29 @@ const (
 	stateUserVersion   = 2
 )
 
-var errForeignDatabase = errors.New("state: this database was not created by CvkeHarness v2; move it aside")
+var errForeignDatabase = errors.New("state: this database was not created by CvkeHarness v2")
+
+type ForeignDatabaseError struct{ Path string }
+
+func (e *ForeignDatabaseError) Error() string {
+	return fmt.Sprintf("%s was not created by CvkeHarness v2 and cannot be read by it. %s", e.Path, e.NextStep())
+}
+
+func (e *ForeignDatabaseError) NextStep() string {
+	return fmt.Sprintf("Keep it as a backup and start fresh: mv %s %s", shellQuote(e.Path), shellQuote(e.Path+".pre-v2"))
+}
+
+func (e *ForeignDatabaseError) Is(target error) bool { return target == errForeignDatabase }
+
+func shellQuote(s string) string {
+	plain := strings.IndexFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_./~-", r))
+	}) < 0
+	if plain {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
 
 func verifyDatabase(ctx context.Context, db *sql.DB, emptyFile bool) error {
 	tx, err := db.BeginTx(ctx, nil)
