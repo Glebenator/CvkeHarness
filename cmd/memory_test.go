@@ -72,8 +72,8 @@ func TestMemoryCommand(t *testing.T) {
 	check(err)
 
 	got := strings.ReplaceAll(must("list", "--kind", "fact", "--target", "web-prod"), id, strings.Repeat("X", 32))
-	const wantList = `ID                                TARGET    ENVIRONMENT  KIND  STATUS  TRUST     ASSESSMENT  BODY
-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX  web-prod  prod         fact  active  verified  live        "nginx uses TLS used REDACTED"
+	const wantList = `ID                                TARGET    ENVIRONMENT  KIND  STATUS  TRUST     RECALL               BODY
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX  web-prod  prod         fact  active  verified  eligible for recall  "nginx uses TLS used REDACTED"
 `
 	if got != wantList {
 		t.Errorf("list output differs\ngot:  %q\nwant: %q", got, wantList)
@@ -122,7 +122,14 @@ Body: "nginx uses TLS\nused REDACTED"
 	if inspected.Live || inspected.Status != memory.Retired || inspected.Reason != "retired" {
 		t.Fatalf("retired verification = %+v", inspected)
 	}
-	if !strings.Contains(must("list", "--all"), "retired") || must("prune") != "Pruned 1 items\n" {
+	got = strings.ReplaceAll(must("list", "--all"), id, strings.Repeat("X", 32))
+	const wantRetired = `ID                                TARGET    ENVIRONMENT  KIND  STATUS   TRUST     RECALL                BODY
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX  web-prod  prod         fact  retired  verified  excluded from recall  "nginx uses TLS used REDACTED"
+`
+	if got != wantRetired {
+		t.Errorf("retired list output differs\ngot:  %q\nwant: %q", got, wantRetired)
+	}
+	if must("prune") != "Pruned 1 items\n" {
 		t.Fatal("missing retired item or incorrect prune count")
 	}
 	if _, err := run("inspect", id); err == nil {

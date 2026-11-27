@@ -127,18 +127,18 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 				return memoryJSON(out, rows)
 			}
 			tab := memoryTable(out)
-			fmt.Fprintln(tab, "ID\tTARGET\tENVIRONMENT\tKIND\tSTATUS\tTRUST\tASSESSMENT\tBODY")
+			fmt.Fprintln(tab, "ID\tTARGET\tENVIRONMENT\tKIND\tSTATUS\tTRUST\tRECALL\tBODY")
 			for _, i := range rows {
-				assessment := i.Reason
+				recall := "excluded from recall"
 				if i.Live {
-					assessment = "live"
+					recall = "eligible for recall"
 				}
 				body := []rune(safeLine(i.Body))
 				if len(body) > 100 {
 					body = append(body[:100], '…')
 				}
 				fmt.Fprintf(tab, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%q\n",
-					i.ID, i.TargetID, i.Environment, i.Kind, i.EffectiveStatus, i.EffectiveTrust, assessment, string(body))
+					i.ID, i.TargetID, i.Environment, i.Kind, i.Status, i.Trust, recall, string(body))
 			}
 			return tab.Flush()
 		})
