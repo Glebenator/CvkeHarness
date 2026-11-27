@@ -799,6 +799,9 @@ func (t *packageManageTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 		return Result{}, err
 	}
 	if a.Action == "plan" {
+		if t.cfg.Mode == config.SandboxRequired && !grantRequired(ctx) {
+			return Result{}, t.refusal("the " + a.Manager + " dry run runs unconfined, and with the sandbox required it runs only with an operator approval")
+		}
 		if _, err := t.precheck(ctx, a); err != nil {
 			return Result{}, err
 		}

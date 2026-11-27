@@ -101,6 +101,9 @@ func TestPackagePlanUnderRequiredSandboxRunsOnlyAfterApproval(t *testing.T) {
 	if v := newFakeCronAuthority(t, sp.ProfileReasonable).Policy().Evaluate(effects); v.Decision != sp.DecisionAsk {
 		t.Fatalf("plan decision under reasonable = %s, want ask", v.Decision)
 	}
+	if _, err := f.tool.Run(t.Context(), raw); err == nil || f.calls(t) != "" {
+		t.Fatalf("an unapproved plan under a required sandbox = %v, calls %s", err, f.calls(t))
+	}
 	res, err := f.tool.Run(WithGrantRequired(t.Context()), raw)
 	if err != nil || !strings.Contains(res.Output, "jq") || strings.Count(f.calls(t), "apt-get\t-s\t") != 1 {
 		t.Fatalf("approved plan = %+v, %v, calls %s", res, err, f.calls(t))

@@ -49,7 +49,7 @@ esac
 			GOOS: "linux", Host: f.opts.Host, TrustedPath: []string{filepath.Join(f.home, "bin")}, SudoArgv: fakeElevation,
 		})
 		f.register(t, pkg)
-		return pkg.Name(), []string{`{"action":"plan","manager":"apt","packages":["jq"]}`},
+		return pkg.Name(), nil,
 			func(string) string { return `{"action":"remove","manager":"apt","packages":["jq"]}` },
 			func() bool { return exists(removed) }
 	}},
