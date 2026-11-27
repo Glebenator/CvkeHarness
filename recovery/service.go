@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -45,6 +46,17 @@ import (
 // world-writable, and certificate files must not be group- or
 // world-writable. Let's Encrypt's live/ entries are symlinks into
 // archive/, so list both (or /etc/letsencrypt itself).
+//
+// trusted_owners names up to 8 further accounts (user names or numeric
+// uids) that may own the directories of upstream_sockets and
+// content_directories, for the common setups where the web or application
+// user owns them: php-fpm's /run/php is owned by www-data, a deploy user
+// owns /srv/www. Such an owner can rename or replace entries in its
+// directories, so list only accounts whose sockets and content NGINX is
+// meant to serve. It never applies to certificate or log directories, and
+// a group- or world-writable directory is still refused. Names are looked
+// up each time a plan is prepared and verified (a uid always resolves; a
+// name the host cannot resolve refuses the reference).
 type NGINXService struct {
 	ResourceLimits NGINXResourceLimits `json:"resource_limits,omitzero" yaml:"resource_limits,omitempty"`
 	Name           string              `json:"name" yaml:"name"`
@@ -61,6 +73,7 @@ type NGINXService struct {
 	ContentDirectories     []string `json:"content_directories,omitempty" yaml:"content_directories,omitempty"`
 	LogDirectories         []string `json:"log_directories,omitempty" yaml:"log_directories,omitempty"`
 	UpstreamSockets        []string `json:"upstream_sockets,omitempty" yaml:"upstream_sockets,omitempty"`
+	TrustedOwners          []string `json:"trusted_owners,omitempty" yaml:"trusted_owners,omitempty"`
 }
 
 // same compares two service configurations as they are bound into plans
@@ -223,8 +236,22 @@ func (s NGINXService) validateReferences() error {
 			return fmt.Errorf("upstream socket %s is a container engine socket", p)
 		}
 	}
+	if len(s.TrustedOwners) > 8 {
+		return fmt.Errorf("at most 8 trusted_owners")
+	}
+	for i, o := range s.TrustedOwners {
+		if !trustedOwnerName.MatchString(o) {
+			return fmt.Errorf("trusted_owners entry %q must be a user name or a numeric uid", o)
+		}
+		if slices.Contains(s.TrustedOwners[:i], o) {
+			return fmt.Errorf("trusted_owners lists %s twice", o)
+		}
+	}
 	return nil
 }
+
+// trustedOwnerName is a POSIX-style user name or a decimal uid.
+var trustedOwnerName = regexp.MustCompile(`^([a-z_][a-z0-9_.-]{0,31}\$?|[0-9]{1,10})$`)
 
 // engineSocket recognizes container engine API sockets, which grant root on
 // the host to whoever can write to them.

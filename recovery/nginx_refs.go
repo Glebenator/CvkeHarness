@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -43,6 +45,29 @@ type ServiceReference struct {
 // referenceOwnerOK reports a directory owner the executor trusts: root or
 // the executor's own account. Anyone else could rename entries inside.
 var referenceOwnerOK = func(uid uint32) bool { return uid == 0 || int64(uid) == int64(os.Geteuid()) }
+
+// trustedOwnerUIDs resolves a service's trusted_owners (see NGINXService)
+// to uids. A name the host cannot resolve is an error: the reference it
+// would admit is refused rather than silently judged without it.
+func trustedOwnerUIDs(owners []string) (map[uint32]bool, error) {
+	uids := map[uint32]bool{}
+	for _, o := range owners {
+		id := o
+		if _, err := strconv.ParseUint(o, 10, 32); err != nil {
+			u, err := user.Lookup(o)
+			if err != nil {
+				return nil, fmt.Errorf("trusted owner %s cannot be resolved on this host: %w", o, err)
+			}
+			id = u.Uid
+		}
+		n, err := strconv.ParseUint(id, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("trusted owner %s has no numeric uid", o)
+		}
+		uids[uint32(n)] = true
+	}
+	return uids, nil
+}
 
 // resolveReferences resolves refs (deduplicated, in a stable order) and
 // verifies each one; see resolveReference.
@@ -94,7 +119,9 @@ func verifyReferences(s NGINXService, refs []ServiceReference) error {
 //     such as Let's Encrypt's live/ -> archive/ is followed but may not
 //     leave the allowed directories;
 //   - every directory from that allowed directory down to the reference to
-//     be owned by root or the executor and not group- or world-writable;
+//     be owned by root or the executor (or, for sockets and content, an
+//     account in the service's trusted_owners) and not group- or
+//     world-writable;
 //   - certificates to be existing regular files that are not group- or
 //     world-writable, content to be an existing directory, a log to be a
 //     regular file or not exist yet, a socket to be a socket or not exist
@@ -178,7 +205,13 @@ func resolveReference(s NGINXService, r nginxRef) (ServiceReference, error) {
 	if r.Kind == refCertificate {
 		last = filepath.Dir(anchor)
 	}
-	if err := trustedTree(root, last); err != nil {
+	var extra map[uint32]bool
+	if r.Kind == refSocket || r.Kind == refContent {
+		if extra, err = trustedOwnerUIDs(s.TrustedOwners); err != nil {
+			return ServiceReference{}, fmt.Errorf("NGINX %s %s: %w", r.Kind, r.Path, err)
+		}
+	}
+	if err := trustedTree(root, last, extra); err != nil {
 		return ServiceReference{}, fmt.Errorf("NGINX %s %s: %w", r.Kind, r.Path, err)
 	}
 	ai, err := os.Lstat(anchor)
@@ -213,8 +246,9 @@ func resolveLeaf(p string) (string, os.FileInfo, error) {
 
 // trustedTree requires every directory from root down to last (both
 // resolved, last inside or equal to root) to be a real directory owned by
-// root or the executor and not group- or world-writable.
-func trustedTree(root, last string) error {
+// root, the executor or an extra trusted uid, and not group- or
+// world-writable.
+func trustedTree(root, last string, extra map[uint32]bool) error {
 	if !within(last, root) {
 		return fmt.Errorf("%s is outside %s", last, root)
 	}
@@ -234,8 +268,8 @@ func trustedTree(root, last string) error {
 		if !fi.IsDir() {
 			return fmt.Errorf("%s is not a directory", d)
 		}
-		if uid, ok := ownerOf(fi); !ok || !referenceOwnerOK(uid) {
-			return fmt.Errorf("directory %s is owned by uid %d, neither root nor the executor", d, uid)
+		if uid, ok := ownerOf(fi); !ok || !(referenceOwnerOK(uid) || extra[uid]) {
+			return fmt.Errorf("directory %s is owned by uid %d, neither root, the executor nor a trusted owner of the service", d, uid)
 		}
 		if fi.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("directory %s is group- or world-writable", d)

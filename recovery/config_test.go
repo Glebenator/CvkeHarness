@@ -56,12 +56,17 @@ func TestConfigValidatedWhenDecoded(t *testing.T) {
 		"health address":        {"http://127.0.0.1:8080/health", "http://10.0.0.1:8080/health"},
 		"content overlap":       {"content_directories: [/srv/www]", "content_directories: [/srv/nginx]"},
 		"fleet limits":          {"max_hosts: 2", "max_hosts: 99"},
+		"trusted owner":         {"content_directories: [/srv/www]", "content_directories: [/srv/www]\n      trusted_owners: [\"www data\"]"},
 	} {
 		_, err := decodeDocument(t, strings.Replace(validSection, edit[0], edit[1], 1))
 		var ce *ConfigError
 		if !errors.As(err, &ce) || ce.Line != 2 {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	if cfg, err := decodeDocument(t, strings.Replace(validSection, "content_directories: [/srv/www]", "content_directories: [/srv/www]\n      trusted_owners: [www-data, \"33\"]", 1)); err != nil ||
+		strings.Join(cfg.Services[0].TrustedOwners, ",") != "www-data,33" {
+		t.Fatalf("trusted_owners: %+v %v", cfg, err)
 	}
 	_, err = decodeDocument(t, strings.Replace(validSection, "max_files: 10", "max_files: 10\n  unknown_budget: 1", 1))
 	var typeErr *yaml.TypeError

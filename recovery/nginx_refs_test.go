@@ -4,7 +4,9 @@ package recovery
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -183,6 +185,74 @@ func TestNGINXConfigCollectsReferences(t *testing.T) {
 	for r := range want {
 		if !got[r] {
 			t.Errorf("missing reference %+v in %+v", r, cfg.refs)
+		}
+	}
+}
+
+// trusted_owners (U12) lets a socket or content directory be owned by an
+// operator-named account (php-fpm's /run/php is owned by www-data); it
+// never widens certificate or log directories, and writability is still
+// refused.
+func TestNGINXTrustedOwnersForSocketAndContentDirectories(t *testing.T) {
+	l := newRefLab(t)
+	mustWrite(t, filepath.Join(l.content, "site", "index.html"), "x", 0o644)
+	mustWrite(t, filepath.Join(l.live, "cert.pem"), "cert", 0o644)
+	saved := referenceOwnerOK
+	referenceOwnerOK = func(uint32) bool { return false } // every directory is "someone else's"
+	defer func() { referenceOwnerOK = saved }()
+	content := nginxRef{refContent, filepath.Join(l.content, "site")}
+	socket := nginxRef{refSocket, filepath.Join(l.sockets, "app.sock")}
+	cert := nginxRef{refCertificate, filepath.Join(l.live, "cert.pem")}
+	logRef := nginxRef{refLog, filepath.Join(l.logs, "access.log")}
+	for _, r := range []nginxRef{content, socket, cert, logRef} {
+		if _, err := resolveReferences(l.s, []nginxRef{r}); err == nil || !strings.Contains(err.Error(), "owned by") {
+			t.Fatalf("%s without trusted_owners: %v", r.Kind, err)
+		}
+	}
+	owners := [][]string{{strconv.Itoa(os.Geteuid())}}
+	if u, err := user.Current(); err == nil && u.Uid == strconv.Itoa(os.Geteuid()) {
+		if _, err := user.Lookup(u.Username); err == nil {
+			owners = append(owners, []string{u.Username})
+		}
+	}
+	for _, o := range owners {
+		s := l.s
+		s.TrustedOwners = o
+		valid := testNGINXService()
+		valid.TrustedOwners = o
+		if err := valid.validate(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := resolveReferences(s, []nginxRef{content, socket}); err != nil {
+			t.Fatalf("trusted_owners %v: %v", o, err)
+		}
+		for _, r := range []nginxRef{cert, logRef} {
+			if _, err := resolveReferences(s, []nginxRef{r}); err == nil || !strings.Contains(err.Error(), "owned by") {
+				t.Fatalf("trusted_owners %v widened %s directories: %v", o, r.Kind, err)
+			}
+		}
+	}
+	s := l.s
+	s.TrustedOwners = []string{strconv.Itoa(os.Geteuid())}
+	open := filepath.Join(l.content, "open")
+	if err := os.Mkdir(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveReferences(s, []nginxRef{{refContent, open}}); err == nil || !strings.Contains(err.Error(), "writable") {
+		t.Fatalf("a world-writable trusted-owner directory: %v", err)
+	}
+	s.TrustedOwners = []string{"no-such-user-cvke"}
+	if _, err := resolveReferences(s, []nginxRef{content}); err == nil || !strings.Contains(err.Error(), "trusted owner no-such-user-cvke") {
+		t.Fatalf("unknown trusted owner: %v", err)
+	}
+	for _, bad := range [][]string{{"Bad Name"}, {"-1"}, {"www-data", "www-data"}, {""}, {"a", "b", "c", "d", "e", "f", "g", "h", "i"}} {
+		valid := testNGINXService()
+		valid.TrustedOwners = bad
+		if err := valid.validate(); err == nil {
+			t.Errorf("trusted_owners %q accepted", bad)
 		}
 	}
 }

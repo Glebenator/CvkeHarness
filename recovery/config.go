@@ -184,6 +184,7 @@ func cloneServices(in []NGINXService) []NGINXService {
 		out[i].ContentDirectories = slices.Clone(in[i].ContentDirectories)
 		out[i].LogDirectories = slices.Clone(in[i].LogDirectories)
 		out[i].UpstreamSockets = slices.Clone(in[i].UpstreamSockets)
+		out[i].TrustedOwners = slices.Clone(in[i].TrustedOwners)
 	}
 	return out
 }
