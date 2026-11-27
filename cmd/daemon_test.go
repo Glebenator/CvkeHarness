@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -419,5 +420,23 @@ func TestJobsRunNowRefusesStalePinsAndTogglesReport(t *testing.T) {
 	}
 	if code, out, errOut := runRootCmd(t, "jobs", "remove", id); code != 0 || strings.TrimSpace(out) != "Removed nightly and its run history." {
 		t.Fatalf("jobs remove exited %d: %q %s", code, out, errOut)
+	}
+}
+
+// n6: launchd does not inherit the shell environment; daemon unit says so
+// for every env:// key, on stderr so the plist on stdout stays clean.
+func TestDaemonUnitWarnsLaunchdDropsEnvKeys(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd unit is macOS-only")
+	}
+	srv := httptest.NewServer(&fakeChat{})
+	defer srv.Close()
+	setupRunHome(t, srv, "")
+	code, out, errOut := runRootCmd(t, "daemon", "unit")
+	if code != 0 || !strings.HasPrefix(out, "<?xml") || strings.Contains(out, "Warning") {
+		t.Fatalf("daemon unit exited %d: %s %s", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "launchd does not pass your shell environment") || !strings.Contains(errOut, "CVKE_RUN_TEST_KEY") {
+		t.Fatalf("missing launchd env:// warning: %q", errOut)
 	}
 }

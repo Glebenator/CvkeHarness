@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/glebenator/cvkeharness/config"
 )
 
 func newDaemonUnitCmd() *cobra.Command {
@@ -36,6 +38,7 @@ func newDaemonUnitCmd() *cobra.Command {
 					return usageError("the home directory path cannot be printed safely in a plist")
 				}
 				_, err = fmt.Fprint(c.OutOrStdout(), launchdUnit(binary, home))
+				warnLaunchdEnv(c)
 			}
 			return err
 		},
@@ -91,4 +94,21 @@ func launchdUnit(binary, home string) string {
   <key>HardResourceLimits</key><dict><key>Core</key><integer>0</integer></dict>
 </dict></plist>
 `, escape(binary), escape(home))
+}
+
+// warnLaunchdEnv tells the operator that launchd starts the daemon without
+// their shell environment, so env:// secret references resolve to nothing.
+func warnLaunchdEnv(c *cobra.Command) {
+	cfg, err := config.Load()
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, name := range cfg.ReferencedEnvVars() {
+		names = append(names, safeLine(name))
+	}
+	if len(names) > 0 {
+		fmt.Fprintf(c.ErrOrStderr(), "Warning: launchd does not pass your shell environment to the daemon, so env:// keys (%s) will be unset. Use keychain:// or file:// references in config.yaml for the daemon.\n",
+			strings.Join(names, ", "))
+	}
 }
