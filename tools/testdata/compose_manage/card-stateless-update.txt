@@ -5,7 +5,8 @@ Target:        lab1 · unknown env (unverified)
 Reversibility: Recoverable (snapshotted / journaled for rollback)
 Undo:          On failure the prior images are restored from the journal, new containers are removed
                and newly started ones stopped.
-Action:        compose_manage — Update shop/web to the reviewed image digest.
+Action:        compose_manage — Update shop/web to the reviewed image digest. web mounts host path
+               /srv/shop/conf (read-only).
 Plan SHA-256:  <reviewed digest>
 
 Changes:

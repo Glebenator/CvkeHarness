@@ -120,6 +120,7 @@ func (t *composeManageTool) source(a composeManageArgs) (*composeSource, error) 
 		}
 	}
 	doc := in.file(".", src.raw, 0)
+	src.raw = in.rebasePaths(filepath.Base(src.file), ".", src.raw)
 	if len(in.bad) > 0 {
 		slices.Sort(in.bad)
 		return nil, composeRefusal(src.dir, "the compose project cannot be resolved safely: "+strings.Join(slices.Compact(in.bad), "; "), errComposeRefused)
@@ -239,6 +240,8 @@ func (in *composeInspect) compose(owner, base string, p any, depth int) {
 	if !ok || data == nil {
 		return
 	}
+	ref := len(in.src.refs) - 1
+	in.src.refs[ref].data = in.rebasePaths(rel, filepath.Dir(rel), data)
 	if depth+1 > composeMaxDepth {
 		in.refuse("%s: %s nests compose files more than %d deep", owner, rel, composeMaxDepth)
 		return

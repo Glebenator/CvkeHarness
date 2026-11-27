@@ -240,6 +240,7 @@ type composeServicePlan struct {
 	Changing    bool
 	Stateful    bool
 	Writable    []string
+	Binds       []string
 	health      bool
 }
 
@@ -376,6 +377,9 @@ func (t *composeManageTool) plan(ctx context.Context, raw json.RawMessage) (_ *c
 		for _, v := range svc.Volumes {
 			if (v.Type == "volume" || v.Type == "bind") && !v.ReadOnly {
 				sp.Writable = append(sp.Writable, cmp.Or(v.Source, "anonymous volume"))
+			}
+			if v.Type == "bind" {
+				sp.Binds = append(sp.Binds, v.Source+map[bool]string{true: " (read-only)", false: " (read-write)"}[v.ReadOnly])
 			}
 		}
 		running := cur.State == "running" || cur.State == "restarting"
@@ -603,6 +607,9 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 		}
 		changes = append(changes, approval.Change{Kind: approval.ChangeContainer, Subject: p.project + "/" + s.Name, Action: s.Action,
 			Before: before, After: after, Stateful: s.Stateful && a.Action == "up"})
+		if len(s.Binds) > 0 && (a.Action == "up" || a.Action == "plan") {
+			notes = append(notes, fmt.Sprintf("%s mounts host %s %s", s.Name, map[bool]string{true: "path", false: "paths"}[len(s.Binds) == 1], strings.Join(s.Binds, ", ")))
+		}
 		switch {
 		case s.Stateful:
 			notes = append(notes, fmt.Sprintf("%s has writable data volume %s; %s", s.Name, strings.Join(s.Writable, ", "),
@@ -1002,6 +1009,9 @@ func planText(p *composePlan) string {
 		}
 		if s.Stateful {
 			fmt.Fprintf(&b, " [stateful: writable %s; halt-and-notify on failure unless rollback_stateful]", strings.Join(s.Writable, ", "))
+		}
+		if len(s.Binds) > 0 {
+			fmt.Fprintf(&b, " [host mounts: %s]", strings.Join(s.Binds, ", "))
 		}
 		b.WriteByte('\n')
 	}
