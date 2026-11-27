@@ -404,3 +404,26 @@ func TestPlainEnvironmentDetection(t *testing.T) {
 		}
 	})
 }
+
+// I5: a refused call with a long summary still shows its outcome at 60
+// columns; the status leads the row, so clipping takes the summary instead.
+func TestToolRowKeepsStatusWhenClipped(t *testing.T) {
+	th := plainTheme()
+	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 60, Height: 20})
+	path := "touch /private/var/folders/y1/m5v9ft3n0r1_3cdtttc40cxh0000gn/T/work/newfile"
+	tool := &agent.ToolEvent{CallID: "c1", Name: "shell", Summary: path, Confinement: "confined", Decision: "allow"}
+	s.Chat().ApplyEvent(agent.Event{Kind: agent.EventToolStarted, Tool: tool})
+	done := *tool
+	done.Status, done.Detail = agent.ToolRefused, "write outside the working directory"
+	s.Chat().ApplyEvent(agent.Event{Kind: agent.EventToolFinished, Tool: &done})
+	frame := s.View()
+	for _, line := range strings.Split(frame, "\n") {
+		if strings.Contains(line, "shell") {
+			if !strings.Contains(line, "▸ [+] ✗ refused · shell") {
+				t.Fatalf("tool row hides its status: %q", line)
+			}
+			return
+		}
+	}
+	t.Fatalf("no tool row in frame:\n%s", frame)
+}

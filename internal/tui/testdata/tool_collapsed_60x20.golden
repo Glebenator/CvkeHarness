@@ -4,7 +4,7 @@
  You
    Check files in /etc/nginx
 
- ▸ [+] → shell: ls -la /etc/nginx (confined) · ✓ 42 lines
+ ▸ [+] ✓ · shell (confined): ls -la /etc/nginx · 42 lines
 
  Assistant
    Found 42 entries in /etc/nginx.

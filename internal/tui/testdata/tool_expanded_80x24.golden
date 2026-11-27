@@ -3,7 +3,7 @@
  You
    Check files in /etc/nginx
 
- ▸ [-] → shell: ls -la /etc/nginx (confined) · ✓ 42 lines (truncated) [untrust…
+ ▸ [-] ✓ · shell (confined): ls -la /etc/nginx · 42 lines (truncated) [untrust…
      Summary: ls -la /etc/nginx
      Confinement: confined
      Decision: allow

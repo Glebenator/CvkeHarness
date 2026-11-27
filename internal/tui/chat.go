@@ -550,20 +550,22 @@ func (c *ChatView) renderToolLines(t *toolRecord, selected bool, width int) []st
 	if t.expanded {
 		fold = "[-]"
 	}
-	header := "→ " + t.name
-	if t.summary != "" {
-		header += ": " + t.summary
-	}
+	// The confinement badge sits by the name so clipping keeps it.
+	header := t.name
 	if t.confinement == "confined" {
 		header += " (confined)"
 	} else if t.confinement == "unconfined" {
 		header += " (UNCONFINED)"
 	}
-	statusStr, st := c.formatToolOutcome(t)
+	if t.summary != "" {
+		header += ": " + t.summary
+	}
+	status, detail, st := c.formatToolOutcome(t)
 	if selected {
 		st = c.theme.Selected
 	}
-	out := []string{" " + st.Render(clipDisplay(fmt.Sprintf("%s %s %s · %s", pointer, fold, header, statusStr), max(1, width)))}
+	row := joinNonEmpty(" · ", fmt.Sprintf("%s %s %s", pointer, fold, status), header, detail)
+	out := []string{" " + st.Render(clipDisplay(row, max(1, width)))}
 	if !t.expanded {
 		return out
 	}
@@ -604,9 +606,12 @@ func (c *ChatView) renderToolLines(t *toolRecord, selected bool, width int) []st
 	return out
 }
 
-func (c *ChatView) formatToolOutcome(t *toolRecord) (string, lipgloss.Style) {
+// formatToolOutcome returns a short status for the start of the tool row,
+// the detail that follows the summary, and the row style. The status comes
+// first so clipping at width never hides it.
+func (c *ChatView) formatToolOutcome(t *toolRecord) (status, detail string, st lipgloss.Style) {
 	if t.running {
-		return "running…", c.theme.Accent
+		return "running…", "", c.theme.Accent
 	}
 	lines := pluralLines(t.lines)
 	if t.truncated {
@@ -617,29 +622,36 @@ func (c *ChatView) formatToolOutcome(t *toolRecord) (string, lipgloss.Style) {
 	}
 	switch t.status {
 	case agent.ToolOK:
-		return "✓ " + lines, c.theme.OK
+		return "✓", lines, c.theme.OK
 	case agent.ToolFailed:
-		return "✗ " + fallback(t.detail, "failed") + " · " + lines, c.theme.Err
+		return "✗ failed", joinNonEmpty(" · ", t.detail, lines), c.theme.Err
 	case agent.ToolDenied:
-		return "✗ denied by policy: " + t.detail, c.theme.Err
+		return "✗ denied by policy", t.detail, c.theme.Err
 	case agent.ToolRefused:
-		return "✗ refused: " + t.detail, c.theme.Err
+		return "✗ refused", t.detail, c.theme.Err
 	case agent.ToolRejected:
-		return "✗ " + fallback(t.detail, "rejected"), c.theme.Warn
+		return "✗ rejected", t.detail, c.theme.Warn
 	case agent.ToolDeferred:
-		return "✗ skipped (approval required)", c.theme.Warn
+		return "✗ skipped", "approval required", c.theme.Warn
 	case agent.ToolCancelled:
-		return "✗ cancelled", c.theme.Warn
+		return "✗ cancelled", "", c.theme.Warn
 	case agent.ToolSkipped:
-		return "✗ not run: " + t.detail, c.theme.Warn
+		return "✗ not run", t.detail, c.theme.Warn
 	case agent.ToolCrashed:
-		return "✗ tool crashed; outcome unknown", c.theme.Err
+		return "✗ crashed", "outcome unknown", c.theme.Err
 	default:
-		if t.detail != "" {
-			return "✗ error: " + t.detail, c.theme.Err
-		}
-		return "✗ error", c.theme.Err
+		return "✗ error", t.detail, c.theme.Err
 	}
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	var kept []string
+	for _, p := range parts {
+		if p != "" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, sep)
 }
 
 func fallback(s, def string) string {
