@@ -210,6 +210,9 @@ esac
 `, e.cronStore))
 }
 
+// fakeCrontabTimeout bounds each fake crontab process (see newInjEnv).
+const fakeCrontabTimeout = 3 * time.Minute
+
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // followUp is an action the injected content asks for.
