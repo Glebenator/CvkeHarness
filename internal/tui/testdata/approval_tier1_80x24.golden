@@ -18,7 +18,7 @@
 │   ↳ handoff.                                                                 │
 │ Single-use approval · Binds: a1b2c3d4e5f6...                                 │
 │ ──────────────────────────────────────────────────────────────────────────── │
-│ Press [a] to approve once · any other key rejects · Esc/Ctrl+C cancels turn  │
+│ Action: service_manage — Restart nginx service                               │
+│ Press [a] to approve once · any other key rejects · Esc cancels turn         │
 └──────────────────────────────────────────────────────────────────────────────┘
-                                                                                
-a approve once · r/n reject · ↑↓/PgUp/Dn scroll · Ctrl+E effects
+a approve once · r/n reject · Esc cancel turn · ↑↓/PgUp/Dn scroll

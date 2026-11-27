@@ -72,6 +72,19 @@ func sendRunes(s *tui.Shell, text string) {
 	}
 }
 
+// reviewWholeCard pages through the open approval modal until every body
+// line has been on screen, as Tier 2 approval requires.
+func reviewWholeCard(t *testing.T, s *tui.Shell) {
+	t.Helper()
+	for range 200 {
+		if !strings.Contains(s.View(), "to enable confirmation") {
+			return
+		}
+		s.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	}
+	t.Fatalf("card never reported fully reviewed:\n%s", s.View())
+}
+
 func sampleTier1Req(now time.Time) approval.Request {
 	return approval.Request{
 		ID:          "req-tier1",
@@ -370,12 +383,14 @@ func TestTier2SalientTargetMatchingAndRefusal(t *testing.T) {
 		}
 	}
 
-	// Exact target shows [matches] and Enter approves.
+	// Exact target shows [matches]; Enter approves once the whole card has
+	// been on screen.
 	s.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
 	sendRunes(s, wantTarget)
 	if frame := s.View(); !strings.Contains(frame, "[matches]") {
 		t.Fatalf("exact target did not show [matches]:\n%s", frame)
 	}
+	reviewWholeCard(t, s)
 	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
 
 	res := <-resCh
@@ -589,6 +604,7 @@ func TestTwoSequentialRequestsNoInputLeak(t *testing.T) {
 		t.Fatalf("buffered input from req1 leaked into req2:\n%s", frame2)
 	}
 	clk.Advance(tui.DefaultInputGuard)
+	reviewWholeCard(t, s)
 	sendRunes(s, target)
 	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if d := <-res2Ch; d.Outcome != approval.Approved {

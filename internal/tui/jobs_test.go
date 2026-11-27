@@ -231,6 +231,7 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 	// Clear and type exact salient target + Enter -> DecideApproval called once, entry disappears.
 	sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
 	sendRunes(s, salient)
+	reviewWholeCard(t, s)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	if s.HasModal() {
 		t.Fatalf("modal should close after Tier 2 confirmation:\n%s", s.View())

@@ -3,7 +3,6 @@
                                                                                                     
                                                                                                     
                                                                                                     
-                                                                                                    
    ┌────────────────────────────────────────────────────────────────────────────────────────────┐   
    │ APPROVAL REQUIRED — Approve once (Tier 1)                                         15m left │   
    │ Target: web-01 · staging (VERIFIED)                                                        │   
@@ -21,10 +20,11 @@
    │   │ Restarting nginx reloads the updated TLS certificate with brief worker handoff.        │   
    │ Single-use approval · Binds: a1b2c3d4e5f6...                                               │   
    │ ────────────────────────────────────────────────────────────────────────────────────────── │   
-   │ Press [a] to approve once · any other key rejects · Esc/Ctrl+C cancels turn                │   
+   │ Action: service_manage — Restart nginx service                                             │   
+   │ Press [a] to approve once · any other key rejects · Esc cancels turn                       │   
    └────────────────────────────────────────────────────────────────────────────────────────────┘   
                                                                                                     
                                                                                                     
                                                                                                     
                                                                                                     
-a approve once · r/n reject · ↑↓/PgUp/Dn scroll · Ctrl+E effects · Esc/Ctrl+C cancel turn
+a approve once · r/n reject · Esc cancel turn · ↑↓/PgUp/Dn scroll · Ctrl+E effects

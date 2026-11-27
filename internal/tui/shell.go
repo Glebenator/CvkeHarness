@@ -543,7 +543,11 @@ func (s *Shell) View() string {
 	bodyH := max(1, h-(strings.Count(statusBar, "\n")+1)-2)
 	var body string
 	if len(s.modals) > 0 {
-		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, s.modals[len(s.modals)-1].View(w, bodyH))
+		top := s.modals[len(s.modals)-1]
+		if cs, ok := top.(interface{ setChrome(w, h int) }); ok {
+			cs.setChrome(0, h-bodyH)
+		}
+		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, top.View(w, bodyH))
 	} else if v := s.views[s.activeView]; v != nil {
 		body = v.View(w, bodyH)
 	}

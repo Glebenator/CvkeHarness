@@ -4,7 +4,7 @@
    │ APPROVAL REQUIRED — Approve once (Tier 1)                                         15m left │   
    │ Target: web-01 · staging (VERIFIED)                                                        │   
    │ Reversibility: Recoverable (snapshotted / journaled for rollback)                          │   
-   │ ────────────────────────────── lines 1-19/71 · ↑↓/PgUp/PgDn ────────────────────────────── │   
+   │ ────────────────────────────── lines 1-18/71 · ↑↓/PgUp/PgDn ────────────────────────────── │   
    │ Action: file_write — Update nginx upstream headers                                         │   
    │ Reason: filesystem.write requires approval                                                 │   
    │ Changes:                                                                                   │   
@@ -23,8 +23,8 @@
    │      │ -    proxy_set_header X-Old-04 old-04;                                              │   
    │      │ +    proxy_set_header X-New-04 new-04;                                              │   
    │      │ -    proxy_set_header X-Old-05 old-05;                                              │   
-   │      │ +    proxy_set_header X-New-05 new-05;                                              │   
    │ ────────────────────────────────────────────────────────────────────────────────────────── │   
-   │ Press [a] to approve once · any other key rejects · Esc/Ctrl+C cancels turn                │   
+   │ Action: file_write — Update nginx upstream headers                                         │   
+   │ Press [a] to approve once · any other key rejects · Esc cancels turn                       │   
    └────────────────────────────────────────────────────────────────────────────────────────────┘   
-a approve once · r/n reject · ↑↓/PgUp/Dn scroll · Ctrl+E effects · Esc/Ctrl+C cancel turn
+a approve once · r/n reject · Esc cancel turn · ↑↓/PgUp/Dn scroll · Ctrl+E effects

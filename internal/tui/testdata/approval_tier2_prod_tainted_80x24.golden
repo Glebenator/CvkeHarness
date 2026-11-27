@@ -8,17 +8,17 @@
 ║ Reversibility: Irreversible (cannot be undone)                               ║
 ║ Why Tier 2: PROD target, tainted session, stateful change, irreversible      ║
 ║   │ action                                                                   ║
-║ ─────────────────────── lines 1-7/20 · ↑↓/PgUp/PgDn ──────────────────────── ║
+║ ─────────────────────── lines 1-6/24 · ↑↓/PgUp/PgDn ──────────────────────── ║
 ║ Action: compose_manage — Recreate postgres container with updated image      ║
 ║ Reason: container.compose_manage touches stateful volume on PROD target      ║
-║ Targets: postgres-primary (re-type), /srv/db/compose.yml                     ║
-║ Command:                                                                     ║
-║   │ docker compose -f /srv/db/compose.yml up -d --force-recreate postgres    ║
-║ Changes:                                                                     ║
-║   1. [container] recreate postgres-primary (STATEFUL)                        ║
+║ Targets (2, highest risk first):                                             ║
+║   1. postgres-primary (re-type)                                              ║
+║   2. /srv/db/compose.yml                                                     ║
+║ Tainted by (1):                                                              ║
 ║ ──────────────────────────────────────────────────────────────────────────── ║
-║ Type to confirm: postgres-primary (+1 other target)                          ║
+║ Action: compose_manage — Recreate postgres container with updated image      ║
+║ Type to confirm: postgres-primary (+1 other target — scroll to review)       ║
 ║ > _  [does not match yet]                                                    ║
-║ Enter to confirm · Ctrl+R rejects action · Esc/Ctrl+C cancels turn           ║
+║ Scroll to the end to enable confirmation · Ctrl+R rejects                    ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
-Enter confirm · Ctrl+R reject · ↑↓/PgUp/Dn scroll · Ctrl+E effects
+Enter confirm · Ctrl+R reject · Esc cancel turn · ↑↓/PgUp/Dn scroll

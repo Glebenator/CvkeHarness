@@ -4,7 +4,7 @@
 │ APPROVAL REQUIRED — Approve once (Tier 1)                           15m left │
 │ Target: web-01 · staging (VERIFIED)                                          │
 │ Reversibility: Recoverable (snapshotted / journaled for rollback)            │
-│ ─────────────────────── lines 1-13/71 · ↑↓/PgUp/PgDn ─────────────────────── │
+│ ─────────────────────── lines 1-12/71 · ↑↓/PgUp/PgDn ─────────────────────── │
 │ Action: file_write — Update nginx upstream headers                           │
 │ Reason: filesystem.write requires approval                                   │
 │ Changes:                                                                     │
@@ -17,8 +17,8 @@
 │      │ -    proxy_set_header X-Old-01 old-01;                                │
 │      │ +    proxy_set_header X-New-01 new-01;                                │
 │      │ -    proxy_set_header X-Old-02 old-02;                                │
-│      │ +    proxy_set_header X-New-02 new-02;                                │
 │ ──────────────────────────────────────────────────────────────────────────── │
-│ Press [a] to approve once · any other key rejects · Esc/Ctrl+C cancels turn  │
+│ Action: file_write — Update nginx upstream headers                           │
+│ Press [a] to approve once · any other key rejects · Esc cancels turn         │
 └──────────────────────────────────────────────────────────────────────────────┘
-a approve once · r/n reject · ↑↓/PgUp/Dn scroll · Ctrl+E effects
+a approve once · r/n reject · Esc cancel turn · ↑↓/PgUp/Dn scroll
