@@ -43,13 +43,6 @@ var (
 		"/lib", "/lib32", "/lib64", "/libx32", "/opt", "/System", "/Library", "/Applications", "/private/etc", "/private/var"}
 	composeRoots   = []string{"/home", "/Users"}
 	composeSockets = []string{"docker.sock", "podman.sock", "containerd.sock", "crio.sock", "cri-dockerd.sock"}
-	// composeStartup lists, relative to any home directory, files and trees
-	// that run code at the next login, shell or session. A mount at, above
-	// or beneath one is refused, as is the home itself. internal/shell's
-	// StartupPath covers some of them anywhere on the path as well.
-	composeStartup = []string{".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshenv", ".zprofile",
-		".zshrc", ".zlogin", ".zlogout", ".kshrc", ".cshrc", ".tcshrc", ".login", ".pam_environment", ".config/fish",
-		".config/systemd", ".config/autostart", ".local/bin", ".ssh", "Library/LaunchAgents"}
 	// composeSafeCaps are the capabilities in every engine's default set
 	// (Docker's and Podman's): re-adding one, typically after cap_drop: ALL,
 	// never grants more than a default container has.
@@ -590,7 +583,7 @@ func (t *composeManageTool) hostCritical(src string) bool {
 			return true
 		}
 		for _, home := range homes {
-			for _, entry := range composeStartup {
+			for _, entry := range shell.StartupEntries() {
 				if c := filepath.Join(home, entry); within(c) || above(c) {
 					return true
 				}

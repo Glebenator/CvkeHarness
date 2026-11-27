@@ -40,22 +40,41 @@ func rawPath(name string) bool {
 	return under(k, "/dev") || under(k, "/private/dev")
 }
 
-// StartupPath reports a shell startup file (~/.bashrc, ~/.zshrc,
-// ~/.profile, ~/.zshenv, ...), user systemd units, ~/.local/bin, or
-// anything under a .git directory (config, hooks). The classifier treats
-// reading and writing them alike, as credential access, while
-// filesystem.protect_critical_paths is on: they hold tokens (exported in
-// rc files, embedded in remote URLs) and run code on the operator's next
-// shell or commit. The typed read tools refuse them the same way.
+// startupEntries is the one list of shell and session startup files and
+// trees, relative to a home directory: a login or interactive shell, PAM,
+// the desktop session or launchd runs them, and OpenSSH runs a forced
+// command through the account's login shell, so a written one runs code
+// on the operator's next shell, login or connection. Entries are
+// slash-separated and compared case-folded.
+var startupEntries = []string{
+	".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
+	".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout",
+	".kshrc", ".cshrc", ".tcshrc", ".login", ".pam_environment",
+	".config/fish", ".config/systemd", ".config/autostart", ".local/bin", "Library/LaunchAgents",
+}
+
+// StartupEntries returns a copy of the startup list (see startupEntries),
+// for callers that also refuse a path above an entry in a given home
+// (compose_manage refuses a bind mount of the home itself).
+func StartupEntries() []string { return slices.Clone(startupEntries) }
+
+// StartupPath reports a path at or beneath a startup entry anywhere on the
+// path (~/.bashrc, ~/.zshrc, ~/.profile, ~/.config/systemd, ~/.local/bin,
+// ~/Library/LaunchAgents, ...; see startupEntries) or anything under a .git
+// directory (config, hooks). The classifier treats reading and writing them
+// alike, as credential access, while filesystem.protect_critical_paths is
+// on: they hold tokens (exported in rc files, embedded in remote URLs) and
+// run code on the operator's next shell or commit. The typed read tools,
+// recovery and compose_manage refuse them the same way, from this list.
 func StartupPath(name string) bool { return startupPath(name) }
 
 func startupPath(name string) bool {
 	s := "/" + strings.Trim(secrets.FoldName(filepath.ToSlash(name)), "/") + "/"
-	for _, special := range []string{
-		"/.git/", "/.bashrc/", "/.bash_profile/", "/.bash_login/", "/.zshrc/", "/.zshenv/",
-		"/.zprofile/", "/.zlogin/", "/.profile/", "/.config/systemd/user/", "/.local/bin/",
-	} {
-		if strings.Contains(s, special) {
+	if strings.Contains(s, "/.git/") {
+		return true
+	}
+	for _, entry := range startupEntries {
+		if strings.Contains(s, "/"+secrets.FoldName(entry)+"/") {
 			return true
 		}
 	}

@@ -205,21 +205,12 @@ var credentialComponents = [][]string{
 	{".local", "share", "containers", "podman", "machine"},
 }
 
-// startupComponents are the shell and session startup names refused
-// anywhere in a path in addition to internal/shell's StartupPath (the
-// shell classifier's list, shared rather than copied): a login shell, PAM
-// or the desktop session runs them, and OpenSSH runs an enrolled key's
-// forced command through the account's login shell, so a written startup
-// file would run before fleet-dispatch on the next connection.
-var startupComponents = [][]string{
-	{".bash_logout"}, {".zlogout"}, {".kshrc"}, {".cshrc"}, {".tcshrc"}, {".login"}, {".pam_environment"},
-	{".config", "fish"}, {".config", "systemd"}, {".config", "autostart"}, {"library", "launchagents"},
-}
-
-// startupPath reports a shell or session startup path.
-func startupPath(path string) bool {
-	return shell.StartupPath(path) || hasComponent(path, startupComponents)
-}
+// startupPath reports a shell or session startup path: internal/shell's
+// StartupPath, the one shared list. A login shell, PAM or the desktop
+// session runs them, and OpenSSH runs an enrolled key's forced command
+// through the account's login shell, so a written startup file would run
+// before fleet-dispatch on the next connection.
+func startupPath(path string) bool { return shell.StartupPath(path) }
 
 // ErrProtectedPath marks a refusal of a path recovery never changes
 // (errors.Is); the error text says which rule refused it.

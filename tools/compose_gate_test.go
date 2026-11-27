@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/glebenator/cvkeharness/internal/shell"
 )
 
 // The local half of the gate inspects the raw compose file and every file
@@ -171,6 +173,23 @@ func TestComposeResolveExisting(t *testing.T) {
 	tl := newComposeFake(t).tool(ComposeAllowlist{})
 	if !tl.hostCritical(filepath.Join(link, "nonexistent")) {
 		t.Fatal("a missing leaf under a symlink to /etc is not critical")
+	}
+}
+
+// Every startup entry of the shared list (shell.StartupEntries) is a
+// host-critical mount in any home, at, beneath or above it.
+func TestComposeStartupMountsUseTheSharedList(t *testing.T) {
+	f := newComposeFake(t)
+	tl := f.tool(ComposeAllowlist{})
+	for _, home := range []string{f.home, "/home/other"} {
+		for _, entry := range shell.StartupEntries() {
+			if p := filepath.Join(home, entry); !tl.hostCritical(p) || !tl.hostCritical(filepath.Join(p, "child")) {
+				t.Errorf("mount of %s is not host-critical", p)
+			}
+		}
+		if !tl.hostCritical(filepath.Join(home, ".config")) {
+			t.Errorf("mount of %s/.config (above .config/fish) is not host-critical", home)
+		}
 	}
 }
 
