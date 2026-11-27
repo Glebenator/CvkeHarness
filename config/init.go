@@ -1,3 +1,5 @@
+// Creates the initial configuration in the selected directory.
+
 package config
 
 func Init() (string, error) {

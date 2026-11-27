@@ -1,3 +1,5 @@
+// Locates the configuration directory and builds the path to the config file.
+
 package config
 
 import (

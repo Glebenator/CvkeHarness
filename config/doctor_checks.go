@@ -1,3 +1,5 @@
+// Exposes permission checks and secret resolver construction for readiness diagnostics.
+
 package config
 
 import (

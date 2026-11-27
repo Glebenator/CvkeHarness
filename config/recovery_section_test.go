@@ -1,3 +1,5 @@
+// Tests validation and deep copying of recovery settings and checks target validation.
+
 package config
 
 import (

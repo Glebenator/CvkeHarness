@@ -1,3 +1,5 @@
+// Defines scheduler settings and computes effective hourly run and token limits.
+
 package config
 
 type SchedulerConfig struct {

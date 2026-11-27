@@ -1,3 +1,5 @@
+// Tests validation and resolution of environment, file, helper, and Keychain references.
+
 package config
 
 import (

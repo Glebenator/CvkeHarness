@@ -1,3 +1,5 @@
+// Defines and validates webhook notification settings.
+
 package config
 
 import (

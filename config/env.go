@@ -1,3 +1,5 @@
+// Validates environment variable names used in configuration.
+
 package config
 
 func isValidEnvVarName(name string) bool {

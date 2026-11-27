@@ -1,3 +1,5 @@
+// Sets the trusted temporary root and supplies test directories for config fixtures.
+
 package config
 
 import (

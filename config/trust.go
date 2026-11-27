@@ -1,3 +1,5 @@
+// Opens trusted configuration directories and files and reports path validation failures.
+
 package config
 
 import (

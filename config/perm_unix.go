@@ -1,5 +1,7 @@
 //go:build unix
 
+// Checks Unix config, secret, and helper permissions and adjusts modes on verified files.
+
 package config
 
 import (

@@ -1,5 +1,7 @@
 //go:build !darwin
 
+// Reports that Keychain secret resolution is unavailable outside macOS.
+
 package config
 
 import (

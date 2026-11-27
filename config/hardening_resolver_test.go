@@ -1,3 +1,5 @@
+// Tests executable secret helpers, including permissions, environment, and timeouts.
+
 package config
 
 import (

@@ -1,3 +1,5 @@
+// Tests config loading, validation, permissions, defaults, and model resolution.
+
 package config
 
 import (

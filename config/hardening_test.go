@@ -1,3 +1,5 @@
+// Tests trusted config paths, YAML restrictions, and effective security settings.
+
 package config
 
 import (

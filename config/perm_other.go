@@ -1,5 +1,7 @@
 //go:build !unix
 
+// Supplies file and directory permission checks for non-Unix platforms.
+
 package config
 
 import (

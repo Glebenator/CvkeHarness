@@ -1,3 +1,5 @@
+// Defines the config schema and loads, validates, resolves, and saves user settings.
+
 package config
 
 import (

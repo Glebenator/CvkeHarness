@@ -1,3 +1,5 @@
+// Validates secret references and resolves them from the configured source.
+
 package config
 
 import (

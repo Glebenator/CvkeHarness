@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests resolution of a secret from the systemd credentials directory.
+
 package config
 
 import (

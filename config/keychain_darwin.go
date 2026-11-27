@@ -1,5 +1,7 @@
 //go:build darwin
 
+// Resolves a secret reference through the macOS Keychain.
+
 package config
 
 import (

@@ -1,3 +1,5 @@
+// Parses configuration YAML and checks document structure, keys, and decoding errors.
+
 package config
 
 import (

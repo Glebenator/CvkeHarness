@@ -1,5 +1,7 @@
 //go:build unix
 
+// Starts a detached sleeper for secret helper timeout tests on Unix.
+
 package config
 
 import (
