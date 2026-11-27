@@ -81,7 +81,8 @@ Ctrl-C exits).
 
 Actions that need approval are shown as an Effect Card on the terminal.
 When stdin is not a terminal, or with --unattended, they are skipped
-(nothing is queued for later yet); they are never approved automatically.`,
+and never approved automatically. To queue approvals for later review, schedule
+the prompt with "cvkeharness jobs add".`,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) > 1 {
 				return usageError("run takes at most one prompt argument (quote it); got %d", len(args))
