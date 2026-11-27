@@ -249,17 +249,27 @@ func TestCronAddRejectsBrokenConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("broken: ["), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	_, configErr := config.Load()
+	if configErr == nil {
+		t.Fatal("fixture config loaded successfully")
+	}
+	openWithoutCrontab := func(cmd *cobra.Command) (*cronRuntime, error) {
+		rt, err := defaultCronOpener(cmd)
+		if err != nil {
+			return nil, err
+		}
+		rt.closeFn()
+		return nil, errors.New("cron runtime opened with broken configuration")
+	}
 	for _, args := range [][]string{
 		{"cron", "add", "--name", "fixture", "--schedule", "@daily", "--command", "echo ready"},
 		{"cron", "list"},
 		{"cron", "show", "--line", "1"},
 	} {
-		cmd := newCronCommand(defaultCronOpener)
+		cmd := newCronCommand(openWithoutCrontab)
 		cmd.SetArgs(args[1:])
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
-		var configErr error
-		_, configErr = config.Load()
-		if err := cmd.Execute(); err == nil || configErr == nil || err.Error() != configErr.Error() {
+		if err := cmd.Execute(); err == nil || err.Error() != configErr.Error() {
 			t.Fatalf("%v returned %v, want %v", args, err, configErr)
 		}
 	}
