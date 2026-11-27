@@ -197,30 +197,17 @@ func darwinKernelVersion() string {
 }
 
 func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, error) {
-	if err := validateArgv(spec.Argv); err != nil {
-		return nil, err
-	}
 	switch spec.Tier {
 	case TierB:
 		return prepareUnconfined(ctx, spec)
 	case TierA:
+		if err := validateArgv(spec.Argv); err != nil {
+			return nil, err
+		}
 		return r.prepareTierA(ctx, spec)
 	default:
 		return nil, errors.New("sandbox: unknown tier " + string(spec.Tier))
 	}
-}
-
-// validateArgv enforces the Spec contract: Argv[0] is an absolute path
-// already resolved against the trusted PATH. A bare or relative name would
-// otherwise be looked up through the child's PATH, which may contain ".".
-func validateArgv(argv []string) error {
-	if len(argv) == 0 || argv[0] == "" {
-		return errors.New("sandbox: empty argv")
-	}
-	if !filepath.IsAbs(argv[0]) {
-		return fmt.Errorf("sandbox: argv[0] %q is not an absolute path", argv[0])
-	}
-	return nil
 }
 
 func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared, error) {
@@ -457,7 +444,8 @@ var trustStoreAllow = []string{
 	`  (subpath "/private/etc/ssl/certs")`,
 	`  (regex #"^/(opt/homebrew|usr/local)/etc/(ca-certificates|openssl(@[0-9.]+)?)/cert\.pem$")`,
 	`  (regex #"^/(opt/homebrew|usr/local)/Cellar/ca-certificates/[^/]+/share/ca-certificates/cacert\.pem$")`,
-	`  (regex #"/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")`,
+	`  (regex #"^/(opt/homebrew|usr/local)/(lib/python[0-9.]+|Cellar/(python(@[0-9.]+)?|python-certifi)/[^/]+/(lib(exec)?/python[0-9.]+|Frameworks/Python\.framework/Versions/[0-9.]+/lib/python[0-9.]+))/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")`,
+	`  (regex #"^/Library/Frameworks/Python\.framework/Versions/[0-9.]+/lib/python[0-9.]+/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")`,
 }
 
 // sbplFold makes the ASCII letters of a regex case-insensitive ([aA]); SBPL

@@ -263,6 +263,9 @@ func New(opts Options) (*Agent, error) {
 // openDump opens the prompt dump for appending. The dump holds whole
 // conversations, so it must stay private and out of the tools' reach.
 func openDump(path, workDir string, set protected.Set) (*os.File, error) {
+	if set.Home() == "" {
+		return nil, errors.New("agent: prompt dump requires a protected home directory")
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("agent: prompt dump: %w", err)

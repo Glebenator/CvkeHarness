@@ -14,6 +14,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/provider"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/tools"
@@ -590,6 +591,28 @@ func TestPromptDumpFileRules(t *testing.T) {
 	}
 	if info, err := os.Stat(fresh); err != nil || (dumpPermsEnforced() && info.Mode().Perm() != 0o600) {
 		t.Fatalf("fresh dump: %v %v", info, err)
+	}
+}
+
+func TestPromptDumpRequiresProtectedHome(t *testing.T) {
+	f := newFixture(t, fixtureConfig{}, say("hi"))
+	f.opts.Model = provider.Model{Provider: f.model, ID: "m"}
+	f.opts.PromptDumpPath = filepath.Join(t.TempDir(), "dump.jsonl")
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	empty := protected.New("")
+	for _, set := range []*protected.Set{nil, &empty} {
+		f.opts.Protected = set
+		a, err := New(f.opts)
+		if a != nil {
+			_ = a.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "home") {
+			t.Fatalf("dump accepted without a protected home: %v", err)
+		}
+	}
+	if _, err := os.Stat(f.opts.PromptDumpPath); !os.IsNotExist(err) {
+		t.Fatalf("dump path checked after creation: %v", err)
 	}
 }
 

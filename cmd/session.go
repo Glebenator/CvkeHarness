@@ -39,9 +39,6 @@ func localHostName() string {
 	return sessionHost
 }
 
-// closeWait bounds how long closing a session waits for a cancelled turn
-// to unwind before it leaves the state store to process exit (a variable
-// for tests).
 var closeWait = 5 * time.Second
 
 // newSandboxRunner is the Tier A runner (a test seam).
@@ -71,25 +68,23 @@ type session struct {
 	targetVerified bool
 }
 
-// close releases the session. A turn abandoned by a second Ctrl-C may
-// still be unwinding; the agent and the state store are closed only once
-// it has returned, and otherwise left to process exit.
 func (s *session) close() {
 	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		s.turns.Wait()
-		close(finished)
+		if s.agent != nil {
+			_ = s.agent.Close()
+		}
+		if s.store != nil {
+			_ = s.store.Close()
+		}
 	}()
+	timer := time.NewTimer(closeWait)
+	defer timer.Stop()
 	select {
 	case <-finished:
-	case <-time.After(closeWait):
-		return
-	}
-	if s.agent != nil {
-		_ = s.agent.Close()
-	}
-	if s.store != nil {
-		_ = s.store.Close()
+	case <-timer.C:
 	}
 }
 

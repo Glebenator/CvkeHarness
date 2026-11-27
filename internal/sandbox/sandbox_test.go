@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"os"
-	"runtime"
 	"testing"
 )
 
 func TestDefaultRunnerNeverSilentlyRunsTierAUnconfined(t *testing.T) {
+	argv0, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := Default()
 	status := r.Status()
-	prep, err := r.Prepare(context.Background(), Spec{Tier: TierA, Argv: []string{"/bin/true"}})
+	prep, err := r.Prepare(context.Background(), Spec{Tier: TierA, Argv: []string{argv0}})
 	if prep != nil {
 		tmp := prep.TempDir
 		prep.Cleanup()
@@ -36,12 +39,7 @@ func TestPrepareRejectsUnknownTierAndEmptyArgv(t *testing.T) {
 	}
 }
 
-// The Spec contract says Argv[0] is absolute; a relative name would be
-// resolved against the child's PATH, which may contain ".".
 func TestPrepareRejectsRelativeArgv0(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
-		t.Skip("enforced by the darwin and windows runners")
-	}
 	r := Default()
 	for _, tier := range []Tier{TierA, TierB} {
 		for _, argv0 := range []string{"cat", "./cat", `bin\cat.exe`} {
@@ -55,6 +53,15 @@ func TestPrepareRejectsRelativeArgv0(t *testing.T) {
 			if errors.Is(err, ErrUnavailable) {
 				t.Fatalf("tier %s returned ErrUnavailable before rejecting %q", tier, argv0)
 			}
+		}
+	}
+}
+
+func TestPrepareUnconfinedRejectsInvalidExecutable(t *testing.T) {
+	for _, argv0 := range []string{"", "cat", "./cat"} {
+		if prep, err := prepareUnconfined(t.Context(), Spec{Tier: TierB, Argv: []string{argv0}}); err == nil {
+			prep.Cleanup()
+			t.Errorf("accepted argv[0] %q", argv0)
 		}
 	}
 }

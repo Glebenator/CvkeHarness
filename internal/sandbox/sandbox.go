@@ -3,7 +3,9 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 )
 
@@ -100,13 +102,23 @@ func Default() Runner { return platformRunner{} }
 // prepareUnconfined builds a Tier B command. Process hygiene is applied by
 // the caller (S1-10).
 func prepareUnconfined(ctx context.Context, spec Spec) (*Prepared, error) {
-	if len(spec.Argv) == 0 {
-		return nil, errors.New("sandbox: empty argv")
+	if err := validateArgv(spec.Argv); err != nil {
+		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
 	cmd.Dir = spec.Dir
 	cmd.Env = append([]string{}, spec.Env...)
 	return &Prepared{Cmd: cmd, Cleanup: func() {}}, nil
+}
+
+func validateArgv(argv []string) error {
+	if len(argv) == 0 || argv[0] == "" {
+		return errors.New("sandbox: empty argv")
+	}
+	if !filepath.IsAbs(argv[0]) {
+		return fmt.Errorf("sandbox: argv[0] %q is not an absolute path", argv[0])
+	}
+	return nil
 }
 
 // prepareStub is shared by platform stubs that have no Tier A mechanism yet.
@@ -115,6 +127,9 @@ func prepareStub(ctx context.Context, spec Spec) (*Prepared, error) {
 	case TierB:
 		return prepareUnconfined(ctx, spec)
 	case TierA:
+		if err := validateArgv(spec.Argv); err != nil {
+			return nil, err
+		}
 		return nil, ErrUnavailable
 	default:
 		return nil, errors.New("sandbox: unknown tier " + string(spec.Tier))

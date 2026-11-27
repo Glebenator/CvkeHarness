@@ -70,11 +70,6 @@ func withPromptActiveHook(f func()) CLIOption {
 //     written, pending terminal input is flushed (tcflush TCIFLUSH on Linux,
 //     TIOCFLUSH on macOS, FlushConsoleInputBuffer on Windows). If the flush
 //     fails the request is rejected.
-//   - A prompt that is cancelled leaves no read pending that could consume
-//     the next prompt's keystrokes: on Linux and macOS terminal reads only
-//     happen once select(2) reports input, so nothing is in flight after a
-//     cancel; elsewhere a read still in flight from an earlier prompt is
-//     discarded when it completes.
 //   - Approval re-checks ctx and ExpiresAt immediately before it is returned.
 type CLIBroker struct {
 	in                  io.Reader
@@ -356,14 +351,12 @@ func (b *CLIBroker) promptTier2(ctx context.Context, style cardStyler, target st
 	return line == target, nil
 }
 
-// activate makes the prompt live: earlier reads are disowned and pending
-// terminal input is discarded, so only keys typed from now on count.
 func (b *CLIBroker) activate() error {
-	b.input().begin()
 	if err := b.flushInput(); err != nil {
 		_, _ = io.WriteString(b.out, "\nCannot discard pending terminal input ("+err.Error()+").\n")
 		return errFlush
 	}
+	b.input().begin()
 	if b.promptActive != nil {
 		b.promptActive()
 	}

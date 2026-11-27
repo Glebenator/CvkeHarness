@@ -486,7 +486,6 @@ func TestSessionCloseWaitsForTurn(t *testing.T) {
 		t.Fatal("store left open after the turn ended")
 	}
 
-	// A turn that never unwinds leaves the store to process exit.
 	prev := closeWait
 	closeWait = 50 * time.Millisecond
 	t.Cleanup(func() { closeWait = prev })
@@ -502,6 +501,13 @@ func TestSessionCloseWaitsForTurn(t *testing.T) {
 		t.Fatalf("store closed under a stuck turn: %v", err)
 	}
 	s.turns.Done()
+	deadline := time.Now().Add(time.Second)
+	for store2.QueryRow(t.Context(), "SELECT 1").Scan(new(int)) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("store left open after the timed-out turn ended")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestRunCommandPromptSources(t *testing.T) {

@@ -344,6 +344,23 @@ func TestDarwinTierAKeepsSystemTrustStoresReadable(t *testing.T) {
 	}
 }
 
+func TestDarwinTierADeniesCertifiBundleOutsideSystemTrees(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "lib", "site-packages", "certifi")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "cacert.pem")
+	if err := os.WriteFile(path, []byte("private fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	res, _ := runTierA(t, home, tierAEnv(t, map[string]string{"HOME": home}), 15*time.Second, "/bin/cat", path)
+	if res.ExitCode() == 0 || bytes.Contains(res.Stdout, []byte("private fixture")) {
+		t.Fatalf("Tier A reopened a private pem file: exit %d, stdout %q", res.ExitCode(), res.Stdout)
+	}
+}
+
 func startUnixPong(t *testing.T, sockPath string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {

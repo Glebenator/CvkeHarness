@@ -174,8 +174,8 @@ func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, erro
 	default:
 		return nil, errors.New("sandbox: unknown tier " + string(spec.Tier))
 	}
-	if len(spec.Argv) == 0 {
-		return nil, errors.New("sandbox: empty argv")
+	if err := validateArgv(spec.Argv); err != nil {
+		return nil, err
 	}
 	if st := r.Status(); !st.Available {
 		return nil, fmt.Errorf("%w: %s", ErrUnavailable, st.Reason)
@@ -187,7 +187,7 @@ func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, erro
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, errNoSeccomp)
 	}
 	argv0 := spec.Argv[0]
-	if !filepath.IsAbs(argv0) || filepath.Clean(argv0) != argv0 {
+	if filepath.Clean(argv0) != argv0 {
 		return nil, fmt.Errorf("sandbox: argv[0] %q must be a clean absolute path", argv0)
 	}
 	if spec.Env == nil {

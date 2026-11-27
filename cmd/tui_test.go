@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/tui"
 	"github.com/glebenator/cvkeharness/state"
 )
@@ -167,5 +168,52 @@ func TestTUIReportsSchedulerStartupFailure(t *testing.T) {
 				t.Fatalf("exit %d: %s", code, stderr)
 			}
 		})
+	}
+}
+
+func TestTUIReportsSchedulerFailureAfterReload(t *testing.T) {
+	srv := httptest.NewServer(&fakeChat{})
+	t.Cleanup(srv.Close)
+	home, work := setupRunHome(t, srv, "")
+	prevTTY, prevRun := tuiIsTerminal, runTUIProgram
+	t.Cleanup(func() { tuiIsTerminal, runTUIProgram = prevTTY, prevRun })
+	tuiIsTerminal = func(any) bool { return true }
+	runTUIProgram = func(model tea.Model, _ io.Reader, _ io.Writer) error {
+		shell := model.(*tui.Shell)
+		shell.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := state.Open(filepath.Join(home, config.DirName, "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		var originalVersion int
+		if err := store.QueryRow(t.Context(), `SELECT version FROM schema_migrations WHERE domain = 'scheduler'`).Scan(&originalVersion); err != nil {
+			t.Fatal(err)
+		}
+		setVersion := func(v int) {
+			t.Helper()
+			if _, err := store.Exec(t.Context(), `UPDATE schema_migrations SET version = ? WHERE domain = 'scheduler'`, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setVersion(originalVersion + 1)
+		shell.Update(tui.ConfigReloadedMsg{Config: cfg})
+		shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+		if frame := shell.View(); !strings.Contains(frame, "Scheduler unavailable") || !strings.Contains(frame, "newer than this binary") {
+			t.Fatalf("Jobs after failed scheduler reload:\n%s", frame)
+		}
+		setVersion(originalVersion)
+		shell.Update(tui.ConfigReloadedMsg{Config: cfg})
+		if frame := shell.View(); strings.Contains(frame, "Scheduler unavailable") {
+			t.Fatalf("Jobs retained the previous scheduler error:\n%s", frame)
+		}
+		return nil
+	}
+	if code, _, stderr := runWithStdin(t, "", "tui", "--workdir", work); code != 0 {
+		t.Fatalf("tui exited %d: %s", code, stderr)
 	}
 }
