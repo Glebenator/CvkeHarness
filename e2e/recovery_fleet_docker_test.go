@@ -1,5 +1,7 @@
 //go:build e2e && recoverydocker && !windows
 
+// Tests fleet recovery across Docker targets.
+
 package e2e_test
 
 import (

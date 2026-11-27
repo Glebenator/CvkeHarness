@@ -1,5 +1,7 @@
 //go:build e2e && recoverydocker && !windows
 
+// Tests NGINX recovery in Docker and creates certificates for the fixture.
+
 package e2e_test
 
 import (

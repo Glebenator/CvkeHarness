@@ -1,8 +1,6 @@
 //go:build e2e && !windows
 
-// Package e2e_test drives the compiled cvkeharness binary. Every suite here
-// is behind the e2e build tag (and the Docker/VM suites behind their own
-// tags), so plain "go test ./..." never builds or runs it. See README.md.
+// Package e2e_test exercises the compiled CvkeHarness binary and builds test environments.
 package e2e_test
 
 import (

@@ -1,5 +1,7 @@
 //go:build e2e && recoveryvm && !windows
 
+// Tests recovery with persistent state and native snapshots in virtual machines.
+
 package e2e_test
 
 import (

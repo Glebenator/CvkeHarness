@@ -1,5 +1,7 @@
 //go:build e2e && recoveryvm && !windows
 
+// Tests the SSH recovery guard in a virtual machine.
+
 package e2e_test
 
 import (

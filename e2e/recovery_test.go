@@ -1,5 +1,7 @@
 //go:build e2e && !windows
 
+// Tests the recovery CLI journey without using a model provider.
+
 package e2e_test
 
 import (

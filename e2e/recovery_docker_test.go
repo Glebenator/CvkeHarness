@@ -1,5 +1,7 @@
 //go:build e2e && recoverydocker && !windows
 
+// Runs the recovery CLI through fault and recovery scenarios in Docker.
+
 package e2e_test
 
 import (
