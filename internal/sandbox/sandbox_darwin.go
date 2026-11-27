@@ -266,6 +266,7 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 		HostTempDirs:   hostTemps,
 		ReadRoots:      spec.ReadRoots,
 		Local:          spec.Local,
+		Loopback:       spec.Loopback,
 	})
 	if err != nil {
 		_ = os.RemoveAll(rawTmp)
@@ -395,6 +396,7 @@ type seatbeltProfileConfig struct {
 	HostTempDirs []string
 	ReadRoots    []string
 	Local        bool
+	Loopback     bool
 }
 
 // darwinExtraHomeSocketDirs are additional macOS-specific container runtime
@@ -738,6 +740,11 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	// the narrower container-runtime Unix socket deny rules.
 	if cfg.Local {
 		sb.WriteString("(deny network*)\n")
+		if cfg.Loopback {
+			// Seatbelt's "localhost" matches this machine's own addresses
+			// (loopback and its interfaces), never another host.
+			sb.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
+		}
 	} else if len(socketDenyPaths) > 0 || len(socketDenyRegexes) > 0 {
 		sb.WriteString("(deny network-outbound\n")
 		for i, p := range socketDenyPaths {

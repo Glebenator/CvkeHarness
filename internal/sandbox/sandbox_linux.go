@@ -180,6 +180,9 @@ func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, erro
 	if st := r.Status(); !st.Available {
 		return nil, fmt.Errorf("%w: %s", ErrUnavailable, st.Reason)
 	}
+	if spec.Loopback {
+		return nil, ErrLoopbackUnsupported
+	}
 	if spec.Local && nativeArch == nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, errNoSeccomp)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"runtime"
 )
 
 // Tier is the confinement class of a command.
@@ -40,7 +41,23 @@ type Spec struct {
 	// stream and seqpacket pairs are still allowed. Prepare fails closed
 	// when the filter cannot be installed. Ignored for Tier B.
 	Local bool
+	// Loopback lets a Local command connect to this machine only
+	// (operator-pinned health probes): loopback addresses, and on macOS the
+	// host's own interface addresses, which Seatbelt's "localhost" also
+	// matches. No other host is reachable. Prepare refuses it where
+	// LoopbackSupported is false.
+	Loopback bool
 }
+
+// LoopbackSupported reports whether Tier A can confine a command to
+// loopback connections. Seatbelt matches remote addresses; Landlock filters
+// TCP by port only and seccomp cannot read connect()'s address, so Linux
+// cannot express it.
+const LoopbackSupported = runtime.GOOS == "darwin"
+
+// ErrLoopbackUnsupported is returned for a Loopback spec where
+// LoopbackSupported is false.
+var ErrLoopbackUnsupported = errors.New("sandbox: this platform cannot limit a command to loopback connections")
 
 // Prepared is a ready-to-start confined command.
 type Prepared struct {

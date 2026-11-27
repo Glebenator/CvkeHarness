@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ func addProbeFlags(c *cobra.Command) {
 	c.Flags().Int("probe-exit-code", 0, "expected probe exit code")
 	c.Flags().String("probe-stdout", "", "RE2 pattern expected in probe stdout")
 	c.Flags().Int("probe-runs-per-hour", 0, "hourly drift attempts (0 inherits scheduler.probe_runs_per_hour)")
+	c.Flags().String("probe-network", "none", `probe network access: "none" or "loopback" (this machine only; macOS)`)
 	c.Flags().Int("probe-tokens-per-hour", 0, "hourly model tokens for this probe job (0 inherits scheduler.tokens_per_hour)")
 }
 
@@ -38,7 +40,7 @@ func readProbeFlags(c *cobra.Command, global scheduler.BreakerLimits, repin bool
 	f := c.Flags()
 	set := f.Changed("probe")
 	extra := f.Changed("probe-timeout") || f.Changed("probe-exit-code") || f.Changed("probe-stdout") ||
-		f.Changed("probe-runs-per-hour") || f.Changed("probe-tokens-per-hour")
+		f.Changed("probe-runs-per-hour") || f.Changed("probe-tokens-per-hour") || f.Changed("probe-network")
 	if !set {
 		if extra {
 			return nil, false, usageError("probe settings require --probe")
@@ -58,6 +60,16 @@ func readProbeFlags(c *cobra.Command, global scheduler.BreakerLimits, repin bool
 	p.StdoutPattern, _ = f.GetString("probe-stdout")
 	p.Limits.RunsPerHour, _ = f.GetInt("probe-runs-per-hour")
 	p.Limits.TokensPerHour, _ = f.GetInt("probe-tokens-per-hour")
+	switch network, _ := f.GetString("probe-network"); network {
+	case "none":
+	case scheduler.ProbeNetworkLoopback:
+		if !sandbox.LoopbackSupported {
+			return nil, false, usageError("--probe-network loopback is not available on %s: its sandbox cannot limit a probe to this machine (Landlock filters TCP by port, not address). Omit it to run the probe without network.", runtime.GOOS)
+		}
+		p.Network = network
+	default:
+		return nil, false, usageError(`--probe-network must be "none" or "loopback"`)
+	}
 	if err := p.Validate(); err != nil {
 		return nil, false, usageError("%v", err)
 	}
@@ -112,7 +124,7 @@ func runJobProbe(ctx context.Context, cfg *config.Config, p *scheduler.ProbeSpec
 	defer env.Cleanup()
 	prepared, err := runner.Prepare(ctx, sandbox.Spec{
 		Tier: sandbox.TierA, Argv: slices.Clone(p.Argv), Dir: workDir, Env: env.Vars,
-		ReadRoots: []string{workDir}, Local: true,
+		ReadRoots: []string{workDir}, Local: true, Loopback: p.Network == scheduler.ProbeNetworkLoopback,
 	})
 	if prepared != nil && prepared.Cleanup != nil {
 		defer prepared.Cleanup()
@@ -178,8 +190,12 @@ func printJobProbe(c *cobra.Command, j scheduler.Job) {
 		}
 		argv[i] = safe
 	}
-	fmt.Fprintf(out, "Probe command %s · timeout %s · expected exit %d.\n",
-		strings.Join(argv, " "), j.Probe.Timeout, j.Probe.ExitCode)
+	network := "none"
+	if j.Probe.Network == scheduler.ProbeNetworkLoopback {
+		network = "loopback (this machine only)"
+	}
+	fmt.Fprintf(out, "Probe command %s · timeout %s · expected exit %d · network %s.\n",
+		strings.Join(argv, " "), j.Probe.Timeout, j.Probe.ExitCode, network)
 	if j.LastProbe != nil {
 		fmt.Fprintf(out, "Last probe: %s at %s\n", j.LastProbe.Health.Summary(), jobTime(&j.LastProbe.At))
 	}

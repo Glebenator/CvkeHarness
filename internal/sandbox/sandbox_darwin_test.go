@@ -600,3 +600,44 @@ func TestDarwinLocalReadSandboxDeniesNetwork(t *testing.T) {
 		}
 	}
 }
+
+// A Loopback probe reaches a loopback listener; another host is refused
+// with EPERM before any packet leaves (192.0.2.1 is TEST-NET-1). Seatbelt's
+// "localhost" also matches this machine's own interface addresses.
+func TestDarwinLoopbackSandboxAllowsOnlyThisHost(t *testing.T) {
+	r := Default()
+	if status := r.Status(); !status.Available {
+		t.Skipf("seatbelt sandbox unavailable: %s", status.Reason)
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(host, port string) *proc.Result {
+		t.Helper()
+		prep, err := r.Prepare(t.Context(), Spec{
+			Tier: TierA, Argv: []string{"/usr/bin/nc", "-v", "-z", "-w", "2", host, port},
+			Env: tierAEnv(t, nil), Local: true, Loopback: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer prep.Cleanup()
+		res, err := proc.Run(t.Context(), proc.Options{Tier: proc.TierA, Timeout: 10 * time.Second}, prep.Cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := connect("127.0.0.1", port); res.ExitCode() != 0 {
+		t.Fatalf("loopback connect: exit %d, stderr %s", res.ExitCode(), res.Stderr)
+	}
+	if res := connect("192.0.2.1", "80"); res.ExitCode() == 0 || !strings.Contains(string(res.Stderr), "Operation not permitted") {
+		t.Fatalf("remote connect: exit %d, stderr %s", res.ExitCode(), res.Stderr)
+	}
+}

@@ -25,7 +25,13 @@ type ProbeSpec struct {
 	ExitCode      int           `json:"exit_code"`
 	StdoutPattern string        `json:"stdout_pattern,omitempty"`
 	Limits        BreakerLimits `json:"limits"`
+	// Network is "" (no sockets) or ProbeNetworkLoopback. It is part of the
+	// pinned spec, so changing it needs a repin.
+	Network string `json:"network,omitempty"`
 }
+
+// ProbeNetworkLoopback lets the probe connect to this machine only.
+const ProbeNetworkLoopback = "loopback"
 
 func (p ProbeSpec) Validate() error {
 	if len(p.Argv) == 0 || len(p.Argv) > 64 || !filepath.IsAbs(p.Argv[0]) || filepath.Clean(p.Argv[0]) != p.Argv[0] {
@@ -50,6 +56,9 @@ func (p ProbeSpec) Validate() error {
 	}
 	if p.Limits.RunsPerHour < 0 || p.Limits.TokensPerHour < 0 {
 		return errors.New("probe limits must be positive when set")
+	}
+	if p.Network != "" && p.Network != ProbeNetworkLoopback {
+		return errors.New(`probe network must be "none" or "loopback"`)
 	}
 	return nil
 }

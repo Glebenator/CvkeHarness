@@ -62,6 +62,7 @@ cvkeharness jobs add \
 ```
 
 - `--probe` takes a JSON array with an absolute executable path (up to 64 args, no shell). Probes run inside the **Tier A** sandbox with an 8 KiB output cap and timeout ≤ `1m` (default `5s`).
+- Probes have no network by default (`--probe-network none`). `--probe-network loopback` lets the probe connect to this machine only, for example `--probe '["/usr/bin/curl","-fsS","http://127.0.0.1:8080/health"]'`; other hosts are refused. On macOS, Seatbelt's loopback rule also matches the machine's own interface addresses. The setting is part of the pinned probe (shown on `jobs show`; changing it needs `jobs repin`). It is macOS-only: Linux's sandbox filters TCP by port, not address, so `jobs add` refuses it there.
 - If the probe exits with `--probe-exit-code` (default `0`, range `0..255`) and stdout matches optional RE2 `--probe-stdout` (≤ 512 bytes), no model call is made.
 - On drift, the daemon starts a **tainted** diagnosis run (`scheduled_probe`), which engages the taint lock (all non-read actions are denied unattended).
 - **Per-job UTC-hour circuit breaker:** before the first model request, the daemon reserves against UTC-hour limits configured in `config.yaml` (or overridden per probe job with `--probe-runs-per-hour` / `--probe-tokens-per-hour`, never above the config caps):

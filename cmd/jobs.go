@@ -30,7 +30,12 @@ Use --tools to select specific tools. Policy still applies to each tool call.
 
 Scheduled runs always require the read sandbox. On macOS, launchctl cannot
 run inside it, so service_inspect is refused in jobs there; check services
-from an interactive run, or read service logs with log_inspect.`
+from an interactive run, or read service logs with log_inspect.
+
+A --probe runs in the read sandbox with no network. --probe-network loopback
+lets it connect to this machine only (for example curl http://127.0.0.1:8080/health);
+it is pinned with the probe and macOS-only, since Linux's sandbox cannot
+limit connections by address.`
 	add.Flags().String("name", "", "job name")
 	add.Flags().String("schedule", "", "every <duration> or at <RFC3339 time>")
 	add.Flags().String("prompt", "", "prompt for each run")
