@@ -138,6 +138,10 @@ func NewSystemCronManage(cfg SystemCronConfig) (Tool, error) {
 	if !filepath.IsAbs(wd) {
 		return nil, errors.New("system_cron_manage: working directory must be absolute")
 	}
+	wd = filepath.Clean(wd)
+	if filepath.IsAbs(home) {
+		home = filepath.Clean(home)
+	}
 	var set protected.Set
 	if cfg.Protected != nil {
 		set = *cfg.Protected

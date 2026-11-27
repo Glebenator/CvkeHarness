@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/doctor"
+	"github.com/glebenator/cvkeharness/internal/osroot"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -124,10 +124,7 @@ func (v *ConfigView) configDir() string {
 
 func (v *ConfigView) RefreshCmd(noResolve bool) tea.Cmd {
 	v.loading = true
-	dir, home, runDoc, ctx := v.configDir(), v.opts.HomeDir, v.opts.RunDoctor, v.ctx
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
+	dir, home, runDoc, ctx := v.configDir(), operatorHome(v.opts.HomeDir), v.opts.RunDoctor, v.ctx
 	return func() tea.Msg {
 		cfg, cfgErr := config.LoadFromDir(dir)
 		var pol sp.EffectivePolicy
@@ -386,13 +383,18 @@ func (v *ConfigView) renderSettings(w int) []string {
 	return rows
 }
 
-func shortenHomePath(home, p string) string {
+func operatorHome(home string) string {
 	if home == "" {
-		home, _ = os.UserHomeDir()
+		home, _ = osroot.Home()
 	}
 	if filepath.IsAbs(home) {
 		home = filepath.Clean(home)
 	}
+	return home
+}
+
+func shortenHomePath(home, p string) string {
+	home = operatorHome(home)
 	home = strings.TrimRight(home, `/\`)
 	if home != "" && strings.HasPrefix(p, home) && (len(p) == len(home) || p[len(home)] == '/' || p[len(home)] == '\\') {
 		return "~" + p[len(home):]

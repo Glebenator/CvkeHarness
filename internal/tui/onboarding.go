@@ -437,9 +437,7 @@ func (v *OnboardingView) evalDoctor(dir, home string) doctor.Report {
 	if v.opts.RunDoctor != nil {
 		return v.opts.RunDoctor(v.ctx, noResolve)
 	}
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
+	home = operatorHome(home)
 	return doctor.Run(v.ctx, doctor.Options{ConfigDir: dir, HomeDir: home, NoResolve: noResolve})
 }
 

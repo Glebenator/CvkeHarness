@@ -82,6 +82,10 @@ func newReadEnv(cfg ReadConfig) (*readEnv, error) {
 	if e.workDir == "" {
 		e.workDir, _ = os.Getwd()
 	}
+	if !filepath.IsAbs(e.workDir) {
+		return nil, fmt.Errorf("typed read tools: working directory %q is not absolute", e.workDir)
+	}
+	e.workDir = filepath.Clean(e.workDir)
 	if cfg.Protected != nil {
 		e.set = *cfg.Protected
 	} else {
