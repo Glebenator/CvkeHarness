@@ -462,6 +462,9 @@ func (m *ApprovalModal) renderTop(w int) (rows, overflow []string) {
 		ver = "VERIFIED"
 	}
 	targetVal := fmt.Sprintf("%s · %s (%s)", fallback(cardIdent(card.Target.Host, maxCardLine), "unknown host"), fallback(cardIdent(card.Target.Environment, maxCardLine), "unknown env"), ver)
+	if card.Target.Local {
+		targetVal = SafeLine(approval.LocalTargetText(card.Target))
+	}
 	badge := ""
 	if m.meta.prod {
 		badge = " " + m.theme.BadgeAlert.Render("[PROD]")

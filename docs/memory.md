@@ -75,7 +75,9 @@ cvkeharness memory targets add --id <id> --environment <env> --label <label>
 cvkeharness memory add --target app-staging-01 --kind caution \
   --text "Do not reload nginx during the 02:00 UTC backup window."
 
-# List live items, or all items (including candidates, expired, retired, invalid)
+# List live items, or all items (including candidates, expired, retired, invalid).
+# --all also lists rows of a target that fails its seal check, with a warning
+# and FAILED in the INTEGRITY column; without --all such a target is refused.
 cvkeharness memory list [--target <id>] [--kind <kind>] [--all] [--json]
 
 # Inspect full metadata, provenance, taint, MAC validity, and recall eligibility
@@ -101,7 +103,7 @@ cvkeharness memory reseal <target-id>
 
 Each memory item carries an HMAC-SHA256 MAC over its fields. In addition, each target maintains a **target seal** (`memory/target-items/v1`) covering `id`, `environment`, a monotonic `generation` counter, and the SHA-256 digest of all sorted `(id, mac, status)` rows for that target.
 
-This detects single-row tampering, unauthorized deletions, and partial table rollbacks. If a target fails seal verification, recall refuses to serve tampered memory until you inspect the target (`cvkeharness memory export --target <id>` and `cvkeharness memory list --target <id> --all`) and explicitly run `cvkeharness memory reseal <target-id>` on a terminal (which discards invalid rows and writes a fresh seal).
+This detects single-row tampering, unauthorized deletions, and partial table rollbacks. If a target fails seal verification, recall refuses to serve tampered memory until you inspect the target (`cvkeharness memory export --target <id>` and `cvkeharness memory list --target <id> --all`) and explicitly run `cvkeharness memory reseal <target-id>` on a terminal (which discards invalid rows and writes a fresh seal). `memory targets` shows such a target as `FAILED`. The reseal card states how many entries it discards; discarding cannot be undone, so the card is marked irreversible whenever it discards any.
 
 ## Troubleshooting
 

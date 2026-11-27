@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/protected"
@@ -178,7 +179,7 @@ func repinJob(c *cobra.Command, args []string) error {
 	} else if job.ProbeSpec != nil {
 		fmt.Fprintln(out, "Probe:", pinValue(job.ProbeSpec))
 	}
-	ok, err := confirmSchedulerChange(c, "job_repin", "Repin the displayed job definition")
+	ok, err := confirmSchedulerChange(c, "job_repin", "Repin the displayed job definition", approval.Reversible)
 	if err != nil || !ok {
 		return err
 	}

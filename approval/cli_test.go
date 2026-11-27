@@ -765,3 +765,13 @@ func (s *syncWriter) String() string {
 	defer s.mu.Unlock()
 	return s.buf.String()
 }
+
+// n4: an operator card names this machine instead of "unknown host".
+func TestFormatCardLocalOperatorTarget(t *testing.T) {
+	req := sampleTier1Request()
+	req.Card.Target = Target{Host: "lab-mac", Local: true}
+	got := FormatCard(req, FormatOptions{Now: fixedNow})
+	if !strings.Contains(got, "Target:        this machine (lab-mac) · local operator action\n") || strings.Contains(got, "unknown") {
+		t.Fatalf("operator card target:\n%s", got)
+	}
+}

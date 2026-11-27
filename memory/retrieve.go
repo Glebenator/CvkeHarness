@@ -65,7 +65,10 @@ func (s *Store) assess(ctx context.Context, i Inspection, t TargetInspection, no
 	reason, err := s.liveOperationalItem(ctx, i, t, now)
 	i.Live, i.Reason = err == nil && reason == "", reason
 	i.EffectiveStatus, i.EffectiveTrust = i.Status, i.Trust
-	if !i.Live && reason != "awaiting operator confirmation" {
+	switch reason {
+	case "", "retired", "awaiting operator confirmation":
+		// A lifecycle state, not a trust failure: report the stored values.
+	default:
 		i.EffectiveStatus, i.EffectiveTrust = Candidate, Untrusted
 	}
 	if reason == "item MAC verification failed" {
@@ -94,6 +97,7 @@ func (s *Store) Inspect(ctx context.Context, id string) (Inspection, error) {
 			return err
 		}
 		out, err = s.assess(ctx, i, target, s.now())
+		out.TargetSealed = ok
 		if !ok {
 			out.failIntegrity()
 		}
@@ -178,7 +182,8 @@ func (s *Store) list(ctx context.Context, opts ListOptions) ([]Inspection, []err
 			if err != nil {
 				return err
 			}
-			if !valid[i.TargetID] {
+			checked.TargetSealed = valid[i.TargetID]
+			if !checked.TargetSealed {
 				checked.failIntegrity()
 			}
 			if opts.All || checked.Live {

@@ -81,7 +81,7 @@ func policyCommand(c *cobra.Command, review bool) error {
 		old = "(none)"
 	}
 	fmt.Fprintf(out, "Policy hash: %s -> %s\n", safeLine(old), hash)
-	ok, err := confirmSchedulerChange(c, "policy_ack", "Acknowledge the displayed effective policy")
+	ok, err := confirmSchedulerChange(c, "policy_ack", "Acknowledge the displayed effective policy", approval.Reversible)
 	if err != nil || !ok {
 		return err
 	}
@@ -116,13 +116,14 @@ func policyCommand(c *cobra.Command, review bool) error {
 	return nil
 }
 
-func confirmSchedulerChange(c *cobra.Command, action, summary string) (bool, error) {
+func confirmSchedulerChange(c *cobra.Command, action, summary string, rev approval.Reversibility) (bool, error) {
 	in := c.InOrStdin()
 	if !isTerminal(in) {
 		return false, usageError("open a terminal to confirm this scheduler change")
 	}
 	req := approval.Request{
-		Card:      approval.EffectCard{Action: action, Summary: summary, Tier: approval.Tier1, Reversibility: approval.Reversible},
+		Card: approval.EffectCard{Action: action, Summary: summary, Tier: approval.Tier1, Reversibility: rev,
+			Target: approval.OperatorTarget()},
 		ExpiresAt: time.Now().Add(5 * time.Minute),
 	}
 	d, err := approval.NewCLIBroker(in, c.ErrOrStderr()).Decide(c.Context(), req)

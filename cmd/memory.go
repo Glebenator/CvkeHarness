@@ -11,6 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/secrets"
@@ -88,8 +89,8 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 			fmt.Fprintln(tab, "TARGET ID\tENVIRONMENT\tLABEL\tVERIFICATION")
 			for _, t := range rows {
 				verification := "valid"
-				if !t.Usable {
-					verification = "FAILED"
+				if !t.Usable || !t.Sealed {
+					verification = "FAILED (see memory reseal " + t.ID + ")"
 				}
 				fmt.Fprintf(tab, "%s\t%s\t%q\t%s\n", t.ID, t.Environment, t.Label, verification)
 			}
@@ -118,7 +119,26 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 	list := command("list", "List live items, or all items with --all", cobra.NoArgs,
 		func(c *cobra.Command, s *memory.Store, _ []string) error {
 			listOpts.Kind = memory.Kind(filterKind)
-			rows, err := memoryRows(c.Context(), s, listOpts)
+			list := memoryRows
+			if listOpts.All {
+				// --all also lists the rows of a target that fails its
+				// integrity check, marked in the INTEGRITY column.
+				issues, err := s.IntegrityIssues(c.Context())
+				if err != nil {
+					return err
+				}
+				for _, issue := range issues {
+					fmt.Fprintln(c.ErrOrStderr(), "Warning:", safeLine(issue.Error()))
+				}
+				list = func(ctx context.Context, s *memory.Store, opts memory.ListOptions) ([]memory.Inspection, error) {
+					rows, err := s.Export(ctx, opts)
+					for n := range rows {
+						rows[n] = displayMemoryItem(rows[n])
+					}
+					return rows, err
+				}
+			}
+			rows, err := list(c.Context(), s, listOpts)
 			if err != nil {
 				return err
 			}
@@ -127,8 +147,12 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 				return memoryJSON(out, rows)
 			}
 			tab := memoryTable(out)
-			fmt.Fprintln(tab, "ID\tTARGET\tENVIRONMENT\tKIND\tSTATUS\tTRUST\tRECALL\tBODY")
+			fmt.Fprintln(tab, "ID\tTARGET\tENVIRONMENT\tKIND\tSTATUS\tTRUST\tINTEGRITY\tRECALL\tBODY")
 			for _, i := range rows {
+				integrity := "ok"
+				if !i.MACValid || !i.TargetSealed {
+					integrity = "FAILED"
+				}
 				recall := "excluded from recall"
 				if i.Live {
 					recall = "eligible for recall"
@@ -137,8 +161,8 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 				if len(body) > 100 {
 					body = append(body[:100], '…')
 				}
-				fmt.Fprintf(tab, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%q\n",
-					i.ID, i.TargetID, i.Environment, i.Kind, i.Status, i.Trust, recall, string(body))
+				fmt.Fprintf(tab, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%q\n",
+					i.ID, i.TargetID, i.Environment, i.Kind, i.Status, i.Trust, integrity, recall, string(body))
 			}
 			return tab.Flush()
 		})
@@ -257,7 +281,8 @@ func newMemoryCommand(open memoryOpener) *cobra.Command {
 				if err := memoryJSON(c.OutOrStdout(), rows); err != nil {
 					return false, err
 				}
-				return confirmSchedulerChange(c, "memory_reseal", "Reseal the reviewed memory for "+target)
+				summary, rev := resealCard(rows, target)
+				return confirmSchedulerChange(c, "memory_reseal", summary, rev)
 			})
 			if err != nil || !ok {
 				return err
@@ -334,3 +359,18 @@ func memoryJSON(w io.Writer, value any) error {
 }
 
 func memoryTable(w io.Writer) *tabwriter.Writer { return tabwriter.NewWriter(w, 0, 4, 2, ' ', 0) }
+
+// resealCard describes a reseal: discarding rows cannot be undone.
+func resealCard(rows []memory.Inspection, target string) (string, approval.Reversibility) {
+	discard := 0
+	for _, r := range rows {
+		if r.Reason == memory.ResealDiscardReason {
+			discard++
+		}
+	}
+	if discard == 0 {
+		return fmt.Sprintf("Re-signs %d %s for %s.", len(rows), pluralize(len(rows), "entry", "entries"), target), approval.Reversible
+	}
+	return fmt.Sprintf("Discards %d %s that failed %s integrity check (cannot be undone); re-signs %d.",
+		discard, pluralize(discard, "entry", "entries"), pluralize(discard, "its", "their"), len(rows)-discard), approval.Irreversible
+}

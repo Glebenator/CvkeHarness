@@ -110,6 +110,9 @@ func (s *Store) seal(ctx context.Context, tx *state.Tx, t TargetInspection) erro
 // Reseal authenticates the reviewed set of remaining rows. confirm receives
 // a snapshot outside the transaction. Invalid rows shown in that snapshot
 // are discarded, and valid rows retain their original MAC and status.
+// ResealDiscardReason marks the reviewed rows Reseal will discard.
+const ResealDiscardReason = "invalid item; reseal will discard it"
+
 func (s *Store) Reseal(ctx context.Context, id string, confirm func([]Inspection) (bool, error)) (bool, error) {
 	var reviewed TargetInspection
 	var items []Inspection
@@ -134,7 +137,7 @@ func (s *Store) Reseal(ctx context.Context, id string, confirm func([]Inspection
 	display := slices.Clone(items)
 	for n, i := range display {
 		if !i.MACValid || !i.Item.valid() || i.Environment != reviewed.Environment {
-			display[n].Reason = "invalid item; reseal will discard it"
+			display[n].Reason = ResealDiscardReason
 		}
 	}
 	ok, err := confirm(display)

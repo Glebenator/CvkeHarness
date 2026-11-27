@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/memory"
@@ -72,8 +73,8 @@ func TestMemoryCommand(t *testing.T) {
 	check(err)
 
 	got := strings.ReplaceAll(must("list", "--kind", "fact", "--target", "web-prod"), id, strings.Repeat("X", 32))
-	const wantList = `ID                                TARGET    ENVIRONMENT  KIND  STATUS  TRUST     RECALL               BODY
-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX  web-prod  prod         fact  active  verified  eligible for recall  "nginx uses TLS used REDACTED"
+	const wantList = `ID                                TARGET    ENVIRONMENT  KIND  STATUS  TRUST     INTEGRITY  RECALL               BODY
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX  web-prod  prod         fact  active  verified  ok         eligible for recall  "nginx uses TLS used REDACTED"
 `
 	if got != wantList {
 		t.Errorf("list output differs\ngot:  %q\nwant: %q", got, wantList)
@@ -119,12 +120,13 @@ Body: "nginx uses TLS\nused REDACTED"
 		t.Fatalf("retired row appeared in default list: %s", out)
 	}
 	check(json.Unmarshal([]byte(must("inspect", id, "--json")), &inspected))
-	if inspected.Live || inspected.Status != memory.Retired || inspected.Reason != "retired" {
+	if inspected.Live || inspected.Status != memory.Retired || inspected.Reason != "retired" ||
+		inspected.EffectiveStatus != memory.Retired || inspected.EffectiveTrust != memory.Verified {
 		t.Fatalf("retired verification = %+v", inspected)
 	}
 	got = strings.ReplaceAll(must("list", "--all"), id, strings.Repeat("X", 32))
-	const wantRetired = `ID                                TARGET    ENVIRONMENT  KIND  STATUS   TRUST     RECALL                BODY
-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX  web-prod  prod         fact  retired  verified  excluded from recall  "nginx uses TLS used REDACTED"
+	const wantRetired = `ID                                TARGET    ENVIRONMENT  KIND  STATUS   TRUST     INTEGRITY  RECALL                BODY
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX  web-prod  prod         fact  retired  verified  ok         excluded from recall  "nginx uses TLS used REDACTED"
 `
 	if got != wantRetired {
 		t.Errorf("retired list output differs\ngot:  %q\nwant: %q", got, wantRetired)
@@ -137,18 +139,45 @@ XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX  web-prod  prod         fact  retired  verified
 	}
 	b := must("add", "--target", "web-prod", "--kind", "caution", "--text", "check access")
 	itemID := strings.Fields(b)[1]
+	must("add", "--target", "web-prod", "--kind", "fact", "--text", "kept row")
 	_, err = db.Exec(ctx, "DELETE FROM memory_items WHERE id=?", itemID)
 	check(err)
+	if got := must("targets"); !strings.Contains(got, "FAILED (see memory reseal web-prod)") {
+		t.Fatalf("targets after deletion = %q", got)
+	}
+	if got := must("list", "--all"); !strings.Contains(got, "Warning: memory: target \"web-prod\" failed its integrity check") ||
+		!strings.Contains(got, "FAILED") || !strings.Contains(got, "kept row") {
+		t.Fatalf("list --all after deletion = %q", got)
+	}
 	if _, err := run("list", "--target", "web-prod"); err == nil || !strings.Contains(err.Error(), "failed its integrity check") {
 		t.Fatalf("list after deletion = %v", err)
 	}
-	if got := must("export", "--target", "web-prod"); got != "[]\n" {
-		t.Fatalf("export after deletion = %q", got)
+	var left []memory.Inspection
+	check(json.Unmarshal([]byte(must("export", "--target", "web-prod")), &left))
+	if len(left) != 1 || left[0].TargetSealed || left[0].Live {
+		t.Fatalf("export after deletion = %+v", left)
 	}
 	if _, err := run("reseal", "web-prod"); err == nil || !strings.Contains(err.Error(), "open a terminal") {
 		t.Fatalf("nonterminal reseal = %v", err)
 	}
 	if _, err := run("list", "--target", "web-prod"); err == nil {
 		t.Fatal("nonterminal reseal reset the integrity failure")
+	}
+}
+
+func TestResealCardNamesDiscards(t *testing.T) {
+	bad := memory.Inspection{Reason: memory.ResealDiscardReason}
+	for _, tc := range []struct {
+		rows    []memory.Inspection
+		summary string
+		rev     approval.Reversibility
+	}{
+		{[]memory.Inspection{bad, {}}, "Discards 1 entry that failed its integrity check (cannot be undone); re-signs 1.", approval.Irreversible},
+		{[]memory.Inspection{bad, bad, {}}, "Discards 2 entries that failed their integrity check (cannot be undone); re-signs 1.", approval.Irreversible},
+		{[]memory.Inspection{{}, {}}, "Re-signs 2 entries for web.", approval.Reversible},
+	} {
+		if summary, rev := resealCard(tc.rows, "web"); summary != tc.summary || rev != tc.rev {
+			t.Errorf("resealCard = %q, %s; want %q, %s", summary, rev, tc.summary, tc.rev)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package approval
 import (
 	"context"
 	"errors"
+	"os"
 	"time"
 
 	"github.com/glebenator/cvkeharness/securitypolicy"
@@ -63,6 +64,15 @@ type Target struct {
 	// Verified is true only when Host/Environment came from operator-pinned
 	// configuration or target memory, never from model text.
 	Verified bool `json:"verified"`
+	// Local marks an operator action on this machine's harness state
+	// (policy ack, job repin, memory reseal), not a tool action on a target.
+	Local bool `json:"local,omitempty"`
+}
+
+// OperatorTarget is this machine as the target of a local operator action.
+func OperatorTarget() Target {
+	host, _ := os.Hostname()
+	return Target{Host: host, Local: true}
 }
 
 // TaintSource names untrusted content that influenced the current session

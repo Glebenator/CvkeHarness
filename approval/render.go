@@ -202,6 +202,9 @@ func formatTaintLine(sources []TaintSource) string {
 }
 
 func formatTarget(t Target, style cardStyler) string {
+	if t.Local {
+		return LocalTargetText(t)
+	}
 	host := displayIdent(t.Host)
 	if host == "" {
 		host = "unknown host"
@@ -227,6 +230,15 @@ func formatTarget(t Target, style cardStyler) string {
 		verified = "verified"
 	}
 	return fmt.Sprintf("%s · %s (%s)", host, envPart, verified)
+}
+
+// LocalTargetText is the target line of a local operator action.
+func LocalTargetText(t Target) string {
+	host := displayIdent(t.Host)
+	if host == "" {
+		host = "localhost"
+	}
+	return "this machine (" + host + ") · local operator action"
 }
 
 func formatReversibility(card EffectCard, style cardStyler) string {

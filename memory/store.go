@@ -214,8 +214,26 @@ func (s *Store) targets(ctx context.Context, q queryer) ([]TargetInspection, err
 	return targets, rows.Err()
 }
 
+// Targets lists enrolled targets with their record and item-set integrity.
 func (s *Store) Targets(ctx context.Context) ([]TargetInspection, error) {
-	return s.targets(ctx, s.db)
+	var out []TargetInspection
+	err := s.db.InTx(ctx, func(tx *state.Tx) error {
+		var err error
+		if out, err = s.targets(ctx, tx); err != nil {
+			return err
+		}
+		for n := range out {
+			items, err := s.targetItems(ctx, tx, out[n].ID)
+			if err != nil {
+				return err
+			}
+			if out[n].Sealed, err = s.checkSeal(ctx, out[n], items); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (s *Store) AddTarget(ctx context.Context, t Target) error {

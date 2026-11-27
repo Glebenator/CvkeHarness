@@ -78,6 +78,9 @@ type TargetInspection struct {
 	Target
 	MACValid bool `json:"mac_valid"`
 	Usable   bool `json:"usable"`
+	// Sealed reports that the target's item set passed its integrity check;
+	// filled by Store.Targets.
+	Sealed bool `json:"sealed"`
 }
 
 type Source string
@@ -113,7 +116,10 @@ type Item struct {
 // diagnostics. Live and the effective classifications are the assessed values.
 type Inspection struct {
 	Item
-	MACValid        bool   `json:"mac_valid"`
+	MACValid bool `json:"mac_valid"`
+	// TargetSealed reports that the item's target passed its integrity
+	// check (the sealed set of the target's items).
+	TargetSealed    bool   `json:"target_sealed"`
 	Live            bool   `json:"live"`
 	Reason          string `json:"reason"`
 	EffectiveStatus Status `json:"effective_status"`
