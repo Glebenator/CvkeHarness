@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Walks snapshot source trees, opens snapshot artifacts, and checks Btrfs capacity on Unix.
+
 package recovery
 
 import (

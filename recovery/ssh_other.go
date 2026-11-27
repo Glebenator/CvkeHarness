@@ -1,5 +1,7 @@
 //go:build !linux || (!amd64 && !arm64)
 
+// Stubs Linux-specific managed SSH supervision, signaling, and socket checks on other platforms.
+
 package recovery
 
 import (

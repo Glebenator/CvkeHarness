@@ -1,5 +1,7 @@
 //go:build !linux && !darwin
 
+// Stubs snapshot tree inventory, artifact opening, and capacity checks on non-Unix platforms.
+
 package recovery
 
 import (

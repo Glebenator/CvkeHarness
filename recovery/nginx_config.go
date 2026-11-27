@@ -1,3 +1,5 @@
+// Tokenizes, parses, and validates candidate NGINX configurations and their included files.
+
 package recovery
 
 import (

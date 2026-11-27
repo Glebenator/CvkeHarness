@@ -1,3 +1,5 @@
+// Tests recovery journal write locking, busy timeouts, compare-and-swap, and masking checks.
+
 package recovery
 
 import (

@@ -1,3 +1,5 @@
+// Tests fleet batch execution, lost-ack halts, repair budgets, crash stages, and transport binding.
+
 package recovery
 
 import (

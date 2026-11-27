@@ -1,5 +1,7 @@
 //go:build recoveryfault
 
+// Injects environment-triggered process exit faults at named recovery stages under recoveryfault.
+
 package recovery
 
 import (

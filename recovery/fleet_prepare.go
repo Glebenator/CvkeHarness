@@ -1,3 +1,5 @@
+// Dispatches remote prepare requests to enrolled targets and verifies returned plans for batching.
+
 package recovery
 
 import (

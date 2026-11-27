@@ -1,3 +1,5 @@
+// Defines and parses the fixed fleet-dispatch command grammar, response payloads, and error types.
+
 package recovery
 
 import (

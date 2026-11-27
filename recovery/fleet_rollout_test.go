@@ -1,3 +1,5 @@
+// Tests fleet rollout soak timing, health-gate halts, digest binding, and apply budget calculation.
+
 package recovery
 
 import (

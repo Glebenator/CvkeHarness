@@ -1,3 +1,5 @@
+// Checks Linux extended attributes and resolves open file descriptor paths via /proc/self/fd.
+
 package recovery
 
 import (

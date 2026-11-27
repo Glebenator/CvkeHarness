@@ -1,3 +1,5 @@
+// Manages multi-host recovery fleet configuration, batch preparation, serial apply, and recovery.
+
 package recovery
 
 import (

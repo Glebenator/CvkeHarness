@@ -1,3 +1,5 @@
+// Tests NGINX resource envelope checks and config resource parsing compatibility.
+
 package recovery
 
 import (

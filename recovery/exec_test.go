@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests recovery subprocess environment isolation and fallback to recorded executor identity.
+
 package recovery
 
 import (

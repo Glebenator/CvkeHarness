@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Implements Unix file-descriptor-relative reads, writes, locks, renames, and metadata checks.
+
 package recovery
 
 import (

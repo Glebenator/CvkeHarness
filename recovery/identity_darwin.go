@@ -1,3 +1,5 @@
+// Reads the macOS hardware IOPlatformUUID via ioreg for executor identity establishment.
+
 package recovery
 
 import (

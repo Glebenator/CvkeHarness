@@ -1,3 +1,5 @@
+// Tests snapshot target validation and refusal when native Btrfs snapshots are unavailable.
+
 package recovery
 
 import (

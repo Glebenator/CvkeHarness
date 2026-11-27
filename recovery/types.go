@@ -1,5 +1,5 @@
-// Package recovery executes explicitly prepared, bounded system changes and
-// restores them without relying on model-generated compensation commands.
+// Package recovery prepares, applies, reconciles, and restores bounded local
+// and fleet changes across files, NGINX services, Btrfs snapshots, and SSH.
 package recovery
 
 import (

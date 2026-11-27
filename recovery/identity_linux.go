@@ -1,3 +1,5 @@
+// Reports the Linux /etc/machine-id requirement when the file is missing or empty.
+
 package recovery
 
 import "fmt"

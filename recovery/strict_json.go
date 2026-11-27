@@ -1,3 +1,5 @@
+// Decodes JSON strictly by rejecting duplicate folded keys, unknown fields, and trailing tokens.
+
 package recovery
 
 import (

@@ -1,3 +1,5 @@
+// Plans, validates, reloads, and rolls back operator-configured NGINX service configurations.
+
 package recovery
 
 import (

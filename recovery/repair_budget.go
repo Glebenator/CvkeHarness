@@ -1,3 +1,5 @@
+// Enforces and records the durable per-operation model repair-attempt limit in the journal.
+
 package recovery
 
 import (

@@ -1,3 +1,5 @@
+// Validates managed SSH service definitions and enforces single-port changes in sshd_config.
+
 package recovery
 
 import (

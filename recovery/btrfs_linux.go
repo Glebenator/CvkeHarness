@@ -1,5 +1,7 @@
 //go:build linux && (amd64 || arm64)
 
+// Implements Linux Btrfs subvolume inspection, snapshotting, and atomic exchange via ioctl.
+
 package recovery
 
 import (

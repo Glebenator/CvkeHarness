@@ -1,3 +1,5 @@
+// Tests rejection of unknown remote statuses and exclusion of remote diagnostics from saved plans.
+
 package recovery
 
 import (

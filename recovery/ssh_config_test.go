@@ -1,3 +1,5 @@
+// Tests that managed SSH config validation allows only valid unprivileged port changes.
+
 package recovery
 
 import (

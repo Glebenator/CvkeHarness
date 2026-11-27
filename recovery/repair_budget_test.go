@@ -1,3 +1,5 @@
+// Tests durable repair-attempt budgets across restarts and cancellation of prepared operations.
+
 package recovery
 
 import (

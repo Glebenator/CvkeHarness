@@ -1,3 +1,5 @@
+// Serves fleet-dispatch requests on target executors with authorization checks and status replies.
+
 package recovery
 
 import (

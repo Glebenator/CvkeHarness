@@ -1,5 +1,7 @@
 //go:build !linux && !darwin
 
+// Stubs directory-handle filesystem primitives on platforms other than Linux and macOS.
+
 package recovery
 
 import (

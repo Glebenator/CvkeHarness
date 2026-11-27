@@ -1,5 +1,7 @@
 //go:build linux
 
+// Measures NGINX master CPU affinity, descriptor limits, and active worker counts on Linux.
+
 package recovery
 
 import (

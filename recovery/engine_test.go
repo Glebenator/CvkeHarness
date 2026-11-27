@@ -1,3 +1,5 @@
+// Tests file replace, create, delete, rollback, stale plan checks, and tamper detection in Engine.
+
 package recovery
 
 import (

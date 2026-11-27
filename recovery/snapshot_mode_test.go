@@ -1,3 +1,5 @@
+// Tests that snapshot recovery distinguishes forward apply work from restore operations.
+
 package recovery
 
 import (

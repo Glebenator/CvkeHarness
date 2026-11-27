@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests capacity block rounding, overflow checks, and persisting capacity refusal evidence.
+
 package recovery
 
 import (

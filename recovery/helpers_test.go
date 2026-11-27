@@ -1,3 +1,5 @@
+// Provides test helpers for opening temporary state stores and recovery journals.
+
 package recovery
 
 import (

@@ -1,3 +1,5 @@
+// Tests and fuzzes NGINX config parsing, directive validation, includes, and reference lists.
+
 package recovery
 
 import (

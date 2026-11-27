@@ -1,5 +1,7 @@
 //go:build linux && (amd64 || arm64)
 
+// Runs the Linux SSH rollback supervisor loop that enforces timed leases and restores configs.
+
 package recovery
 
 import (

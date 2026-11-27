@@ -1,3 +1,5 @@
+// Evaluates NGINX worker, connection, and file descriptor budgets and records resource evidence.
+
 package recovery
 
 import (

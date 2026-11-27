@@ -1,3 +1,5 @@
+// Validates fleet rollout soak schedules, calculates apply budgets, and runs health gates.
+
 package recovery
 
 import (

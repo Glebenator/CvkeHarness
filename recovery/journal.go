@@ -1,3 +1,5 @@
+// Persists recovery operations, check evidence, fleet batches, and SSH leases in the SQLite store.
+
 package recovery
 
 import (

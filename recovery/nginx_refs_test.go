@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests NGINX reference resolution, symlink escape refusal, and trusted owner checks on Unix.
+
 package recovery
 
 import (

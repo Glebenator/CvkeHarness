@@ -1,5 +1,7 @@
 //go:build !linux && !darwin
 
+// Tests that filesystem recovery operations return ErrUnsupportedPlatform on unsupported OSes.
+
 package recovery
 
 import (

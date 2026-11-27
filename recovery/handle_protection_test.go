@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests open-handle protection checks, private directory setup, and root scope preservation.
+
 package recovery
 
 import (

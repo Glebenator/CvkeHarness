@@ -1,3 +1,5 @@
+// Reports whether the current operating system supports the recovery executor.
+
 package recovery
 
 import (

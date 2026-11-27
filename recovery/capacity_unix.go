@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Measures Unix filesystem free space and records capacity evidence before staging changes.
+
 package recovery
 
 import (

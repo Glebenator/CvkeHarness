@@ -1,3 +1,5 @@
+// Tests remote batch preparation, plan verification, strict JSON decoding, and fleet diagnostics.
+
 package recovery
 
 import (

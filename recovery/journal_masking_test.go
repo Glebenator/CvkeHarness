@@ -1,3 +1,5 @@
+// Tests that newly registered secrets do not block reconciliation or recovery of saved plans.
+
 package recovery
 
 import (

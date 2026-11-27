@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests that writeAt reports unlink failures when cleaning up a failed staged write on Unix.
+
 package recovery
 
 import (

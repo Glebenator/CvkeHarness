@@ -1,3 +1,5 @@
+// Implements typed remote diagnostics for systemd services, journal logs, and file fingerprints.
+
 package recovery
 
 import (

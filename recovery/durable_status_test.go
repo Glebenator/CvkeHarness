@@ -1,3 +1,5 @@
+// Tests that failed journal updates preserve the last durable status and report combined errors.
+
 package recovery
 
 import (

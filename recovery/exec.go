@@ -1,3 +1,5 @@
+// Runs fixed-argv recovery subprocesses with private temp directories, C locale, and output caps.
+
 package recovery
 
 import (

@@ -1,3 +1,5 @@
+// Collects protected file and directory identities and verifies open handles against them.
+
 package recovery
 
 import (

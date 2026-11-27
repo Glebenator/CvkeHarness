@@ -1,5 +1,7 @@
 //go:build !linux || (!amd64 && !arm64)
 
+// Stubs native Btrfs subvolume and snapshot operations on unsupported platforms.
+
 package recovery
 
 import (

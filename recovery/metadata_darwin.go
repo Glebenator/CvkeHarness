@@ -1,3 +1,5 @@
+// Checks macOS extended attributes and ACLs and resolves open file descriptor paths via F_GETPATH.
+
 package recovery
 
 import (

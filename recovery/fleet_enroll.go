@@ -1,3 +1,5 @@
+// Generates restricted authorized_keys lines from validated controller CIDRs and SSH public keys.
+
 package recovery
 
 import (

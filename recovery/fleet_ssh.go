@@ -1,3 +1,5 @@
+// Captures SSH transport fingerprints, builds fixed ssh argv, and invokes remote fleet executors.
+
 package recovery
 
 import (

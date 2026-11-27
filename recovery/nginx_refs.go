@@ -1,3 +1,5 @@
+// Resolves and verifies NGINX certificate, content, log, and socket references under trusted trees.
+
 package recovery
 
 import (

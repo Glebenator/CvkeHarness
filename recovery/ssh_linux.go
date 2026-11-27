@@ -1,5 +1,7 @@
 //go:build linux && (amd64 || arm64)
 
+// Implements Linux /proc and socket checks, reloads, and connection proofs for managed SSH.
+
 package recovery
 
 import (

@@ -1,3 +1,5 @@
+// Validates versioned NGINX fixture configurations against the recovery parser.
+
 package recovery
 
 import (

@@ -1,3 +1,5 @@
+// Implements the core recovery Engine for preparing, applying, reconciling, and restoring files.
+
 package recovery
 
 import (

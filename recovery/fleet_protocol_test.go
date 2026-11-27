@@ -1,3 +1,5 @@
+// Tests and fuzzes the fleet-dispatch command parser against valid and malformed command strings.
+
 package recovery
 
 import (

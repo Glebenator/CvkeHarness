@@ -1,3 +1,5 @@
+// Tests that Supported matches the Linux and macOS platform contract.
+
 package recovery
 
 import (

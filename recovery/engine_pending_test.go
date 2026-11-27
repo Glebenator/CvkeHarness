@@ -1,3 +1,5 @@
+// Tests cleanup of temporary and orphaned pending staging files across apply and reconcile.
+
 package recovery
 
 import (

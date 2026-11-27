@@ -1,3 +1,5 @@
+// Probes root Btrfs availability and creates read-only pre-package-change root snapshots.
+
 package recovery
 
 import (

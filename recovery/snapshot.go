@@ -1,3 +1,5 @@
+// Plans, creates, restores, and recovers native Btrfs subvolume checkpoints for configured targets.
+
 package recovery
 
 import (

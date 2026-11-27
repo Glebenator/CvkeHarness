@@ -1,3 +1,5 @@
+// Tests fleet SSH enrollment line generation, key type validation, and source CIDR checks.
+
 package recovery
 
 import (

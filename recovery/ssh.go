@@ -1,3 +1,5 @@
+// Orchestrates managed SSH port-change plans, timed rollback leases, confirmation, and recovery.
+
 package recovery
 
 import (

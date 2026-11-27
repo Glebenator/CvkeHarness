@@ -1,3 +1,5 @@
+// Establishes, persists, and verifies the local executor identity from host, machine ID, and UID.
+
 package recovery
 
 import (

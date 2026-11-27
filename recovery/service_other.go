@@ -1,5 +1,7 @@
 //go:build !linux
 
+// Stubs Linux-specific NGINX process inspection, signaling, and resource probes on other OSes.
+
 package recovery
 
 import "fmt"

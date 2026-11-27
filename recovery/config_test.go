@@ -1,3 +1,5 @@
+// Tests strict YAML decoding, validation, and deep cloning of recovery configuration.
+
 package recovery
 
 import (

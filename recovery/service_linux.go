@@ -1,5 +1,7 @@
 //go:build linux
 
+// Inspects NGINX master and worker processes, signals reloads, and checks capabilities on Linux.
+
 package recovery
 
 import (

@@ -1,3 +1,5 @@
+// Performs exact rational unit conversions, checked arithmetic, and rounding for resource values.
+
 package recovery
 
 import (

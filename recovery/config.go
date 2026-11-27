@@ -1,3 +1,5 @@
+// Parses, validates, clones, and converts YAML recovery configuration into engine options.
+
 package recovery
 
 import (

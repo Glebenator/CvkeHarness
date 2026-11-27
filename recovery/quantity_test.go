@@ -1,3 +1,5 @@
+// Tests and fuzzes checked quantity arithmetic, unit conversions, and decimal rounding modes.
+
 package recovery
 
 import (

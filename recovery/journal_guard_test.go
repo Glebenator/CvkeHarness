@@ -1,3 +1,5 @@
+// Tests that SSH guard heartbeats cannot clear a pending rollback deadline in the journal.
+
 package recovery
 
 import (

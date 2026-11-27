@@ -1,3 +1,5 @@
+// Tests refusal of protected paths, executables, shell startup files, and credential names.
+
 package recovery
 
 import (

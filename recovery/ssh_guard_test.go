@@ -1,3 +1,5 @@
+// Tests that an armed SSH port change blocks competing local recovery mutations.
+
 package recovery
 
 import (
