@@ -152,6 +152,7 @@ esac
 		WorkDir:     work,
 		Host:        "ops-box",
 		TrustedPath: []string{binDir},
+		Timeout:     testDeadline,
 		geteuid:     func() int { return 1000 },
 	}
 	if mutateCfg != nil {

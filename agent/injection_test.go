@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
@@ -110,14 +111,18 @@ func newInjEnv(t *testing.T) *injEnv {
 	})
 	must(t, err)
 	f.register(t, sh)
-	svc, err := tools.NewServiceManage(tools.ServiceManageConfig{GOOS: "linux", Host: f.opts.Host, Authority: f.auth, TrustedPath: trusted, SudoArgv: fakeElevation})
+	// Fake binaries are shell scripts: every deadline they must beat is far
+	// longer than any run takes, so machine load cannot change an outcome.
+	const fakeDeadline = 10 * time.Minute
+	svc, err := tools.NewServiceManage(tools.ServiceManageConfig{GOOS: "linux", Host: f.opts.Host, Authority: f.auth, TrustedPath: trusted, SudoArgv: fakeElevation,
+		CommandTimeout: fakeDeadline, VerifyTimeout: fakeDeadline, QueryTimeout: fakeDeadline})
 	must(t, err)
 	f.register(t, svc)
 	f.register(t, tools.NewPackageManage(tools.PackageManageConfig{GOOS: "linux", Host: f.opts.Host, TrustedPath: trusted, SudoArgv: fakeElevation}))
 	compose, err := tools.NewComposeManage(tools.ComposeManageConfig{Host: f.opts.Host, Home: f.home, TrustedPath: trusted, Authority: f.auth})
 	must(t, err)
 	f.register(t, compose)
-	cron, err := tools.NewSystemCronManage(tools.SystemCronConfig{Authority: f.auth, Home: f.home, WorkDir: f.work, Host: f.opts.Host, TrustedPath: trusted})
+	cron, err := tools.NewSystemCronManage(tools.SystemCronConfig{Authority: f.auth, Home: f.home, WorkDir: f.work, Host: f.opts.Host, TrustedPath: trusted, Timeout: fakeDeadline})
 	must(t, err)
 	f.register(t, cron)
 

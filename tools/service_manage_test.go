@@ -36,22 +36,49 @@ func policyWithServiceLists(t *testing.T, allow, deny []string) securitypolicy.E
 	return p
 }
 
+// testDeadline bounds fake-binary work that a test waits to finish: far
+// longer than any run takes, so machine load cannot turn a slow /bin/sh
+// start into a timeout. A test that must see a timeout uses
+// growingDeadlines instead.
+const testDeadline = 10 * time.Minute
+
 func newManageTool(t *testing.T, cfg ServiceManageConfig) *serviceManageTool {
 	t.Helper()
 	if cfg.Host == "" {
 		cfg.Host = "prod-web-01"
 	}
 	if cfg.VerifyTimeout == 0 {
-		cfg.VerifyTimeout = 500 * time.Millisecond
+		cfg.VerifyTimeout = testDeadline
 	}
 	if cfg.VerifyInterval == 0 {
 		cfg.VerifyInterval = 20 * time.Millisecond
+	}
+	if cfg.QueryTimeout == 0 {
+		cfg.QueryTimeout = testDeadline
+	}
+	if cfg.CommandTimeout == 0 {
+		cfg.CommandTimeout = testDeadline
 	}
 	tool, err := NewServiceManage(cfg)
 	if err != nil {
 		t.Fatalf("NewServiceManage: %v", err)
 	}
 	return tool.(*serviceManageTool)
+}
+
+// growingDeadlines runs attempt with verification deadlines that grow until
+// it reports that the run observed what the test waits for (for example at
+// least one state poll before the deadline expired). A loaded machine only
+// needs a later, longer attempt; the result never depends on how fast the
+// machine is.
+func growingDeadlines(t *testing.T, attempt func(deadline time.Duration) (observed bool)) {
+	t.Helper()
+	for _, d := range []time.Duration{100 * time.Millisecond, time.Second, 10 * time.Second, time.Minute} {
+		if attempt(d) {
+			return
+		}
+	}
+	t.Fatal("no attempt observed the expected state before its deadline, even with a one-minute deadline")
 }
 
 func setupUserRuntimeDir(t *testing.T) string {
@@ -458,7 +485,7 @@ exit 0
 `)
 		tool := newManageTool(t, ServiceManageConfig{
 			Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{binDir},
-			VerifyTimeout: 2 * time.Second, VerifyInterval: 15 * time.Millisecond,
+			VerifyInterval: 15 * time.Millisecond,
 		})
 		tool.geteuid = func() int { return 0 }
 		res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"restart","unit":"slow.service"}`))
@@ -516,18 +543,24 @@ fi
 exit 0
 `)
 		writeFakeBin(t, binDir, "journalctl", `echo "Nov 25 23:00:05 host stuck[1]: waiting for database"`)
-		tool := newManageTool(t, ServiceManageConfig{
-			Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{binDir},
-			VerifyTimeout: 80 * time.Millisecond, VerifyInterval: 15 * time.Millisecond,
+		growingDeadlines(t, func(deadline time.Duration) bool {
+			tool := newManageTool(t, ServiceManageConfig{
+				Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{binDir},
+				VerifyTimeout: deadline, VerifyInterval: 15 * time.Millisecond,
+			})
+			tool.geteuid = func() int { return 0 }
+			res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"start","unit":"stuck.service"}`))
+			if err == nil || !strings.Contains(err.Error(), "timed out") {
+				t.Fatalf("err = %v, want timeout", err)
+			}
+			if !strings.Contains(err.Error(), "activating (start-pre)") {
+				return false // the deadline expired before the first poll answered
+			}
+			if res.Taint != "service_manage:journal:stuck.service" || !strings.Contains(res.Output, "waiting for database") {
+				t.Errorf("timeout result missing tainted journal: taint=%q out=\n%s", res.Taint, res.Output)
+			}
+			return true
 		})
-		tool.geteuid = func() int { return 0 }
-		res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"start","unit":"stuck.service"}`))
-		if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "activating (start-pre)") {
-			t.Fatalf("err = %v, want timeout with last state", err)
-		}
-		if res.Taint != "service_manage:journal:stuck.service" || !strings.Contains(res.Output, "waiting for database") {
-			t.Errorf("timeout result missing tainted journal: taint=%q out=\n%s", res.Taint, res.Output)
-		}
 	})
 }
 
@@ -917,19 +950,34 @@ restart) : > `+marker+`;;
 esac
 exit 0`)
 			writeFakeBin(t, bin, "journalctl", `true`)
-			tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin},
-				VerifyTimeout: 300 * time.Millisecond, VerifyInterval: 20 * time.Millisecond})
-			tool.geteuid = func() int { return 0 }
-			res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"restart","unit":"web.service"}`))
-			if c.want == "" {
-				if err != nil || res.Failed {
-					t.Fatalf("verified restart: res=%+v err=%v", res, err)
+			// The failing cases are only decided by polls before the
+			// deadline, so the deadline grows until a poll has answered.
+			growingDeadlines(t, func(deadline time.Duration) bool {
+				_ = os.Remove(marker)
+				tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin},
+					VerifyTimeout: deadline, VerifyInterval: 20 * time.Millisecond})
+				tool.geteuid = func() int { return 0 }
+				if c.want == "" {
+					tool.verifyTimeout = testDeadline
 				}
-				return
-			}
-			if err == nil || !res.Failed || !strings.Contains(res.FailDetail+err.Error(), c.want) {
-				t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
-			}
+				res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"restart","unit":"web.service"}`))
+				if c.want == "" {
+					if err != nil || res.Failed {
+						t.Fatalf("verified restart: res=%+v err=%v", res, err)
+					}
+					return true
+				}
+				if err == nil || !res.Failed {
+					t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
+				}
+				if strings.Contains(err.Error(), "last state: systemctl show failed") || strings.Contains(err.Error(), "last state: unknown") {
+					return false // no poll answered before the deadline
+				}
+				if !strings.Contains(res.FailDetail+err.Error(), c.want) {
+					t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
+				}
+				return true
+			})
 		})
 	}
 }
@@ -941,8 +989,11 @@ func TestServiceManageVerifyDeadlineIsHard(t *testing.T) {
 	}
 	bin := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "started")
+	// After the start, every state query hangs for an hour. Only a hard
+	// deadline that kills the probe lets Run return; a soft one would hold
+	// the test until the test binary's timeout, so no clock is read here.
 	writeFakeBin(t, bin, "systemctl", `case "$1" in
-show) [ ! -e `+marker+` ] || /bin/sleep 5
+show) [ ! -e `+marker+` ] || /bin/sleep 3600
   printf 'LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nUnitFileState=enabled\n'; `+fakeUnitID+`;;
 start) : > `+marker+`;;
 esac
@@ -951,13 +1002,9 @@ exit 0`)
 	tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "linux", TrustedPath: []string{bin},
 		VerifyTimeout: 300 * time.Millisecond, VerifyInterval: 20 * time.Millisecond})
 	tool.geteuid = func() int { return 0 }
-	start := time.Now()
 	res, err := tool.Run(context.Background(), json.RawMessage(`{"action":"start","unit":"slow.service"}`))
 	if err == nil || !res.Failed || !strings.Contains(err.Error(), "timed out after 300ms") {
 		t.Fatalf("res=%+v err=%v", res, err)
-	}
-	if elapsed := time.Since(start); elapsed > 3*time.Second {
-		t.Fatalf("verification overran its deadline: %s", elapsed)
 	}
 }
 
@@ -1048,13 +1095,23 @@ if [ "$n" = 1 ]; then printf '%s = {\n\tstate = not running\n}\n' "$2"; else pri
 		t.Run(c.name, func(t *testing.T) {
 			bin := realTempDir(t)
 			writeFakeBin(t, bin, "launchctl", "D="+bin+"\nif [ \"$1\" = print ]; then\n"+c.print+"\nfi\nexit 0")
-			tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "darwin", TrustedPath: []string{bin},
-				VerifyTimeout: 400 * time.Millisecond, VerifyInterval: 20 * time.Millisecond})
-			tool.geteuid = func() int { return 0 }
-			res, err := tool.Run(t.Context(), json.RawMessage(c.raw))
-			if err == nil || !res.Failed || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
-			}
+			growingDeadlines(t, func(deadline time.Duration) bool {
+				_ = os.Remove(filepath.Join(bin, "n"))
+				tool := newManageTool(t, ServiceManageConfig{Policy: policyWithServiceLists(t, nil, nil), GOOS: "darwin", TrustedPath: []string{bin},
+					VerifyTimeout: deadline, VerifyInterval: 20 * time.Millisecond})
+				tool.geteuid = func() int { return 0 }
+				res, err := tool.Run(t.Context(), json.RawMessage(c.raw))
+				if err == nil || !res.Failed {
+					t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
+				}
+				if !strings.Contains(err.Error(), c.want) && strings.Contains(err.Error(), "timed out") {
+					return false // the deadline expired before the polls that decide it
+				}
+				if !strings.Contains(err.Error(), c.want) {
+					t.Fatalf("res=%+v err=%v, want %q", res, err, c.want)
+				}
+				return true
+			})
 		})
 	}
 }

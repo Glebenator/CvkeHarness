@@ -46,9 +46,12 @@ type ServiceManageConfig struct {
 	CommandTimeout time.Duration
 	VerifyTimeout  time.Duration
 	VerifyInterval time.Duration
-	SelfUnit       string   // refused for stop/disable/restart; default cvkeharness.service
-	Host           string   // Effect Card host override; default os.Hostname()
-	TrustedPath    []string // fixed binary search dirs; empty uses proc.Resolve
+	// QueryTimeout bounds one state query made outside the verification
+	// loop (the card's current state, the pre-restart probe); default 3s.
+	QueryTimeout time.Duration
+	SelfUnit     string   // refused for stop/disable/restart; default cvkeharness.service
+	Host         string   // Effect Card host override; default os.Hostname()
+	TrustedPath  []string // fixed binary search dirs; empty uses proc.Resolve
 	// SudoArgv optionally supplies a trusted elevation adapter.
 	SudoArgv func(proc.Tier, []string) ([]string, error)
 	GOOS     string // backend selector (linux, darwin, windows); default runtime.GOOS
@@ -68,6 +71,7 @@ type serviceManageTool struct {
 	outputBytes               int
 	cmdTimeout, verifyTimeout time.Duration
 	verifyInterval            time.Duration
+	queryTimeout              time.Duration
 	geteuid, getuid           func() int
 	sudoArgvFn                func(proc.Tier, []string) ([]string, error)
 }
@@ -98,7 +102,7 @@ func NewServiceManage(cfg ServiceManageConfig) (Tool, error) {
 		constructed: true, policy: policy, trustedPath: slices.Clone(cfg.TrustedPath),
 		selfUnit: strings.TrimSpace(cfg.SelfUnit), host: strings.TrimSpace(cfg.Host), goos: strings.TrimSpace(cfg.GOOS),
 		outputBytes: cfg.OutputBytes, cmdTimeout: cfg.CommandTimeout,
-		verifyTimeout: cfg.VerifyTimeout, verifyInterval: cfg.VerifyInterval,
+		verifyTimeout: cfg.VerifyTimeout, verifyInterval: cfg.VerifyInterval, queryTimeout: cfg.QueryTimeout,
 		geteuid: os.Geteuid, getuid: os.Getuid, sudoArgvFn: cfg.SudoArgv,
 	}
 	if t.goos == "" {
@@ -130,6 +134,9 @@ func NewServiceManage(cfg ServiceManageConfig) (Tool, error) {
 	}
 	if t.verifyTimeout <= 0 {
 		t.verifyTimeout = 10 * time.Second
+	}
+	if t.queryTimeout <= 0 {
+		t.queryTimeout = reviewQueryTimeout
 	}
 	if t.verifyInterval <= 0 {
 		t.verifyInterval = 250 * time.Millisecond
@@ -666,11 +673,11 @@ type unitProbe struct {
 
 // probeTimeout is how long one state query may take: until ctx's deadline
 // (the caller bounds it), else the short display query timeout.
-func probeTimeout(ctx context.Context) time.Duration {
+func (t *serviceManageTool) probeTimeout(ctx context.Context) time.Duration {
 	if d, ok := ctx.Deadline(); ok {
 		return max(time.Until(d), time.Millisecond)
 	}
-	return reviewQueryTimeout
+	return t.queryTimeout
 }
 
 func (t *serviceManageTool) probeUnit(ctx context.Context, a serviceManageArgs, extraEnv []string) (unitProbe, error) {
@@ -686,7 +693,7 @@ func (t *serviceManageTool) probeUnit(ctx context.Context, a serviceManageArgs, 
 		argv = append(argv, "--user")
 	}
 	argv = append(argv, "show", "--no-pager", "--property="+verifyShowProperties, "--", a.Unit)
-	pr, err := t.runProc(ctx, argv, extraEnv, probeTimeout(ctx))
+	pr, err := t.runProc(ctx, argv, extraEnv, t.probeTimeout(ctx))
 	if err != nil || pr.TimedOut || pr.Canceled || pr.ExitCode() != 0 {
 		return unitProbe{}, errors.New("systemctl show failed")
 	}
@@ -731,7 +738,7 @@ func (t *serviceManageTool) probeLaunchd(ctx context.Context, a serviceManageArg
 	if err != nil {
 		return unitProbe{}, err
 	}
-	pr, err := t.runProc(ctx, []string{bin, "print", t.launchdTarget(a)}, nil, probeTimeout(ctx))
+	pr, err := t.runProc(ctx, []string{bin, "print", t.launchdTarget(a)}, nil, t.probeTimeout(ctx))
 	if err != nil || pr.TimedOut || pr.Canceled {
 		return unitProbe{}, errors.New("launchctl print failed")
 	}
@@ -865,7 +872,7 @@ func (t *serviceManageTool) verifyLaunchdOverride(ctx context.Context, a service
 	if err != nil {
 		return unverified(err.Error())
 	}
-	pr, err := t.runProc(ctx, []string{bin, "print-disabled", domain}, nil, reviewQueryTimeout)
+	pr, err := t.runProc(ctx, []string{bin, "print-disabled", domain}, nil, t.queryTimeout)
 	if err != nil || pr.TimedOut || pr.Canceled || pr.ExitCode() != 0 {
 		return unverified("launchctl print-disabled " + domain + " failed")
 	}
@@ -941,7 +948,7 @@ func (t *serviceManageTool) failWithJournal(ctx context.Context, a serviceManage
 			argv = append(argv, "--user")
 		}
 		argv = append(argv, "-u", a.Unit, "-n", "20", "--no-pager")
-		if pr, perr := t.runProc(ctx, argv, extraEnv, reviewQueryTimeout); perr == nil && !pr.TimedOut && !pr.Canceled {
+		if pr, perr := t.runProc(ctx, argv, extraEnv, t.queryTimeout); perr == nil && !pr.TimedOut && !pr.Canceled {
 			if raw := strings.TrimSpace(string(pr.Stdout)); raw != "" {
 				journalOut, tainted, trunc = untrustedHeader("journalctl "+a.Unit)+raw+untrustedFooter+"\n", true, pr.StdoutTruncated
 			}

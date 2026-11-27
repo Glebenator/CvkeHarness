@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
@@ -37,6 +38,9 @@ esac
 		svc, err := tools.NewServiceManage(tools.ServiceManageConfig{
 			GOOS: "linux", Host: f.opts.Host, Authority: f.auth, TrustedPath: []string{filepath.Join(f.home, "bin")},
 			SudoArgv: fakeElevation,
+			// The fake systemctl is a shell script; its deadlines must not
+			// depend on machine load.
+			CommandTimeout: 10 * time.Minute, VerifyTimeout: 10 * time.Minute, QueryTimeout: 10 * time.Minute,
 		})
 		if err != nil {
 			t.Fatal(err)

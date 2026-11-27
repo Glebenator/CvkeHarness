@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeCrontabEnv builds a real executable fake `crontab` script in a temp dir
@@ -74,7 +75,9 @@ esac
 
 func (f *fakeCrontabEnv) client(t *testing.T) *Client {
 	t.Helper()
-	c, err := New(Config{TrustedPath: []string{f.binDir}})
+	// A fake crontab is a shell script; give it far longer than any run
+	// takes so a loaded machine cannot turn a slow start into a timeout.
+	c, err := New(Config{TrustedPath: []string{f.binDir}, Timeout: 10 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
