@@ -1,3 +1,5 @@
+// Implements the Jobs, Runs & Recovery tab, recovery modal, and SQLite-backed JobsBackend.
+
 package tui
 
 import (

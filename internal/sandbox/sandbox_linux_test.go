@@ -1,3 +1,5 @@
+// Tests Linux Landlock confinement, seccomp BPF rules, FD isolation, bind mounts, and edge cases.
+
 package sandbox
 
 import (

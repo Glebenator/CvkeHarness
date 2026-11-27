@@ -1,3 +1,5 @@
+// Tests that doctor memory integrity checks detect deleted memory rows.
+
 package doctor
 
 import (

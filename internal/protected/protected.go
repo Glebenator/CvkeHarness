@@ -1,18 +1,4 @@
-// Package protected defines the protected path set of plan section 2.2: the
-// harness's own state, the operator's credential stores, host secrets and
-// container-engine sockets. It is the single definition shared by the typed
-// read tools (internal/safefs), the shell classifier (S1-09) and the Tier A
-// sandboxes (S1-11, S1-12), and it depends only on internal/secrets so every
-// one of them can import it without cycles.
-//
-// A Set matches paths by whole components, never by substring. Matching is
-// purely lexical; callers that touch the filesystem must match the real
-// (symlink-resolved) path of what they actually open, as safefs does.
-//
-// Components compare in their secrets.FoldName form on every OS, and
-// absolute paths with the macOS /System/Volumes/Data and /private aliases
-// removed (secrets.PathKey), so no spelling that a case-insensitive volume
-// or a firmlink opens as a protected file escapes the set.
+// Package protected defines and matches protected home, credential, host-secret, and socket paths.
 package protected
 
 import (

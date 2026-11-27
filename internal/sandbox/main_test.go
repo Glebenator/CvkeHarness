@@ -1,3 +1,5 @@
+// Dispatches test-binary invocations for the sandbox re-exec helper and in-sandbox probes.
+
 package sandbox
 
 import (

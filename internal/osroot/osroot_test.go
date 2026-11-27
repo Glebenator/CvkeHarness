@@ -1,3 +1,5 @@
+// Tests that osroot cleans home and temp directory paths and rejects relative home paths.
+
 package osroot
 
 import (

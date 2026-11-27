@@ -1,3 +1,5 @@
+// Tests onboarding wizard flows, secret-paste refusal, config backups, and snapshots.
+
 package tui_test
 
 import (

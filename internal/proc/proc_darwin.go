@@ -1,5 +1,7 @@
 //go:build darwin
 
+// Implements macOS kqueue exit waiting and exiting-process-group detection.
+
 package proc
 
 import (

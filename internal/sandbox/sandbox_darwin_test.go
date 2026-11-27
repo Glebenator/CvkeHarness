@@ -1,5 +1,7 @@
 //go:build darwin
 
+// Tests macOS Seatbelt probing, profile escaping, write/read limits, signals, and network rules.
+
 package sandbox
 
 import (

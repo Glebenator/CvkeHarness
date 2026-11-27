@@ -1,3 +1,5 @@
+// Parses SSH options, host targets, and nested remote or local commands for classification.
+
 package shell
 
 import (

@@ -1,3 +1,5 @@
+// Builds and installs Linux seccomp-BPF filters for metadata writes, fallbacks, and local sockets.
+
 package sandbox
 
 import (

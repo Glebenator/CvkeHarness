@@ -1,3 +1,5 @@
+// Implements macOS pseudo-filesystem detection and F_GETPATH descriptor path lookup.
+
 package safefs
 
 import (

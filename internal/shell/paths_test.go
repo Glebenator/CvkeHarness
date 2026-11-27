@@ -1,3 +1,5 @@
+// Tests long relative symlinks, alternate credential spellings, and unreadable path escalation.
+
 package shell
 
 import (

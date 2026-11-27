@@ -1,3 +1,5 @@
+// Implements the retrying HTTP client, redirect policy checks, Retry-After parsing, and size caps.
+
 package httputil
 
 import (

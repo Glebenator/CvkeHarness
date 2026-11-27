@@ -1,3 +1,5 @@
+// Renders and handles keyboard interaction for Tier 1 and Tier 2 Effect Card approval modals.
+
 package tui
 
 import (

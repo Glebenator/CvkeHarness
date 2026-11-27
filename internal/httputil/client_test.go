@@ -1,3 +1,5 @@
+// Tests HTTP retries, body rewinding, redirect refusal, Retry-After parsing, and size caps.
+
 package httputil
 
 import (

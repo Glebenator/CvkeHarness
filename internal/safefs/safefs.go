@@ -1,45 +1,5 @@
-// Package safefs opens files and directories without ever following a
-// symlink it did not resolve and re-check itself, and enforces the protected
-// path / credential deny list on the real path of what is actually opened.
-//
-// Plan sections 2.5 (typed read tools reuse the recovery O_NOFOLLOW walk) and
-// 2.2 (protected set). The walk is the v1 recovery/files_unix.go descent,
-// generalized:
-//
-//   - Unix: every component is examined with fstatat(AT_SYMLINK_NOFOLLOW)
-//     relative to a held directory descriptor and opened with openat
-//     (O_NOFOLLOW). A symlink is never traversed by the kernel; safefs reads
-//     it with readlinkat and splices the target into the remaining path, so
-//     the real path it tracks is exactly the chain of directories it holds.
-//     Swapping a component for a symlink between the check and the open
-//     makes openat fail (O_NOFOLLOW) or the identity re-check fail, so the
-//     race is closed by construction rather than by re-checking a path.
-//   - Windows: safe by refusal. Any reparse point (symlink, junction, mount
-//     point) on the path is refused, ancestors are held open without
-//     FILE_SHARE_DELETE so they cannot be renamed or replaced during the
-//     walk, and device names and alternate data streams are rejected.
-//
-// The deny list is checked three ways: by name on the real path the walk
-// tracked, by name on the path the kernel reports for the opened descriptor
-// (Linux /proc/self/fd, Darwin F_GETPATH, Windows GetFinalPathNameByHandle,
-// which turns an NTFS 8.3 short name back into its long form), and by
-// identity (device and inode, or volume and file index) against every
-// existing protected entry, so a case-variant or short-name spelling, a bind
-// mount or a renamed protected directory is still refused. Regular files
-// with more than one hard link are refused because their other names cannot
-// be checked (v1 recovery applied the same rule).
-//
-// Kernel pseudo-filesystems (procfs, sysfs, debugfs, tracefs, securityfs,
-// cgroupfs, ...) are refused by filesystem type at the descriptor boundary:
-// their files report as single-link regular files, but reading one can
-// block (/proc/kmsg) or expose process state (/proc/*/environ).
-//
-// An FS always applies a deny list. New refuses a nil Protected set; the
-// only way to turn the checks off is the explicitly named Unguarded option,
-// meant for the recovery engine, which enforces its own target rules.
-//
-// Out of scope: a protected file whose contents were copied elsewhere, and
-// files reached through a mount the operator created on purpose.
+// Package safefs opens files and directories while enforcing protected-path, symlink,
+// hard-link, and pseudo-filesystem checks on resolved targets.
 package safefs
 
 import (

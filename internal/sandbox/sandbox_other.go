@@ -1,5 +1,7 @@
 //go:build !linux && !darwin && !windows
 
+// Provides unavailable-sandbox stubs for platforms other than Linux, macOS, and Windows.
+
 package sandbox
 
 import "context"

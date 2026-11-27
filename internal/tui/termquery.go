@@ -1,3 +1,5 @@
+// Detects terminal dark/light background via OSC 11 replies with COLORFGBG fallback.
+
 package tui
 
 import (

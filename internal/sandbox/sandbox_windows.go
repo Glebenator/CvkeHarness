@@ -1,5 +1,7 @@
 //go:build windows
 
+// Reports Tier A sandboxing as unavailable on Windows and delegates to stub preparation.
+
 package sandbox
 
 import "context"

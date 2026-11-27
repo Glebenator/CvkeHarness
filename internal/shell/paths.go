@@ -1,3 +1,5 @@
+// Verifies command operand paths via safefs and detects symlinked protected or critical targets.
+
 package shell
 
 import (

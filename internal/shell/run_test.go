@@ -1,3 +1,5 @@
+// Tests direct pipelines, PATH trust, sandbox degradation, approved shells, SSH, Git, and taint.
+
 package shell
 
 import (

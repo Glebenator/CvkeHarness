@@ -1,3 +1,5 @@
+// Masks sensitive fields, sibling name/value pairs, and registered literals inside JSON payloads.
+
 package secrets
 
 import (

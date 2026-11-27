@@ -1,3 +1,5 @@
+// Implements the Approvals tab listing pending approval requests across all sources.
+
 package tui
 
 import (

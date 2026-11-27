@@ -1,3 +1,5 @@
+// Implements Linux pseudo-filesystem magic checks and /proc/self/fd descriptor path lookup.
+
 package safefs
 
 import (

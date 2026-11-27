@@ -1,3 +1,5 @@
+// Tests golden UI snapshots, resize bounds, hostile-string sanitization, and plain-mode detection.
+
 package tui_test
 
 import (

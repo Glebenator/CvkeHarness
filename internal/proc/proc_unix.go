@@ -1,5 +1,7 @@
 //go:build unix
 
+// Implements Unix process-group setup and killing, FD closing, trusted PATHs, and temp-dir checks.
+
 package proc
 
 import (

@@ -1,3 +1,5 @@
+// Tests read-subset classification, flag allowlists, globs, SSH parsing, bypasses, and fuzzing.
+
 package shell
 
 import (

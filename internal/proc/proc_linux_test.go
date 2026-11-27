@@ -1,5 +1,7 @@
 //go:build linux
 
+// Reads Linux /proc stat files to inspect process existence and zombie state in tests.
+
 package proc
 
 import (

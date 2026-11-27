@@ -1,9 +1,4 @@
-// Package osroot returns the operator's home and temporary directories in
-// one canonical spelling. The classifier compares paths against these
-// roots lexically, so an uncleaned spelling ($HOME with a trailing slash,
-// a TMPDIR with "//") would weaken every home and temp rule: "ls -a ~"
-// would stop being a home-root read and "rm -rf ~" would lose its
-// critical-path effect.
+// Package osroot returns cleaned, absolute paths for the user home and temporary directories.
 package osroot
 
 import (

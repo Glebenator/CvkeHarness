@@ -1,3 +1,5 @@
+// Tests approval tiers, type-ahead guards, expiry, cancellation, hostile cards, and snapshots.
+
 package tui_test
 
 import (

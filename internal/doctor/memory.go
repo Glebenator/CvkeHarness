@@ -1,3 +1,5 @@
+// Verifies operational memory store integrity against the authority key during doctor runs.
+
 package doctor
 
 import (

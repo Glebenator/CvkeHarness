@@ -1,3 +1,5 @@
+// Builds allowlisted child environments, validates passthrough variables, and manages temp dirs.
+
 package proc
 
 import (

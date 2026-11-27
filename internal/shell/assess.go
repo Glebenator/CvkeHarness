@@ -1,14 +1,5 @@
-// Package shell assesses and executes model-proposed shell commands.
-// Assessment uses assess.go for the AST walk, effects.go and targets.go for
-// policy effects, wrappers.go for nested commands, reads.go for the direct
-// execution subset, and words.go for decoding and bounded expansion. The
-// assessment can expand globs and inspect the directories they would read.
-//
-// childenv.go builds the hermetic child environment. ssh.go handles remote
-// reads. run.go preflights and executes commands, paths.go verifies local
-// paths, and output.go bounds and masks child output. Approved commands
-// with identical POSIX and Bash parses run under /bin/sh. Bash-only syntax
-// requires a system-owned Bash version 4 or newer.
+// Package shell parses, classifies, preflights, and executes shell commands under security policy.
+// It builds direct-execution plans for allowlisted reads and routes approved commands.
 package shell
 
 import (

@@ -1,3 +1,5 @@
+// Resolves executable paths against the trusted PATH list and checks system ownership.
+
 package proc
 
 import (

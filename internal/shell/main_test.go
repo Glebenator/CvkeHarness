@@ -1,3 +1,5 @@
+// Routes sandbox helper re-exec invocations during shell package test runs.
+
 package shell
 
 import (

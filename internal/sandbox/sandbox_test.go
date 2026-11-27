@@ -1,3 +1,5 @@
+// Tests tier validation, argv validation, and refusal to run Tier A when unavailable.
+
 package sandbox
 
 import (

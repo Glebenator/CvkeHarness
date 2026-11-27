@@ -1,3 +1,5 @@
+// Locates YAML value keys whose sibling name or key field identifies a secret.
+
 package secrets
 
 import (

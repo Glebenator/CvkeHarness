@@ -1,3 +1,5 @@
+// Tests Config/Doctor secret-helper opt-in, profile switching, confirmation modals, and snapshots.
+
 package tui_test
 
 import (

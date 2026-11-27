@@ -1,3 +1,5 @@
+// Defines the Linux arm64 syscall table for seccomp filter construction.
+
 package sandbox
 
 import "golang.org/x/sys/unix"

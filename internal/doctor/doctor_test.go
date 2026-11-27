@@ -1,3 +1,5 @@
+// Tests doctor line shortening, loopback TCP probing, tilde formatting, and no-resolve notes.
+
 package doctor
 
 import (

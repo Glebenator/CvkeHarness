@@ -1,3 +1,5 @@
+// Classifies log, temp, shared, untrusted, and remote paths to compute command output taint.
+
 package shell
 
 import (

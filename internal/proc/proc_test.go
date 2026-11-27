@@ -1,3 +1,5 @@
+// Tests CappedBuffer, sudo parsing, environment allowlists, passthrough rules, and process runs.
+
 package proc
 
 import (

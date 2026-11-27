@@ -1,5 +1,7 @@
 //go:build darwin
 
+// Implements macOS Seatbelt status probing, SBPL profile generation, and Tier A preparation.
+
 package sandbox
 
 import (

@@ -1,3 +1,5 @@
+// Decodes shell words, ANSI-C escapes, bounded brace expansions, and guarded filesystem globs.
+
 package shell
 
 import (

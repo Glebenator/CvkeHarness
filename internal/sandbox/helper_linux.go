@@ -1,3 +1,5 @@
+// Implements the Linux re-exec helper that applies Landlock and seccomp before execing.
+
 package sandbox
 
 import (

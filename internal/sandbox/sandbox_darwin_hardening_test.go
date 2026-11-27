@@ -1,5 +1,7 @@
 //go:build darwin
 
+// Tests macOS Seatbelt restrictions on preferences, credentials, sockets, Mach lookups, and shm.
+
 package sandbox
 
 import (

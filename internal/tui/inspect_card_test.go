@@ -1,3 +1,5 @@
+// Tests that modal card inspection and sanitization match the approval package rules.
+
 package tui
 
 import (

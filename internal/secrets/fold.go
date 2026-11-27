@@ -1,3 +1,5 @@
+// Normalizes path names with Unicode NFKC case folding and strips macOS volume/private aliases.
+
 package secrets
 
 import (

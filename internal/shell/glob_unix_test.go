@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests that glob traversal on Unix refuses FIFOs without blocking.
+
 package shell
 
 import (

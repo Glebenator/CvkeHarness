@@ -1,3 +1,5 @@
+// Scans text for complete and truncated PEM and PGP private key blocks.
+
 package secrets
 
 import (

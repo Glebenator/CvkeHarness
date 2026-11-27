@@ -1,3 +1,5 @@
+// Detects and rejects secret-like values pasted or typed into onboarding wizard fields.
+
 package tui
 
 import (

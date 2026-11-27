@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests that isolated Git read arguments and environment block repository-configured hooks.
+
 package shell
 
 import (

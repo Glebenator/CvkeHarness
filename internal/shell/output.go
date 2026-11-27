@@ -1,3 +1,5 @@
+// Formats, clips, masks, and annotates stdout, stderr, exit codes, and signals from executions.
+
 package shell
 
 import (

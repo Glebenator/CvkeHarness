@@ -1,3 +1,5 @@
+// Tests local sandbox specs, approval gates, shell dialects, output clipping, and pipeline status.
+
 package shell
 
 import (

@@ -1,3 +1,5 @@
+// Plans filesystem grants while subtracting protected paths, home dotfiles, and bind aliases.
+
 package sandbox
 
 import (

@@ -1,3 +1,5 @@
+// Implements Mask, PolicyTrigger, and IsCredentialTarget across tokens, headers, URIs, and paths.
+
 package secrets
 
 import (

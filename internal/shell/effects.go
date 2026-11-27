@@ -1,3 +1,5 @@
+// Maps parsed commands, flags, paths, and redirections to security-policy effects.
+
 package shell
 
 import (

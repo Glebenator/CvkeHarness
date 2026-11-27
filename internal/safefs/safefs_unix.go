@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Implements descriptor-relative openat/O_NOFOLLOW traversal and checks on Linux and macOS.
+
 package safefs
 
 import (

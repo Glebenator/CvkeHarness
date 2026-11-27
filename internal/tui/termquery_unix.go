@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Queries terminal background color via raw-mode OSC 11 and cursor-position report on Linux/macOS.
+
 package tui
 
 import (

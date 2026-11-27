@@ -1,3 +1,5 @@
+// Tests regression cases for Unicode folding, protected globs, wrappers, braces, and path rules.
+
 package shell
 
 import (

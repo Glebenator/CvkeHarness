@@ -1,3 +1,5 @@
+// Tests protected path matching across case folding, macOS aliases, globs, overlaps, and symlinks.
+
 package protected
 
 import (

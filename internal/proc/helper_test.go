@@ -1,3 +1,5 @@
+// Provides a re-exec test helper subprocess supporting sleep, fork, pipe, env, and output modes.
+
 package proc
 
 import (

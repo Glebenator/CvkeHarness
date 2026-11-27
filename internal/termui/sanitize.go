@@ -1,3 +1,5 @@
+// Strips terminal escape sequences, control characters, Bidi overrides, and Unicode tag runes.
+
 package termui
 
 import (

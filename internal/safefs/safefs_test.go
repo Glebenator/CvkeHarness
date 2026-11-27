@@ -1,3 +1,5 @@
+// Tests regular file opens, protected path refusals, directory walks, and guard configuration.
+
 package safefs
 
 import (

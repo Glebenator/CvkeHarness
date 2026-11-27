@@ -1,3 +1,5 @@
+// Tests JobsView display, pause/resume, run-now, blocked approvals, recovery, and store backend.
+
 package tui_test
 
 import (

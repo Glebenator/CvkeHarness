@@ -1,5 +1,7 @@
 //go:build !linux && !darwin && !windows
 
+// Provides unsupported-platform stubs for safefs outside Linux, macOS, and Windows.
+
 package safefs
 
 import "io/fs"

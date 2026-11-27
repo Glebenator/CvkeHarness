@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests OSC 11 background detection, raw-mode restoration, timeouts, and reply parsing on PTYs.
+
 package tui
 
 import (

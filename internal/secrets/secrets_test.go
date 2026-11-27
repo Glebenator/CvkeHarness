@@ -1,3 +1,5 @@
+// Tests secret masking, policy triggers, credential-target matching, and literal registration.
+
 package secrets
 
 import (

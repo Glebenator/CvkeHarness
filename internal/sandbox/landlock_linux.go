@@ -1,3 +1,5 @@
+// Probes the Linux Landlock ABI and installs filesystem, network, and scope rulesets.
+
 package sandbox
 
 import (

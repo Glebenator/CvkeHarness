@@ -1,3 +1,5 @@
+// Tests end-to-end shell preflight and execution against the host OS sandbox.
+
 package shell
 
 import (

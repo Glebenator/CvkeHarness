@@ -1,3 +1,5 @@
+// Implements the multi-step TUI onboarding wizard for creating and verifying a v2 configuration.
+
 package tui
 
 import (

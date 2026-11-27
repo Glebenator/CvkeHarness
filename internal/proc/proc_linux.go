@@ -1,5 +1,7 @@
 //go:build linux
 
+// Implements Linux waitid exit waiting without reaping the leader process.
+
 package proc
 
 import (

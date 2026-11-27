@@ -1,3 +1,4 @@
+// Package doctor inspects host sandbox, configuration, state, policy, secret, and PATH health.
 package doctor
 
 import (

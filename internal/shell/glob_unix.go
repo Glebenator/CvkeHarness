@@ -1,5 +1,7 @@
 //go:build unix
 
+// Opens glob directories with O_DIRECTORY on Unix to avoid blocking on special files.
+
 package shell
 
 import (

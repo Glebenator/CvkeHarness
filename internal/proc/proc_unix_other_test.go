@@ -1,5 +1,7 @@
 //go:build unix && !linux && !darwin
 
+// Queries process existence via signal zero on Unix platforms other than Linux and macOS.
+
 package proc
 
 import (

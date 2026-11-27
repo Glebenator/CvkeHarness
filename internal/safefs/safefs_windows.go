@@ -1,5 +1,7 @@
 //go:build windows
 
+// Implements Windows ancestor-handle pinning, reparse-point refusal, and final-path checks.
+
 package safefs
 
 import (

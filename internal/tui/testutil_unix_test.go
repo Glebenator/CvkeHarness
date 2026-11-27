@@ -1,5 +1,7 @@
 //go:build unix
 
+// Checks ancestor directory ownership and permissions for private temp dirs in Unix TUI tests.
+
 package tui_test
 
 import (

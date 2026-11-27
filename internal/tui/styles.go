@@ -1,3 +1,5 @@
+// Defines adaptive color and plain-mode lipgloss themes and detects NO_COLOR or dumb terminals.
+
 package tui
 
 import (

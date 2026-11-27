@@ -1,5 +1,7 @@
 //go:build windows
 
+// Tests Windows stub sandbox status reporting, Tier A refusal, and Tier B preparation.
+
 package sandbox
 
 import (

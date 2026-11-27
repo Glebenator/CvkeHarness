@@ -1,3 +1,5 @@
+// Implements Engine preflight, approval digest binding, execution routing, and sandboxed running.
+
 package shell
 
 import (

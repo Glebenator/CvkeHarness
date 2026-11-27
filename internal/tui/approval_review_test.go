@@ -1,3 +1,5 @@
+// Tests Effect Card scrolling, full-review checks, small-terminal guards, and paste blocking.
+
 package tui_test
 
 import (

@@ -1,5 +1,7 @@
 //go:build !unix
 
+// Opens glob directories after checking directory status on non-Unix platforms.
+
 package shell
 
 import "os"

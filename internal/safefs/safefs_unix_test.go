@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests Unix symlink resolution, special files, hard links, concurrent swaps, and FD checks.
+
 package safefs
 
 import (

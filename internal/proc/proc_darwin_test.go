@@ -1,5 +1,7 @@
 //go:build darwin
 
+// Queries process existence and zombie state via Darwin sysctl for proc tests.
+
 package proc
 
 import (

@@ -1,3 +1,5 @@
+// Tests that macOS pseudo-filesystems such as /dev are refused by safefs.
+
 package safefs
 
 import (

@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests grant planning, protected path subtraction, mountinfo aliases, and randomized trees.
+
 package sandbox
 
 import (

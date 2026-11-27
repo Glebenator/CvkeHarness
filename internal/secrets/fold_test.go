@@ -1,3 +1,5 @@
+// Tests Unicode name folding, macOS path alias canonicalization, and confusable-name detection.
+
 package secrets
 
 import "testing"

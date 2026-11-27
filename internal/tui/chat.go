@@ -1,3 +1,5 @@
+// Implements the Chat tab with message transcript, collapsible tool calls, and prompt composer.
+
 package tui
 
 import (

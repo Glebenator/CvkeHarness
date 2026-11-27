@@ -1,3 +1,5 @@
+// Defines the sandbox Runner interface, Spec, Prepared command, Status, and stub helpers.
+
 package sandbox
 
 import (

@@ -1,3 +1,5 @@
+// Extracts service, package, container, and Kubernetes resource targets from command arguments.
+
 package shell
 
 import "strings"

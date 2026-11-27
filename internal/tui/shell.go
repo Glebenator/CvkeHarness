@@ -1,3 +1,5 @@
+// Implements the top-level Bubble Tea Shell managing tabs, status chrome, modals, and agent turns.
+
 package tui
 
 import (

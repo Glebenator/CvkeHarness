@@ -1,3 +1,5 @@
+// Tests detection of shell, session, and Git startup files and startup secret paths.
+
 package shell
 
 import (

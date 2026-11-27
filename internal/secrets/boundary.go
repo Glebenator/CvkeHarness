@@ -1,3 +1,5 @@
+// Registers known secret literals in multiple encodings and writes masked output streams.
+
 package secrets
 
 import (

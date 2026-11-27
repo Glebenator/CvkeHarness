@@ -1,5 +1,7 @@
 //go:build unix
 
+// Checks Unix file UID ownership for shared-path and private-temp taint classification.
+
 package shell
 
 import (

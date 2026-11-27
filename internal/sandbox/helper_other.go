@@ -1,5 +1,7 @@
 //go:build !linux
 
+// Provides unsupported-platform stubs for the Linux sandbox re-exec helper.
+
 package sandbox
 
 import (

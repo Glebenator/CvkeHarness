@@ -1,3 +1,5 @@
+// Tests tab navigation, modals, tool folding, follow mode, cancellation, and end-to-end turns.
+
 package tui_test
 
 import (

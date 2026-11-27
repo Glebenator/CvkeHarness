@@ -1,5 +1,7 @@
 //go:build unix
 
+// Stress-tests Unix pipelines for cleanup stability and verifies stream redirection handling.
+
 package proc
 
 import (

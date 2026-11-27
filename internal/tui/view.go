@@ -1,3 +1,6 @@
+// Defines View and Modal interfaces, navigation messages, ConfirmModal, PlaceholderView, and
+// HelpModal.
+
 package tui
 
 import (

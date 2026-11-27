@@ -1,5 +1,7 @@
 //go:build unix
 
+// Detects Unix user privileges, docker-group membership, and accessible container sockets.
+
 package doctor
 
 import (

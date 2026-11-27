@@ -1,3 +1,5 @@
+// Implements the Config & Doctor tab for viewing settings, switching profiles, and doctor runs.
+
 package tui
 
 import (

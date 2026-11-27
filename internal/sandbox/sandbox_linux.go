@@ -1,3 +1,5 @@
+// Implements Linux Landlock status probing, grant planning, and re-exec Tier A preparation.
+
 package sandbox
 
 import (

@@ -1,3 +1,5 @@
+// Tests that Linux pseudo-filesystems such as /proc and /sys are refused by safefs.
+
 package safefs
 
 import (

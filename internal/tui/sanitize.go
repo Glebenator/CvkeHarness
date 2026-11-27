@@ -1,3 +1,5 @@
+// Provides secret-masked, terminal-sanitized helpers and width-aware wrapping for TUI views.
+
 package tui
 
 import (

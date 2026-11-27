@@ -1,3 +1,5 @@
+// Unwraps command wrappers, shells, xargs, and privilege launchers to classify inner commands.
+
 package shell
 
 import (

@@ -1,3 +1,5 @@
+// Tests that structured JSON logs mask secrets inside nested byte-slice attributes.
+
 package log
 
 import (

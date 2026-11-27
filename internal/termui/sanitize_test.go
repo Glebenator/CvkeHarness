@@ -1,3 +1,5 @@
+// Tests and fuzzes Sanitize and SanitizeLine across control bytes, escapes, Bidi, and allocations.
+
 package termui
 
 import (

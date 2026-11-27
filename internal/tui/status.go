@@ -1,3 +1,5 @@
+// Renders the persistent top status bar with target, sandbox, taint, and policy badges.
+
 package tui
 
 import (

@@ -1,3 +1,5 @@
+// Tests JobsView polling concurrency limits and cancellation of superseded backends.
+
 package tui
 
 import (

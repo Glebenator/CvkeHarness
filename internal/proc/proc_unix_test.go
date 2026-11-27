@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests Unix process-group kills, pipelines, FD cleanup, env scrubbing, PATH trust, and sudo.
+
 package proc
 
 import (

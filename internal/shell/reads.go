@@ -1,3 +1,5 @@
+// Defines the allowlisted read-only commands, flags, and operand scanners for direct execution.
+
 package shell
 
 import (

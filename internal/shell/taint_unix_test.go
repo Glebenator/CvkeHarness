@@ -1,5 +1,7 @@
 //go:build unix
 
+// Tests Unix ownership, group-writable, Library/Logs, and untrusted-root taint rules.
+
 package shell
 
 import (

@@ -1,3 +1,5 @@
+// Masks secret values in key-value assignments, flags, and YAML scalar or block entries.
+
 package secrets
 
 import (

@@ -1,3 +1,5 @@
+// Builds restricted SSH arguments and isolated Git arguments and environment overrides.
+
 package shell
 
 import (

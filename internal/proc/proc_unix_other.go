@@ -1,5 +1,7 @@
 //go:build unix && !linux && !darwin
 
+// Provides fallback process exit-wait stubs for Unix platforms other than Linux and macOS.
+
 package proc
 
 import "os"

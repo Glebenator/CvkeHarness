@@ -1,5 +1,7 @@
 //go:build windows
 
+// Implements Windows Job Object process-tree cleanup, environment defaults, and temp-dir checks.
+
 package proc
 
 import (

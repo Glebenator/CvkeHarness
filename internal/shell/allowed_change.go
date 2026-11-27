@@ -1,4 +1,5 @@
-// Effect-level floors that keep an allowed change asking under approval.allowed_changes: run.
+// Defines effect-level floors that require operator approval even under allowed_changes: run.
+
 package shell
 
 import (

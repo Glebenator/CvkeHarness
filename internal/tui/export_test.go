@@ -1,3 +1,5 @@
+// Exposes internal shell, chat, broker, and event-bridge accessors for external tui_test tests.
+
 package tui
 
 import "time"

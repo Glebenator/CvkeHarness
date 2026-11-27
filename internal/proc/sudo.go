@@ -1,3 +1,5 @@
+// Validates privilege launchers, enforces non-interactive sudo flags, and detects password prompts.
+
 package proc
 
 import (

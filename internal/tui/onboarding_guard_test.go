@@ -1,3 +1,5 @@
+// Tests token heuristics and URL secret detection used by onboarding input guards.
+
 package tui
 
 import (

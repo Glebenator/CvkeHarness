@@ -1,3 +1,5 @@
+// Serializes in-session approval requests between the agent loop and the Bubble Tea UI.
+
 package tui
 
 import (

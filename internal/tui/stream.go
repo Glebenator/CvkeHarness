@@ -1,3 +1,5 @@
+// Buffers, coalesces, and bounds agent turn events delivered from background runs to the TUI.
+
 package tui
 
 import (
