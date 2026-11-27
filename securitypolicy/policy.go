@@ -146,6 +146,7 @@ const (
 	ListComposeCapAdd         = "compose.allow_cap_add"
 	ListComposeHostMounts     = "compose.allow_host_mounts"
 	ListComposeDevices        = "compose.allow_devices"
+	ListComposeProjectRoots   = "compose.allow_project_roots"
 )
 
 // ListSpec describes one operator list.
@@ -163,6 +164,7 @@ var lists = []ListSpec{
 	{ListComposeCapAdd, "Container capabilities", "Exact Linux capability names allowed in Compose cap_add"},
 	{ListComposeHostMounts, "Container host mounts", "Exact critical host paths allowed as Compose mount sources"},
 	{ListComposeDevices, "Container devices", "Exact host devices allowed in Compose devices"},
+	{ListComposeProjectRoots, "Container project roots", "Exact Compose project directories (for example under /opt or /var) whose project may bind-mount its own subdirectories"},
 }
 
 const (

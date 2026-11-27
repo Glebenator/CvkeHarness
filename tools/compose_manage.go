@@ -22,7 +22,6 @@ import (
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/protected"
-	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -50,6 +49,11 @@ type ComposeAllowlist struct {
 	CapAdd         []string // compose.allow_cap_add: capability names (without CAP_) allowed in cap_add
 	HostMounts     []string // compose.allow_host_mounts: exact host paths allowed as bind, volume-device or secret/config sources
 	Devices        []string // compose.allow_devices: exact host device paths allowed in devices
+	// ProjectRoots (compose.allow_project_roots) are exact project
+	// directories whose project may bind-mount its own subdirectories even
+	// though the directory lies in a system tree such as /opt or /var (where
+	// every other mount source stays host-critical). See projectRoot.
+	ProjectRoots []string
 }
 
 // ComposeManageConfig configures compose_manage.
@@ -73,7 +77,7 @@ func composeAllowlist(p securitypolicy.EffectivePolicy) ComposeAllowlist {
 	return ComposeAllowlist{
 		Privileged: p.List(securitypolicy.ListComposePrivileged), HostNamespaces: p.List(securitypolicy.ListComposeHostNamespaces),
 		CapAdd: p.List(securitypolicy.ListComposeCapAdd), HostMounts: p.List(securitypolicy.ListComposeHostMounts),
-		Devices: p.List(securitypolicy.ListComposeDevices),
+		Devices: p.List(securitypolicy.ListComposeDevices), ProjectRoots: p.List(securitypolicy.ListComposeProjectRoots),
 	}
 }
 
@@ -91,6 +95,7 @@ type composeManageTool struct {
 	envOpts                    proc.EnvOptions
 	wait                       time.Duration
 	allow                      func() ComposeAllowlist
+	trees, rootTrees           []string // composeTrees and composeRootTrees; a test may add one
 	planReviews
 	apply chan struct{}
 }
@@ -122,6 +127,7 @@ func NewComposeManage(cfg ComposeManageConfig) (Tool, error) {
 	h, _ := os.Hostname()
 	t := &composeManageTool{readEnv: env, stateDir: cmp.Or(cfg.StateDir, filepath.Join(env.home, ".cvkeharness")),
 		host: cmp.Or(strings.TrimSpace(cfg.Host), strings.TrimSpace(h), "localhost"), envOpts: cfg.Env, allow: allow,
+		trees: composeTrees, rootTrees: composeRootTrees,
 		wait:  min(max(cmp.Or(cfg.WaitTimeout, 120*time.Second), 5*time.Second), 10*time.Minute).Truncate(time.Second),
 		apply: make(chan struct{}, 1)}
 	t.journalDir = cmp.Or(cfg.JournalDir, filepath.Join(t.stateDir, "compose-journal"))
@@ -144,7 +150,8 @@ func (*composeManageTool) Description() string {
 		"automatically on failure (services with writable volumes halt and report unless rollback_stateful is " +
 		"true); restart restarts named services; stop stops services. Privileged containers, host namespaces, " +
 		"dangerous capabilities, devices, unconfined security options and host-critical mounts are refused " +
-		"unless the operator allowlisted them. Local build: contexts are not supported."
+		"unless the operator allowlisted them. Local build: contexts are not supported. A project .env and env_file " +
+		"files inside the project are used; only their variable names are ever shown, never their values."
 }
 
 func (*composeManageTool) Schema() json.RawMessage {
@@ -228,7 +235,8 @@ type composeFileRef struct {
 }
 
 // composeSpec is what the tool reads of `docker compose config --format
-// json`; environment values (which may come from .env) are never decoded.
+// json`; environment values (which may come from .env or an env_file) are
+// never decoded.
 type composeSpec struct {
 	Name     string                    `json:"name"`
 	Services map[string]composeService `json:"services"`
@@ -257,6 +265,9 @@ type composeServicePlan struct {
 type composePlan struct {
 	a                       composeManageArgs
 	bin, dir, file, project string
+	envFile                 string           // the project .env the spec was resolved with, "" for none
+	envs                    []composeEnvFile // every environment file the spec used (names for display)
+	mask                    envMasker        // masks their values in compose output and errors
 	spec                    composeSpec
 	targets                 []string
 	services                []composeServicePlan
@@ -274,10 +285,21 @@ func (p *composePlan) compose(extra string, args ...string) []string {
 }
 
 // resolvedCompose uses the exact config the plan hashed and safety-checked.
+// The config is already interpolated, so no env file applies.
 func (p *composePlan) resolvedCompose(extra string, args ...string) []string {
 	argv := p.compose(extra, args...)
 	argv[5] = "-"
 	return append(append(slices.Clone(argv[:4]), "--env-file", os.DevNull), argv[4:]...)
+}
+
+// resolveArgv resolves the inspected compose bytes (on stdin) with the
+// project .env source read and digested, or none.
+func (p *composePlan) resolveArgv() []string {
+	argv := p.resolvedCompose("", "config", "--format", "json")
+	if p.envFile != "" {
+		argv[5] = p.envFile
+	}
+	return argv
 }
 
 func (p *composePlan) affected() []composeServicePlan {
@@ -285,8 +307,8 @@ func (p *composePlan) affected() []composeServicePlan {
 }
 
 // load validates the arguments, reads the project locally (source), then
-// resolves it with compose itself, from the exact bytes source inspected
-// and without any .env, and applies the gate. Only Review and Run reach it:
+// resolves it with compose itself, from the exact bytes and the .env source
+// inspected, and applies the gate. Only Review and Run reach it:
 // both run after the policy decision.
 func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*composePlan, error) {
 	a, err := t.parse(raw)
@@ -297,11 +319,11 @@ func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*com
 	if err != nil {
 		return nil, err
 	}
-	p := &composePlan{a: a, dir: src.dir, file: src.file}
+	p := &composePlan{a: a, dir: src.dir, file: src.file, envFile: src.envFile, envs: src.envs, mask: newEnvMasker(src.envs)}
 	if p.bin, err = t.trustedBinary("docker"); err != nil {
 		return nil, composeRefusal("docker", err.Error(), errors.ErrUnsupported)
 	}
-	pr, err := t.dockerInput(ctx, composeReadTO, composeSpecCap+1, src.raw, p.resolvedCompose("", "config", "--format", "json")...)
+	pr, err := t.dockerInput(ctx, composeReadTO, composeSpecCap+1, src.raw, p.resolveArgv()...)
 	switch {
 	case err != nil:
 		return nil, err
@@ -311,7 +333,7 @@ func (t *composeManageTool) load(ctx context.Context, raw json.RawMessage) (*com
 		return nil, composeRefusal(p.file, "the resolved compose spec is larger than 512 KB", errComposeRefused)
 	case pr.ExitCode() != 0:
 		// Every file compose could read was opened and checked by source.
-		return nil, fmt.Errorf("compose_manage: docker compose config failed (exit %d): %s", pr.ExitCode(), clipHead(secrets.Mask(string(pr.Stderr)), 1024))
+		return nil, fmt.Errorf("compose_manage: docker compose config failed (exit %d): %s", pr.ExitCode(), clipHead(p.mask.mask(string(pr.Stderr)), 1024))
 	case json.Unmarshal(pr.Stdout, &p.spec) != nil || !composeProject.MatchString(p.spec.Name) || len(p.spec.Services) == 0:
 		return nil, fmt.Errorf("compose_manage: the resolved spec is not valid JSON with a project name and services")
 	case p.spec.Name != src.project:
@@ -458,7 +480,7 @@ type composeState struct {
 func (t *composeManageTool) states(ctx context.Context, p *composePlan) (map[string]composeState, error) {
 	pr, err := t.dockerInput(ctx, composeReadTO, composeSpecCap, p.config, p.resolvedCompose("", "ps", "--all", "--format", "json")...)
 	if err == nil && pr.ExitCode() != 0 {
-		err = fmt.Errorf("compose_manage: docker compose ps failed (exit %d): %s", pr.ExitCode(), clipHead(secrets.Mask(string(pr.Stderr)), 1024))
+		err = fmt.Errorf("compose_manage: docker compose ps failed (exit %d): %s", pr.ExitCode(), clipHead(p.mask.mask(string(pr.Stderr)), 1024))
 	}
 	if err != nil {
 		return nil, err
@@ -661,6 +683,9 @@ func (t *composeManageTool) Review(ctx context.Context, raw json.RawMessage) (ap
 	case a.Action == "restart":
 		undo = "Running state only: a restart cannot restore in-memory state or dropped connections."
 	}
+	if env := envSummary(p.envs); env != "" {
+		notes = append(notes, "U"+env[1:])
+	}
 	if len(notes) > 0 {
 		summary += ". " + strings.Join(notes, ". ")
 	}
@@ -693,7 +718,7 @@ func (t *composeManageTool) mutationArgv(p *composePlan) []string {
 	case "restart", "stop":
 		return p.resolvedCompose("", append([]string{p.a.Action}, svcs...)...)
 	}
-	return p.resolvedCompose("", "config", "--format", "json")
+	return p.resolveArgv()
 }
 
 func (t *composeManageTool) waitSecs() string { return strconv.Itoa(int(t.wait.Seconds())) }
@@ -1001,6 +1026,9 @@ func (t *composeManageTool) writePrivate(path string, v any) error {
 func planText(p *composePlan) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "project: %s (%s)\naction: %s\n", p.project, p.file, p.a.Action)
+	if env := envSummary(p.envs); env != "" {
+		fmt.Fprintf(&b, "environment: %s\n", env)
+	}
 	for _, s := range p.services {
 		fmt.Fprintf(&b, "- %s: %s", s.Name, s.Action)
 		if s.Target != "" {
@@ -1021,11 +1049,11 @@ func planText(p *composePlan) string {
 // third-party text, delimited, and taints the result when present. A
 // non-empty failure marks it Failed.
 func (t *composeManageTool) result(p *composePlan, header, body, failure string) Result {
-	if body = strings.TrimSpace(body); body != "" {
+	if body = strings.TrimSpace(p.mask.mask(body)); body != "" {
 		body = untrustedHeader("docker compose") + body + untrustedFooter + "\n"
 	}
 	res := finish(strings.TrimSuffix(header, "\n")+"\n", body, false, true, t.outputBytes)
-	res.Failed, res.FailDetail = failure != "", clipHead(secrets.Mask(failure), 512)
+	res.Failed, res.FailDetail = failure != "", clipHead(p.mask.mask(failure), 512)
 	if body != "" {
 		res.Taint = composeManageName + ":" + p.project
 	}

@@ -24,10 +24,11 @@ import (
 // The compose safety gate has two halves. The local half (composeSource)
 // runs in Precheck and Effects, before any policy decision, and never starts
 // a process: it opens the project through safefs, reads the compose file
-// (whose bytes compose is later handed on standard input) and every file
-// those bytes make compose read while resolving (include, extends,
-// env_file, label_file), and refuses anything outside the project, behind a
-// symlink, protected or credential-named. The resolved half (gate) runs on
+// (whose bytes compose is later handed on standard input), the project .env
+// and every file those bytes make compose read while resolving (include,
+// extends, env_file, label_file), and refuses anything outside the project,
+// behind a symlink, protected or credential-named (an environment file may
+// carry a .env-style name; see compose_env.go). The resolved half (gate) runs on
 // `docker compose config --format json` in Review and Run: every service
 // field is either known safe, checked, or refused.
 
@@ -89,6 +90,8 @@ type composeSource struct {
 	dir, file string // real paths of the project directory and compose file
 	raw       []byte // the compose file bytes compose resolves (on stdin)
 	project   string // the project name the effects and confirmation use
+	envFile   string // real path of the project .env compose resolves with, "" for none
+	envs      []composeEnvFile
 	refs      []composeRef
 }
 
@@ -99,7 +102,17 @@ type composeRef struct {
 	rel     string
 	sum     [sha256.Size]byte
 	missing bool
+	env     bool // an environment file (read with readComposeEnvFile)
 }
+
+// How read treats a referenced file.
+type composeRefKind int
+
+const (
+	refPlain         composeRefKind = iota // compose file or label_file
+	refContainerEnv                        // a service env_file: values for the container
+	refInterpolation                       // the project .env or an include env_file: interpolation values
+)
 
 // source performs the local half of the gate. It starts no process.
 func (t *composeManageTool) source(a composeManageArgs) (*composeSource, error) {
@@ -135,15 +148,18 @@ func (t *composeManageTool) source(a composeManageArgs) (*composeSource, error) 
 	if src.file == "" {
 		return nil, fmt.Errorf("compose_manage: no %s in %s", strings.Join(names, ", "), src.dir)
 	}
-	// compose_manage resolves with --env-file /dev/null, so a project .env
-	// would silently not apply; and it is a credential file the tool never
-	// reads. Lstat sees it (or a symlink in its place) without following.
-	if _, err := dir.Lstat(".env"); err == nil || !errors.Is(err, os.ErrNotExist) {
-		return nil, composeRefusal(src.dir, "project_dir has a .env file. compose_manage does not read .env files (they hold "+
-			"credentials) and resolves the project without one; put non-secret settings in the compose file or an env_file "+
-			"inside the project", errComposeRefused)
-	}
 	in := &composeInspect{t: t, dir: dir, lexical: filepath.Clean(a.ProjectDir), src: src, seen: map[string]bool{}}
+	// A project .env is what Compose interpolates the compose file with. It
+	// is read and digested here like every other reference, and compose
+	// resolves with exactly this file (--env-file); later commands get the
+	// resolved spec and no env file. Lstat sees it (or a symlink in its
+	// place) without following; safefs reports the credential name as
+	// protected, which is presence.
+	if _, err := dir.Lstat(".env"); !errors.Is(err, os.ErrNotExist) {
+		if _, _, ok := in.read("project_dir", "env file", ".", ".env", true, refInterpolation); ok {
+			src.envFile = filepath.Join(src.dir, ".env")
+		}
+	}
 	doc := in.file(".", src.raw, 0)
 	if len(in.bad) > 0 {
 		slices.Sort(in.bad)
@@ -246,7 +262,7 @@ func (in *composeInspect) file(base string, data []byte, depth int) map[string]a
 			in.compose("include", base, p, depth)
 		}
 		for _, p := range composeList(envs) {
-			in.ref("include", "env_file", base, p, true)
+			in.read("include", "env_file", base, p, true, refInterpolation)
 		}
 	}
 	services, _ := doc["services"].(map[string]any)
@@ -261,10 +277,10 @@ func (in *composeInspect) file(base string, data []byte, depth int) map[string]a
 					required = r
 				}
 			}
-			in.ref(owner, "env_file", base, p, required)
+			in.read(owner, "env_file", base, p, required, refContainerEnv)
 		}
 		for _, p := range composeList(svc["label_file"]) {
-			in.ref(owner, "label_file", base, p, true)
+			in.read(owner, "label_file", base, p, true, refPlain)
 		}
 		if ext, ok := svc["extends"].(map[string]any); ok && ext["file"] != nil {
 			in.compose(owner+": extends", base, ext["file"], depth)
@@ -275,7 +291,7 @@ func (in *composeInspect) file(base string, data []byte, depth int) map[string]a
 
 // compose reads and inspects a referenced compose file (include, extends).
 func (in *composeInspect) compose(owner, base string, p any, depth int) {
-	rel, data, ok := in.read(owner, "file", base, p, true)
+	rel, data, ok := in.read(owner, "file", base, p, true, refPlain)
 	if !ok || data == nil {
 		return
 	}
@@ -286,13 +302,12 @@ func (in *composeInspect) compose(owner, base string, p any, depth int) {
 	in.file(filepath.Dir(rel), data, depth+1)
 }
 
-func (in *composeInspect) ref(owner, field, base string, p any, required bool) {
-	in.read(owner, field, base, p, required)
-}
-
 // read resolves p against base inside the project, reads it through safefs
 // and records its digest. It returns the project-relative path and data.
-func (in *composeInspect) read(owner, field, base string, p any, required bool) (string, []byte, bool) {
+// An environment file is also parsed: its names are kept for the card, its
+// values only to mask them, and an interpolation file may not configure
+// Compose or the engine.
+func (in *composeInspect) read(owner, field, base string, p any, required bool, kind composeRefKind) (string, []byte, bool) {
 	s, ok := p.(string)
 	switch {
 	case !ok || s == "":
@@ -324,13 +339,35 @@ func (in *composeInspect) read(owner, field, base string, p any, required bool) 
 		in.refuse("%s: more than %d referenced files", owner, composeMaxRefs)
 		return "", nil, false
 	}
+	env := kind != refPlain
 	data, _, err := readProjectFile(in.dir, rel)
+	if env {
+		data, _, err = readComposeEnvFile(in.dir, rel, in.t.set)
+	}
 	switch {
+	case err == nil && env:
+		parsed, perr := parseComposeEnv(filepath.ToSlash(rel), data)
+		if perr != nil {
+			in.refuse("%s: %s: %v", owner, field, perr)
+			return "", nil, false
+		}
+		if kind == refInterpolation {
+			for _, name := range parsed.names {
+				if composeEnvSetting(name) {
+					in.refuse("%s: %s %s sets %s, which configures Compose or the container engine rather than the containers; "+
+						"the project, services and engine come from the tool arguments and the operator's environment", owner, field, s, name)
+					return "", nil, false
+				}
+			}
+		}
+		in.src.envs = append(in.src.envs, parsed)
+		in.src.refs = append(in.src.refs, composeRef{rel: rel, sum: sha256.Sum256(data), env: true})
+		return rel, data, true
 	case err == nil:
 		in.src.refs = append(in.src.refs, composeRef{rel: rel, sum: sha256.Sum256(data)})
 		return rel, data, true
 	case errors.Is(err, fs.ErrNotExist) && !required:
-		in.src.refs = append(in.src.refs, composeRef{rel: rel, missing: true})
+		in.src.refs = append(in.src.refs, composeRef{rel: rel, missing: true, env: env})
 		return rel, nil, true
 	case errors.Is(err, safefs.ErrProtected):
 		in.refuse("%s: %s %s is a protected or credential file", owner, field, s)
@@ -338,6 +375,8 @@ func (in *composeInspect) read(owner, field, base string, p any, required bool) 
 		in.refuse("%s: %s %s is reached through a symlink", owner, field, s)
 	case errors.Is(err, safefs.ErrHardLink):
 		in.refuse("%s: %s %s has more than one hard link", owner, field, s)
+	case errors.Is(err, safefs.ErrNotRegular):
+		in.refuse("%s: %s %s is not a regular file", owner, field, s)
 	case errors.Is(err, fs.ErrNotExist):
 		in.refuse("%s: %s %s does not exist", owner, field, s)
 	default:
@@ -367,6 +406,9 @@ func (t *composeManageTool) unchanged(src *composeSource) error {
 	defer dir.Close()
 	for _, ref := range src.refs {
 		data, _, err := readProjectFile(dir, ref.rel)
+		if ref.env {
+			data, _, err = readComposeEnvFile(dir, ref.rel, t.set)
+		}
 		if (ref.missing && !errors.Is(err, fs.ErrNotExist)) || (!ref.missing && (err != nil || sha256.Sum256(data) != ref.sum)) {
 			return composeRefusal(ref.rel, "a file the compose project references changed while it was resolved; review again", errComposeRefused)
 		}
@@ -434,8 +476,9 @@ func (t *composeManageTool) gate(p *composePlan) error {
 			bad = append(bad, fmt.Sprintf(format, args...))
 		}
 	}
+	root := t.projectRoot(p, allow.ProjectRoots)
 	host := func(owner, field, src string) {
-		flag(!t.hostCritical(src) || slices.Contains(allow.HostMounts, filepath.Clean(src)), "%s: %s mounts host path %s", owner, field, src)
+		flag(!t.hostCritical(src, root) || slices.Contains(allow.HostMounts, filepath.Clean(src)), "%s: %s mounts host path %s", owner, field, src)
 	}
 	var top map[string]json.RawMessage
 	var raw struct {
@@ -556,8 +599,53 @@ func (t *composeManageTool) gate(p *composePlan) error {
 		return nil
 	}
 	slices.Sort(bad)
-	return composeRefusal(p.project, "the resolved compose spec is unsafe: "+strings.Join(slices.Compact(bad), "; ")+
-		" (an operator can allowlist exact items in the compose_manage configuration)", errComposeRefused)
+	return composeRefusal(p.project, p.mask.values("the resolved compose spec is unsafe: "+strings.Join(slices.Compact(bad), "; ")+
+		" (an operator can allowlist exact items in the compose_manage configuration)"), errComposeRefused)
+}
+
+// composeSystemData are data trees inside the system trees that a listed
+// project root may not be, nor contain: an engine's, the package
+// manager's, logs, spools and runtime state.
+var composeSystemData = []string{"/var/lib", "/var/run", "/var/log", "/var/cache", "/var/spool", "/var/db", "/var/mail",
+	"/var/tmp", "/var/lib/docker", "/var/lib/containerd", "/var/lib/containers", "/usr/local", "/opt/homebrew", "/opt/local"}
+
+// composeRootTrees are the system trees a listed project root may lie in:
+// the application and service data roots.
+var composeRootTrees = []string{"/opt", "/srv", "/var"}
+
+// projectRoot returns the project's resolved directory when the operator
+// listed it, as given or as resolved, in compose.allow_project_roots, and
+// "" otherwise. A listed project may bind-mount its own subdirectories
+// even when it lies in /opt, /srv or /var (/opt/app, /var/www/app):
+// hostCritical waives only the system-tree rule for a source strictly
+// inside it, so sockets, startup files, protected entries and the harness
+// state stay refused there too. An entry is ignored when it is the root, a
+// system tree, home root, home or the harness state, contains one or a
+// system data tree (/var/lib, /var/log, /usr/local, ...), lies in one of
+// those data trees or in a system tree other than /opt, /srv and /var, or
+// overlaps the protected set.
+func (t *composeManageTool) projectRoot(p *composePlan, roots []string) string {
+	lexical := filepath.Clean(p.a.ProjectDir)
+	listed := func(d string) bool {
+		return slices.ContainsFunc(roots, func(r string) bool { return filepath.IsAbs(r) && filepath.Clean(r) == d })
+	}
+	if !listed(lexical) && !listed(p.dir) {
+		return ""
+	}
+	for _, d := range []string{lexical, p.dir} {
+		key := secrets.PathKey(filepath.ToSlash(d))
+		above := func(c string) bool { return pathWithin(secrets.PathKey(filepath.ToSlash(c)), key) }
+		inData := func(c string) bool { return pathWithin(key, secrets.PathKey(filepath.ToSlash(c))) }
+		if !filepath.IsAbs(d) || d == "/" || t.set.Overlaps(d) || slices.ContainsFunc(composeSystemData, inData) ||
+			slices.ContainsFunc(t.trees, inData) && !slices.ContainsFunc(t.rootTrees, inData) ||
+			slices.ContainsFunc(append(append(append([]string{t.stateDir, t.home}, t.trees...), composeRoots...), composeSystemData...), above) {
+			return ""
+		}
+		if _, denied := t.set.Denied(d); denied {
+			return ""
+		}
+	}
+	return p.dir
 }
 
 // hostCritical reports a host path whose mount would expose the host: the
@@ -565,8 +653,10 @@ func (t *composeManageTool) gate(p *composePlan) error {
 // harness state, or anything the protected set denies or contains. The path
 // is checked as spelled and as resolved (a missing leaf through its deepest
 // existing ancestor, since the engine creates it there); a path that cannot
-// be resolved is critical.
-func (t *composeManageTool) hostCritical(src string) bool {
+// be resolved is critical. root, when set, is a listed project directory
+// (projectRoot): a source strictly inside it, as spelled and as resolved,
+// is exempt from the system-tree rule only.
+func (t *composeManageTool) hostCritical(src, root string) bool {
 	if !filepath.IsAbs(src) {
 		return true
 	}
@@ -575,6 +665,8 @@ func (t *composeManageTool) hostCritical(src string) bool {
 	if !ok {
 		return true
 	}
+	strictly := func(p string) bool { return root != "" && p != root && pathWithin(p, root) }
+	own := strictly(lexical) && strictly(real)
 	homes := []string{t.home}
 	for _, p := range []string{lexical, real} {
 		parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
@@ -588,8 +680,12 @@ func (t *composeManageTool) hostCritical(src string) bool {
 		key := secrets.PathKey(filepath.ToSlash(p))
 		within := func(base string) bool { return pathWithin(key, secrets.PathKey(filepath.ToSlash(base))) }
 		above := func(base string) bool { return pathWithin(secrets.PathKey(filepath.ToSlash(base)), key) }
+		trees := t.trees
+		if own {
+			trees = nil
+		}
 		if _, denied := t.set.Denied(p); denied || t.set.Overlaps(p) || shell.StartupPath(p) || slices.Contains(composeSockets, filepath.Base(p)) ||
-			slices.ContainsFunc(append([]string{t.stateDir}, composeTrees...), func(c string) bool { return within(c) || above(c) }) ||
+			slices.ContainsFunc(append([]string{t.stateDir}, trees...), func(c string) bool { return within(c) || above(c) }) ||
 			slices.ContainsFunc(composeRoots, above) {
 			return true
 		}

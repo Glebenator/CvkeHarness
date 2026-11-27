@@ -18,15 +18,57 @@ func TestComposeManageRawSources(t *testing.T) {
 		name, compose, want string
 		setup               func(f *composeFake)
 	}{
-		{name: ".env symlinked to a protected file", compose: "services: {web: {image: nginx}}\n", want: "project_dir has a .env file",
+		{name: ".env symlinked to a protected file", compose: "services: {web: {image: nginx}}\n", want: "project_dir: env file .env is reached through a symlink",
 			setup: func(f *composeFake) {
 				secret := filepath.Join(f.home, ".aws", "credentials")
 				must(f.t, os.MkdirAll(filepath.Dir(secret), 0o700))
 				f.write(secret, "aws_secret_access_key=x\n")
 				must(f.t, os.Symlink(secret, filepath.Join(f.proj, ".env")))
 			}},
-		{name: "plain .env", compose: "services: {web: {image: nginx}}\n", want: "project_dir has a .env file",
+		{name: "plain .env is used", compose: "services: {web: {image: nginx}}\n",
 			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env"), "TAG=1\n") }},
+		{name: ".env with a second hard link", compose: "services: {web: {image: nginx}}\n", want: "project_dir: env file .env has more than one hard link",
+			setup: func(f *composeFake) {
+				f.write(filepath.Join(f.proj, "other"), "A=s3cr3t\n")
+				must(f.t, os.Link(filepath.Join(f.proj, "other"), filepath.Join(f.proj, ".env")))
+			}},
+		{name: ".env is a directory", compose: "services: {web: {image: nginx}}\n", want: "project_dir: env file .env is not a regular file",
+			setup: func(f *composeFake) { must(f.t, os.Mkdir(filepath.Join(f.proj, ".env"), 0o700)) }},
+		{name: ".env configuring compose", compose: "services: {web: {image: nginx}}\n",
+			want: "project_dir: env file .env sets COMPOSE_PROFILES, which configures Compose",
+			setup: func(f *composeFake) {
+				f.write(filepath.Join(f.proj, ".env"), "TAG=1\nexport COMPOSE_PROFILES=s3cr3t\n")
+			}},
+		{name: ".env pointing at another engine", compose: "services: {web: {image: nginx}}\n",
+			want:  "project_dir: env file .env sets DOCKER_HOST",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env"), "DOCKER_HOST: tcp://s3cr3t:2375\n") }},
+		{name: ".env that is not dotenv", compose: "services: {web: {image: nginx}}\n",
+			want:  "project_dir: env file: environment file .env: line 2 is not NAME=value",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env"), "A=1\ns3cr3t value here\n") }},
+		{name: "include env_file configuring compose", compose: "include:\n  - path: base.yaml\n    env_file: .env.base\nservices: {}\n",
+			want: "include: env_file .env.base sets COMPOSE_FILE",
+			setup: func(f *composeFake) {
+				f.write(filepath.Join(f.proj, "base.yaml"), "services: {}\n")
+				f.write(filepath.Join(f.proj, ".env.base"), "COMPOSE_FILE=s3cr3t.yaml\n")
+			}},
+		{name: "env_file with a key extension", compose: "services:\n  web:\n    image: nginx\n    env_file: .env.pem\n",
+			want:  "service web: env_file .env.pem is a protected or credential file",
+			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env.pem"), "s3cr3t\n") }},
+		{name: "env_file in a credential directory of the project", compose: "services:\n  web:\n    image: nginx\n    env_file: .aws/.env\n",
+			want: "service web: env_file .aws/.env is a protected or credential file",
+			setup: func(f *composeFake) {
+				must(f.t, os.Mkdir(filepath.Join(f.proj, ".aws"), 0o700))
+				f.write(filepath.Join(f.proj, ".aws", ".env"), "s3cr3t\n")
+			}},
+		{name: ".env env_file symlinked to a protected file", compose: "services:\n  web:\n    image: nginx\n    env_file: conf/.env\n",
+			want: "service web: env_file conf/.env is reached through a symlink",
+			setup: func(f *composeFake) {
+				must(f.t, os.Mkdir(filepath.Join(f.proj, "conf"), 0o700))
+				secret := filepath.Join(f.home, ".aws", "credentials")
+				must(f.t, os.MkdirAll(filepath.Dir(secret), 0o700))
+				f.write(secret, "aws_secret_access_key=x\n")
+				must(f.t, os.Symlink(secret, filepath.Join(f.proj, "conf", ".env")))
+			}},
 		{name: "env_file at a protected file", want: "service web: env_file",
 			setup: func(f *composeFake) {
 				token := filepath.Join(f.home, ".cvkeharness", "secrets", "api_token")
@@ -36,9 +78,10 @@ func TestComposeManageRawSources(t *testing.T) {
 			}},
 		{name: "env_file escaping the project", compose: "services:\n  web:\n    image: nginx\n    env_file: [../../home/.ssh/id_ed25519]\n",
 			want: "service web: env_file ../../home/.ssh/id_ed25519 is outside the project directory"},
-		{name: "env_file credential name inside the project", compose: "services:\n  web:\n    image: nginx\n    env_file: .env.production\n",
-			want:  "service web: env_file .env.production is a protected or credential file",
-			setup: func(f *composeFake) { f.write(filepath.Join(f.proj, ".env.production"), "A=1\n") }},
+		{name: "env_file with a .env name inside the project is used", compose: "services:\n  web:\n    image: nginx\n    env_file: .env.production\n",
+			setup: func(f *composeFake) {
+				f.write(filepath.Join(f.proj, ".env.production"), "A=1\nCOMPOSE_IS_FINE_FOR_A_CONTAINER=1\n")
+			}},
 		{name: "env_file through a symlink", compose: "services:\n  web:\n    image: nginx\n    env_file: [{path: conf/web.env}]\n",
 			want: "service web: env_file conf/web.env is reached through a symlink",
 			setup: func(f *composeFake) {
@@ -92,7 +135,7 @@ func TestComposeManageRawSources(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), c.want) || !errors.Is(err, ErrNotApprovable) {
 					t.Fatalf("Precheck = %v, want a refusal containing %q", err, c.want)
 				}
-				if strings.Contains(err.Error(), "secret\n") || strings.Contains(err.Error(), "aws_secret") {
+				if strings.Contains(err.Error(), "secret\n") || strings.Contains(err.Error(), "s3cr3t") || strings.Contains(err.Error(), "aws_secret") {
 					t.Fatalf("refusal leaked file content: %v", err)
 				}
 			}
@@ -172,7 +215,7 @@ func TestComposeResolveExisting(t *testing.T) {
 		t.Fatal("a dangling symlink resolved")
 	}
 	tl := newComposeFake(t).tool(ComposeAllowlist{})
-	if !tl.hostCritical(filepath.Join(link, "nonexistent")) {
+	if !tl.hostCritical(filepath.Join(link, "nonexistent"), "") {
 		t.Fatal("a missing leaf under a symlink to /etc is not critical")
 	}
 }
@@ -184,11 +227,11 @@ func TestComposeStartupMountsUseTheSharedList(t *testing.T) {
 	tl := f.tool(ComposeAllowlist{})
 	for _, home := range []string{f.home, "/home/other"} {
 		for _, entry := range shell.StartupEntries() {
-			if p := filepath.Join(home, entry); !tl.hostCritical(p) || !tl.hostCritical(filepath.Join(p, "child")) {
+			if p := filepath.Join(home, entry); !tl.hostCritical(p, "") || !tl.hostCritical(filepath.Join(p, "child"), "") {
 				t.Errorf("mount of %s is not host-critical", p)
 			}
 		}
-		if !tl.hostCritical(filepath.Join(home, ".config")) {
+		if !tl.hostCritical(filepath.Join(home, ".config"), "") {
 			t.Errorf("mount of %s/.config (above .config/fish) is not host-critical", home)
 		}
 	}

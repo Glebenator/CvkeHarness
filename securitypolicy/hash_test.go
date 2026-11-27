@@ -127,7 +127,7 @@ func TestPolicyHashTracksBundleRevision(t *testing.T) {
 func TestComposeListsAndMemoryWriteAreOptInHashInputs(t *testing.T) {
 	base := DefaultSelection()
 	want := mustResolve(t, base).Hash
-	for _, id := range []string{ListComposePrivileged, ListComposeHostNamespaces, ListComposeCapAdd, ListComposeHostMounts, ListComposeDevices} {
+	for _, id := range []string{ListComposePrivileged, ListComposeHostNamespaces, ListComposeCapAdd, ListComposeHostMounts, ListComposeDevices, ListComposeProjectRoots} {
 		s := base.Clone()
 		s.Lists = map[string][]string{id: nil}
 		if got := mustResolve(t, s).Hash; got != want {
