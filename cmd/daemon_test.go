@@ -125,8 +125,8 @@ func TestScheduledSessionOffersConfiguredMemoryTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := store.CreatePinned(ctx, scheduler.Definitions{Name: "Memory", Schedule: "every 1h", Prompt: "Check the available tools."},
-		[]string{tools.MemoryRecallName}, auth)
+	job, err := store.CreatePinnedProbe(ctx, scheduler.Definitions{Name: "Memory", Schedule: "every 1h", Prompt: "Check the available tools."},
+		[]string{tools.MemoryRecallName}, nil, auth)
 	if err != nil {
 		t.Fatal(err)
 	}

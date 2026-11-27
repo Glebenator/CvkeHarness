@@ -73,8 +73,8 @@ func TestDaemonApprovalThroughCLIOnPTY(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := s.CreatePinned(ctx, scheduler.Definitions{Name: "Fixture", Schedule: "at 2000-01-01T00:00:00Z", Prompt: "Change fixture.txt"},
-		[]string{"queued_fixture"}, auth)
+	j, err := s.CreatePinnedProbe(ctx, scheduler.Definitions{Name: "Fixture", Schedule: "at 2000-01-01T00:00:00Z", Prompt: "Change fixture.txt"},
+		[]string{"queued_fixture"}, nil, auth)
 	if err != nil {
 		t.Fatal(err)
 	}

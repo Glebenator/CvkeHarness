@@ -334,7 +334,7 @@ func TestJobsStoreBackendSchedulerApprovalEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := sched.Create(ctx, scheduler.Definitions{Name: "rotate-logs", Schedule: "every 10m", Prompt: "rotate nginx logs"})
+	job, err := sched.CreatePinnedProbe(ctx, scheduler.Definitions{Name: "rotate-logs", Schedule: "every 10m", Prompt: "rotate nginx logs"}, nil, nil, auth)
 	if err != nil {
 		t.Fatal(err)
 	}

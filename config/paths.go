@@ -11,8 +11,6 @@ const (
 	DirName = ".cvkeharness"
 	// FileName is the operator configuration file inside DirName.
 	FileName = "config.yaml"
-	// SecretsDirName is the directory holding 0600 file:// secret files.
-	SecretsDirName = "secrets"
 )
 
 // Dir returns the absolute path of ~/.cvkeharness. It does not create it.
@@ -36,9 +34,4 @@ func Path() (string, error) {
 // PathIn returns the config.yaml path inside dir.
 func PathIn(dir string) string {
 	return filepath.Join(dir, FileName)
-}
-
-// SecretsDirIn returns the secrets directory path inside dir.
-func SecretsDirIn(dir string) string {
-	return filepath.Join(dir, SecretsDirName)
 }

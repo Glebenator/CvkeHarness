@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/doctor"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/state"
@@ -165,7 +166,7 @@ sandbox: preferred
 	if decoded.Platform != "darwin/arm64" {
 		t.Fatalf("JSON platform = %q, want darwin/arm64", decoded.Platform)
 	}
-	if decoded.Summary != (DoctorSummary{OK: 12, Warnings: 0, Problems: 0}) {
+	if decoded.Summary != (doctor.Summary{OK: 12, Warnings: 0, Problems: 0}) {
 		t.Fatalf("JSON summary = %+v, want 12/0/0", decoded.Summary)
 	}
 	if len(decoded.Checks) != 12 {
@@ -323,7 +324,7 @@ env_passthrough:
 	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
 		t.Fatalf("json.Unmarshal: %v", err)
 	}
-	if decoded.Summary != (DoctorSummary{OK: 5, Warnings: 3, Problems: 4}) {
+	if decoded.Summary != (doctor.Summary{OK: 5, Warnings: 3, Problems: 4}) {
 		t.Fatalf("JSON summary = %+v, want 5/3/4", decoded.Summary)
 	}
 	for _, c := range decoded.Checks {
@@ -462,7 +463,7 @@ func doctorTestOptions(home, cfgDir string) DoctorOptions {
 	}
 }
 
-func findDoctorCheck(t *testing.T, report DoctorReport, id string) DoctorCheck {
+func findDoctorCheck(t *testing.T, report DoctorReport, id string) doctor.Check {
 	t.Helper()
 	for _, c := range report.Checks {
 		if c.ID == id {
@@ -470,7 +471,7 @@ func findDoctorCheck(t *testing.T, report DoctorReport, id string) DoctorCheck {
 		}
 	}
 	t.Fatalf("no %s check in %+v", id, report.Checks)
-	return DoctorCheck{}
+	return doctor.Check{}
 }
 
 func assertShortLines(t *testing.T, text string) {
@@ -562,7 +563,7 @@ func TestDoctorV1ConfigIsOneShortLine(t *testing.T) {
 	report := RunDoctor(context.Background(), doctorTestOptions(home, cfgDir))
 
 	c := findDoctorCheck(t, report, "config.file")
-	want := DoctorCheck{
+	want := doctor.Check{
 		Group:    "Configuration & State",
 		ID:       "config.file",
 		Name:     "Config file",
@@ -758,7 +759,7 @@ func TestDoctorSurfacesDarwinSandboxWarnings(t *testing.T) {
 	}
 	report := RunDoctor(context.Background(), opts)
 
-	var shown []DoctorCheck
+	var shown []doctor.Check
 	for _, c := range report.Checks {
 		if strings.HasPrefix(c.ID, "sandbox.warning.") {
 			shown = append(shown, c)

@@ -172,13 +172,6 @@ func (b *EventBridge) ResetForTurn() {
 	b.mu.Unlock()
 }
 
-// Stats returns queued event count, buffered text bytes, and drop counters.
-func (b *EventBridge) Stats() (queuedEvents, bufferedTextBytes, droppedEvents, droppedBytes int) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.queue), b.bufferedText, b.droppedEvents, b.droppedB
-}
-
 func (b *EventBridge) signalLocked() {
 	select {
 	case b.notify <- struct{}{}:

@@ -142,7 +142,7 @@ func decodeRecoveryStrict(raw json.RawMessage, limit int, v any) error {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return errors.New("arguments must be a JSON object")
 	}
-	if err := noDuplicateKeys(trimmed); err != nil {
+	if err := recovery.NoDuplicateKeys(trimmed); err != nil {
 		return err
 	}
 	d := json.NewDecoder(bytes.NewReader(trimmed))
@@ -155,10 +155,6 @@ func decodeRecoveryStrict(raw json.RawMessage, limit int, v any) error {
 	}
 	return nil
 }
-
-// noDuplicateKeys refuses an object that names a key twice, in any
-// letter case (encoding/json keeps the last one).
-func noDuplicateKeys(raw []byte) error { return recovery.NoDuplicateKeys(raw) }
 
 func hexString(s string, n int) bool {
 	return len(s) == n && strings.Trim(s, "0123456789abcdef") == ""

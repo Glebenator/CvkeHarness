@@ -99,18 +99,6 @@ type ApprovalModal struct {
 	seenAll    bool
 }
 
-// NewApprovalModal constructs an Effect Card modal for pending.
-func NewApprovalModal(pending PendingApproval, seq uint64, theme Theme, now func() time.Time, guard time.Duration, onResolve func(approval.Decision, error)) *ApprovalModal {
-	var wrap func(approval.Decision, error) tea.Cmd
-	if onResolve != nil {
-		wrap = func(d approval.Decision, err error) tea.Cmd {
-			onResolve(d, err)
-			return nil
-		}
-	}
-	return newApprovalModalCmd(pending, seq, theme, now, guard, wrap)
-}
-
 func newApprovalModalCmd(pending PendingApproval, seq uint64, theme Theme, now func() time.Time, guard time.Duration, onResolve func(approval.Decision, error) tea.Cmd) *ApprovalModal {
 	if now == nil {
 		now = time.Now

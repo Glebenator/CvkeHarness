@@ -23,12 +23,6 @@ const (
 	DoctorProblem = doctor.StatusProblem
 )
 
-// DoctorCheck is one structured diagnostic result suitable for CLI and TUI rendering.
-type DoctorCheck = doctor.Check
-
-// DoctorSummary counts checks by severity.
-type DoctorSummary = doctor.Summary
-
 // DoctorReport is the structured result of RunDoctor.
 type DoctorReport = doctor.Report
 

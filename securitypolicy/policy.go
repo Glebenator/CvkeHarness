@@ -358,9 +358,6 @@ func (s *Selection) SetOverride(id, value string) error {
 	return nil
 }
 
-// ClearOverride removes one override.
-func (s *Selection) ClearOverride(id string) { delete(s.Overrides, id) }
-
 // ApplyProfile switches profile and clears all overrides. Lists are operator
 // inventory rather than profile tuning, so they are kept.
 func (s *Selection) ApplyProfile(profile Profile) error {

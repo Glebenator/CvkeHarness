@@ -103,9 +103,6 @@ func (c *ChatView) ID() ViewID            { return ViewChat }
 func (c *ChatView) Title() string         { return "Chat" }
 func (c *ChatView) Badge() string         { return "" }
 func (c *ChatView) Usage() provider.Usage { return c.usage }
-func (c *ChatView) Following() bool       { return c.follow }
-func (c *ChatView) HasNewOutput() bool    { return c.hasNewOutput }
-func (c *ChatView) ToolCount() int        { return len(c.toolIndices) }
 func (c *ChatView) CapturesInput() bool {
 	return !c.running && !c.transcriptFocus && c.input.Value() != ""
 }
@@ -115,10 +112,6 @@ func (c *ChatView) Init() tea.Cmd {
 		return nil
 	}
 	return textarea.Blink
-}
-
-func (c *ChatView) SelectedToolExpanded() bool {
-	return c.selectedTool >= 0 && c.selectedTool < len(c.toolIndices) && c.items[c.toolIndices[c.selectedTool]].tool.expanded
 }
 
 // SetRunning toggles running/cancelling state and disables/enables the composer.

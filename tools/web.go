@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -172,7 +171,7 @@ func (*WebSearch) Schema() json.RawMessage {
 
 func (t *WebSearch) parse(raw json.RawMessage) (webSearchArgs, error) {
 	var a webSearchArgs
-	if err := decodeStrict(raw, &a); err != nil {
+	if err := decodeReadArgs(raw, &a); err != nil {
 		return a, err
 	}
 	a.Query = strings.TrimSpace(a.Query)
@@ -302,7 +301,7 @@ func (*WebFetch) Schema() json.RawMessage {
 
 func (t *WebFetch) parse(raw json.RawMessage) (webFetchArgs, *url.URL, error) {
 	var a webFetchArgs
-	if err := decodeStrict(raw, &a); err != nil {
+	if err := decodeReadArgs(raw, &a); err != nil {
 		return a, nil, err
 	}
 	u, err := checkPublicURL(a.URL)
@@ -435,19 +434,6 @@ func truncateBytes(s string, n int) string {
 		n--
 	}
 	return s[:n]
-}
-
-// decodeStrict decodes exactly one JSON object, rejecting unknown fields.
-func decodeStrict(raw json.RawMessage, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return fmt.Errorf("invalid arguments: %w", err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("invalid arguments: trailing data")
-	}
-	return nil
 }
 
 func oneOf(field string, v *string, def string, allowed ...string) error {

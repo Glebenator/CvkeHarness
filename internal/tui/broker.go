@@ -59,15 +59,6 @@ type brokerReply struct {
 // BrokerOption configures a TUI approval Broker.
 type BrokerOption func(*Broker)
 
-// WithBrokerClock overrides the clock used for expiry checks.
-func WithBrokerClock(now func() time.Time) BrokerOption {
-	return func(b *Broker) {
-		if now != nil {
-			b.clock = now
-		}
-	}
-}
-
 // Broker implements approval.Broker and ApprovalSource for the Bubble Tea TUI.
 type Broker struct {
 	clock         func() time.Time

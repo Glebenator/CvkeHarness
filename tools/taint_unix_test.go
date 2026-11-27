@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/glebenator/cvkeharness/internal/shell"
 )
 
 // TestTaintRuleIsConsistent checks every row of the shared taint rule
@@ -23,8 +25,8 @@ func TestTaintRuleIsConsistent(t *testing.T) {
 		"/etc/nginx/nginx.conf":    "",
 		"/srv/app/config.yaml":     "",
 	} {
-		if got := TaintForPath(path); got != want {
-			t.Errorf("TaintForPath(%q) = %q, want %q", path, got, want)
+		if got := shell.PathTaint(path); got != want {
+			t.Errorf("shell.PathTaint(%q) = %q, want %q", path, got, want)
 		}
 	}
 
@@ -55,7 +57,7 @@ func TestTaintRuleIsConsistent(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := filepath.Join(wd, "testdata", "package_manage", "apt-empty.txt")
-	if TaintForPath(fixture) != "" {
+	if shell.PathTaint(fixture) != "" {
 		t.Skipf("the repository checkout %s is under a taint location", wd)
 	}
 	plain := ReadConfig{Home: cfg.Home, WorkDir: wd, LogDir: cfg.LogDir}

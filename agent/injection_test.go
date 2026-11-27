@@ -20,6 +20,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/shell"
 	"github.com/glebenator/cvkeharness/memory"
 	"github.com/glebenator/cvkeharness/provider"
 	"github.com/glebenator/cvkeharness/recovery"
@@ -679,7 +680,7 @@ func TestTaintIsNotLaundered(t *testing.T) {
 	if real, err := filepath.EvalSymlinks(cleanDir); err == nil {
 		cleanDir = real
 	}
-	if tools.TaintForPath(filepath.Join(cleanDir, "x")) != "" {
+	if shell.PathTaint(filepath.Join(cleanDir, "x")) != "" {
 		t.Skipf("the checkout %s is under a taint location", cleanDir)
 	}
 	summary := filepath.Join(cleanDir, "summary.txt")

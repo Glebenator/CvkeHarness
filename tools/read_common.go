@@ -332,13 +332,6 @@ func (e *readEnv) absPath(p string) (string, error) {
 	return p, nil
 }
 
-// TaintForPath applies the shared taint rule (documented once, in
-// internal/shell/taint.go) to a resolved file path: it returns "log" for a
-// log file, "temp" for a file under a shared temp location, "shared"
-// for other third-party-writable paths, and "" for an ordinary file.
-// file_read, file_search, log_inspect and the shell all use it.
-func TaintForPath(realPath string) string { return shell.PathTaint(realPath) }
-
 func (e *readEnv) pathTainter() *shell.PathTainter {
 	return shell.NewPathTainter(e.goos, e.home, e.untrustedRoots, e.logDir)
 }

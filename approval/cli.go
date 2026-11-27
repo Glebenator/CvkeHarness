@@ -34,14 +34,6 @@ func WithClock(now func() time.Time) CLIOption {
 	}
 }
 
-// WithWidth sets the terminal width the card is wrapped to. Without it the
-// broker asks the output terminal for its size and falls back to 80.
-func WithWidth(columns int) CLIOption {
-	return func(b *CLIBroker) {
-		b.width = columns
-	}
-}
-
 // withInteractive overrides terminal detection on the input reader. It is
 // unexported on purpose: production code cannot make a pipe, file or other
 // non-terminal reader count as an operator, so non-interactive input never

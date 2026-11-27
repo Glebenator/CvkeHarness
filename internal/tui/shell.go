@@ -131,12 +131,9 @@ func (s *Shell) SetView(v View) {
 	}
 }
 
-func (s *Shell) ActiveView() ViewID        { return s.activeView }
 func (s *Shell) Chat() *ChatView           { return s.chat }
 func (s *Shell) Approvals() *ApprovalsView { return s.approvals }
 func (s *Shell) Status() StatusInfo        { return s.status }
-func (s *Shell) SetStatus(st StatusInfo)   { s.status = st }
-func (s *Shell) HasModal() bool            { return len(s.modals) > 0 }
 func (s *Shell) PushModal(m Modal) {
 	if m != nil {
 		if g, ok := m.(interface {
