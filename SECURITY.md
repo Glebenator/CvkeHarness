@@ -148,6 +148,16 @@ Every session maintains an append-only taint list (up to 32 sources) that is **n
     *Mitigation:* Keep interactive grants short-lived (default 10 s), protect `~/.cvkeharness/state.db`, and do not restore old `state.db` snapshots while active grants may still be unexpired.
 15. **NGINX `trusted_owners` by username on macOS static builds:** On macOS builds compiled without cgo (`CGO_ENABLED=0`), Go's `os/user.Lookup` cannot resolve Open Directory usernames, so `recovery.services[].trusted_owners` entries specified by name fail to resolve and refuse the reference.
     *Mitigation:* Specify numeric UIDs (e.g. `"70"` instead of `"_www"`) in `trusted_owners` on macOS static builds.
+16. **Vendored bubbletea has no `go.sum` line:** The TUI uses a patched copy of `github.com/charmbracelet/bubbletea` through a `replace` directive, so `go.sum` records no checksum for it; its provenance and every patch are recorded in `third_party/bubbletea/PATCHES.md`.
+    *Mitigation:* Review `third_party/bubbletea/` changes like first-party code and compare it with the upstream release named in `PATCHES.md` when updating it.
+17. **`state.db` rollback across a restart:** Restoring an older `state.db` after a process restart brings back grants that were consumed within their 15-minute life, older journal rows, and an older but authentic job row (so an auto-paused job can come back enabled). See also item 14.
+    *Mitigation:* Protect `~/.cvkeharness` (`0700`), do not restore `state.db` backups while the daemon or a session may hold live grants, and re-check `cvkeharness jobs list` after any restore.
+18. **VERIFIED is a label check, not machine identity:** A card is marked verified when the configured target label is enrolled with a valid MAC; it does not prove which machine the harness is running on (a copied `~/.cvkeharness` carries the enrollment with it).
+    *Mitigation:* Keep `~/.cvkeharness` private to the host and user it was enrolled on, and treat the target label as operator configuration rather than proof of location.
+19. **Compose value masking is literal:** `compose_manage` masks the literal values it reads from `.env` and `env_file` entries; escaped values and values composed from `${...}` references inside `.env` are not masked when Compose prints them expanded.
+    *Mitigation:* Keep credentials as plain literal values (at least 6 characters) in environment files, or out of Compose environment files entirely.
+20. **Paste guards depend on bracketed paste:** The TUI and CLI tell typed from pasted input only when the terminal supports bracketed paste; a terminal without it delivers a paste as typed keys, so the Tier 2 "type, do not paste" rule cannot be enforced there.
+    *Mitigation:* Approve Tier 2 actions from a terminal with bracketed paste enabled; most modern terminal emulators support it.
 
 ## Reporting a vulnerability
 
