@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -87,12 +88,12 @@ func (f *fakeJobsBackend) InspectRecovery(_ context.Context, _ string) (recovery
 	defer f.mu.Unlock()
 	return f.inspectOp, nil
 }
-func (f *fakeJobsBackend) RecoverOperation(_ context.Context, op recovery.Operation, _ approval.Decision) (recovery.Operation, error) {
+func (f *fakeJobsBackend) RecoverOperation(_ context.Context, op recovery.Operation, _ approval.Decision) (recovery.Operation, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.recoverCalls++
 	op.Status = recovery.Recovered
-	return op, nil
+	return op, "", nil
 }
 
 func newJobsTestShell(clk *fakeClock, b tui.JobsBackend, w, h int) (*tui.Shell, *tui.JobsView) {
@@ -680,57 +681,103 @@ func TestJobsStoreBackendReportsIdleDaemonPinsProbeAndDrift(t *testing.T) {
 	}
 }
 
-// auditRecorder captures audit events on top of a real Authority.
-type auditRecorder struct {
+type recoveryAuditFile struct {
 	authority.Authority
-	mu     sync.Mutex
-	events []authority.AuditEvent
+	path string
+	fail bool
 }
 
-func (a *auditRecorder) Audit(ctx context.Context, ev authority.AuditEvent) error {
-	a.mu.Lock()
-	a.events = append(a.events, ev)
-	a.mu.Unlock()
-	return a.Authority.Audit(ctx, ev)
+func (a recoveryAuditFile) Audit(_ context.Context, ev authority.AuditEvent) error {
+	if a.fail {
+		return errors.New("injected audit sink failure")
+	}
+	f, err := os.OpenFile(a.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(json.NewEncoder(f).Encode(ev), f.Close())
 }
 
-// TestRecoverAuditRecordsTierAndChannel is M1: the TUI's recovery approval
-// audit event carries the confirmation tier and Channel "tui".
 func TestRecoverAuditRecordsTierAndChannel(t *testing.T) {
-	ctx := t.Context()
-	dir := t.TempDir()
-	db, err := state.Open(filepath.Join(dir, "state.db"))
-	if err != nil {
-		t.Fatal(err)
+	if !recovery.Supported() {
+		t.Skip("recovery executor is unsupported on this platform")
 	}
-	defer db.Close()
-	pol, err := sp.Resolve(sp.DefaultSelection())
-	if err != nil {
-		t.Fatal(err)
-	}
-	real, err := authority.New(ctx, db, authority.Options{Policy: pol})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := &auditRecorder{Authority: real}
-	eng, err := recovery.New(ctx, db, recovery.Options{Roots: []string{dir}, Policy: pol.Hash})
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend := tui.NewStoreJobsBackend(tui.StoreJobsOptions{DB: db, Recovery: eng, RecoveryConfigured: true,
-		LoadPolicyAuth: func(context.Context) (authority.Authority, sp.EffectivePolicy, error) { return rec, pol, nil }})
-	_, _ = backend.RecoverOperation(ctx, recovery.Operation{OperationRecord: recovery.OperationRecord{ID: "missing-op", Digest: "abc"}}, approval.Decision{Outcome: approval.Approved, Tier: approval.Tier2, Channel: "tui"})
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	for _, ev := range rec.events {
-		if ev.Kind == authority.AuditApprovalDecided {
-			if ev.Tier != approval.Tier2.String() || ev.Channel != "tui" {
-				t.Fatalf("approval audit = %+v, want tier %s channel tui", ev, approval.Tier2)
+	for _, mode := range []string{"recorded", "sink failure", "authority unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
 			}
-			return
-		}
+			db, err := state.Open(filepath.Join(dir, "state", "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			pol, err := sp.Resolve(sp.DefaultSelection())
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng, err := recovery.New(ctx, db, recovery.Options{Roots: []string{dir}, Policy: pol.Hash})
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dir, "target")
+			op, err := eng.Prepare(ctx, recovery.Request{Changes: []recovery.Change{{Action: "create", Path: file, Content: "new"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = eng.Apply(ctx, op.ID, op.Digest); err != nil {
+				t.Fatal(err)
+			}
+			audit := recoveryAuditFile{path: filepath.Join(dir, "recorded.jsonl"), fail: mode == "sink failure"}
+			backend := tui.NewStoreJobsBackend(tui.StoreJobsOptions{DB: db, Recovery: eng, RecoveryConfigured: true,
+				LoadPolicyAuth: func(context.Context) (authority.Authority, sp.EffectivePolicy, error) {
+					if mode == "authority unavailable" {
+						return nil, pol, errors.New("injected authority load failure")
+					}
+					return audit, pol, nil
+				}})
+			clk := newFakeClock()
+			s, _ := newJobsTestShell(clk, backend, 120, 35)
+			sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
+			sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
+			sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+			_ = s.View()
+			clk.Advance(tui.DefaultInputGuard)
+			sendRunes(s, tools.OperationLabel(op.Digest))
+			reviewWholeCard(t, s)
+			sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+			got, err := eng.Inspect(ctx, op.ID)
+			_, statErr := os.Stat(file)
+			if err != nil || got.Status != recovery.Recovered || !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("status=%s err=%v statErr=%v", got.Status, err, statErr)
+			}
+			if mode != "recorded" {
+				frame := s.View()
+				if !strings.Contains(frame, "audit event not recorded") || !strings.Contains(frame, "recovered") {
+					t.Fatalf("missing warning or outcome:\n%s", frame)
+				}
+				return
+			}
+			f, err := os.Open(audit.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			r := json.NewDecoder(f)
+			var decided, outcome authority.AuditEvent
+			if err = errors.Join(r.Decode(&decided), r.Decode(&outcome)); err != nil {
+				t.Fatal(err)
+			}
+			if decided.Kind != authority.AuditApprovalDecided || decided.Tier != approval.Tier2.String() || decided.Channel != "tui" || decided.Target != op.Digest || decided.Decision != string(approval.Approved) {
+				t.Fatalf("approval event: %+v", decided)
+			}
+			if outcome.Kind != authority.AuditRecoveryOutcome || outcome.Decision != recovery.Recovered || outcome.Target != op.ID {
+				t.Fatalf("outcome event: %+v", outcome)
+			}
+		})
 	}
-	t.Fatalf("no approval.decided audit event in %+v", rec.events)
 }
 
 // TestJobsPollsAfterOnboardingAttachesBackend is Q5 through the shell: a

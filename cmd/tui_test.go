@@ -4,12 +4,14 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/glebenator/cvkeharness/internal/tui"
+	"github.com/glebenator/cvkeharness/state"
 )
 
 func TestTUIRefusesNonTerminal(t *testing.T) {
@@ -114,5 +116,56 @@ func TestTUISessionWiringAndRender(t *testing.T) {
 		if !strings.Contains(capturedFrame, want) {
 			t.Errorf("initial TUI frame missing %q:\n%s", want, capturedFrame)
 		}
+	}
+}
+
+func TestTUIReportsSchedulerStartupFailure(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		name := "onboarding"
+		if configured {
+			name = "configured"
+		}
+		t.Run(name, func(t *testing.T) {
+			var dir string
+			wantChat := "Choose your model provider"
+			if configured {
+				srv := httptest.NewServer(&fakeChat{})
+				t.Cleanup(srv.Close)
+				home, _ := setupRunHome(t, srv, "")
+				dir = filepath.Join(home, ".cvkeharness")
+				wantChat = "Enter to send"
+			} else {
+				_, dir = setupCmdHome(t)
+			}
+			db, err := state.Open(filepath.Join(dir, "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec(t.Context(), `CREATE TABLE scheduler_jobs (broken TEXT)`)
+			db.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			prevTTY, prevRun := tuiIsTerminal, runTUIProgram
+			t.Cleanup(func() { tuiIsTerminal, runTUIProgram = prevTTY, prevRun })
+			tuiIsTerminal = func(any) bool { return true }
+			runTUIProgram = func(model tea.Model, _ io.Reader, _ io.Writer) error {
+				shell := model.(*tui.Shell)
+				shell.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+				shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+				frame := shell.View()
+				if !strings.Contains(frame, "Scheduler unavailable") || !strings.Contains(frame, "scheduler_jobs") || strings.Contains(frame, "No scheduled jobs") {
+					t.Fatalf("Jobs frame:\n%s", frame)
+				}
+				shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+				if !strings.Contains(shell.View(), wantChat) {
+					t.Fatalf("Chat unavailable:\n%s", shell.View())
+				}
+				return nil
+			}
+			if code, _, stderr := runWithStdin(t, "", "tui"); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+		})
 	}
 }

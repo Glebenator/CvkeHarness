@@ -79,3 +79,31 @@ func TestWebhookDrainsAndCountsUndeliveredEvents(t *testing.T) {
 		})
 	}
 }
+
+func TestWebhookRetryReusesIdempotencyKey(t *testing.T) {
+	keys := make(chan string, 3)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys <- r.Header.Get("Idempotency-Key")
+		if len(keys) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	webhook := newDaemonWebhook(&config.WebhookConfig{URL: srv.URL}, nil, nil, nil)
+	event := scheduler.TripwireNotification(time.Now())
+	if err := webhook.send(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if err := webhook.send(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 3 {
+		t.Fatalf("got %d requests, want 3", len(keys))
+	}
+	first, retry, next := <-keys, <-keys, <-keys
+	if first == "" || retry != first || next == first || next == "" {
+		t.Fatalf("keys = %q, %q, %q", first, retry, next)
+	}
+}

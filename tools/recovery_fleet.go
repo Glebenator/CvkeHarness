@@ -542,6 +542,7 @@ func (t *RecoveryFleetTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 		}
 	}
 	failed, detail := err != nil, ""
+	var auditErr error
 	// remote reports whether the output carries text a target executor
 	// supplied, and from which hosts.
 	remote, hosts := false, []string(nil)
@@ -557,7 +558,7 @@ func (t *RecoveryFleetTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 	if b, ok := result.(recovery.FleetBatch); ok {
 		remote, hosts = len(b.Plan.Entries) > 0 || len(b.Remote) > 0, append(batchHosts(b), a.hosts()...)
 		if a.Action == "apply" || a.Action == "recover" {
-			auditRecovery(ctx, t.cfg.Authority, RecoveryFleetName, a.Action, b.ID, b.Status, err)
+			auditErr = auditRecovery(ctx, t.cfg.Authority, RecoveryFleetName, a.Action, b.ID, b.Status, err)
 		}
 		want := map[string]string{"apply": recovery.Committed, "recover": recovery.Recovered, "prepare": recovery.Ready}[a.Action]
 		if want != "" && b.ID != "" && b.Status != want {
@@ -577,5 +578,5 @@ func (t *RecoveryFleetTool) Run(ctx context.Context, raw json.RawMessage) (Resul
 	if failed {
 		out.Failed, out.FailDetail = true, oneLineDetail(detail)
 	}
-	return out, mErr
+	return withAuditWarning(ctx, out, auditErr), mErr
 }

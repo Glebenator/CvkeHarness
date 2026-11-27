@@ -341,6 +341,7 @@ type probeObservation struct {
 func (a *Agent) run(ctx context.Context, userText string, probe *probeObservation) (TurnResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx = tools.WithOutcomeAuditWarning(ctx, func(warning string) { a.emit(Event{Kind: EventNotice, Text: warning}) })
 	var res TurnResult
 	content := secrets.Mask(userText)
 	if probe != nil {

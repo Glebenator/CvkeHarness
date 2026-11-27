@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -90,16 +91,17 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	broker := tui.NewBroker()
 
 	var (
-		mu      sync.Mutex
-		sess    *session
-		jobsDB  *state.Store
-		sched   *scheduler.Store
-		recEng  *recovery.Engine
-		recConf bool
-		recNote string
-		status  tui.StatusInfo
-		notices []string
-		onboard bool
+		mu       sync.Mutex
+		sess     *session
+		jobsDB   *state.Store
+		sched    *scheduler.Store
+		schedErr error
+		recEng   *recovery.Engine
+		recConf  bool
+		recNote  string
+		status   tui.StatusInfo
+		notices  []string
+		onboard  bool
 	)
 	defer func() {
 		mu.Lock()
@@ -132,16 +134,20 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 
 	// Open scheduler and optional recovery backend for Jobs & Config views.
 	if sess != nil && sess.store != nil {
-		sched, _ = scheduler.New(ctx, sess.store, nil)
+		sched, schedErr = scheduler.New(ctx, sess.store, nil)
 		recEng, recConf, recNote = openTUIRecovery(ctx, cfg, sess.store, sess.policy.Hash)
 	} else if dir, err := config.Dir(); err == nil {
 		dbPath := filepath.Join(dir, "state.db")
 		if _, statErr := os.Stat(dbPath); statErr == nil {
-			if db, err := state.Open(dbPath); err == nil {
-				jobsDB = db
-				sched, _ = scheduler.New(ctx, db, nil)
+			jobsDB, schedErr = state.Open(dbPath)
+			if schedErr == nil {
+				sched, schedErr = scheduler.New(ctx, jobsDB, nil)
 			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			schedErr = statErr
 		}
+	} else {
+		schedErr = err
 	}
 
 	loadAuth := func(cctx context.Context) (authority.Authority, sp.EffectivePolicy, error) {
@@ -185,6 +191,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	jobsView := tui.NewJobsView(tui.JobsOptions{
 		Backend: backend, Theme: theme, Context: ctx, Target: status.Target,
 	})
+	jobsView.SetSchedulerError(schedErr)
 	cfgView := tui.NewConfigView(tui.ConfigOptions{
 		Theme: theme, Context: ctx,
 		PinnedJobsCount: func(cctx context.Context, oldHash string) int {
@@ -255,14 +262,13 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 			old := sess
 			sess = nextSess
 			if nextSess.store != nil {
-				if nextSched, serr := scheduler.New(ctx, nextSess.store, nil); serr == nil {
-					sched = nextSched
-					recEng, recConf, recNote = openTUIRecovery(ctx, newCfg, nextSess.store, nextSess.policy.Hash)
-					jobsView.SetBackend(tui.NewStoreJobsBackend(tui.StoreJobsOptions{
-						DB: nextSess.store, Scheduler: sched, Recovery: recEng, RecoveryConfigured: recConf, RecoveryNote: recNote,
-						LoadPolicyAuth: loadAuth, BreakerLimits: tuiBreakerLimits(newCfg),
-					}), nextStatus.Target)
-				}
+				sched, schedErr = scheduler.New(ctx, nextSess.store, nil)
+				recEng, recConf, recNote = openTUIRecovery(ctx, newCfg, nextSess.store, nextSess.policy.Hash)
+				jobsView.SetBackend(tui.NewStoreJobsBackend(tui.StoreJobsOptions{
+					DB: nextSess.store, Scheduler: sched, Recovery: recEng, RecoveryConfigured: recConf, RecoveryNote: recNote,
+					LoadPolicyAuth: loadAuth, BreakerLimits: tuiBreakerLimits(newCfg),
+				}), nextStatus.Target)
+				jobsView.SetSchedulerError(schedErr)
 			}
 			mu.Unlock()
 			if old != nil {

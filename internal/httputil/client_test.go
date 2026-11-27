@@ -173,8 +173,9 @@ func TestContextCancelDuringBackoff(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
-	c := New(Options{Retry: RetryPolicy{MaxAttempts: 5, BaseDelay: time.Hour, MaxDelay: time.Hour}})
-	ctx, cancel := context.WithCancel(context.Background())
+	c := New(Options{ReplaySafe: true, Retry: RetryPolicy{MaxAttempts: 5, BaseDelay: time.Hour, MaxDelay: time.Hour}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	time.AfterFunc(50*time.Millisecond, cancel)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, strings.NewReader("x"))
 	start := time.Now()
@@ -446,7 +447,8 @@ func TestStatusRetryNeedsReplaySafeUnlessRejected(t *testing.T) {
 		wantCalls  int32
 	}{
 		{"post 429 retried", http.MethodPost, false, 429, 2},
-		{"post 503 retried", http.MethodPost, false, 503, 2},
+		{"post 503 not retried", http.MethodPost, false, 503, 1},
+		{"replay-safe post 503 retried", http.MethodPost, true, 503, 2},
 		{"post 502 not retried", http.MethodPost, false, 502, 1},
 		{"post 500 not retried", http.MethodPost, false, 500, 1},
 		{"replay-safe post 502 retried", http.MethodPost, true, 502, 2},

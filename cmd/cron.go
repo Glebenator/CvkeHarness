@@ -208,16 +208,21 @@ func runCronMutation(cmd *cobra.Command, open cronOpener, action, hintName, cmdS
 	}
 	defer rt.closeFn()
 	ctx, policy := cmd.Context(), rt.auth.Policy()
+	warnAudit := func(err error) {
+		if err != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), "warning: audit event not recorded:", safeLine(err.Error()))
+		}
+	}
 	shellOpts := shell.Options{Dir: rt.workDir, Home: rt.home, Protected: protected.New(rt.home)}
 	// Classify before reading crontab so policy-denied commands refuse without spawning a process.
 	effects, reasons, denyErr := tools.ClassifySystemCron(policy, shellOpts, action, cmp.Or(hintName, "crontab"), cmdStr, rt.isRoot)
 	if denyErr != nil {
-		_ = rt.auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Kind: authority.AuditToolDenied, ActionKind: tools.SystemCronManageName, Target: safeLine(cmp.Or(hintName, "crontab")), Decision: string(sp.DecisionDeny), Reason: safeLine(denyErr.Error())})
+		warnAudit(rt.auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Kind: authority.AuditToolDenied, ActionKind: tools.SystemCronManageName, Target: safeLine(cmp.Or(hintName, "crontab")), Decision: string(sp.DecisionDeny), Reason: safeLine(denyErr.Error())}))
 		return denyErr
 	}
 	if verdict := policy.Evaluate(effects); verdict.Decision == sp.DecisionDeny {
 		why := cmp.Or(safeLine(strings.Join(verdict.Reasons, "; ")), "policy denies crontab mutation")
-		_ = rt.auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Kind: authority.AuditToolDenied, ActionKind: tools.SystemCronManageName, Target: safeLine(cmp.Or(hintName, "crontab")), Decision: string(sp.DecisionDeny), Reason: why})
+		warnAudit(rt.auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Kind: authority.AuditToolDenied, ActionKind: tools.SystemCronManageName, Target: safeLine(cmp.Or(hintName, "crontab")), Decision: string(sp.DecisionDeny), Reason: why}))
 		return errors.New(why)
 	}
 	plan, err := prepare(ctx, rt)
@@ -234,18 +239,24 @@ func runCronMutation(cmd *cobra.Command, open cronOpener, action, hintName, cmdS
 	var rid [8]byte
 	_, _ = rand.Read(rid[:])
 	dec, err := broker.Decide(ctx, approval.Request{ID: hex.EncodeToString(rid[:]), Card: card, Reason: cmp.Or(strings.Join(policy.Evaluate(effects).Reasons, "; "), "crontab mutation"), ExpiresAt: time.Now().Add(5 * time.Minute)})
-	_ = rt.auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{
+	auditErr := rt.auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{
 		Kind: authority.AuditApprovalDecided, ActionKind: tools.SystemCronManageName, Target: subject,
 		Decision: string(dec.Outcome), Reason: safeLine(cmp.Or(dec.Note, plan.Action)), Tier: dec.Tier.String(), Channel: dec.Channel,
 	})
+	if err != nil || dec.Outcome != approval.Approved {
+		warnAudit(auditErr)
+	}
 	if err != nil {
 		return err
 	}
 	if dec.Outcome != approval.Approved {
 		return fmt.Errorf("crontab %s not approved (%s)", plan.Action, cmp.Or(dec.Note, string(dec.Outcome)))
 	}
+	if auditErr != nil {
+		return fmt.Errorf("approval could not be recorded in the audit log: %s", safeLine(auditErr.Error()))
+	}
 	applyErr := rt.client.Apply(ctx, plan)
-	tools.AuditSystemCronOutcome(ctx, rt.auth, plan, applyErr)
+	warnAudit(tools.AuditSystemCronOutcome(ctx, rt.auth, plan, applyErr))
 	if applyErr != nil {
 		return applyErr
 	}

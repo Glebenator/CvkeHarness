@@ -436,3 +436,27 @@ func TestRecoveryEffectsWithoutWorkingDirectory(t *testing.T) {
 		t.Fatal("no unknown effect outside the working directory")
 	}
 }
+
+type failedRecoveryAudit struct{ authority.Authority }
+
+func (failedRecoveryAudit) Audit(context.Context, authority.AuditEvent) error {
+	return errors.New("injected sink failure")
+}
+
+func TestRecoveryOutcomeAuditWarning(t *testing.T) {
+	e, target := recoveryFixture(t)
+	tool, _ := localTools(t, e, failedRecoveryAudit{})
+	path := filepath.Join(target, "config")
+	writeFile(t, path, "old")
+	op := prepareOp(t, e, recovery.Change{Action: "replace", Path: path, Content: "new"})
+	var notice string
+	ctx := WithOutcomeAuditWarning(t.Context(), func(warning string) { notice = warning })
+	res, err := tool.Run(ctx, mustJSON(t, RecoveryArguments{Action: "apply", ID: op.ID, Digest: op.Digest}))
+	if err != nil || res.Failed || !strings.Contains(res.Output, recovery.Committed) || !strings.Contains(res.Warning, "audit event not recorded") || notice != res.Warning {
+		t.Fatalf("result=%+v err=%v", res, err)
+	}
+	got, err := e.Inspect(t.Context(), op.ID)
+	if err != nil || got.Status != recovery.Committed {
+		t.Fatalf("journal=%s err=%v", got.Status, err)
+	}
+}

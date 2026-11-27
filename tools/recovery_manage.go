@@ -703,9 +703,10 @@ func (t *RecoveryManageTool) Run(ctx context.Context, raw json.RawMessage) (Resu
 	}
 	taint := recoveryTaint(a.Action, result, err)
 	failed, detail := err != nil, ""
+	var auditErr error
 	if op, ok := result.(recovery.Operation); ok {
 		if recoveryMutation(a.Action) {
-			auditRecovery(ctx, t.cfg.Authority, RecoveryManageName, a.Action, op.ID, op.Status, err)
+			auditErr = auditRecovery(ctx, t.cfg.Authority, RecoveryManageName, a.Action, op.ID, op.Status, err)
 		}
 		if op.ID != "" && (recoveryMutation(a.Action) || strings.Contains(a.Action, "prepare")) && !operationSucceeded(a.Action, op.Status) {
 			failed, detail = true, "operation "+OperationLabel(op.Digest)+" is "+op.Status
@@ -740,7 +741,7 @@ func (t *RecoveryManageTool) Run(ctx context.Context, raw json.RawMessage) (Resu
 		out.Failed, out.FailDetail = true, oneLineDetail(detail)
 	}
 	out.Taint = taint
-	return out, mErr
+	return withAuditWarning(ctx, out, auditErr), mErr
 }
 
 // recoveryTaintNGINXInclude labels output that carries NGINX include names
@@ -809,13 +810,13 @@ func oneLineDetail(s string) string {
 // Authority (tests, or a caller that audits elsewhere) records nothing.
 // Decision is the last durable status; the execution error, if any, is
 // carried separately in Reason.
-func auditRecovery(ctx context.Context, auth authority.Authority, tool, action, id, status string, runErr error) {
+func auditRecovery(ctx context.Context, auth authority.Authority, tool, action, id, status string, runErr error) error {
 	if auth == nil {
-		return
+		return nil
 	}
 	reason := action
 	if runErr != nil {
 		reason += ": " + runErr.Error()
 	}
-	_ = auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Time: time.Now(), Kind: authority.AuditRecoveryOutcome, ActionKind: tool, Target: id, Decision: status, Reason: reason})
+	return auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Time: time.Now(), Kind: authority.AuditRecoveryOutcome, ActionKind: tool, Target: id, Decision: status, Reason: reason})
 }

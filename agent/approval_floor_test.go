@@ -275,7 +275,7 @@ func TestTaintLockWarningOnFirstTaintingApproval(t *testing.T) {
 	f := newFixture(t, fixtureConfig{})
 	f.opts.Unattended = true
 	a := f.agent(t)
-	if w := a.taintLockWarning("shell:log:/srv/app.log"); !strings.Contains(w, "every later change in the run is then denied") {
+	if w := a.taintLockWarning("shell:log:/srv/app.log"); !strings.Contains(w, "blocks later system changes, network access, remote calls, and scheduling") || !strings.Contains(w, "memory writes may still be stored as untrusted") {
 		t.Fatalf("warning = %q", w)
 	}
 	if w := a.taintLockWarning(""); w != "" {

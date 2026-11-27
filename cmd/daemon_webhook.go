@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -43,11 +44,12 @@ func (w *daemonWebhook) send(ctx context.Context, event scheduler.Notification) 
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.cfg.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(httputil.WithReplaySafe(ctx, true), http.MethodPost, w.cfg.URL, bytes.NewReader(body))
 	if err != nil {
 		return errors.New("cannot construct webhook request")
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", rand.Text())
 	if !w.cfg.SecretRef.IsZero() {
 		secret, err := w.auth.ResolveSecret(ctx, string(w.cfg.SecretRef))
 		if err != nil {

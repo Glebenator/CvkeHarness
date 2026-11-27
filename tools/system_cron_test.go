@@ -23,9 +23,10 @@ import (
 )
 
 type fakeCronAuthority struct {
-	mu     sync.Mutex
-	policy sp.EffectivePolicy
-	audits []authority.AuditEvent
+	mu          sync.Mutex
+	policy      sp.EffectivePolicy
+	audits      []authority.AuditEvent
+	failOutcome bool
 }
 
 func newFakeCronAuthority(t *testing.T, profile sp.Profile) *fakeCronAuthority {
@@ -79,8 +80,11 @@ func (a *fakeCronAuthority) ResolveSecret(context.Context, string) (string, erro
 }
 func (a *fakeCronAuthority) Audit(_ context.Context, ev authority.AuditEvent) error {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.failOutcome && ev.Kind == authority.AuditSystemCronOutcome {
+		return errors.New("injected sink failure")
+	}
 	a.audits = append(a.audits, ev)
-	a.mu.Unlock()
 	return nil
 }
 
@@ -622,4 +626,15 @@ func cronVerifiedRead(tool Tool, args json.RawMessage, card approval.EffectCard)
 	}
 	rc, ok := tool.(ReadOnlyCall)
 	return ok && rc.ReadOnlyCall(args)
+}
+
+func TestSystemCronOutcomeAuditWarning(t *testing.T) {
+	h := newFakeCronHarness(t, "", false, sp.ProfileReasonable, nil)
+	h.auth.failOutcome = true
+	raw := json.RawMessage(`{"action":"add","name":"audit-test","schedule":"*/5 * * * *","command":"echo ok"}`)
+	broker := &scriptedBroker{t: t, outcomes: []approval.Outcome{approval.Approved}}
+	status, _, res, err := dispatchCron(t, h.auth, broker, h.tool, raw)
+	if status != "ok" || res.Failed || err != nil || !strings.Contains(res.Warning, "audit event not recorded") || !strings.Contains(h.store(t), "name=audit-test") {
+		t.Fatalf("status=%s res=%+v err=%v", status, res, err)
+	}
 }

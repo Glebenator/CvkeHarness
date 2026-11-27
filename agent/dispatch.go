@@ -502,7 +502,7 @@ func (a *Agent) taintLockWarning(label string) string {
 	if label == "" || !a.opts.Unattended || a.opts.TaintLock == nil || len(a.taint.snapshot()) > 0 {
 		return ""
 	}
-	return "; approving it taints this unattended run (" + oneLine(label, 80) + "), and every later change in the run is then denied"
+	return "; approving it taints this unattended run (" + oneLine(label, 80) + "), then blocks later system changes, network access, remote calls, and scheduling. Policy-allowed memory writes may still be stored as untrusted"
 }
 
 func (a *Agent) stopForApproval(ev *ToolEvent, status ToolStatus) error {

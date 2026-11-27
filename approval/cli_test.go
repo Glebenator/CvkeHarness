@@ -247,7 +247,7 @@ func TestCLIBrokerTier1SingleKey(t *testing.T) {
 			if dec.Channel != "cli" {
 				t.Errorf("Channel = %q, want cli", dec.Channel)
 			}
-			if !strings.Contains(out.String(), "Press [a] to approve once, or any other key to reject: ") {
+			if !strings.Contains(out.String(), "Type [a] and press Enter to approve once (anything else rejects): ") {
 				t.Errorf("missing Tier 1 prompt in output:\n%s", out.String())
 			}
 			if strings.Contains(out.String(), "\x1b") {

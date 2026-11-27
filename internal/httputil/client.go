@@ -62,7 +62,7 @@ type Options struct {
 	Redirects RedirectPolicy
 	// ReplaySafe marks every request sent by this client as safe to send
 	// twice: after an ambiguous failure (the request may have been
-	// processed but no response arrived) or a 5xx other than 503 the
+	// processed but no response arrived) or a 5xx response the
 	// request is retried. Leave it false unless a duplicate is harmless;
 	// WithReplaySafe overrides it per request.
 	ReplaySafe bool
@@ -181,8 +181,8 @@ func (c *Client) isReplaySafe(req *http.Request) bool {
 // strings and bytes.Buffer readers); each retry sends a fresh copy so the
 // full payload is re-sent.
 //
-// Every request is retried after a failed connection attempt and on 429 or
-// 503, where the server did not process it. Other 5xx statuses and
+// Every request is retried after a failed connection attempt and on 429.
+// 5xx statuses and
 // failures after the request was written (reset, EOF, timeouts) are
 // ambiguous: the work may already be done, so they are retried only when
 // the request is replay-safe — a GET/HEAD/OPTIONS/TRACE, a client with
@@ -270,11 +270,9 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// retryableStatus: 429 and 503 are explicit "not processed, try later"
-// rejections; any other 5xx may follow partial or complete processing.
 func retryableStatus(status int, replaySafe bool) bool {
 	switch {
-	case status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable:
+	case status == http.StatusTooManyRequests:
 		return true
 	case status >= 500:
 		return replaySafe

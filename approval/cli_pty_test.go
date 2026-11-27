@@ -249,3 +249,36 @@ func TestPTYTier1CtrlCCancelsTheTurn(t *testing.T) {
 		t.Errorf("no cancellation notice: %q", out.String())
 	}
 }
+
+func TestPTYTier1RejectsSplitBracketedPaste(t *testing.T) {
+	master, tty := ptyPair(t)
+	active := make(chan struct{}, 1)
+	var out syncWriter
+	b := newPTYBroker(tty, &out, active)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := decideOnPTY(t, ctx, b, sampleTier1Request())
+	waitActive(t, active)
+	if _, err := master.WriteString("\x1b[200~"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		t.Fatalf("prompt returned before the paste closed: %+v", r)
+	case <-time.After(70 * time.Millisecond):
+	}
+	if _, err := master.WriteString("a\x1b[201~"); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitResult(t, done); r.err != nil || r.dec.Outcome != Rejected {
+		t.Fatalf("bracketed paste = (%+v, %v), want Rejected", r.dec, r.err)
+	}
+	done = decideOnPTY(t, ctx, b, sampleTier1Request())
+	waitActive(t, active)
+	if _, err := master.WriteString("a"); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitResult(t, done); r.err != nil || r.dec.Outcome != Approved {
+		t.Fatalf("next key = (%+v, %v), want Approved", r.dec, r.err)
+	}
+}

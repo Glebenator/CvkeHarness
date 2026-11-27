@@ -622,17 +622,17 @@ func (t *systemCronTool) Run(ctx context.Context, raw json.RawMessage) (Result, 
 		return Result{}, errCronUnreviewed
 	}
 	err = t.client.Apply(ctx, plan)
-	AuditSystemCronOutcome(ctx, t.authority, plan, err)
+	auditErr := AuditSystemCronOutcome(ctx, t.authority, plan, err)
 	if errors.Is(err, systemcron.ErrVerifyFailed) {
 		res, mErr := t.jsonResult(map[string]any{"ok": false, "action": plan.Action, "error": secrets.Mask(err.Error())})
 		if mErr != nil {
 			return Result{}, mErr
 		}
 		res.Failed, res.FailDetail = true, secrets.Mask(err.Error())
-		return res, nil
+		return withAuditWarning(ctx, res, auditErr), nil
 	}
 	if err != nil {
-		return Result{}, err
+		return withAuditWarning(ctx, Result{}, auditErr), err
 	}
 	payload := map[string]any{"ok": true, "action": plan.Action, "crontab_digest": plan.NewDigest}
 	if plan.Action == "remove" {
@@ -644,11 +644,11 @@ func (t *systemCronTool) Run(ctx context.Context, raw json.RawMessage) (Result, 
 	if plan.Action == "remove" && !plan.Previous.Managed {
 		res.Taint = cronTaint
 	}
-	return res, err
+	return withAuditWarning(ctx, res, auditErr), err
 }
 
 // AuditSystemCronOutcome records a masked crontab mutation outcome on auth.
-func AuditSystemCronOutcome(ctx context.Context, auth authority.Authority, plan systemcron.Plan, err error) {
+func AuditSystemCronOutcome(ctx context.Context, auth authority.Authority, plan systemcron.Plan, err error) error {
 	decision := "applied"
 	reason := fmt.Sprintf("crontab %s (%s)", plan.Action, secrets.Mask(cmp.Or(plan.Entry.Raw, plan.Previous.Raw)))
 	if err != nil {
@@ -658,7 +658,7 @@ func AuditSystemCronOutcome(ctx context.Context, auth authority.Authority, plan 
 		}
 		reason += ": " + secrets.Mask(err.Error())
 	}
-	_ = auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{
+	return auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{
 		Kind: authority.AuditSystemCronOutcome, ActionKind: SystemCronManageName,
 		Target:   secrets.Mask(cmp.Or(plan.Entry.ID, plan.Previous.ID, cronEntrySubject(plan.Entry), cronEntrySubject(plan.Previous))),
 		Decision: decision, Reason: reason,

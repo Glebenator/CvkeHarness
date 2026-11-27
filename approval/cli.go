@@ -1,7 +1,6 @@
 package approval
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -210,35 +209,30 @@ func (b *CLIBroker) Decide(ctx context.Context, req Request) (Decision, error) {
 }
 
 func (b *CLIBroker) promptTier1(ctx context.Context, style cardStyler) (bool, error) {
-	prompt := style.cyanBold("Press [a] to approve once, or any other key to reject: ")
-
-	if f, ok := b.terminalInput(); ok {
+	port, raw := b.input().(keyPort)
+	if f, ok := b.terminalInput(); ok && raw {
 		fd := int(f.Fd())
 		if oldState, err := term.MakeRaw(fd); err == nil {
 			defer func() { _ = term.Restore(fd, oldState) }()
-			if _, err := io.WriteString(b.out, prompt); err != nil {
+			if isTerminalWriter(b.out) && os.Getenv("TERM") != "dumb" {
+				if _, err := io.WriteString(b.out, "\x1b[?2004h"); err != nil {
+					return false, err
+				}
+				defer func() { _, _ = io.WriteString(b.out, "\x1b[?2004l") }()
+			}
+			if _, err := io.WriteString(b.out, style.cyanBold("Press [a] to approve once, or any other key to reject: ")); err != nil {
 				return false, err
 			}
 			if err := b.activate(); err != nil {
 				return false, err
 			}
-			// One keypress is one read in raw mode; a paste or an escape
-			// sequence arrives as several bytes and rejects.
-			var buf [8]byte
-			n, err := b.input().read(ctx, buf[:])
-			if err != nil {
-				return false, err
-			}
+			approved, err := readTier1Key(ctx, port)
 			_, _ = io.WriteString(b.out, "\r\n")
-			if bytes.IndexByte(buf[:n], ctrlC) >= 0 {
-				// Raw mode turns Ctrl-C into a byte instead of SIGINT.
-				return false, ErrOperatorCancelled
-			}
-			return n == 1 && buf[0] == 'a', nil
+			return approved, err
 		}
 	}
 
-	if _, err := io.WriteString(b.out, prompt); err != nil {
+	if _, err := io.WriteString(b.out, style.cyanBold("Type [a] and press Enter to approve once (anything else rejects): ")); err != nil {
 		return false, err
 	}
 	if err := b.activate(); err != nil {
@@ -252,6 +246,85 @@ func (b *CLIBroker) promptTier1(ctx context.Context, style cardStyler) (bool, er
 		return false, io.EOF
 	}
 	return line == "a", nil
+}
+
+type keyPort interface {
+	inputPort
+	pending() (bool, error)
+}
+
+func readTier1Key(ctx context.Context, port keyPort) (bool, error) {
+	key, err := readKeyByte(ctx, port)
+	if err != nil {
+		return false, err
+	}
+	if key == ctrlC {
+		return false, ErrOperatorCancelled
+	}
+	approved := key == 'a'
+	if key == '\x1b' {
+		if err := consumeBracketedPaste(ctx, port); err != nil {
+			return false, err
+		}
+	}
+	for range maxInputLineBytes {
+		pending, err := port.pending()
+		if err != nil || !pending {
+			return approved, err
+		}
+		approved = false
+		next, err := readKeyByte(ctx, port)
+		if err != nil {
+			return false, err
+		}
+		if next == ctrlC {
+			return false, ErrOperatorCancelled
+		}
+		if next == '\x1b' {
+			if err := consumeBracketedPaste(ctx, port); err != nil {
+				return false, err
+			}
+		}
+	}
+	return false, nil
+}
+
+func readKeyByte(ctx context.Context, port keyPort) (byte, error) {
+	var one [1]byte
+	_, err := port.read(ctx, one[:])
+	return one[0], err
+}
+
+func consumeBracketedPaste(ctx context.Context, port keyPort) error {
+	start, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	for i := range len("[200~") {
+		key, err := readKeyByte(start, port)
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil
+		}
+		if err != nil || key != "[200~"[i] {
+			return err
+		}
+	}
+	paste, finish := context.WithTimeout(ctx, 2*time.Second)
+	defer finish()
+	const end = "\x1b[201~"
+	var tail [len(end)]byte
+	for {
+		key, err := readKeyByte(paste, port)
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		copy(tail[:], tail[1:])
+		tail[len(tail)-1] = key
+		if string(tail[:]) == end {
+			return nil
+		}
+	}
 }
 
 func (b *CLIBroker) promptTier2(ctx context.Context, style cardStyler, target string, others int, card EffectCard) (bool, error) {

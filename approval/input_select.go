@@ -34,23 +34,36 @@ func newTerminalPort(f *os.File) inputPort {
 
 func (s *selectPort) begin() {}
 
+func (s *selectPort) pending() (bool, error) {
+	for {
+		ready, err := s.waitReadable(0)
+		if !errors.Is(err, unix.EINTR) {
+			return ready, err
+		}
+	}
+}
+
+func (s *selectPort) waitReadable(timeout time.Duration) (bool, error) {
+	var fds unix.FdSet
+	fds.Set(s.fd)
+	tv := unix.NsecToTimeval(timeout.Nanoseconds())
+	n, err := unix.Select(s.fd+1, &fds, nil, nil, &tv)
+	return n > 0 && fds.IsSet(s.fd), err
+}
+
 func (s *selectPort) read(ctx context.Context, p []byte) (int, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		var fds unix.FdSet
-		fds.Zero()
-		fds.Set(s.fd)
-		tv := unix.NsecToTimeval(selectPollInterval.Nanoseconds())
-		n, err := unix.Select(s.fd+1, &fds, nil, nil, &tv)
+		ready, err := s.waitReadable(selectPollInterval)
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
 				continue
 			}
 			return 0, err
 		}
-		if n == 0 || !fds.IsSet(s.fd) {
+		if !ready {
 			continue
 		}
 		if err := ctx.Err(); err != nil {

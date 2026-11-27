@@ -279,3 +279,45 @@ func TestCronAddRejectsBrokenConfig(t *testing.T) {
 		}
 	}
 }
+
+type cronAuditFailure struct {
+	authority.Authority
+	kind string
+}
+
+func (a cronAuditFailure) Audit(ctx context.Context, event authority.AuditEvent) error {
+	if event.Kind == a.kind {
+		return errors.New("injected sink failure")
+	}
+	return a.Authority.Audit(ctx, event)
+}
+
+func TestCronCLIAuditFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		kind      string
+		decision  approval.Outcome
+		profile   sp.Profile
+		installed bool
+	}{
+		{"approval", authority.AuditApprovalDecided, approval.Approved, sp.ProfileReasonable, false},
+		{"rejection", authority.AuditApprovalDecided, approval.Rejected, sp.ProfileReasonable, false},
+		{"policy denial", authority.AuditToolDenied, approval.Approved, sp.ProfileExtraStrict, false},
+		{"outcome", authority.AuditSystemCronOutcome, approval.Approved, sp.ProfileReasonable, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newCronCLIEnv(t, "", false, tc.profile)
+			env.auth = cronAuditFailure{env.auth, tc.kind}
+			out, notice, err := env.run(t, &staticCronBroker{outcome: tc.decision}, "", "add", "--name", "nightly", "--schedule", "0 3 * * *", "--command", "echo ok")
+			if tc.installed {
+				if err != nil || !strings.Contains(out, "nightly") || !strings.Contains(notice, "audit event not recorded") || env.store(t) == "" {
+					t.Fatalf("out=%q warning=%q err=%v", out, notice, err)
+				}
+			} else {
+				if err == nil || !strings.Contains(notice+err.Error(), "injected sink failure") || env.store(t) != "" {
+					t.Fatalf("out=%q warning=%q err=%v installed=%v", out, notice, err, env.store(t) != "")
+				}
+			}
+		})
+	}
+}

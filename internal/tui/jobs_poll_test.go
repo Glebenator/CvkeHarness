@@ -30,8 +30,8 @@ func (*countingBackend) DecideApproval(context.Context, string, approval.Decisio
 func (*countingBackend) InspectRecovery(context.Context, string) (recovery.Operation, error) {
 	return recovery.Operation{}, nil
 }
-func (*countingBackend) RecoverOperation(context.Context, recovery.Operation, approval.Decision) (recovery.Operation, error) {
-	return recovery.Operation{}, nil
+func (*countingBackend) RecoverOperation(context.Context, recovery.Operation, approval.Decision) (recovery.Operation, string, error) {
+	return recovery.Operation{}, "", nil
 }
 
 // TestJobsPollLoopOneReadAndSupersededBackends is Q5: one read in flight,

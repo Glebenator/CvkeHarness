@@ -64,7 +64,7 @@ type JobsBackend interface {
 	InspectRecovery(ctx context.Context, opID string) (recovery.Operation, error)
 	// RecoverOperation runs an approved recovery; dec is the operator's
 	// approval (its tier is recorded in the audit log).
-	RecoverOperation(ctx context.Context, op recovery.Operation, dec approval.Decision) (recovery.Operation, error)
+	RecoverOperation(ctx context.Context, op recovery.Operation, dec approval.Decision) (recovery.Operation, string, error)
 }
 
 // JobsOptions configures JobsView.
@@ -117,6 +117,7 @@ type JobsView struct {
 	snap         JobsSnapshot
 	loaded       bool
 	loadErr      string
+	schedulerErr string
 	notice       string
 	section      jobsSection
 	sel          [3]int
@@ -162,6 +163,13 @@ func (v *JobsView) SetBackend(b JobsBackend, target approval.Target) {
 	v.gen++
 	v.inFlight, v.pollAgain, v.needStart = false, false, b != nil
 	v.pollCtx, v.cancelPoll = context.WithCancel(v.ctx)
+}
+
+func (v *JobsView) SetSchedulerError(err error) {
+	v.schedulerErr = ""
+	if err != nil {
+		v.schedulerErr = SafeLine(err.Error())
+	}
 }
 
 func (v *JobsView) Init() tea.Cmd { return v.startLoop() }
@@ -286,6 +294,9 @@ func (v *JobsView) update(msg tea.Msg) (View, tea.Cmd) {
 	case jobsActionResultMsg:
 		if m.err != nil {
 			v.notice = "Error: " + SafeLine(m.err.Error())
+			if m.notice != "" {
+				v.notice += " " + SafeLine(m.notice)
+			}
 		} else if m.notice != "" {
 			v.notice = SafeLine(m.notice)
 		}
@@ -391,11 +402,11 @@ func (v *JobsView) pendingForRecovery(op recovery.Operation) PendingApproval {
 				return nil
 			}
 			return func() tea.Msg {
-				res, rerr := b.RecoverOperation(ctx, op, dec)
+				res, warning, rerr := b.RecoverOperation(ctx, op, dec)
 				if rerr != nil {
-					return jobsActionResultMsg{err: rerr, repoll: true}
+					return jobsActionResultMsg{notice: warning, err: rerr, repoll: true}
 				}
-				return jobsActionResultMsg{notice: fmt.Sprintf("Recovery %s: %s.", shortID(res.ID), SafeLine(res.Status)), repoll: true}
+				return jobsActionResultMsg{notice: strings.TrimSpace(fmt.Sprintf("Recovery %s: %s. %s", shortID(res.ID), SafeLine(res.Status), warning)), repoll: true}
 			}
 		},
 	}
@@ -414,6 +425,8 @@ func (v *JobsView) View(width, height int) string {
 	w, now := max(1, width-2), v.nowFn()
 	var rows []string
 	switch {
+	case v.schedulerErr != "":
+		rows = append(rows, wrapRows(" ", v.theme.Err, "Scheduler unavailable: "+v.schedulerErr, w)...)
 	case v.loaded && !v.snap.DaemonRunning:
 		rows = append(rows, wrapRows(" ", v.theme.WarnBold, "The scheduler daemon is not running — start it with `cvkeharness daemon run`", w)...)
 	case v.loaded:
@@ -445,9 +458,9 @@ func (v *JobsView) View(width, height int) string {
 
 	// Scheduled jobs + detail pane.
 	rows = append(rows, secHead(sectionJobs, fmt.Sprintf("Scheduled jobs (%d)", len(v.snap.Jobs)), "add via cvkeharness jobs add"))
-	if len(v.snap.Jobs) == 0 {
+	if len(v.snap.Jobs) == 0 && v.schedulerErr == "" {
 		rows = append(rows, wrapRows("   ", v.theme.Muted, "No scheduled jobs. Create one with `cvkeharness jobs add --name ... --schedule \"every 15m\" --prompt ...`", w)...)
-	} else {
+	} else if v.schedulerErr == "" {
 		n := min(len(v.snap.Jobs), max(2, height/4))
 		start := windowStart(v.sel[0], n, len(v.snap.Jobs))
 		for i := start; i < min(len(v.snap.Jobs), start+n); i++ {
@@ -469,9 +482,9 @@ func (v *JobsView) View(width, height int) string {
 
 	// Blocked work.
 	rows = append(rows, secHead(sectionBlocked, fmt.Sprintf("Blocked work (%d)", len(v.snap.Blocked)), "Enter opens Effect Card"))
-	if len(v.snap.Blocked) == 0 {
+	if len(v.snap.Blocked) == 0 && v.schedulerErr == "" {
 		rows = append(rows, wrapRows("   ", v.theme.Muted, "No blocked approvals. When an unattended job needs confirmation, it appears here.", w)...)
-	} else {
+	} else if v.schedulerErr == "" {
 		n := min(len(v.snap.Blocked), max(2, height/5))
 		start := windowStart(v.sel[1], n, len(v.snap.Blocked))
 		for i := start; i < min(len(v.snap.Blocked), start+n); i++ {
@@ -763,14 +776,17 @@ func (b *StoreJobsBackend) InspectRecovery(ctx context.Context, id string) (reco
 	return b.rec.Inspect(ctx, id)
 }
 
-func (b *StoreJobsBackend) RecoverOperation(ctx context.Context, op recovery.Operation, dec approval.Decision) (recovery.Operation, error) {
+func (b *StoreJobsBackend) RecoverOperation(ctx context.Context, op recovery.Operation, dec approval.Decision) (recovery.Operation, string, error) {
 	if b.rec == nil {
-		return recovery.Operation{}, errors.New("recovery engine is not configured")
+		return recovery.Operation{}, "", errors.New("recovery engine is not configured")
 	}
 	kind := recoveryToolAction("recover", op)
-	auth, _, aerr := b.authority(ctx)
-	if aerr == nil {
-		_ = auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Time: time.Now(), Kind: authority.AuditApprovalDecided, ActionKind: tools.RecoveryManageName, Target: op.Digest, Decision: string(approval.Approved), Reason: "operator recovery TUI", Tier: dec.Tier.String(), Channel: "tui"})
+	auth, _, loadErr := b.authority(ctx)
+	auditErr := loadErr
+	if loadErr == nil {
+		if err := auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Time: time.Now(), Kind: authority.AuditApprovalDecided, ActionKind: tools.RecoveryManageName, Target: op.Digest, Decision: string(approval.Approved), Reason: "operator recovery TUI", Tier: dec.Tier.String(), Channel: "tui"}); err != nil {
+			auditErr = fmt.Errorf("approval: %w", err)
+		}
 	}
 	fn := map[string]func(context.Context, string, string) (recovery.Operation, error){
 		"recover_ssh": b.rec.RecoverSSH, "recover_snapshot": b.rec.RecoverSnapshot, "recover_service": b.rec.RecoverService,
@@ -779,14 +795,20 @@ func (b *StoreJobsBackend) RecoverOperation(ctx context.Context, op recovery.Ope
 		fn = b.rec.Recover
 	}
 	res, err := fn(ctx, op.ID, op.Digest)
-	if aerr == nil {
+	if loadErr == nil {
 		reason := kind + " (operator recovery TUI)"
 		if err != nil {
 			reason += ": " + err.Error()
 		}
-		_ = auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Time: time.Now(), Kind: authority.AuditRecoveryOutcome, ActionKind: tools.RecoveryManageName, Target: res.ID, Decision: res.Status, Reason: reason})
+		if err := auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{Time: time.Now(), Kind: authority.AuditRecoveryOutcome, ActionKind: tools.RecoveryManageName, Target: res.ID, Decision: res.Status, Reason: reason}); err != nil {
+			auditErr = errors.Join(auditErr, fmt.Errorf("outcome: %w", err))
+		}
 	}
-	return res, err
+	var warning string
+	if auditErr != nil {
+		warning = "Warning: audit event not recorded: " + SafeLine(auditErr.Error())
+	}
+	return res, warning, err
 }
 
 func (b *StoreJobsBackend) authority(ctx context.Context) (authority.Authority, sp.EffectivePolicy, error) {

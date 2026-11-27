@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 
 	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/termui"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -76,4 +78,23 @@ type Result struct {
 	// FailDetail is a short operator-facing reason when Failed is set, such
 	// as "exit status 1" or "timed out after 30s".
 	FailDetail string `json:"fail_detail,omitempty"`
+	Warning    string `json:"warning,omitempty"`
+}
+
+type outcomeAuditWarningKey struct{}
+
+func WithOutcomeAuditWarning(ctx context.Context, report func(string)) context.Context {
+	return context.WithValue(ctx, outcomeAuditWarningKey{}, report)
+}
+
+func withAuditWarning(ctx context.Context, result Result, err error) Result {
+	if err == nil {
+		return result
+	}
+	warning := "Warning: audit event not recorded: " + secrets.Mask(termui.SanitizeLine(secrets.Mask(err.Error())))
+	result.Warning = clipHead(warning, 240)
+	if report, ok := ctx.Value(outcomeAuditWarningKey{}).(func(string)); ok && report != nil {
+		report(result.Warning)
+	}
+	return result
 }
