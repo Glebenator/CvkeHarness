@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/shell"
 	"github.com/glebenator/cvkeharness/internal/termui"
 	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -132,7 +134,39 @@ func (r *recoveryCLI) recoveryTool(e *recovery.Engine, session tools.RecoverySes
 func operatorSession() tools.RecoverySession {
 	s := dispatchSession()
 	s.WorkDir, _ = os.Getwd()
+	// Manifest paths are resolved, so compare against the resolved
+	// directory: on macOS "cd /tmp/x" is /private/tmp/x.
+	if real, err := filepath.EvalSymlinks(s.WorkDir); err == nil && s.WorkDir != "" {
+		s.WorkDir = real
+	}
 	return s
+}
+
+// workDirAdvice explains a deny that only the working-directory rule
+// caused: the local CLI uses the shell's current directory as its working
+// directory, so a change outside it counts as an unknown command (denied
+// under extra_strict) until the operator changes directory or the policy.
+func workDirAdvice(policy sp.EffectivePolicy, effects []sp.Effect) string {
+	wd := operatorSession().WorkDir
+	if wd == "" {
+		return ""
+	}
+	var outside []string
+	var rest []sp.Effect
+	for _, e := range effects {
+		if e.Setting == sp.SettingUnknownCommands && filepath.IsAbs(e.Target) && !shell.CriticalMutation(e.Target, operatorSession().Home) {
+			if rel, err := filepath.Rel(wd, filepath.Clean(e.Target)); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				outside = append(outside, e.Target)
+				continue
+			}
+		}
+		rest = append(rest, e)
+	}
+	if len(outside) == 0 || (len(rest) > 0 && policy.Evaluate(rest).Decision == sp.DecisionDeny) {
+		return ""
+	}
+	return fmt.Sprintf(". The recovery CLI treats the shell's current directory as its working directory, and %s is outside the current directory %s, so the change counts as an unknown command. cd into the directory that holds them and run the command again, or adjust the security policy (%s)",
+		strings.Join(outside, ", "), wd, sp.SettingUnknownCommands)
 }
 
 // dispatchSession is the target side of a fleet session: this host and the
@@ -188,6 +222,7 @@ func (r *recoveryCLI) authorize(cmd *cobra.Command, a authorization) error {
 		for _, why := range verdict.Reasons {
 			reason += "; " + why
 		}
+		reason += workDirAdvice(r.policy, effects)
 		r.audit(cmd, false, authority.AuditEvent{Kind: authority.AuditToolDenied, ActionKind: a.tool.Name(), Target: a.digest, Decision: string(sp.DecisionDeny), Reason: reason})
 		return errors.New(reason)
 	}
