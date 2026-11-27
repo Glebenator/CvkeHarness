@@ -18,7 +18,7 @@ CvkeHarness lets an LLM propose shell commands and DevOps tool calls against you
 
 ## Security property
 
-> **Every side-effecting tool call is classified before execution, evaluated against an operator-chosen policy lattice (`deny > ask > allow`), authorized either as a confined read-only Tier 0 action or by a human-approved single-use cryptographic grant bound to the exact arguments and active policy hash, and executed with secret-scrubbed environments and masked outputs.**
+> **Every side-effecting tool call is classified before execution, evaluated against an operator-chosen policy lattice (`deny > ask > allow`), authorized either as a confined read-only Tier 0 action, by a human-approved single-use cryptographic grant bound to the exact arguments and active policy hash, or (only under `approval.allowed_changes: run`, which `minimal` ships) as an audited change every effect of which the policy allows and no floor holds back, and executed with secret-scrubbed environments and masked outputs.**
 
 How each stage is enforced:
 
@@ -28,7 +28,7 @@ How each stage is enforced:
 4. **Approval & single-use grants (`approval/`, `authority/`):** Actions requiring approval render an Effect Card on the terminal (with secret masking, terminal-escape sanitization, and invisible-character revelation such as `<U+200B>`). On approval, the local authority mints a single-use HMAC-SHA256 grant in `state.db` binding tool name, canonical arguments, `policy_hash`, and expiry, then consumes it atomically when the tool runs.
 5. **Confinement & hermetic execution (`internal/sandbox/`, `internal/proc/`):** Local read-only actions execute in **Tier A** confinement. Human-approved mutations execute in **Tier B** with a minimal allowlisted environment, private `0700` `TMPDIR`, process-group termination on timeout/cancel, and non-interactive `sudo -n` only.
 6. **Taint lock (`agent/taint.go`):** Once untrusted content enters the session, an append-only taint record engages for the remainder of the session.
-7. **Audit trail (`authority/audit.go`):** Policy denials, approval decisions, grant consumption/tamper events, recovery outcomes, and policy tripwires are written to the Linux systemd journal socket (`/run/systemd/journal/socket`) when available, or `~/.cvkeharness/audit.jsonl` (`0600`) otherwise. If a required approval audit write fails, the action does not run.
+7. **Audit trail (`authority/audit.go`):** Policy denials, approval decisions, changes run without approval (`tool.ran_unapproved`), grant consumption/tamper events, recovery outcomes, and policy tripwires are written to the Linux systemd journal socket (`/run/systemd/journal/socket`) when available, or `~/.cvkeharness/audit.jsonl` (`0600`) otherwise. If a required approval audit write, or the audit write of a change about to run without approval, fails, the action does not run.
 
 ## Confinement: Tier A vs Tier B
 
@@ -70,7 +70,8 @@ CvkeHarness v2.0 has two sandbox modes: **`preferred`** (default for interactive
 ## Approval tiers
 
 - **Tier 0 (auto-allowed, no prompt):** Verified read-only actions (`Confined` or `DryRun`), non-empty effects all equal to `commands.read`, no listed changes (unless `DryRun`), non-PROD target, untainted session, and not irreversible.
-- **A policy `allow` is not an approval.** The only calls that run on an `allow` with no prompt are verified reads: all effects `commands.read`, and the call is a confined `shell` read, a local read-only typed tool (`file_read`, `file_search`, `log_inspect`, `service_inspect`, `memory_recall`), a read action of `recovery_manage`/`recovery_fleet` (journal and host listings, `inspect`), or a verified dry run (`package_manage plan`, recovery `prepare`). Every other allowed call (any change, unconfined step, network or remote call, memory write) is approved once at its card's tier, exactly like an `ask`, under every profile; unattended runs queue it for `cvkeharness jobs approve`.
+- **A policy `allow` is not an approval.** The only calls that run on an `allow` with no prompt are verified reads: all effects `commands.read`, and the call is a confined `shell` read, a local read-only typed tool (`file_read`, `file_search`, `log_inspect`, `service_inspect`, `memory_recall`), a read action of `recovery_manage`/`recovery_fleet` (journal and host listings, `inspect`), or a verified dry run (`package_manage plan`, recovery `prepare`). Every other allowed call (any change, unconfined step, network or remote call, memory write) is approved once at its card's tier, exactly like an `ask`, under every profile except `minimal`; unattended runs queue it for `cvkeharness jobs approve`.
+- **`minimal` runs the changes it allows without asking.** It ships `approval.allowed_changes: run` and is meant for disposable machines and labs only. A change whose every effect the policy allows runs with no card and no grant (the `shell` tool only for the exact execution digest it reviewed), attended and unattended, is audited as `tool.ran_unapproved`, and its activity line says `ran without approval (minimal profile)`. Floors that still ask (`agent/allowed_change.go`): a tainted session (the taint lock is unchanged: ask attended, deny unattended), scheduled changes (`system_cron_manage` `add`/`update`/`remove` and any `autonomy.scheduled_changes` effect), an irreversible or unknown-reversibility change on a PROD or suspicious target, a change touching a critical system path, and any read that is not a verified read (unattended runs still require the sandbox for reads). A silent change runs at Tier B like an approved one. Any other profile can opt in with the override `approval.allowed_changes: run`.
 - **Tier 1 (single-key `a`):** Reversible or recoverable mutations on non-PROD targets in a clean (untainted) session. CLI switches the terminal to raw mode and flushes pending input; TUI enforces a 150 ms input guard and rejects pasted text. Any key other than `a` rejects.
 - **Tier 2 (re-type exact salient target + Enter):** High-contrast warning banner; operator must type the exact highlighted target name (printable ASCII, 3–64 characters, never a generic word like `yes`/`ok`/`approve`; pasting disabled in TUI, and all card lines must be scrolled into view in TUI before Enter activates). Triggered whenever **any** of these conditions holds:
   - **PROD target environment** (`prod`, `production`, `prd`, `live` as words or `-`/`_`-delimited suffixes, excluding `non-*`/`pre-*` prefixes).
@@ -158,6 +159,8 @@ Every session maintains an append-only taint list (up to 32 sources) that is **n
     *Mitigation:* Keep credentials as plain literal values (at least 6 characters) in environment files, or out of Compose environment files entirely.
 20. **Paste guards depend on bracketed paste:** The TUI and CLI tell typed from pasted input only when the terminal supports bracketed paste; a terminal without it delivers a paste as typed keys, so the Tier 2 "type, do not paste" rule cannot be enforced there.
     *Mitigation:* Approve Tier 2 actions from a terminal with bracketed paste enabled; most modern terminal emulators support it.
+21. **`minimal` runs allowed changes without a human:** A model, or untrusted content steering it before the session is marked tainted, can make any change `minimal` allows that no floor catches: work-directory file writes and deletes, service restarts, package installs and removals, container and cloud changes, outbound network, remote `ssh` commands. Changes run silently in an unattended job are not journaled for replay, so a job resumed after a later approval re-runs from the start and may repeat them.
+    *Mitigation:* Use `minimal` only on disposable machines and labs; pin `approval.allowed_changes: ask` (or pick `less_strict`) anywhere you cannot rebuild, and review `tool.ran_unapproved` audit events.
 
 ## Reporting a vulnerability
 
@@ -174,6 +177,6 @@ Include the version or commit, your security profile and relevant overrides, and
 - `web_fetch` reaching localhost, private, link-local, or metadata addresses
 
 ### Out of scope
-- Behavior that the selected profile allows and a human operator approved, including everything `less_strict` or `minimal` stops denying
+- Behavior that the selected profile allows and a human operator approved, including everything `less_strict` or `minimal` stops denying, and the changes `minimal` (or `approval.allowed_changes: run`) runs without approval outside the documented floors
 - Commands a human operator approved
 - Model output quality or refusals that cause no policy bypass

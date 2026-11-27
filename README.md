@@ -4,7 +4,7 @@ CvkeHarness is a Go agent harness that lets an LLM inspect and operate Linux and
 
 **What it is:** a single-binary CLI and terminal UI (`cvkeharness`) that mediates every tool call through a strict security policy, renders structured **Effect Cards** for human approval, mints single-use cryptographic grants, confines local read-only commands at the OS level, and journals recoverable changes.
 
-**What it is not:** an autonomous background root agent, a multi-tenant container runtime, or a secret vault. CvkeHarness runs under your user account and never runs a mutation without a human approval: a policy `allow` stops an action from being denied, it does not approve it. Only verified reads run without a prompt.
+**What it is not:** an autonomous background root agent, a multi-tenant container runtime, or a secret vault. CvkeHarness runs under your user account. Under every profile except `minimal` it never runs a mutation without a human approval: a policy `allow` stops an action from being denied, it does not approve it, and only verified reads run without a prompt. `minimal` runs the changes it allows without asking and is meant for disposable machines and labs only; it still asks in a tainted session, for scheduled changes, for irreversible changes on a PROD target and for critical system paths (see [docs/security-profiles.md](docs/security-profiles.md)).
 
 > **Upgrading from v1?** v2.0 is a clean rewrite with no backward compatibility and no migration path. v1 config files, state databases, and markdown memory files are not read. Start fresh with `cvkeharness tui` onboarding or `cvkeharness config init`.
 
@@ -101,6 +101,10 @@ Every tool invocation passes through the same pipeline before anything runs on y
        ├── deny ──▶ Refused and audited
        │
        ├── allow (verified read-only, clean, non-PROD) ──▶ Tier 0 ──▶ Tier A confined execution
+       │
+       ├── allow of a change under approval.allowed_changes: run (minimal; labs only),
+       │   no floor (taint, scheduled, irreversible on PROD, critical path)
+       │     ──▶ audited tool.ran_unapproved ──▶ Tier B execution, no card or grant
        │
        └── ask, or allow of anything that is not a verified read
            (a change, an unconfined step, network, a memory write, taint)

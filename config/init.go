@@ -39,9 +39,16 @@ models: {}
 #    model: your-fast-model
 
 # Reasonable allows routine reads and asks before potentially risky actions.
+# Every profile except minimal asks before each change. Minimal runs the
+# changes it allows without asking and is meant for disposable machines and
+# labs only; it still asks in a tainted session, for scheduled changes,
+# for changes that cannot be undone on a PROD target and for critical system
+# paths. Pin the behaviour with the override below (ask or run).
 security:
   version: 2
   profile: reasonable
+#  overrides:
+#    approval.allowed_changes: ask
 
 # Unattended runs always require confinement. Interactive runs default to
 # "preferred", which asks before running unconfined when the sandbox is

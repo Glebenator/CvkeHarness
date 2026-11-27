@@ -75,6 +75,12 @@ func policyCommand(c *cobra.Command, review bool) error {
 		profile += fmt.Sprintf(" + %d %s", n, pluralize(n, "override", "overrides"))
 	}
 	fmt.Fprintln(out, safeText(profile))
+	if auth.Policy().RunsAllowedChanges() {
+		fmt.Fprintln(out, "Allowed changes: run. Changes the policy allows run without asking, for disposable machines and labs only.")
+		fmt.Fprintln(out, "  Still asked: tainted sessions, scheduled (cron) changes, changes that cannot be undone on a PROD target, critical system paths.")
+	} else {
+		fmt.Fprintln(out, "Allowed changes: ask. Every change needs a single-use approval.")
+	}
 	fmt.Fprintln(out, "Effective policy hash:", hash)
 	fmt.Fprintln(out, "Acknowledgment:", status)
 	if !review || status == "acknowledged" {

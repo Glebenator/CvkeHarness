@@ -2,7 +2,7 @@
 
 CvkeHarness registers 13 typed and general tools by default (15 when `tools.tavily_api_key` is set), each implementing deterministic argument validation and pre-execution effect classification.
 Routine local reads run in **Tier A** confinement (Landlock + seccomp on Linux; Seatbelt on macOS), while mutating or unconfined calls require approval and run in **Tier B** with a minimal secret-scrubbed environment.
-Under every profile, only verified reads (all effects `commands.read`, from a read-only tool or read action, or a verified dry run) run without a prompt; any other call the policy allows still needs one single-use approval at its Effect Card's tier, and unattended runs queue it (see [security-profiles.md](security-profiles.md)).
+Under every profile except `minimal`, only verified reads (all effects `commands.read`, from a read-only tool or read action, or a verified dry run) run without a prompt; any other call the policy allows still needs one single-use approval at its Effect Card's tier, and unattended runs queue it. `minimal` (meant for disposable machines and labs) runs the changes it allows without asking, except in a tainted session, for scheduled changes, for irreversible changes on a PROD target and for critical system paths (see [security-profiles.md](security-profiles.md)).
 Prefer typed tools over `shell` whenever available — typed tools provide structured Effect Cards, narrower validations, and cleaner recovery paths.
 
 ## Read-only local tools
@@ -37,7 +37,7 @@ Prefer typed tools over `shell` whenever available — typed tools provide struc
 
 ## Mutating DevOps tools (Tier B)
 
-Every call of these tools that is not a dry run (`package_manage plan`) needs an approval, even under `minimal` or `less_strict` where the policy allows it; `compose_manage plan` also asks, because it contacts registries (`network.outbound`).
+Every call of these tools that is not a dry run (`package_manage plan`) needs an approval, even under `less_strict` where the policy allows it; `compose_manage plan` also asks, because it contacts registries (`network.outbound`). Under `minimal` the calls the policy allows run without asking unless a floor holds (see [security-profiles.md](security-profiles.md)); `system_cron_manage` `add`/`update`/`remove` always asks.
 
 ### `service_manage`
 - **Platforms:** Linux (`systemd`), macOS (`launchctl`).
@@ -78,7 +78,7 @@ Every call of these tools that is not a dry run (`package_manage plan`) needs an
 - **Platforms:** Linux, macOS, Windows.
 - **What it does:** Parses commands with both **Bash** and **POSIX** parsers (`shell-ast-v2`), classifies every command, wrapper (`env`, `timeout`, `nohup`, `xargs`, `sudo`, nested `sh -c`), redirection, and path operand, and runs either:
   - **Direct-exec Tier A read subset** (no shell interpreter spawned): simple pipelines of strictly allowlisted flags for `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `df`, `du`, `stat`, `file`, `pwd`, `uname`, `hostname`, `whoami`, `id`, `uptime`, `free`, `date`, `ps` (Linux only in Tier A), `sort`, `uniq`, `cut`, `tr`, `printf`, `echo` (`-n` only), plus restricted read-only `find` and `git` (`branch --list`, `remote -v`, `rev-parse`, `ls-files`, `log`, `show`, `diff --cached`).
-  - **Human-approved Tier B execution:** runs under `/bin/sh` (when POSIX and Bash parses match) or system-owned Bash ≥ 4 (for Bash-only syntax). Commands outside the read subset **always require approval**, even under `minimal`.
+  - **Human-approved Tier B execution:** runs under `/bin/sh` (when POSIX and Bash parses match) or system-owned Bash ≥ 4 (for Bash-only syntax). Commands outside the read subset **always require approval**, except under `minimal` (`approval.allowed_changes: run`), where a change whose every effect the policy allows runs without one unless a floor holds.
 - **What is refused and why:**
   - Invalid UTF-8 or hidden control/bidi/format characters.
   - Commands exceeding `limits.command_bytes` or `limits.command_segments`.

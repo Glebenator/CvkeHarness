@@ -29,7 +29,7 @@ var securityProfiles = []profileInfo{
 	{sp.ProfileReasonable, "reasonable", "Allows routine reads; asks for approval before file or system mutations.", true},
 	{sp.ProfileLLMAdvisor, "llm_advisor", "Same rules as reasonable, plus your Fast model adds untrusted advice on approval cards.", false},
 	{sp.ProfileLessStrict, "less_strict", "Like reasonable, but credential access can be approved instead of denied, with larger limits; every change still asks.", false},
-	{sp.ProfileMinimal, "minimal", "Denies nothing outright: raw devices and credentials can be approved; every change still asks, with the largest limits.", false},
+	{sp.ProfileMinimal, "minimal", "For disposable machines and labs: runs the changes it allows without asking (tainted sessions, scheduled changes, irreversible PROD changes and critical system paths still ask); raw devices and credentials can be approved; largest limits.", false},
 }
 
 func profileDescription(p sp.Profile) string {

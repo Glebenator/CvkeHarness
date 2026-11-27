@@ -14,6 +14,8 @@ Each approval mints a single-use HMAC-signed grant bound to the exact tool, argu
 
 The tier comes from the card, never from the profile: a call the policy `allow`s but that is not a verified read is approved at the same tier as an `ask` (see [security-profiles.md](security-profiles.md)), and an unattended run queues it.
 
+The exception is `minimal`, which is meant for disposable machines and labs: it ships `approval.allowed_changes: run`, so a change whose every effect the policy allows runs without an Effect Card or a grant, attended and unattended. Each such run is audited as `tool.ran_unapproved` and the activity line says `ran without approval (minimal profile)`. These still ask under `run`: a tainted session (the taint lock is unchanged), scheduled changes (`system_cron_manage` `add`/`update`/`remove`, shell `crontab`/`at`/`systemd-run`), an irreversible or unknown-reversibility change on a PROD target, a change touching a critical system path, and any read that is not a verified read. An `ask` effect still asks at the card's tier.
+
 ### What triggers Tier 2
 
 An Effect Card escalates to **Tier 2** whenever any of these conditions is true:
