@@ -113,10 +113,9 @@ type systemCronTool struct {
 }
 
 var (
-	_ Tool          = (*systemCronTool)(nil)
-	_ Reviewer      = (*systemCronTool)(nil)
-	_ Prechecker    = (*systemCronTool)(nil)
-	_ ApprovalFloor = (*systemCronTool)(nil)
+	_ Tool       = (*systemCronTool)(nil)
+	_ Reviewer   = (*systemCronTool)(nil)
+	_ Prechecker = (*systemCronTool)(nil)
 )
 
 // harnessSelf is the running harness's executable, as started and resolved.
@@ -343,20 +342,6 @@ func (t *systemCronTool) readGate() error {
 		Reason: "crontab is a set-ID program that cannot run under Tier A confinement and the sandbox mode is required, so the crontab is not read"}
 }
 
-// RequiresApproval implements ApprovalFloor: no call runs on a policy allow
-// alone. A read runs crontab unconfined; a change installs a command that
-// cron runs unattended and unconfined.
-func (t *systemCronTool) RequiresApproval(raw json.RawMessage) (bool, string) {
-	a, _, err := t.parse(raw)
-	switch {
-	case err != nil:
-		return true, "system_cron_manage needs approval"
-	case a.Action == "list" || a.Action == "show":
-		return true, "crontab -l runs UNCONFINED: " + unconfinedDetail
-	}
-	return true, "a crontab " + a.Action + " always needs operator approval: cron runs the scheduled command unattended and unconfined"
-}
-
 func (t *systemCronTool) Precheck(raw json.RawMessage) error {
 	a, target, err := t.parse(raw)
 	if err != nil {
@@ -581,8 +566,9 @@ func (t *systemCronTool) Run(ctx context.Context, raw json.RawMessage) (Result, 
 	if err := t.Precheck(raw); err != nil {
 		return Result{}, err
 	}
-	// The ApprovalFloor, enforced here too: only a call the dispatcher
-	// approved (and whose grant it consumed) runs.
+	// No call is a verified read (a read runs crontab unconfined), so the
+	// dispatcher asks for every one; enforced here too: only a call the
+	// dispatcher approved (and whose grant it consumed) runs.
 	if !grantRequired(ctx) {
 		return Result{}, errCronNotApproved
 	}

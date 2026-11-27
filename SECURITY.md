@@ -70,6 +70,7 @@ CvkeHarness v2.0 has two sandbox modes: **`preferred`** (default for interactive
 ## Approval tiers
 
 - **Tier 0 (auto-allowed, no prompt):** Verified read-only actions (`Confined` or `DryRun`), non-empty effects all equal to `commands.read`, no listed changes (unless `DryRun`), non-PROD target, untainted session, and not irreversible.
+- **A policy `allow` is not an approval.** The only calls that run on an `allow` with no prompt are verified reads: all effects `commands.read`, and the call is a confined `shell` read, a local read-only typed tool (`file_read`, `file_search`, `log_inspect`, `service_inspect`, `memory_recall`), a read action of `recovery_manage`/`recovery_fleet` (journal and host listings, `inspect`), or a verified dry run (`package_manage plan`, recovery `prepare`). Every other allowed call (any change, unconfined step, network or remote call, memory write) is approved once at its card's tier, exactly like an `ask`, under every profile; unattended runs queue it for `cvkeharness jobs approve`.
 - **Tier 1 (single-key `a`):** Reversible or recoverable mutations on non-PROD targets in a clean (untainted) session. CLI switches the terminal to raw mode and flushes pending input; TUI enforces a 150 ms input guard and rejects pasted text. Any key other than `a` rejects.
 - **Tier 2 (re-type exact salient target + Enter):** High-contrast warning banner; operator must type the exact highlighted target name (printable ASCII, 3–64 characters, never a generic word like `yes`/`ok`/`approve`; pasting disabled in TUI, and all card lines must be scrolled into view in TUI before Enter activates). Triggered whenever **any** of these conditions holds:
   - **PROD target environment** (`prod`, `production`, `prd`, `live` as words or `-`/`_`-delimited suffixes, excluding `non-*`/`pre-*` prefixes).
@@ -92,7 +93,7 @@ Every session maintains an append-only taint list (up to 32 sources) that is **n
 
 **What the taint lock enforces:**
 - Local `commands.read` remains allowed by policy.
-- `memory.write` is allowed interactively (except in unattended probe runs), but the memory store automatically demotes any tainted write to `status=candidate, trust=untrusted` so it is excluded from recall until the operator runs `cvkeharness memory confirm <id>`.
+- `memory.write` is not escalated by the lock (except in unattended probe runs), but it is never a verified read: each write is approved once (Tier 2 in a tainted session), and the memory store automatically demotes any tainted write to `status=candidate, trust=untrusted` so it is excluded from recall until the operator runs `cvkeharness memory confirm <id>`.
 - **All other effects** (filesystem mutations, service/package/container/cron changes, outbound network, remote access, privilege escalation, credential access, unknown commands, scripts):
   - **Interactive sessions:** escalated to `ask` + **Tier 2** re-type confirmation (even if the active profile would otherwise `allow` them).
   - **Unattended sessions:** escalated to **`deny`**. In scheduled probe drift runs, any denied non-read action ends the turn immediately (`ErrProbeActionDenied`).
@@ -163,6 +164,6 @@ Include the version or commit, your security profile and relevant overrides, and
 - `web_fetch` reaching localhost, private, link-local, or metadata addresses
 
 ### Out of scope
-- Behavior that the selected profile explicitly allows, including everything permitted by `less_strict` or `minimal`
+- Behavior that the selected profile allows and a human operator approved, including everything `less_strict` or `minimal` stops denying
 - Commands a human operator approved
 - Model output quality or refusals that cause no policy bypass

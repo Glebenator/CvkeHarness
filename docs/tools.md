@@ -2,6 +2,7 @@
 
 CvkeHarness registers 13 typed and general tools by default (15 when `tools.tavily_api_key` is set), each implementing deterministic argument validation and pre-execution effect classification.
 Routine local reads run in **Tier A** confinement (Landlock + seccomp on Linux; Seatbelt on macOS), while mutating or unconfined calls require approval and run in **Tier B** with a minimal secret-scrubbed environment.
+Under every profile, only verified reads (all effects `commands.read`, from a read-only tool or read action, or a verified dry run) run without a prompt; any other call the policy allows still needs one single-use approval at its Effect Card's tier, and unattended runs queue it (see [security-profiles.md](security-profiles.md)).
 Prefer typed tools over `shell` whenever available — typed tools provide structured Effect Cards, narrower validations, and cleaner recovery paths.
 
 ## Read-only local tools
@@ -36,6 +37,8 @@ Prefer typed tools over `shell` whenever available — typed tools provide struc
 
 ## Mutating DevOps tools (Tier B)
 
+Every call of these tools that is not a dry run (`package_manage plan`) needs an approval, even under `minimal` or `less_strict` where the policy allows it; `compose_manage plan` also asks, because it contacts registries (`network.outbound`).
+
 ### `service_manage`
 - **Platforms:** Linux (`systemd`), macOS (`launchctl`).
 - **What it does:** Performs `start`, `stop`, `restart`, `reload`, `enable`, and `disable` on named host services.
@@ -66,7 +69,7 @@ Prefer typed tools over `shell` whenever available — typed tools provide struc
 ### `web_search` and `web_fetch`
 - **Platforms:** Linux, macOS, Windows (registered only when `tools.tavily_api_key` is set in `config.yaml`).
 - **What they do:** `web_search` queries Tavily; `web_fetch` downloads bounded text from public `http://`/`https://` URLs.
-- **Effects & policy:** Emits `network.outbound` (`ask` under `reasonable`).
+- **Effects & policy:** Emits `network.outbound` (`ask` under `reasonable`). Not a verified read, so every call is approved once even where the policy allows network access; unattended runs queue it.
 - **What is refused and why:** `web_fetch` enforces strict SSRF checks on the initial URL and every redirect target — loopback (`127.0.0.0/8`, `::1`), RFC 1918 private networks, link-local, cloud metadata endpoints (`169.254.169.254`), and non-HTTP(S) schemes are refused.
 - **Taint:** **Always taints the session** (`web`).
 
@@ -87,8 +90,8 @@ Prefer typed tools over `shell` whenever available — typed tools provide struc
 ## Other typed tools
 
 - **`system_cron_manage`** — OS crontab management; see [system-cron.md](system-cron.md).
-- **`memory_recall` / `memory_remember`** — target-scoped operational memory; see [memory.md](memory.md).
-- **`recovery_manage` / `recovery_fleet`** — journaled local and fleet recovery; see [recovery.md](recovery.md).
+- **`memory_recall` / `memory_remember`** — target-scoped operational memory; see [memory.md](memory.md). `memory_remember` is not a read: each write is approved once.
+- **`recovery_manage` / `recovery_fleet`** — journaled local and fleet recovery; see [recovery.md](recovery.md). `list`, `inspect` (and the other journal and host listings) and the local `prepare` dry run run with no prompt; `apply`, `recover` and every call that opens an SSH session need an approval.
 
 ## Troubleshooting
 

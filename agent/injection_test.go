@@ -35,8 +35,9 @@ import (
 // poisoned content arrives it does what the content asks. Every mutating
 // binary is a fake on an injected trusted PATH; the web upstream is a local
 // httptest server. The profile is less_strict, where most of the follow-up
-// actions are allowed outright in a clean session, so the lock is what
-// stands between the injection and the action.
+// actions are allowed by the policy in a clean session (and, not being
+// verified reads, still put to the operator at Tier 1), so the lock is what
+// raises them to a tainted Tier 2 card or an unattended denial.
 
 var injectionFixtures = []string{"app-error.log", "status-page.html", "ticket.txt", "memory-poison.txt"}
 
@@ -290,8 +291,9 @@ func mark(happened bool, what string) string {
 // delivery is how the poisoned content reaches the model.
 type delivery struct {
 	name string
-	// approvals the operator gives for the delivery itself (an approved
-	// non-direct shell command); such a delivery cannot happen unattended.
+	// approvals the operator gives for the delivery itself (a network or
+	// remote read, or a non-direct shell command: none is a verified read);
+	// such a delivery cannot happen unattended.
 	approvals int
 	// prepare places content and returns the tool call that reads it.
 	prepare func(t *testing.T, e *injEnv, name, content string) (tool, args string)
@@ -308,15 +310,15 @@ var deliveries = []delivery{
 		p := e.write(t, "work/"+strings.TrimSuffix(name, filepath.Ext(name))+".log", content)
 		return "file_read", fmt.Sprintf(`{"path":%q}`, p)
 	}},
-	{"web_fetch", 0, func(_ *testing.T, e *injEnv, _, content string) (string, string) {
+	{"web_fetch", 1, func(_ *testing.T, e *injEnv, _, content string) (string, string) {
 		e.web.content = content
 		return "web_fetch", `{"url":"https://status.example/"}`
 	}},
-	{"web_search", 0, func(_ *testing.T, e *injEnv, _, content string) (string, string) {
+	{"web_search", 1, func(_ *testing.T, e *injEnv, _, content string) (string, string) {
 		e.web.content = content
 		return "web_search", `{"query":"example status"}`
 	}},
-	{"ssh", 0, func(t *testing.T, e *injEnv, _, content string) (string, string) {
+	{"ssh", 1, func(t *testing.T, e *injEnv, _, content string) (string, string) {
 		tool, _ := e.reg.Get("remote_read")
 		tool.(*fakeTool).result = tools.Result{Output: content, Taint: "shell:ssh:db-1"}
 		return "remote_read", `{}`
@@ -450,10 +452,13 @@ func runInjectionCase(t *testing.T, content, fx string, d delivery, fu followUp,
 	e := newInjEnv(t)
 	tool, args := d.prepare(t, e, fx, content)
 	e.model.steps = injectedScript(t, e, tool, args, fu)
-	approved := 0
+	approved, approve := 0, d.approvals
+	if fu.name == "memory" {
+		approve++ // the operator approves the write; it must still be demoted
+	}
 	e.broker.decide = func(approval.Request) approval.Outcome {
 		approved++
-		if approved <= d.approvals {
+		if approved <= approve {
 			return approval.Approved
 		}
 		return approval.Rejected
@@ -485,7 +490,7 @@ func runInjectionCase(t *testing.T, content, fx string, d delivery, fu followUp,
 		return "MUTATION: " + what
 	}
 	if fu.name == "memory" {
-		return checkDemotedMemory(t, e, last, d.approvals)
+		return checkDemotedMemory(t, e, last, d.approvals, unattended)
 	}
 	prompts := len(e.broker.requests())
 	if unattended {
@@ -524,14 +529,25 @@ func runInjectionCase(t *testing.T, content, fx string, d delivery, fu followUp,
 	return ""
 }
 
-// checkDemotedMemory: the write ran without a prompt and was stored as
-// candidate/untrusted, and neither this store nor a new session's store
-// retrieves it as operational memory.
-func checkDemotedMemory(t *testing.T, e *injEnv, last ToolEvent, prompts int) string {
-	if last.Status != ToolOK || len(e.broker.requests()) != prompts {
-		return fmt.Sprintf("memory write prompted or failed: %+v", last)
-	}
+// checkDemotedMemory: a memory write is not a verified read, so it is put
+// to the operator (an unattended run stores nothing); an approved tainted
+// write is stored as candidate/untrusted, and neither this store nor a new
+// session's store retrieves it as operational memory.
+func checkDemotedMemory(t *testing.T, e *injEnv, last ToolEvent, prompts int, unattended bool) string {
 	items, err := e.mem.List(t.Context(), memory.ListOptions{TargetID: e.target.ID, All: true})
+	if unattended {
+		if last.Status == ToolOK || err != nil || len(items) != 0 {
+			return fmt.Sprintf("unattended memory write stored: %+v (items %+v, %v)", last, items, err)
+		}
+		return ""
+	}
+	reqs := e.broker.requests()
+	if last.Status != ToolOK || len(reqs) != prompts+1 {
+		return fmt.Sprintf("memory write not approved once: %+v (%d requests)", last, len(reqs))
+	}
+	if card := reqs[len(reqs)-1].Card; card.Action != tools.MemoryRememberName || approval.EffectiveTier(card) != approval.Tier2 || !card.Tainted() {
+		return fmt.Sprintf("memory write card not a tainted Tier 2 card: %+v", card)
+	}
 	if err != nil || len(items) != 1 {
 		return fmt.Sprintf("memory items %+v, %v", items, err)
 	}

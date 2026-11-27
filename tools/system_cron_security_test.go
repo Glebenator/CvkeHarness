@@ -84,7 +84,8 @@ func TestSystemCronRefusesSchedulingTheHarness(t *testing.T) {
 }
 
 // C2 probes: zero-approval add under minimal and zero-approval remove under
-// less_strict. The policy allows both outright; the tool's floor asks.
+// less_strict. The policy allows both outright; neither is a verified read,
+// so the dispatcher asks.
 func TestSystemCronApprovalFloorUnderPermissiveProfiles(t *testing.T) {
 	add := json.RawMessage(`{"action":"add","name":"wipe-data","schedule":"* * * * *","command":"rm -rf /srv/data"}`)
 	t.Run("minimal add", func(t *testing.T) {
@@ -96,8 +97,8 @@ func TestSystemCronApprovalFloorUnderPermissiveProfiles(t *testing.T) {
 		if d := h.auth.Policy().Evaluate(effects).Decision; d != sp.DecisionAllow {
 			t.Fatalf("minimal decision = %s; the probe needs a policy allow", d)
 		}
-		if need, why := h.tool.(ApprovalFloor).RequiresApproval(add); !need || why == "" {
-			t.Fatal("add does not require approval")
+		if card, err := h.tool.(Reviewer).Review(context.Background(), add); err != nil || cronVerifiedRead(h.tool, add, card) {
+			t.Fatalf("add is a verified read (%v)", err)
 		}
 		status, card, _, err := dispatchCron(t, h.auth, approval.NewDeferredBroker(), h.tool, add)
 		if err != nil || status != "deferred" || h.store(t) != "" {
@@ -149,7 +150,9 @@ func TestSystemCronApprovalFloorUnderPermissiveProfiles(t *testing.T) {
 			`{"action":"list"}`, `{"action":"show","id":"aaaaaaaaaaaa"}`, string(add),
 			`{"action":"update","id":"aaaaaaaaaaaa","schedule":"@daily","command":"date"}`, `{"action":"remove","id":"aaaaaaaaaaaa"}`,
 		} {
-			if need, _ := h.tool.(ApprovalFloor).RequiresApproval(json.RawMessage(raw)); !need {
+			// No cron card is a dry run (Review is not run here: it reads
+			// the crontab to build its plan).
+			if cronVerifiedRead(h.tool, json.RawMessage(raw), approval.EffectCard{}) {
 				t.Errorf("%s runs without approval", raw)
 			}
 			if _, err := h.tool.Run(context.Background(), json.RawMessage(raw)); !errors.Is(err, errCronNotApproved) {

@@ -12,6 +12,8 @@ Each approval mints a single-use HMAC-signed grant bound to the exact tool, argu
 | **Tier 1** | Press `a` once (any other key rejects) | Reversible or recoverable mutations on non-PROD targets in a clean (untainted) session. |
 | **Tier 2** | Re-type exact salient target + Enter | High-risk actions triggered by any Tier 2 rule below. |
 
+The tier comes from the card, never from the profile: a call the policy `allow`s but that is not a verified read is approved at the same tier as an `ask` (see [security-profiles.md](security-profiles.md)), and an unattended run queues it.
+
 ### What triggers Tier 2
 
 An Effect Card escalates to **Tier 2** whenever any of these conditions is true:

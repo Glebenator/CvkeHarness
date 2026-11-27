@@ -4,7 +4,7 @@ CvkeHarness is a Go agent harness that lets an LLM inspect and operate Linux and
 
 **What it is:** a single-binary CLI and terminal UI (`cvkeharness`) that mediates every tool call through a strict security policy, renders structured **Effect Cards** for human approval, mints single-use cryptographic grants, confines local read-only commands at the OS level, and journals recoverable changes.
 
-**What it is not:** an autonomous background root agent, a multi-tenant container runtime, or a secret vault. CvkeHarness runs under your user account and never approves mutations automatically unless your policy explicitly allows them.
+**What it is not:** an autonomous background root agent, a multi-tenant container runtime, or a secret vault. CvkeHarness runs under your user account and never runs a mutation without a human approval: a policy `allow` stops an action from being denied, it does not approve it. Only verified reads run without a prompt.
 
 > **Upgrading from v1?** v2.0 is a clean rewrite with no backward compatibility and no migration path. v1 config files, state databases, and markdown memory files are not read. Start fresh with `cvkeharness tui` onboarding or `cvkeharness config init`.
 
@@ -102,7 +102,8 @@ Every tool invocation passes through the same pipeline before anything runs on y
        │
        ├── allow (verified read-only, clean, non-PROD) ──▶ Tier 0 ──▶ Tier A confined execution
        │
-       └── ask (or mutating/unconfined/tainted)
+       └── ask, or allow of anything that is not a verified read
+           (a change, an unconfined step, network, a memory write, taint)
              │
              ▼
         Effect Card (Tier 1 single-key 'a' / Tier 2 re-type target)

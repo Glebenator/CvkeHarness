@@ -235,8 +235,19 @@ type fakeTool struct {
 	card      *approval.EffectCard
 	result    tools.Result
 	run       func(ctx context.Context) (tools.Result, error)
-	mu        sync.Mutex
-	runs      int
+	// notLocalRead withholds the LocalReadOnly declaration a fake whose
+	// effects are all commands.read otherwise makes (tests of the
+	// verified-read rule).
+	notLocalRead bool
+	mu           sync.Mutex
+	runs         int
+}
+
+// LocalReadOnly declares a fake whose effects are all reads a local read
+// tool, as file_read and log_inspect are.
+func (f *fakeTool) LocalReadOnly() bool {
+	effects, err := f.Effects(nil)
+	return !f.notLocalRead && err == nil && readOnly(effects)
 }
 
 func (f *fakeTool) Name() string            { return f.name }

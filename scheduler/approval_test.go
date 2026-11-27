@@ -447,3 +447,31 @@ func TestIdenticalRepeatedActionNeedsItsOwnApproval(t *testing.T) {
 		t.Fatalf("grants = %d, consumed = %d", num, consumed)
 	}
 }
+
+// A policy allow is not an approval: under minimal (filesystem.overwrite
+// allowed) an unattended job, even one pinned with --allow-mutations,
+// queues the change and runs it only once approved, with its grant
+// consumed.
+func TestAllowedMutationQueuesUnattended(t *testing.T) {
+	s, _ := setup(t)
+	auth := testAuthority(t, s, sp.ProfileMinimal)
+	if d := auth.Policy().Evaluate([]sp.Effect{{Setting: sp.SettingFileOverwrite, Target: "fixture.txt"}}).Decision; d != sp.DecisionAllow {
+		t.Fatalf("minimal decides %s; the regression needs a policy allow", d)
+	}
+	job := add(t, s, "one shot", "at 2030-01-01T00:00:00Z")
+	orig := take(t, s, "worker:1:initial")
+	executions := 0
+	if err := agentAttempt(t, s, orig, auth, &executions, `{"value":"x"}`); !errors.Is(err, agent.ErrApprovalDeferred) {
+		t.Fatalf("allowed mutation did not stop at approval: %v", err)
+	}
+	if r := last(t, s, job.ID); r.Status != WaitingApproval || executions != 0 {
+		t.Fatalf("initial run = %+v, executed %d times", r, executions)
+	}
+	check(t, s.Decide(t.Context(), onlyPending(t, s, auth), yes, auth))
+	check(t, agentAttempt(t, s, take(t, s, "worker:1:replay"), auth, &executions, `{"value":"x"}`))
+	var num, consumed int
+	check(t, s.db.QueryRow(t.Context(), `SELECT count(*),sum(consumed) FROM authority_grants`).Scan(&num, &consumed))
+	if r := last(t, s, job.ID); r.Status != Succeeded || executions != 1 || num != 1 || consumed != 1 {
+		t.Fatalf("final run = %+v, executions %d, grants %d consumed %d", r, executions, num, consumed)
+	}
+}

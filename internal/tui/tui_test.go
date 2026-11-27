@@ -445,6 +445,10 @@ func (n noopTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"ob
 func (n noopTool) Effects(_ json.RawMessage) ([]sp.Effect, error) {
 	return []sp.Effect{{Setting: n.setting, Target: "test-target", Detail: "check " + n.name}}, nil
 }
+
+// LocalReadOnly declares a read tool (as log_inspect is) so a policy allow
+// runs it with no prompt; any other allowed call is put to the operator.
+func (n noopTool) LocalReadOnly() bool { return n.setting == sp.SettingReadCommands }
 func (n noopTool) Run(_ context.Context, _ json.RawMessage) (tools.Result, error) {
 	return tools.Result{Output: n.out, Taint: n.taint}, nil
 }

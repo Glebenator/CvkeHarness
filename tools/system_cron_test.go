@@ -226,7 +226,7 @@ func (h *fakeCronHarness) approvedRun(t *testing.T, card approval.EffectCard, ar
 }
 
 // dispatchCron drives tool through the agent dispatcher's flow:
-// Precheck -> Effects -> policy -> ApprovalFloor -> Review -> Broker ->
+// Precheck -> Effects -> policy -> verified-read rule -> Review -> Broker ->
 // Run, marked WithGrantRequired on the approval path and bound to the
 // reviewed plan with WithReviewedPlan.
 func dispatchCron(t *testing.T, auth authority.Authority, broker approval.Broker, tool Tool, args json.RawMessage) (status string, card approval.EffectCard, res Result, err error) {
@@ -249,14 +249,12 @@ func dispatchCron(t *testing.T, auth authority.Authority, broker approval.Broker
 		return "denied", card, res, errors.New(strings.Join(verdict.Reasons, "; "))
 	}
 	decision, reason := verdict.Decision, strings.Join(verdict.Reasons, "; ")
-	if floor, ok := tool.(ApprovalFloor); ok && decision == sp.DecisionAllow {
-		if need, why := floor.RequiresApproval(args); need {
-			decision, reason = sp.DecisionAsk, why
-		}
-	}
 	card, err = tool.(Reviewer).Review(ctx, args)
 	if err != nil {
 		return "error", card, res, err
+	}
+	if decision == sp.DecisionAllow && !cronVerifiedRead(tool, args, card) {
+		decision, reason = sp.DecisionAsk, "not a verified read"
 	}
 	runCtx := ctx
 	if card.PlanDigest != "" {
@@ -611,4 +609,15 @@ func TestSystemCronLivePolicyReloadAndTargetMutations(t *testing.T) {
 	if status != "refused" {
 		t.Fatalf("expected refused in Precheck for unknown command under extra_strict, got %s", status)
 	}
+}
+
+// cronVerifiedRead mirrors the dispatcher's rule for a policy allow: only a
+// local read-only tool, a declared read-only call or a dry-run card runs
+// without approval.
+func cronVerifiedRead(tool Tool, args json.RawMessage, card approval.EffectCard) bool {
+	if IsLocalReadOnly(tool) || card.DryRun {
+		return true
+	}
+	rc, ok := tool.(ReadOnlyCall)
+	return ok && rc.ReadOnlyCall(args)
 }

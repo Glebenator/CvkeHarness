@@ -28,6 +28,21 @@ var (
 
 func (*RecoveryFleetTool) LocalReadOnly() bool { return false }
 
+// ReadOnlyCall implements ReadOnlyCall: the enrolled hosts and the saved
+// batch evidence are read in process; every call that opens an SSH session
+// is not a verified read.
+func (*RecoveryFleetTool) ReadOnlyCall(raw json.RawMessage) bool {
+	a, err := decodeFleet(raw)
+	if err != nil {
+		return false
+	}
+	switch a.Action {
+	case "hosts", "list", "inspect":
+		return true
+	}
+	return false
+}
+
 func (t *RecoveryFleetTool) Name() string { return RecoveryFleetName }
 func (t *RecoveryFleetTool) Description() string {
 	return "Controller for operator-enrolled remote CvkeHarness executors. hosts lists pinned SSH targets. prepare with requests (per host: exact file changes and an optional operator-defined NGINX service) has each target's own executor validate and prepare its plan under its own roots, protected paths, budgets and service rules, verifies the returned manifest and digest are exactly the reviewed plan, and binds the results into a batch; prepare with operations binds exact host/id/digest references already prepared on the targets. Both enforce aggregate host/file/byte/service limits. prepare's optional rollout (soak_seconds <= 1800, health_unit, health_files) is part of the reviewed batch: after each host applies, apply waits the soak, then requires the unit active and/or the changed files to match their reviewed fingerprints before dispatching the next host. A rollout whose soaks plus one transport timeout per host cannot finish inside one tool run is refused before approval; the operator runs such a batch with \"cvkeharness recovery fleet apply\". Review the returned batch and exact digest before apply. Hosts run serially; any uncertain or failed outcome, including a failed or uncertain health gate, stops rollout and the batch reports which hosts are applied, where it halted and which never started. Never retry apply on a dispatched batch. reconcile (exact batch id and digest) only inspects remote journals and never resumes. recover restores dispatched operations in reverse order with a durable per-target repair-attempt ceiling; conflicting writers are preserved. inspect/list show saved evidence without contacting targets. diag_service (unit: active/sub state, result, since), diag_logs (unit, lines <= 200: the newest system journal records, one per entry however many lines a message has) and diag_fingerprint (path inside the target's recovery roots: size, mode, mtime, SHA-256, never content) are typed read-only diagnostics on one host; their output is untrusted remote text. No model/provider is needed for the same recovery fleet CLI. This tool explicitly names enrolled remote hosts and never applies their changes locally. Each target runs only its own executor through a forced fleet-dispatch command that accepts a fixed request grammar; the target re-checks every rule and applies its own security policy to every prepare, apply and recover: a change it denies is refused as policy_denied, and unless the target's operator set remote.mutations: allow every such request is refused as local_approval_required (report that to the operator; do not retry). The operator-configured SSH identity file is used by path for authentication and is never read into output. SSH listener changes and snapshots are currently outside batch coverage."

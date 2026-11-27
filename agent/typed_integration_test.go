@@ -130,9 +130,11 @@ esac
 				say("compose done"),
 			}
 			f.run(t, f.agent(t), "update shop")
-			// The plan's structured summary does not taint the session, so the
-			// stateless update stays at Tier 1.
-			checkPlanOutcome(t, f, compose.Name(), "shop/db", "verified running and healthy", applied, drift, approval.Tier1)
+			// plan asks registries for digests (network.outbound), so it is
+			// not a verified read: approved at Tier 1 like the update. Its
+			// structured summary does not taint the session, so the stateless
+			// update stays at Tier 1.
+			checkPlanOutcome(t, f, compose.Name(), "shop/db", "verified running and healthy", applied, drift, approval.Tier1, approval.Tier1)
 		})
 	}
 
@@ -221,6 +223,9 @@ func armDrift(t *testing.T, f *fixture, tool tools.Tool, raw string, drift bool,
 		return
 	}
 	f.broker.decide = func(req approval.Request) approval.Outcome {
+		if before, err := tool.(tools.Reviewer).Review(t.Context(), json.RawMessage(raw)); err != nil || before.PlanDigest != req.Card.PlanDigest {
+			return approval.Approved // an earlier step's approval
+		}
 		// A preview from another caller must never substitute its plan for
 		// the first caller's approval, even for byte-identical arguments.
 		change()
@@ -232,16 +237,18 @@ func armDrift(t *testing.T, f *fixture, tool tools.Tool, raw string, drift bool,
 	}
 }
 
-func checkPlanOutcome(t *testing.T, f *fixture, name, subject, result, marker string, drift bool, tier approval.Tier) {
+// checkPlanOutcome checks the approvals (tiers, the planned mutation's
+// last) and the planned mutation's outcome.
+func checkPlanOutcome(t *testing.T, f *fixture, name, subject, result, marker string, drift bool, tiers ...approval.Tier) {
 	t.Helper()
 	status := ToolOK
 	if drift {
 		status, result = ToolError, "plan changed since it was reviewed"
 	}
 	wantStatus(t, f, ToolRefused, ToolOK, status)
-	checkTypedApprovals(t, f, name, []approval.Tier{tier}, 1)
-	card := f.broker.requests()[0].Card
-	scope := f.auth.minted[0]
+	checkTypedApprovals(t, f, name, tiers, 1)
+	card := f.broker.requests()[len(tiers)-1].Card
+	scope := f.auth.minted[len(tiers)-1]
 	effects := effectDigest(card.Effects)
 	if len(card.PlanDigest) != 64 || scope.EffectDigest != plannedEffectDigest(effects, card.PlanDigest) ||
 		len(card.Changes) == 0 || !strings.Contains(card.Changes[0].Subject, subject) {

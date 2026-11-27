@@ -58,10 +58,13 @@ type shellContract interface {
 // execute, after one of these paths:
 //
 //   - Precheck (when implemented) refused nothing, Effects succeeded, the
-//     policy verdict (made stricter by the TaintLock) is allow, and a
-//     tools.Reviewer reviewed the call (its card is not shown); or
-//   - the verdict is ask (or an allow the tool's tools.ApprovalFloor
-//     raised to ask), the broker approved at the card's tier, the
+//     policy verdict (made stricter by the TaintLock) is allow, the call
+//     is a verified read (read-class effects, and a read-only tool or call
+//     or a dry-run card), and a tools.Reviewer reviewed the call (its card
+//     is not shown); or
+//   - the verdict is ask (or an allow raised to ask because the call is
+//     not a verified read, see verifiedRead), the broker approved at the
+//     card's tier, the
 //     action was re-derived unchanged, and the Authority minted a
 //     single-use grant for exactly that scope, which is consumed before the
 //     run (generic tools here, the shell tool inside its Run, which the
@@ -119,32 +122,36 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 		return a.refuse(ctx, ev, display, err), nil
 	}
 	decision, reason, stop := a.decide(ctx, tool.Name(), args, effects)
-	if floor, ok := tool.(tools.ApprovalFloor); ok && decision == sp.DecisionAllow {
-		if need, why := floor.RequiresApproval(args); need {
-			decision, reason = sp.DecisionAsk, why
-		}
-	}
-	ev.Decision = string(decision)
-	a.emitTool(EventToolStarted, ev)
 	switch decision {
 	case sp.DecisionAllow, sp.DecisionAsk:
 	default:
+		ev.Decision = string(decision)
+		a.emitTool(EventToolStarted, ev)
 		a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(decision), reason)
 		return a.finish(ev, ToolDenied, reason), stop
 	}
 
 	// A Reviewer may bind its Run to what Review computed (package_manage
-	// binds its plan), so review on allow and ask; on allow the card is
-	// simply not shown.
+	// binds its plan), so review on allow and ask; on a verified read the
+	// card is simply not shown.
 	var reviewed *approval.EffectCard
 	if r, ok := tool.(tools.Reviewer); ok {
 		card, err := r.Review(ctx, args)
 		if err != nil {
+			a.emitTool(EventToolStarted, ev)
 			return a.refuse(ctx, ev, display, err), nil
 		}
 		reviewed = &card
 	}
 	card := a.genericCard(tool, display, reviewed, effects)
+	// Tier 0 is for verified reads only: a policy allow runs any other call
+	// (a change, an unconfined step, network traffic) only once approved,
+	// at the tier its card computes, and an unattended run queues it.
+	if decision == sp.DecisionAllow && !verifiedRead(tool, args, effects, card) {
+		decision, reason = sp.DecisionAsk, "the policy allows "+tool.Name()+", but only confined reads and dry runs run without approval"
+	}
+	ev.Decision = string(decision)
+	a.emitTool(EventToolStarted, ev)
 	// The reviewed plan is bound only once the call is authorized, on the
 	// loop's clock, for as long as a grant lives (plus a margin for the
 	// tool's own re-check): a decision taken late in the approval window
@@ -500,6 +507,21 @@ func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.
 		card.Operation = nil
 	}
 	return a.finalizeCard(card)
+}
+
+// verifiedRead reports whether a generic call may run on a policy allow
+// with no prompt: every effect is read-class and the call cannot change
+// state, as the tool's code declares (a local read-only tool, or a read
+// action of a mixed tool) or its reviewed card proves (a dry run).
+func verifiedRead(tool tools.Tool, args json.RawMessage, effects []sp.Effect, card approval.EffectCard) bool {
+	if !readOnly(effects) {
+		return false
+	}
+	if card.DryRun || tools.IsLocalReadOnly(tool) {
+		return true
+	}
+	rc, ok := tool.(tools.ReadOnlyCall)
+	return ok && rc.ReadOnlyCall(args)
 }
 
 func readOnly(effects []sp.Effect) bool {

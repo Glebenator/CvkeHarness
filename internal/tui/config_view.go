@@ -27,8 +27,8 @@ var securityProfiles = []profileInfo{
 	{sp.ProfileExtraStrict, "extra_strict", "Denies most changes and unknown commands; asks before file creation or network access.", false},
 	{sp.ProfileReasonable, "reasonable", "Allows routine reads; asks for approval before file or system mutations.", true},
 	{sp.ProfileLLMAdvisor, "llm_advisor", "Same rules as reasonable, plus your Fast model adds untrusted advice on approval cards.", false},
-	{sp.ProfileLessStrict, "less_strict", "Allows routine edits and scripts; asks before deletes, privilege escalation, or remote changes.", false},
-	{sp.ProfileMinimal, "minimal", "Allows most actions with minimal prompts; still asks for raw devices and high-risk ops.", false},
+	{sp.ProfileLessStrict, "less_strict", "Like reasonable, but credential access can be approved instead of denied, with larger limits; every change still asks.", false},
+	{sp.ProfileMinimal, "minimal", "Denies nothing outright: raw devices and credentials can be approved; every change still asks, with the largest limits.", false},
 }
 
 func profileDescription(p sp.Profile) string {

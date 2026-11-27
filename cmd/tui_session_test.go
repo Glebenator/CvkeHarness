@@ -24,7 +24,8 @@ import (
 )
 
 // fakePurge is a tool whose only effect is a file delete: allowed under
-// less_strict with filesystem.delete: allow, denied under extra_strict.
+// less_strict with filesystem.delete: allow (and, not being a verified
+// read, still put to the operator), denied under extra_strict.
 type fakePurge struct {
 	mu   sync.Mutex
 	runs int
@@ -49,8 +50,9 @@ func (f *fakePurge) count() int {
 }
 
 // pumpTurn submits prompt and feeds the shell every message its commands
-// produce until the turn finishes.
-func pumpTurn(t *testing.T, shell *tui.Shell, prompt string) {
+// produce until the turn finishes. A non-empty confirm is typed (and
+// entered) once when an approval card asks for it.
+func pumpTurn(t *testing.T, shell *tui.Shell, prompt, confirm string) {
 	t.Helper()
 	msgs := make(chan tea.Msg, 256)
 	var run func(tea.Cmd)
@@ -77,6 +79,16 @@ func pumpTurn(t *testing.T, shell *tui.Shell, prompt string) {
 					return
 				}
 				run(next)
+				if confirm != "" && strings.Contains(shell.View(), "Type to confirm: "+confirm) {
+					time.Sleep(tui.DefaultInputGuard + 100*time.Millisecond) // the card ignores keys this long
+					for _, r := range confirm {                              // typed, not pasted
+						_, typed := shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+						run(typed)
+					}
+					_, entered := shell.Update(tea.KeyMsg{Type: tea.KeyEnter})
+					run(entered)
+					confirm = ""
+				}
 			}
 		case <-deadline:
 			t.Fatalf("turn did not finish:\n%s", shell.View())
@@ -86,8 +98,9 @@ func pumpTurn(t *testing.T, shell *tui.Shell, prompt string) {
 
 // TestTUIProfileChangeIsEnforcedNextTurn is C4/QC1 end to end: after the
 // profile changes from less_strict + filesystem.delete: allow to
-// extra_strict, the live session denies the delete the old policy allowed,
-// and the status bar shows the live Authority's profile and hash.
+// extra_strict, the live session denies outright the delete the old policy
+// allowed (once the operator approved it: an allow is not an approval), and
+// the status bar shows the live Authority's profile and hash.
 func TestTUIProfileChangeIsEnforcedNextTurn(t *testing.T) {
 	chat := &fakeChat{}
 	srv := httptest.NewServer(chat)
@@ -127,9 +140,9 @@ func TestTUIProfileChangeIsEnforcedNextTurn(t *testing.T) {
 		if st := shell.Status(); st.Profile != sp.ProfileLessStrict {
 			t.Fatalf("initial status profile = %s", st.Profile)
 		}
-		pumpTurn(t, shell, "purge it")
+		pumpTurn(t, shell, "purge it", "demo.txt")
 		if purge.count() != 1 {
-			t.Fatalf("old policy should allow the delete: runs = %d", purge.count())
+			t.Fatalf("old policy should allow the approved delete: runs = %d", purge.count())
 		}
 
 		next, err := config.LoadFromDir(cfgDir)
@@ -151,7 +164,7 @@ func TestTUIProfileChangeIsEnforcedNextTurn(t *testing.T) {
 			t.Fatalf("status after reload = %+v, want extra_strict %s", st, pol.Hash)
 		}
 
-		pumpTurn(t, shell, "purge it again")
+		pumpTurn(t, shell, "purge it again", "")
 		if purge.count() != 1 {
 			t.Fatalf("new policy did not deny the delete: runs = %d", purge.count())
 		}

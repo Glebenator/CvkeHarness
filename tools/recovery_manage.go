@@ -107,6 +107,21 @@ var (
 
 func (*RecoveryManageTool) LocalReadOnly() bool { return false }
 
+// ReadOnlyCall implements ReadOnlyCall: listing and inspecting the private
+// recovery journal and the operator's adapter configuration happen in
+// process and change nothing.
+func (*RecoveryManageTool) ReadOnlyCall(raw json.RawMessage) bool {
+	a, err := decodeRecovery(raw)
+	if err != nil {
+		return false
+	}
+	switch a.Action {
+	case "list", "services", "snapshot_targets", "ssh_services", "inspect":
+		return true
+	}
+	return false
+}
+
 func (t *RecoveryManageTool) Name() string { return RecoveryManageName }
 func (t *RecoveryManageTool) Description() string {
 	return "Prepare, inspect, apply or recover exact bounded file changes on this host (the machine the harness runs on). Prefer this tool over shell writes when supported. prepare saves private backups and an immutable plan with an exact id and digest; every later action needs both. " +

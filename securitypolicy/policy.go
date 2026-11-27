@@ -209,10 +209,10 @@ var profileOrder = []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAd
 
 var profileLabels = map[Profile][2]string{
 	ProfileExtraStrict: {"Extra strict", "Known local reads run; opaque and destructive actions are denied"},
-	ProfileReasonable:  {"Reasonable", "Reads run; mutations ask; credentials and raw devices stay blocked"},
+	ProfileReasonable:  {"Reasonable", "Reads run; every change needs single-use approval; credentials and raw devices stay blocked"},
 	ProfileLLMAdvisor:  {"LLM advisor", "Reasonable policy plus plain-language advice on each approval; you decide"},
-	ProfileLessStrict:  {"Less strict", "Routine recoverable changes run; destructive and remote changes require single-use approval"},
-	ProfileMinimal:     {"Minimal", "Most actions run; raw devices and credentials require single-use approval"},
+	ProfileLessStrict:  {"Less strict", "Reads run; every change needs single-use approval; credential access can be approved instead of being blocked; larger limits"},
+	ProfileMinimal:     {"Minimal", "Reads run; every change needs single-use approval; nothing is blocked outright (raw devices and credentials can be approved); largest limits"},
 }
 
 // Profiles returns every selectable profile, strictest first.

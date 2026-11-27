@@ -4,6 +4,11 @@ CvkeHarness evaluates every tool call against a deterministic security policy co
 Policy evaluation uses the monotonic lattice `deny > ask > allow`, and any unknown setting or empty effect set fails closed.
 The effective policy compiles into a SHA-256 `policy_hash` that binds grants, scheduled job pins, recovery plans, and the daemon policy tripwire.
 
+A policy `allow` is not an approval.
+Only verified reads run with no prompt: every effect is `commands.read`, and the call is a confined `shell` read, a call of a local read-only tool (`file_read`, `file_search`, `log_inspect`, `service_inspect`, `memory_recall`), a read action of a mixed tool (`recovery_manage` `list`/`services`/`snapshot_targets`/`ssh_services`/`inspect`, `recovery_fleet` `hosts`/`list`/`inspect`), or a verified dry run (`package_manage plan`, recovery `prepare`).
+Every other call the policy allows is put to the operator exactly like an `ask`, at the tier its Effect Card computes (Tier 1 for a reversible or recoverable change, Tier 2 for a destructive, stateful, irreversible, tainted or PROD one), and an unattended run queues it for approval instead of running it.
+What changes between profiles is which actions are denied outright, which can be approved, and the limits; no profile lets a change, an unconfined step or network traffic run silently.
+
 ## Profiles
 
 CvkeHarness ships with 5 profiles ordered from strictest to most permissive:
@@ -11,10 +16,10 @@ CvkeHarness ships with 5 profiles ordered from strictest to most permissive:
 | Profile | Intended use | Key behavior |
 | :--- | :--- | :--- |
 | `extra_strict` | High-assurance inspection, untrusted hosts | Allows only local `commands.read`; asks for `remote.read`, `filesystem.create`/`append`, `system.service_changes`, `network.outbound`; denies unknown commands, scripts, overwrites, deletes, privilege escalation, packages, containers, cloud, DB destructive, cron, and credentials. |
-| `reasonable` *(default)* | Everyday operations | Allows local and remote reads, file create/append; asks before unknown commands, scripts, overwrites, deletes, privilege escalation, service/package/container/cloud/cron changes, and outbound network; denies raw devices and credential access. |
+| `reasonable` *(default)* | Everyday operations | Allows local and remote reads, file create/append (still approved per call unless a verified read); asks before unknown commands, scripts, overwrites, deletes, privilege escalation, service/package/container/cloud/cron changes, and outbound network; denies raw devices and credential access. |
 | `llm_advisor` | Everyday operations with Fast-model review notes | Identical policy values to `reasonable`, plus attaches a short untrusted note from `models.fast` to interactive Effect Cards. See [llm-advisor.md](llm-advisor.md). |
-| `less_strict` | Trusted dev/staging workflows | Allows scripts, overwrites, packages, containers, network, and scheduled changes; still asks before unknown commands, deletes, privilege escalation, service changes, remote mutations, cloud changes, destructive DB ops, and credential access; denies raw devices. |
-| `minimal` | Heavily delegated dev environments | Allows most settings except raw devices and credential access (which still `ask`). Note: `shell` commands outside the direct-exec read subset and Tier 2 tool floors still require explicit approval. |
+| `less_strict` | Trusted dev/staging workflows | Like `reasonable`, but credential access can be approved instead of being denied, and the limits are larger. Scripts, overwrites, packages, containers, network, and scheduled changes are allowed by the policy, which still means one approval per call at the card's tier; denies raw devices. |
+| `minimal` | Heavily delegated dev environments | Denies nothing outright: raw devices and credential access can be approved, and the limits are the largest. Every change, unconfined step, and network call still needs one approval at the card's tier (Tier 2 for destructive, stateful, irreversible, tainted, or PROD actions). |
 
 ## Settings catalogue
 
@@ -109,5 +114,5 @@ Pass `--json` to any `safety` subcommand for machine-readable output.
 
 - **`Policy differs from the acknowledged policy`:** Review the active settings with `cvkeharness policy show` and, if expected, run `cvkeharness policy ack` on a terminal.
 - **Daemon exited with code `78`:** The policy tripwire fired because `config.yaml` changed without acknowledgment (or the acknowledgment MAC failed). Run `cvkeharness policy show`, `cvkeharness policy ack`, repin affected jobs with `cvkeharness jobs repin <id>`, and restart the daemon.
-- **An override still prompts for approval:** Remember that `shell` commands outside the read-only AST subset, tainted sessions, and tool approval floors (such as `system_cron_manage`) require human confirmation even if a setting is overridden to `allow`.
+- **An override still prompts for approval:** An `allow` only stops a setting from being denied or asked about by the policy; any call that is not a verified read (see the top of this page) still needs a single-use approval at its card's tier, and tainted sessions can raise it further.
 - **`open a terminal to acknowledge the policy`:** `cvkeharness policy ack` requires an interactive TTY on stdin and cannot be run from a non-interactive pipe or script.
