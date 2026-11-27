@@ -53,3 +53,36 @@ func TestLooksLikeToken(t *testing.T) {
 		}
 	}
 }
+
+// n8: a URL's path segments are not secrets (Cloudflare AI Gateway puts a
+// 32-hex account ID there); its userinfo, query and fragment still are.
+func TestFieldSecretLikeURL(t *testing.T) {
+	const alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	account := fakeToken("0123456789abcdef", 32)
+	gateway := "https://gateway.ai.cloudflare.com/v1/" + account + "/my-gateway/openai"
+	if !looksLikeToken(gateway) {
+		t.Fatal("fixture no longer looks like a token; the test would not exercise the path rule")
+	}
+	if fieldSecretLike(gateway, fieldURL) {
+		t.Errorf("gateway URL refused: %q", gateway)
+	}
+	for i := 1; i <= len(gateway); i++ { // typed one key at a time
+		if fieldSecretLike(gateway[:i], fieldURL) {
+			t.Fatalf("prefix refused: %q", gateway[:i])
+		}
+	}
+	for name, s := range map[string]string{
+		"query":     "https://gateway.example.com/v1?key=" + fakeToken(alnum, 32),
+		"userinfo":  "https://user:" + fakeToken(alnum, 24) + "@gateway.example.com/v1",
+		"bare key":  "gsk_" + fakeToken(alnum, 52),
+		"fragment":  "https://gateway.example.com/v1#" + fakeToken(alnum, 32),
+		"known key": "https://gateway.example.com/v1/ghp_" + fakeToken(alnum, 36),
+	} {
+		if !fieldSecretLike(s, fieldURL) {
+			t.Errorf("%s: %q not refused", name, s)
+		}
+	}
+	if !fieldSecretLike(account, fieldModel) {
+		t.Error("a hex token in a non-URL field is no longer refused")
+	}
+}

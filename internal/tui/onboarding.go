@@ -240,7 +240,7 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 				v.selectProvider(v.provFocus)
 			}
 			if u := strings.TrimSpace(v.baseURL); u != "" {
-				if secretLike(u) {
+				if fieldSecretLike(u, fieldURL) {
 					v.refuseSecret(&v.baseURL, fieldURL)
 					return v, nil
 				}

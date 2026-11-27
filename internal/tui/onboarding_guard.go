@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode"
@@ -49,6 +50,36 @@ func (f onboardField) want() string {
 // secretLike reports whether s must never be stored in a field: a
 // high-confidence secret or a high-entropy token.
 func secretLike(s string) bool { return secrets.PolicyTrigger(s) || looksLikeToken(s) }
+
+// fieldSecretLike is secretLike, except that a URL's path is not checked:
+// path segments name accounts and gateways (a Cloudflare AI Gateway URL
+// carries a 32-hex account ID), while credentials ride in the userinfo or
+// the query.
+func fieldSecretLike(s string, kind onboardField) bool {
+	if kind != fieldURL {
+		return secretLike(s)
+	}
+	if secrets.PolicyTrigger(s) {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || u.Host == "" {
+		return looksLikeToken(s)
+	}
+	if u.User != nil {
+		if _, hasPassword := u.User.Password(); hasPassword || secretLike(u.User.Username()) {
+			return true
+		}
+	}
+	for key, values := range u.Query() {
+		for _, v := range append(values, key) {
+			if secretLike(v) {
+				return true
+			}
+		}
+	}
+	return secretLike(u.Fragment)
+}
 
 // looksLikeToken is a conservative check for opaque credentials that the
 // secret patterns do not name (gsk_…, xai-…, hex, base64 blobs). Names,
@@ -140,7 +171,7 @@ func classes(s string) (lower, upper, digit bool) {
 func (v *OnboardingView) editField(ptr *string, k tea.KeyMsg, maxLen int, kind onboardField) bool {
 	if k.Type == tea.KeyRunes {
 		raw := string(k.Runes)
-		if secretLike(raw) {
+		if fieldSecretLike(raw, kind) {
 			v.refuseSecret(ptr, kind)
 			return true
 		}
@@ -162,7 +193,7 @@ func (v *OnboardingView) editField(ptr *string, k tea.KeyMsg, maxLen int, kind o
 	if !editTextField(ptr, k, maxLen) {
 		return false
 	}
-	if secretLike(*ptr) {
+	if fieldSecretLike(*ptr, kind) {
 		v.refuseSecret(ptr, kind)
 		return true
 	}
