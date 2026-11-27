@@ -267,6 +267,9 @@ func showJob(c *cobra.Command, db *state.Store, s *scheduler.Store, args []strin
 	fmt.Fprintln(out, "Prompt digest:", pinValue(j.PromptDigest))
 	fmt.Fprintln(out, "Policy hash:", pinValue(j.PinnedPolicyHash))
 	fmt.Fprintln(out, "Tool allowlist:", pinValue(j.ToolAllowlist))
+	if err := printMutatingPins(c, db, cfg, j); err != nil {
+		return err
+	}
 	printJobProbe(c, j)
 	if j.LastRun != nil {
 		fmt.Fprintln(out, "Last run summary:", safeLine(j.LastRun.Summary))

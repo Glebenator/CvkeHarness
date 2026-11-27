@@ -36,9 +36,8 @@ func selectRegistry(reg *tools.Registry, names []string) (*tools.Registry, error
 	return selected, nil
 }
 
-func jobToolPins(c *cobra.Command, db *state.Store, cfg *config.Config, auth authority.Authority, previous []string) ([]string, error) {
-	allowMutations, _ := c.Flags().GetBool("allow-mutations")
-	explicit := c.Flags().Changed("tools")
+// jobRegistry builds the unattended tool registry a job's pins select from.
+func jobRegistry(c *cobra.Command, db *state.Store, cfg *config.Config, auth authority.Authority) (*tools.Registry, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -49,6 +48,30 @@ func jobToolPins(c *cobra.Command, db *state.Store, cfg *config.Config, auth aut
 	}
 	sess := &session{}
 	reg, _, _, err := sess.buildRegistry(c.Context(), db, cfg, auth, newSandboxRunner(), home, workDir, sessionHost, true)
+	return reg, err
+}
+
+// mutatingPins lists the pinned tools outside the local read-only set,
+// including names no longer registered (which cannot be shown to be
+// read-only). A job may have been pinned before a tool left that set.
+func mutatingPins(reg *tools.Registry, pinned []string) []string {
+	readOnly := map[string]bool{}
+	for _, tool := range reg.Tools() {
+		readOnly[tool.Name()] = tools.IsLocalReadOnly(tool)
+	}
+	var out []string
+	for _, name := range pinned {
+		if !readOnly[name] {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func jobToolPins(c *cobra.Command, db *state.Store, cfg *config.Config, auth authority.Authority, previous []string) ([]string, error) {
+	allowMutations, _ := c.Flags().GetBool("allow-mutations")
+	explicit := c.Flags().Changed("tools")
+	reg, err := jobRegistry(c, db, cfg, auth)
 	if err != nil {
 		return nil, err
 	}
@@ -201,4 +224,29 @@ func currentPinStatus(ctx context.Context, cfg *config.Config, j scheduler.Job, 
 		return "", err
 	}
 	return j.CheckPins(ctx, auth)
+}
+
+// printMutatingPins warns when a job's pinned tools reach beyond the local
+// read-only set, so an operator sees what the job may change unattended.
+func printMutatingPins(c *cobra.Command, db *state.Store, cfg *config.Config, j scheduler.Job) error {
+	pinned, err := j.PinnedTools()
+	if err != nil {
+		return nil // the pin status line already reports an unreadable pin
+	}
+	auth, err := jobAuthority(c.Context(), db, cfg)
+	if err != nil {
+		return err
+	}
+	reg, err := jobRegistry(c, db, cfg, auth)
+	if err != nil {
+		return err
+	}
+	if mutating := mutatingPins(reg, pinned); len(mutating) > 0 {
+		names := make([]string, len(mutating))
+		for i, n := range mutating {
+			names[i] = safeLine(n)
+		}
+		fmt.Fprintf(c.OutOrStdout(), "Not read-only: %s (this job may change the system unattended; drop them with jobs repin --tools)\n", strings.Join(names, ", "))
+	}
+	return nil
 }

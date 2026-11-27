@@ -235,3 +235,34 @@ func TestDaemonStatusReportsIdleDaemon(t *testing.T) {
 		t.Fatalf("stopped daemon still reported: %s", out)
 	}
 }
+
+// TestJobsShowFlagsMutatingPins: a pinned tool outside the local read-only
+// set (for example one pinned before it left that set) is called out.
+func TestJobsShowFlagsMutatingPins(t *testing.T) {
+	setupCmdHome(t)
+	if code, _, errOut := runRootCmd(t, "config", "init"); code != 0 {
+		t.Fatal(errOut)
+	}
+	add := func(name string, extra ...string) {
+		t.Helper()
+		args := append([]string{"jobs", "add", "--name", name, "--schedule", "every 1h", "--prompt", "Check."}, extra...)
+		if code, out, errOut := runRootCmd(t, args...); code != 0 {
+			t.Fatalf("jobs add exited %d: %s %s", code, out, errOut)
+		}
+	}
+	add("a-read-only")
+	add("b-mutating", "--tools", "file_read,shell", "--allow-mutations")
+	code, out, errOut := runRootCmd(t, "jobs", "list", "--json")
+	var jobs []scheduler.Job
+	if code != 0 || json.Unmarshal([]byte(out), &jobs) != nil || len(jobs) != 2 {
+		t.Fatalf("jobs list exited %d: %s %s", code, out, errOut)
+	}
+	readOnly, mutating := jobs[0].ID, jobs[1].ID
+	if code, out, errOut := runRootCmd(t, "jobs", "show", readOnly); code != 0 || strings.Contains(out, "Not read-only") {
+		t.Fatalf("read-only job flagged (%d): %s %s", code, out, errOut)
+	}
+	code, out, errOut = runRootCmd(t, "jobs", "show", mutating)
+	if code != 0 || !strings.Contains(out, "Not read-only: shell (") || strings.Contains(out, "Not read-only: file_read") {
+		t.Fatalf("mutating pin not flagged (%d): %s %s", code, out, errOut)
+	}
+}
