@@ -82,7 +82,15 @@ type ptySession struct {
 	done chan struct{}
 }
 
+// startREPL runs the command tree on a pseudo-terminal that, like a real
+// terminal emulator, advertises a normal TERM. It transports bytes but never
+// answers terminal queries; no command may need it to.
 func startREPL(t *testing.T, args ...string) *ptySession {
+	t.Helper()
+	return startPTY(t, []string{"NO_COLOR=1", "TERM=xterm-256color"}, args...)
+}
+
+func startPTY(t *testing.T, env []string, args ...string) *ptySession {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -90,9 +98,23 @@ func startREPL(t *testing.T, args ...string) *ptySession {
 	}
 	argv, _ := json.Marshal(args)
 	cmd := exec.Command(exe, "-test.run=^TestRunREPLHelperProcess$")
-	// This PTY transports bytes but has no emulator to answer cursor or color
-	// queries. Advertise that before Bubble Tea's package initialization.
-	cmd.Env = append(os.Environ(), "CVKE_RUN_HELPER=1", "CVKE_RUN_HELPER_ARGS="+string(argv), "NO_COLOR=1", "TERM=dumb")
+	// env entries override inherited ones; a bare KEY removes it.
+	override := map[string]bool{}
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		override[k] = true
+	}
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); !override[k] {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, "CVKE_RUN_HELPER=1", "CVKE_RUN_HELPER_ARGS="+string(argv))
+	for _, kv := range env {
+		if strings.Contains(kv, "=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	tty, err := pty.Start(cmd)
 	if err != nil {
 		t.Skipf("pty unavailable: %v", err)

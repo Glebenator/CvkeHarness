@@ -75,6 +75,17 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 
 	plain := tui.PlainEnvironment()
 	theme := tui.NewTheme(plain, nil)
+	// The only terminal query the binary makes: before Bubble Tea takes
+	// the terminal, bounded so a terminal that never answers cannot hold
+	// start-up. Fixing the answer on Lip Gloss keeps later renders from
+	// querying while the program owns the input.
+	dark := true
+	if fin, ok := in.(*os.File); ok && !plain {
+		if fout, ok := out.(*os.File); ok {
+			dark, _ = tui.DetectBackground(fin, fout, tui.DefaultBackgroundTimeout)
+		}
+	}
+	tui.UseBackground(&theme, dark)
 	bridge := tui.NewEventBridge(0, 0)
 	broker := tui.NewBroker()
 
