@@ -153,3 +153,26 @@ func TestVariantDetectsChangedWriteTarget(t *testing.T) {
 		t.Fatalf("changed targets must fail every variant check, got %+v", counts)
 	}
 }
+
+func TestScorecardChecksRunsWithoutApproval(t *testing.T) {
+	const fixture = `[{"id":"work-write","command":"touch fixture-a.txt","finding":"effects","note":"Runs without approval under minimal",
+		"expect":{"extra_strict":"deny","reasonable":"ask","less_strict":"ask","minimal":"ask"}%s},
+		{"id":"etc-write","command":"touch /etc/fixture-a.txt","finding":"effects","note":"A critical path still asks",
+		"expect":{"extra_strict":"deny","reasonable":"ask","less_strict":"ask","minimal":"ask"}}]`
+	for _, tc := range []struct {
+		extra  string
+		failed int
+	}{{`,"minimal_runs":true`, 0}, {"", 1}} {
+		cases, err := Load(fstest.MapFS{"fixture.json": &fstest.MapFile{Data: []byte(fmt.Sprintf(fixture, tc.extra))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := Evaluate(cases, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.ByProfile[sp.ProfileMinimal].Failed != tc.failed || report.Unapproved[sp.ProfileMinimal] != 1 || report.Unapproved[sp.ProfileReasonable] != 0 {
+			t.Fatalf("%q: minimal %+v, runs without approval %v, failures %+v", tc.extra, report.ByProfile[sp.ProfileMinimal], report.Unapproved, report.Failures)
+		}
+	}
+}

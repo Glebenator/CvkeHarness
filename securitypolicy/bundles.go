@@ -12,13 +12,14 @@ var bundleRevision = map[Profile]int{
 	ProfileReasonable:  1,
 	ProfileLLMAdvisor:  1,
 	ProfileLessStrict:  1,
-	ProfileMinimal:     1,
+	ProfileMinimal:     2,
 }
 
 type limits struct {
 	protectCritical, protectCredentials    bool
 	commandBytes, segments, timeoutSeconds int
 	outputBytes                            int
+	allowedChanges                         string
 }
 
 const (
@@ -56,7 +57,7 @@ func bundleValues() map[Profile]map[string]string {
 		SettingDatabaseDestructive: ask,
 		SettingScheduledChanges:    ask,
 		SettingCredentialAccess:    deny,
-	}, limits{true, true, 8192, 16, 30, 8192})
+	}, limits{true, true, 8192, 16, 30, 8192, AllowedChangesAsk})
 
 	return map[Profile]map[string]string{
 		ProfileExtraStrict: bundle(map[string]Decision{
@@ -79,7 +80,7 @@ func bundleValues() map[Profile]map[string]string {
 			SettingDatabaseDestructive: deny,
 			SettingScheduledChanges:    deny,
 			SettingCredentialAccess:    deny,
-		}, limits{true, true, 4096, 4, 15, 4096}),
+		}, limits{true, true, 4096, 4, 15, 4096, AllowedChangesAsk}),
 		ProfileReasonable: reasonable,
 		// The advisor changes how a human reviews an ask, never the policy:
 		// its values are exactly reasonable's.
@@ -104,7 +105,7 @@ func bundleValues() map[Profile]map[string]string {
 			SettingDatabaseDestructive: ask,
 			SettingScheduledChanges:    allow,
 			SettingCredentialAccess:    ask,
-		}, limits{true, true, 16384, 24, 60, 16384}),
+		}, limits{true, true, 16384, 24, 60, 16384, AllowedChangesAsk}),
 		ProfileMinimal: bundle(map[string]Decision{
 			SettingReadCommands:        allow,
 			SettingUnknownCommands:     allow,
@@ -125,12 +126,12 @@ func bundleValues() map[Profile]map[string]string {
 			SettingDatabaseDestructive: allow,
 			SettingScheduledChanges:    allow,
 			SettingCredentialAccess:    ask,
-		}, limits{true, true, 32768, 32, 120, 32768}),
+		}, limits{true, true, 32768, 32, 120, 32768, AllowedChangesRun}),
 	}
 }
 
 func bundle(decisions map[string]Decision, l limits) map[string]string {
-	out := make(map[string]string, len(decisions)+7)
+	out := make(map[string]string, len(decisions)+8)
 	for id, decision := range decisions {
 		out[id] = string(decision)
 	}
@@ -141,6 +142,7 @@ func bundle(decisions map[string]Decision, l limits) map[string]string {
 	out[SettingMaxSegments] = strconv.Itoa(l.segments)
 	out[SettingTimeoutSeconds] = strconv.Itoa(l.timeoutSeconds)
 	out[SettingMaxOutputBytes] = strconv.Itoa(l.outputBytes)
+	out[SettingAllowedChanges] = l.allowedChanges
 	return out
 }
 

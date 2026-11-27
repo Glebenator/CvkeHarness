@@ -69,7 +69,11 @@ type shellContract interface {
 //     single-use grant for exactly that scope, which is consumed before the
 //     run (generic tools here, the shell tool inside its Run, which the
 //     loop marks with tools.WithGrantRequired). A minted grant the run did
-//     not consume is revoked.
+//     not consume is revoked; or
+//   - under approval.allowed_changes: run, the verdict is allow for a
+//     change no floor in allowed_change.go holds back: it is audited as
+//     tool.ran_unapproved and runs with no card or grant (the shell tool
+//     only for the reviewed digest, see tools.WithAllowedChange).
 //
 // Every call emits exactly one EventToolStarted followed by exactly one
 // EventToolFinished.
@@ -147,11 +151,21 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	// Tier 0 is for verified reads only: a policy allow runs any other call
 	// (a change, an unconfined step, network traffic) only once approved,
 	// at the tier its card computes, and an unattended run queues it.
+	var unapproved error
 	if decision == sp.DecisionAllow && !verifiedRead(tool, args, effects, card) {
-		decision, reason = sp.DecisionAsk, "the policy allows "+tool.Name()+", but only confined reads and dry runs run without approval"
+		if ok, floor := a.allowedChange(tool.Name(), effects, card); ok {
+			unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display)
+		} else if floor != "" {
+			decision, reason = sp.DecisionAsk, floor
+		} else {
+			decision, reason = sp.DecisionAsk, "the policy allows "+tool.Name()+", but only confined reads and dry runs run without approval"
+		}
 	}
 	ev.Decision = string(decision)
 	a.emitTool(EventToolStarted, ev)
+	if unapproved != nil {
+		return a.finish(ev, ToolError, unapproved.Error()), nil
+	}
 	// The reviewed plan is bound only once the call is authorized, on the
 	// loop's clock, for as long as a grant lives (plus a margin for the
 	// tool's own re-check): a decision taken late in the approval window
@@ -238,14 +252,29 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 			return a.refuse(ctx, ev, display, err), nil
 		}
 		decision, reason, stop := a.decide(ctx, tool.Name(), args, review.Assessment.Effects)
+		runCtx := ctx
+		ev.Unapproved = ""
+		var unapproved error
 		if review.NeedsApproval && decision == sp.DecisionAllow {
-			decision, reason = sp.DecisionAsk, "the command needs approval to run ("+review.Card.Summary+")"
+			card := review.Card
+			card.Operation = nil
+			if ok, floor := a.allowedChange(tool.Name(), review.Assessment.Effects, a.finalizeCard(card)); ok {
+				unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display)
+				runCtx = tools.WithAllowedChange(ctx, review.ExecutionDigest)
+			} else if floor != "" {
+				decision, reason = sp.DecisionAsk, floor
+			} else {
+				decision, reason = sp.DecisionAsk, "the command needs approval to run ("+review.Card.Summary+")"
+			}
 		}
 		ev.Decision = string(decision)
 		start()
+		if unapproved != nil {
+			return a.finish(ev, ToolError, unapproved.Error()), nil
+		}
 		switch decision {
 		case sp.DecisionAllow:
-			res, err := a.execute(ctx, tool, args)
+			res, err := a.execute(runCtx, tool, args)
 			if errors.Is(err, shell.ErrApprovalRequired) && drifted(attempt) {
 				continue
 			}

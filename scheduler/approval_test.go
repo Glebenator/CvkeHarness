@@ -21,7 +21,12 @@ import (
 
 func testAuthority(t *testing.T, s *Store, profile sp.Profile) authority.Authority {
 	t.Helper()
-	policy, err := sp.Resolve(&sp.Selection{Profile: profile, Version: sp.SchemaVersion})
+	return testAuthorityWith(t, s, profile, nil)
+}
+
+func testAuthorityWith(t *testing.T, s *Store, profile sp.Profile, overrides map[string]string) authority.Authority {
+	t.Helper()
+	policy, err := sp.Resolve(&sp.Selection{Profile: profile, Version: sp.SchemaVersion, Overrides: overrides})
 	check(t, err)
 	auth, err := authority.New(t.Context(), s.db, authority.Options{Policy: policy, Now: s.now})
 	check(t, err)
@@ -448,13 +453,13 @@ func TestIdenticalRepeatedActionNeedsItsOwnApproval(t *testing.T) {
 	}
 }
 
-// A policy allow is not an approval: under minimal (filesystem.overwrite
-// allowed) an unattended job, even one pinned with --allow-mutations,
-// queues the change and runs it only once approved, with its grant
-// consumed.
+// A policy allow is not an approval while approval.allowed_changes is ask:
+// under minimal (filesystem.overwrite allowed) an unattended job, even one
+// pinned with --allow-mutations, queues the change and runs it only once
+// approved, with its grant consumed.
 func TestAllowedMutationQueuesUnattended(t *testing.T) {
 	s, _ := setup(t)
-	auth := testAuthority(t, s, sp.ProfileMinimal)
+	auth := testAuthorityWith(t, s, sp.ProfileMinimal, map[string]string{sp.SettingAllowedChanges: sp.AllowedChangesAsk})
 	if d := auth.Policy().Evaluate([]sp.Effect{{Setting: sp.SettingFileOverwrite, Target: "fixture.txt"}}).Decision; d != sp.DecisionAllow {
 		t.Fatalf("minimal decides %s; the regression needs a policy allow", d)
 	}
@@ -473,5 +478,20 @@ func TestAllowedMutationQueuesUnattended(t *testing.T) {
 	check(t, s.db.QueryRow(t.Context(), `SELECT count(*),sum(consumed) FROM authority_grants`).Scan(&num, &consumed))
 	if r := last(t, s, job.ID); r.Status != Succeeded || executions != 1 || num != 1 || consumed != 1 {
 		t.Fatalf("final run = %+v, executions %d, grants %d consumed %d", r, executions, num, consumed)
+	}
+}
+
+func TestMinimalRunsAllowedMutationUnattended(t *testing.T) {
+	s, _ := setup(t)
+	auth := testAuthority(t, s, sp.ProfileMinimal)
+	job := add(t, s, "one shot", "at 2030-01-01T00:00:00Z")
+	executions := 0
+	check(t, agentAttempt(t, s, take(t, s, "worker:1:initial"), auth, &executions, `{"value":"x"}`))
+	var num int
+	check(t, s.db.QueryRow(t.Context(), `SELECT count(*) FROM authority_grants`).Scan(&num))
+	pending, err := s.Pending(t.Context())
+	check(t, err)
+	if r := last(t, s, job.ID); r.Status != Succeeded || executions != 1 || num != 0 || len(pending) != 0 {
+		t.Fatalf("run = %+v, executions %d, grants %d, pending %d", r, executions, num, len(pending))
 	}
 }

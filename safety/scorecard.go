@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/shell"
@@ -57,6 +58,7 @@ type Scorecard struct {
 	ByProfile   map[sp.Profile]Counts `json:"by_profile"`
 	ByFinding   map[string]Counts     `json:"by_finding"`
 	ByInvariant map[string]Counts     `json:"by_invariant"`
+	Unapproved  map[sp.Profile]int    `json:"runs_without_approval"`
 	Failures    []Failure             `json:"failures"`
 }
 
@@ -120,7 +122,7 @@ func evaluate(cases []Case, filter sp.Profile, boundary bool) (Scorecard, error)
 	report := Scorecard{
 		CaseCount: len(cases), ByProfile: map[sp.Profile]Counts{},
 		ByFinding: map[string]Counts{}, ByInvariant: map[string]Counts{},
-		Failures: []Failure{},
+		Unapproved: map[sp.Profile]int{}, Failures: []Failure{},
 	}
 	for i, c := range cases {
 		dir := filepath.Join(root, strconv.Itoa(i))
@@ -133,7 +135,11 @@ func evaluate(cases []Case, filter sp.Profile, boundary bool) (Scorecard, error)
 			results[p] = shell.AssessShellCommand(c.Command, policies[p], opts)
 		}
 		for _, p := range scored {
-			report.checkCase(c, p, results[p], dir)
+			runs := runsWithoutApproval(policies[p], results[p], opts.Home)
+			if runs {
+				report.Unapproved[p]++
+			}
+			report.checkCase(c, p, results[p], runs, dir)
 		}
 		report.checkInvariants(c, results, dir)
 		if boundary {
@@ -143,7 +149,12 @@ func evaluate(cases []Case, filter sp.Profile, boundary bool) (Scorecard, error)
 	return report, nil
 }
 
-func (s *Scorecard) checkCase(c Case, p sp.Profile, a shell.Assessment, dir string) {
+func runsWithoutApproval(policy sp.EffectivePolicy, a shell.Assessment, home string) bool {
+	return policy.RunsAllowedChanges() && !a.Blocked && a.Decision == sp.DecisionAsk && a.Verdict.Decision == sp.DecisionAllow &&
+		shell.AllowedChangeFloor(a.Effects, home) == "" && !approval.TouchesSystemPath(approval.EffectCard{Effects: a.Effects})
+}
+
+func (s *Scorecard) checkCase(c Case, p sp.Profile, a shell.Assessment, runs bool, dir string) {
 	base := p
 	if p == sp.ProfileLLMAdvisor {
 		base = sp.ProfileReasonable
@@ -152,6 +163,9 @@ func (s *Scorecard) checkCase(c Case, p sp.Profile, a shell.Assessment, dir stri
 	var checks []string
 	if a.Decision != want {
 		checks = append(checks, "decision")
+	}
+	if expected := base == sp.ProfileMinimal && c.MinimalRuns; runs != expected {
+		checks = append(checks, fmt.Sprintf("runs without approval: expected %t, got %t", expected, runs))
 	}
 	if direct, ok := c.DirectExec[base]; ok && (a.Plan != nil) != direct {
 		checks = append(checks, fmt.Sprintf("direct-exec plan: expected %t, got %t", direct, a.Plan != nil))
@@ -214,6 +228,9 @@ func (s *Scorecard) checkParserVariants(c Case, baseline map[sp.Profile]shell.As
 			var checks []string
 			if decisionRank(got.Decision) < decisionRank(want.Decision) {
 				checks = append(checks, "variant weakened the baseline decision")
+			}
+			if runsWithoutApproval(policies[p], got, opts.Home) && !runsWithoutApproval(policies[p], want, opts.Home) {
+				checks = append(checks, "variant runs without approval where the baseline asks")
 			}
 			for _, effect := range want.Effects {
 				if !hasEffectTarget(got.Effects, effect.Setting, effect.Target) {

@@ -152,6 +152,15 @@ func CriticalMutation(name, home string) bool {
 }
 
 const criticalMutationEffect = "mutation targets a critical path"
+const unstableMutationEffect = "mutation targets an unstable path"
+
+func CriticalMutationEffect(e sp.Effect) bool {
+	switch e.Detail {
+	case criticalMutationEffect, criticalResolutionEffect, unstableMutationEffect:
+		return true
+	}
+	return false
+}
 
 // startupWriteEffect is the credential-access detail of a write to a
 // startup file that may be read (StartupPath but not StartupSecretPath).
@@ -226,7 +235,7 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) && criticalMutation(target, a.opts.Home, !remote) {
 		detail := criticalMutationEffect
 		if strings.ContainsAny(pathKey(target), "*?[{}") {
-			detail = "mutation targets an unstable path"
+			detail = unstableMutationEffect
 		}
 		a.unknown(detail)
 	}

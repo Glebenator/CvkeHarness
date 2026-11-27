@@ -41,7 +41,8 @@ const (
 	AuditSystemCronOutcome = "systemcron.outcome"
 	// AuditToolCrashed records a tool whose Run panicked: its outcome on
 	// the host is unknown.
-	AuditToolCrashed = "tool.crashed"
+	AuditToolCrashed    = "tool.crashed"
+	AuditToolUnapproved = "tool.ran_unapproved"
 )
 
 const (
@@ -99,7 +100,7 @@ func (a *localAuthority) Audit(ctx context.Context, event AuditEvent) error {
 	switch event.Kind {
 	case AuditGrantMinted, AuditGrantConsumed, AuditGrantTamper, AuditGrantRevoked, AuditApprovalDecided,
 		AuditPolicyLoaded, AuditToolDenied, AuditToolCrashed, AuditRecoveryOutcome, AuditSystemCronOutcome,
-		AuditPolicyTripwire, AuditWebhookFailed:
+		AuditPolicyTripwire, AuditWebhookFailed, AuditToolUnapproved:
 	default:
 		return errors.New("authority: unknown audit event kind")
 	}

@@ -127,6 +127,9 @@ func (r *renderer) finishedLine(t *agent.ToolEvent) string {
 	if t.Taint != "" {
 		lines += " [untrusted: " + clipRunes(safeLine(t.Taint), 60) + "]"
 	}
+	if t.Unapproved != "" {
+		lines += " · " + safeLine(t.Unapproved)
+	}
 	switch t.Status {
 	case agent.ToolOK:
 		return r.paint("32", "✓ "+lines)

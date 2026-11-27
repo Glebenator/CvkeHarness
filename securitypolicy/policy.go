@@ -84,6 +84,12 @@ const (
 	SettingMaxSegments         = "limits.command_segments"
 	SettingTimeoutSeconds      = "limits.timeout_seconds"
 	SettingMaxOutputBytes      = "limits.output_bytes"
+	SettingAllowedChanges      = "approval.allowed_changes"
+)
+
+const (
+	AllowedChangesAsk = "ask"
+	AllowedChangesRun = "run"
 )
 
 // ValueKind is the type of a setting's value.
@@ -93,6 +99,7 @@ const (
 	KindDecision ValueKind = "decision"
 	KindBool     ValueKind = "bool"
 	KindInt      ValueKind = "int"
+	KindChoice   ValueKind = "choice"
 )
 
 // Setting describes one policy setting.
@@ -133,7 +140,14 @@ var settings = []Setting{
 	{SettingMaxSegments, "Limits", "Command segments", "Maximum commands in one chained shell action", KindInt, 1, 64},
 	{SettingTimeoutSeconds, "Limits", "Command timeout", "Maximum wall-clock seconds for one shell action", KindInt, 1, 3600},
 	{SettingMaxOutputBytes, "Limits", "Captured output", "Maximum combined stdout and stderr retained or emitted", KindInt, 512, 1048576},
+	{SettingAllowedChanges, "Approval", "Allowed changes", "ask: a change the policy allows still needs single-use approval; run: it runs without one (floors still ask)", KindChoice, 0, 0},
 }
+
+var settingChoices = map[string][]string{
+	SettingAllowedChanges: {AllowedChangesAsk, AllowedChangesRun},
+}
+
+func (s Setting) Choices() []string { return slices.Clone(settingChoices[s.ID]) }
 
 // List IDs name operator allow/deny lists. Entries are set-valued: order and
 // duplicates are not significant. A deny entry always beats an allow entry
@@ -212,7 +226,7 @@ var profileLabels = map[Profile][2]string{
 	ProfileReasonable:  {"Reasonable", "Reads run; every change needs single-use approval; credentials and raw devices stay blocked"},
 	ProfileLLMAdvisor:  {"LLM advisor", "Reasonable policy plus plain-language advice on each approval; you decide"},
 	ProfileLessStrict:  {"Less strict", "Reads run; every change needs single-use approval; credential access can be approved instead of being blocked; larger limits"},
-	ProfileMinimal:     {"Minimal", "Reads run; every change needs single-use approval; nothing is blocked outright (raw devices and credentials can be approved); largest limits"},
+	ProfileMinimal:     {"Minimal", "For disposable machines and labs: changes the policy allows run without asking (floors still ask); nothing is blocked outright (raw devices and credentials can be approved); largest limits"},
 }
 
 // Profiles returns every selectable profile, strictest first.
@@ -467,6 +481,10 @@ func (p EffectivePolicy) Int(id string) int {
 // List returns a copy of an operator list, sorted and de-duplicated.
 func (p EffectivePolicy) List(id string) []string { return slices.Clone(p.lists[id]) }
 
+func (p EffectivePolicy) RunsAllowedChanges() bool {
+	return p.values[SettingAllowedChanges] == AllowedChangesRun
+}
+
 // Advisor reports whether the Fast/Advisor model should write advice for
 // ask decisions. Advice is display-only: Evaluate never consults it.
 func (p EffectivePolicy) Advisor() bool { return p.Profile == ProfileLLMAdvisor }
@@ -505,6 +523,11 @@ func validateValue(setting Setting, value string) error {
 	case KindBool:
 		if value != "true" && value != "false" {
 			return fmt.Errorf("must be true or false")
+		}
+		return nil
+	case KindChoice:
+		if !slices.Contains(settingChoices[setting.ID], value) {
+			return fmt.Errorf("must be one of %s", strings.Join(settingChoices[setting.ID], ", "))
 		}
 		return nil
 	case KindInt:

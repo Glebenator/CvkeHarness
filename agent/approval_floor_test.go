@@ -137,9 +137,9 @@ esac
 	}},
 }
 
-func floorFixture(t *testing.T, c floorCase) (*fixture, string, func() bool) {
+func floorFixture(t *testing.T, c floorCase, overrides map[string]string) (*fixture, string, func() bool) {
 	t.Helper()
-	f := newFixture(t, fixtureConfig{profile: c.profile})
+	f := newFixture(t, fixtureConfig{profile: c.profile, overrides: overrides})
 	f.reg = tools.NewRegistry()
 	f.opts.Registry, f.opts.Host, f.opts.Environment = f.reg, "lab-host", "staging"
 	name, before, mutation, done := c.setup(t, f)
@@ -165,8 +165,11 @@ func floorFixture(t *testing.T, c floorCase) (*fixture, string, func() bool) {
 	return f, name, done
 }
 
+var askChanges = map[string]string{sp.SettingAllowedChanges: sp.AllowedChangesAsk}
+
 // TestPolicyAllowedMutationsNeedApproval: a policy allow is not an
-// approval. Under minimal and less_strict the typed mutations below are
+// approval while approval.allowed_changes is ask (pinned here, since minimal
+// ships run). Under minimal and less_strict the typed mutations below are
 // allowed by the profile, yet each is put to the operator once, runs only
 // with a consumed single-use grant, and an unattended run queues it instead
 // of running it. Their reads and dry runs (package plan, recovery list and
@@ -174,7 +177,7 @@ func floorFixture(t *testing.T, c floorCase) (*fixture, string, func() bool) {
 func TestPolicyAllowedMutationsNeedApproval(t *testing.T) {
 	for _, c := range floorCases {
 		t.Run(c.name+"/attended", func(t *testing.T) {
-			f, name, done := floorFixture(t, c)
+			f, name, done := floorFixture(t, c, askChanges)
 			f.broker.decide = approveAll
 			f.run(t, f.agent(t), "do it")
 			fin := f.finished()
@@ -203,7 +206,7 @@ func TestPolicyAllowedMutationsNeedApproval(t *testing.T) {
 			}
 		})
 		t.Run(c.name+"/unattended", func(t *testing.T) {
-			f, _, done := floorFixture(t, c)
+			f, _, done := floorFixture(t, c, askChanges)
 			f.opts.Broker, f.opts.Unattended = approval.NewDeferredBroker(), true
 			f.run(t, f.agent(t), "do it")
 			fin := f.finished()

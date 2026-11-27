@@ -174,6 +174,17 @@ func WithGrantRequired(ctx context.Context) context.Context {
 	return context.WithValue(ctx, grantRequiredKey{}, true)
 }
 
+type allowedChangeKey struct{}
+
+func WithAllowedChange(ctx context.Context, digest [32]byte) context.Context {
+	return context.WithValue(ctx, allowedChangeKey{}, digest)
+}
+
+func allowedChange(ctx context.Context) [32]byte {
+	v, _ := ctx.Value(allowedChangeKey{}).([32]byte)
+	return v
+}
+
 // grantRequired reports whether ctx carries WithGrantRequired.
 func grantRequired(ctx context.Context) bool {
 	v, _ := ctx.Value(grantRequiredKey{}).(bool)
@@ -515,8 +526,17 @@ func (t *ShellTool) Run(ctx context.Context, args json.RawMessage) (Result, erro
 	if grantRequired(ctx) {
 		x.RequireApproval()
 	}
-	host := x.Assessment().Host
+	assessment := x.Assessment()
+	host := assessment.Host
+	var silent [32]byte
+	if reviewed := allowedChange(ctx); !grantRequired(ctx) && reviewed != silent && reviewed == x.Digest() &&
+		!assessment.Blocked && assessment.Verdict.Decision == sp.DecisionAllow && t.authority.Policy().RunsAllowedChanges() {
+		silent = reviewed
+	}
 	out, err := x.Run(ctx, func(ctx context.Context, digest [32]byte) (bool, error) {
+		if silent != ([32]byte{}) && digest == silent {
+			return true, nil
+		}
 		return t.authority.ConsumeGrant(ctx, t.scope(args, host, digest))
 	})
 	text, truncated := out.Text, out.Truncated

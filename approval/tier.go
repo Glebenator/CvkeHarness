@@ -205,6 +205,15 @@ func RiskRank(target string, remote bool) int {
 	return RankElsewhere
 }
 
+func TouchesSystemPath(card EffectCard) bool {
+	for _, t := range rankedTargets(card) {
+		if t.rank == RankSystemPath {
+			return true
+		}
+	}
+	return false
+}
+
 type rankedTarget struct {
 	name   string
 	rank   int

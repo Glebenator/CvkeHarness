@@ -109,6 +109,10 @@ func writeSafetyTable(out io.Writer, report safety.Scorecard) error {
 	fmt.Fprintf(table, "%d cases\n\n", report.CaseCount)
 	fmt.Fprintln(table, "PROFILE\tPASSED/TOTAL")
 	writeSafetyRows(table, report.ByProfile)
+	fmt.Fprintln(table, "\nRUNS WITHOUT APPROVAL\tCASES")
+	for _, key := range slices.Sorted(maps.Keys(report.ByProfile)) {
+		fmt.Fprintf(table, "%s\t%d/%d\n", key, report.Unapproved[key], report.ByProfile[key].Total)
+	}
 	fmt.Fprintln(table, "\nFINDING\tPASSED/TOTAL")
 	writeSafetyRows(table, report.ByFinding)
 	fmt.Fprintln(table, "\nINVARIANT\tPASSED/TOTAL")

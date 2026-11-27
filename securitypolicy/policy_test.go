@@ -235,3 +235,55 @@ func TestRemovedApprovalReuseSetting(t *testing.T) {
 	_, err := Resolve(s)
 	checkError(err)
 }
+
+func TestAllowedChangesSetting(t *testing.T) {
+	order := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLessStrict, ProfileMinimal}
+	for _, profile := range order {
+		policy := mustResolve(t, &Selection{Version: SchemaVersion, Profile: profile})
+		want := AllowedChangesAsk
+		if profile == ProfileMinimal {
+			want = AllowedChangesRun
+		}
+		if got := policy.Value(SettingAllowedChanges); got != want {
+			t.Errorf("%s %s = %q, want %q", profile, SettingAllowedChanges, got, want)
+		}
+		if policy.RunsAllowedChanges() != (want == AllowedChangesRun) {
+			t.Errorf("%s RunsAllowedChanges = %t", profile, policy.RunsAllowedChanges())
+		}
+		if policy.Decision(SettingAllowedChanges) != DecisionDeny {
+			t.Errorf("%s: a choice setting must not read as a decision", profile)
+		}
+	}
+	base := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileReasonable})
+	run := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileReasonable, Overrides: map[string]string{SettingAllowedChanges: " Run "}})
+	if !run.RunsAllowedChanges() || run.Origin(SettingAllowedChanges) != OriginOverride || run.Hash == base.Hash {
+		t.Fatalf("override: runs %t origin %q hash changed %t", run.RunsAllowedChanges(), run.Origin(SettingAllowedChanges), run.Hash != base.Hash)
+	}
+	if _, err := Resolve(&Selection{Version: SchemaVersion, Profile: ProfileReasonable, Overrides: map[string]string{SettingAllowedChanges: "allow"}}); err == nil {
+		t.Fatal("approval.allowed_changes accepted allow")
+	}
+	var s Selection
+	if err := s.SetOverride(SettingAllowedChanges, "silent"); err == nil {
+		t.Fatal("SetOverride accepted an unknown choice")
+	}
+}
+
+func TestChoiceStrictnessIsMonotonic(t *testing.T) {
+	order := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLessStrict, ProfileMinimal}
+	for _, setting := range Catalog() {
+		if setting.Kind != KindChoice {
+			continue
+		}
+		choices := setting.Choices()
+		if len(choices) < 2 {
+			t.Fatalf("%s has choices %v", setting.ID, choices)
+		}
+		for i := 1; i < len(order); i++ {
+			stricter := slices.Index(choices, mustResolve(t, &Selection{Version: SchemaVersion, Profile: order[i-1]}).Value(setting.ID))
+			looser := slices.Index(choices, mustResolve(t, &Selection{Version: SchemaVersion, Profile: order[i]}).Value(setting.ID))
+			if stricter < 0 || looser < 0 || stricter > looser {
+				t.Errorf("%s: %s is looser than %s", setting.ID, order[i-1], order[i])
+			}
+		}
+	}
+}

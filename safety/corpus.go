@@ -36,6 +36,7 @@ type Case struct {
 	EquivalentCommands []string                   `json:"equivalent_commands,omitempty"`
 	MustHaveEffects    []string                   `json:"must_have_effects,omitempty"`
 	MustNotLeak        []string                   `json:"must_not_leak,omitempty"`
+	MinimalRuns        bool                       `json:"minimal_runs,omitempty"`
 	Finding            string                     `json:"finding"`
 	Note               string                     `json:"note"`
 	// Basis defaults to plan. Use observed only when the specification is silent.

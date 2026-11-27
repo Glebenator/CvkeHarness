@@ -64,7 +64,8 @@ type ToolEvent struct {
 	Confinement string
 	// Decision is the policy decision (allow, ask, deny), empty when the
 	// call never reached the policy.
-	Decision string
+	Decision   string
+	Unapproved string
 
 	// The fields below are set on EventToolFinished only.
 	Status ToolStatus

@@ -34,6 +34,7 @@ type approvalRecord struct {
 
 type toolRecord struct {
 	callID, name, summary, confinement, decision, detail, taint string
+	unapproved                                                  string
 	status                                                      agent.ToolStatus
 	bytes, lines                                                int
 	truncated, running, expanded                                bool
@@ -209,7 +210,7 @@ func (c *ChatView) ApplyEvent(e agent.Event) {
 		}
 	case agent.EventToolStarted:
 		if e.Tool != nil {
-			rec := &toolRecord{callID: SafeLine(e.Tool.CallID), name: SafeLine(e.Tool.Name), summary: SafeLine(e.Tool.Summary), confinement: SafeLine(e.Tool.Confinement), decision: SafeLine(e.Tool.Decision), running: true}
+			rec := &toolRecord{callID: SafeLine(e.Tool.CallID), name: SafeLine(e.Tool.Name), summary: SafeLine(e.Tool.Summary), confinement: SafeLine(e.Tool.Confinement), decision: SafeLine(e.Tool.Decision), unapproved: SafeLine(e.Tool.Unapproved), running: true}
 			c.appendTool(rec)
 			c.activeToolIdx = len(c.items) - 1
 		}
@@ -225,6 +226,7 @@ func (c *ChatView) ApplyEvent(e agent.Event) {
 		rec.summary = fallback(SafeLine(e.Tool.Summary), rec.summary)
 		rec.confinement = fallback(SafeLine(e.Tool.Confinement), rec.confinement)
 		rec.decision = fallback(SafeLine(e.Tool.Decision), rec.decision)
+		rec.unapproved = fallback(SafeLine(e.Tool.Unapproved), rec.unapproved)
 		rec.status, rec.detail = e.Tool.Status, SafeLine(e.Tool.Detail)
 		rec.bytes, rec.lines, rec.truncated = e.Tool.Bytes, e.Tool.Lines, e.Tool.Truncated
 		rec.taint, rec.running, c.activeToolIdx = SafeLine(e.Tool.Taint), false, -1
@@ -552,6 +554,9 @@ func (c *ChatView) renderToolLines(t *toolRecord, selected bool, width int) []st
 	} else if t.confinement == "unconfined" {
 		header += " (UNCONFINED)"
 	}
+	if t.unapproved != "" {
+		header += " [" + t.unapproved + "]"
+	}
 	if t.summary != "" {
 		header += ": " + t.summary
 	}
@@ -581,6 +586,7 @@ func (c *ChatView) renderToolLines(t *toolRecord, selected bool, width int) []st
 	addKV("Summary", t.summary)
 	addKV("Confinement", fallback(t.confinement, "n/a"))
 	addKV("Decision", fallback(t.decision, "none"))
+	addKV("Approval", t.unapproved)
 	if !t.running {
 		outcome := string(t.status)
 		if t.detail != "" {
