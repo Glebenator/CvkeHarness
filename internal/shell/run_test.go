@@ -587,3 +587,50 @@ func TestPreflightRefusesWritesResolvingToStartupFiles(t *testing.T) {
 		t.Fatalf("write of a unit through a link: %+v %v", x.Assessment(), err)
 	}
 }
+
+// I7c: echo and printf with output redirects are classified local
+// mutations, and a path the command only writes does not taint its output
+// (an append to a .log returns nothing), while reading it still does.
+func TestEchoRedirectsAreClassifiedAndWriteOnlyTargetsDoNotTaint(t *testing.T) {
+	e, _ := executionEngine(t, "cat", "echo")
+	p := e.Policy
+	if a := AssessShellCommand("echo hello world", p, e.Options); a.Plan == nil || a.Decision != sp.DecisionAllow {
+		t.Fatalf("echo is not a direct read: %+v", a)
+	}
+	if a := AssessShellCommand("echo -e 'a\\tb'", p, e.Options); !slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
+		return e.Setting == sp.SettingUnknownCommands && strings.Contains(e.Detail, "unclassified")
+	}) {
+		t.Fatalf("echo -e classified: %+v", a.Effects)
+	}
+	for _, command := range []string{"echo A >> notes.log", "printf '%s\\n' A > notes.log", "echo -n A 2>/dev/null >> notes.log"} {
+		a := AssessShellCommand(command, p, e.Options)
+		if !a.localMutationFloor || slices.ContainsFunc(a.Effects, func(e sp.Effect) bool { return strings.Contains(e.Detail, "unclassified") }) {
+			t.Errorf("%q: not a classified local mutation: %+v", command, a.Effects)
+		}
+		x, err := e.Preflight(command)
+		if err != nil || !x.NeedsApproval() {
+			t.Fatalf("%q: preflight %v", command, err)
+		}
+		if taint := x.OutputTaint(); taint != "" {
+			t.Errorf("%q taints its output %q although it returns no file content", command, taint)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(e.Options.Dir, "notes.log"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"cat notes.log", "cat notes.log >> copy.txt", "tee -a notes.log < notes.log"} {
+		x, err := e.Preflight(command)
+		if err != nil {
+			t.Fatalf("%q: preflight %v", command, err)
+		}
+		if taint := x.OutputTaint(); !strings.HasPrefix(taint, "shell:log:") {
+			t.Errorf("%q reads a log but its output taint is %q", command, taint)
+		}
+	}
+	// A dynamic target or an unclassified command still taints an
+	// approved run.
+	x, err := e.Preflight("echo A >> \"$TARGET\"")
+	if err == nil && x.NeedsApproval() && x.OutputTaint() == "" {
+		t.Error("an approved write to a run-time target does not taint")
+	}
+}

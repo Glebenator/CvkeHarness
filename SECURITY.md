@@ -88,15 +88,15 @@ Every session maintains an append-only taint list (up to 32 sources) that is **n
 **What taints a session:**
 - `web_search` and `web_fetch` results.
 - `log_inspect` (systemd journal and log files) and `service_inspect` (`status` action).
-- `file_read`, `file_search`, and `shell` reading files under `/var/log`, `/Library/Logs`, `~/Library/Logs`, any `*.log` / `*.log.*` filename, shared temp directories (`/tmp`, `/var/tmp`, `/dev/shm`, world-writable/sticky directories), files or ancestor directories owned by another user or writable by group/others, or any directory under `taint.untrusted_roots`.
-- Remote outputs (`ssh`, `recovery_fleet`), `package_manage` transaction transcripts, `system_cron_manage` unmanaged entries, `recovery_manage` NGINX glob include errors, approved `shell` commands with network/remote/unknown/script effects, and scheduled probe drift runs (`scheduled_probe`).
+- `file_read`, `file_search`, and `shell` reading (not only writing, appending to or redirecting output into) files under `/var/log`, `/Library/Logs`, `~/Library/Logs`, any `*.log` / `*.log.*` filename, shared temp directories (`/tmp`, `/var/tmp`, `/dev/shm`, world-writable/sticky directories), files or ancestor directories owned by another user or writable by group/others, or any directory under `taint.untrusted_roots`.
+- Remote outputs (`ssh`, `recovery_fleet`), `package_manage` transaction transcripts, `system_cron_manage` unmanaged entries, `recovery_manage` NGINX glob include errors, approved `shell` commands with network/remote/unknown/script effects (a classified local write such as `echo A >> notes` or `touch f` does not count), and scheduled probe drift runs (`scheduled_probe`).
 
 **What the taint lock enforces:**
 - Local `commands.read` remains allowed by policy.
 - `memory.write` is not escalated by the lock (except in unattended probe runs), but it is never a verified read: each write is approved once (Tier 2 in a tainted session), and the memory store automatically demotes any tainted write to `status=candidate, trust=untrusted` so it is excluded from recall until the operator runs `cvkeharness memory confirm <id>`.
 - **All other effects** (filesystem mutations, service/package/container/cron changes, outbound network, remote access, privilege escalation, credential access, unknown commands, scripts):
   - **Interactive sessions:** escalated to `ask` + **Tier 2** re-type confirmation (even if the active profile would otherwise `allow` them).
-  - **Unattended sessions:** escalated to **`deny`**. In scheduled probe drift runs, any denied non-read action ends the turn immediately (`ErrProbeActionDenied`).
+  - **Unattended sessions:** escalated to **`deny`**. In scheduled probe drift runs, any denied non-read action ends the turn immediately (`ErrProbeActionDenied`). The queued approval card of a `shell` command whose output would taint a still-clean unattended run says so in its reason, so the operator knows approving it locks the rest of the run.
 
 ## State integrity
 

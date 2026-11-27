@@ -255,6 +255,7 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 			a.audit(ctx, authority.AuditToolDenied, tool.Name(), display, string(decision), reason)
 			return a.finish(ev, ToolDenied, reason), stop
 		}
+		reason += a.taintLockWarning(review.Taint)
 		review.Card.Operation = nil
 		digest, status, detail, resumedID := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason)
 		if status != ToolOK {
@@ -463,6 +464,16 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 		return digest, ToolError, "not run: the approval could not be recorded in the audit log", ""
 	}
 	return digest, ToolOK, "", ""
+}
+
+// taintLockWarning is the note an approval reason gets when approving the
+// action would taint a clean unattended run: from then on the taint lock
+// denies every later change in the run (quality review I7c).
+func (a *Agent) taintLockWarning(label string) string {
+	if label == "" || !a.opts.Unattended || a.opts.TaintLock == nil || len(a.taint.snapshot()) > 0 {
+		return ""
+	}
+	return "; approving it taints this unattended run (" + oneLine(label, 80) + "), and every later change in the run is then denied"
 }
 
 func (a *Agent) stopForApproval(ev *ToolEvent, status ToolStatus) error {

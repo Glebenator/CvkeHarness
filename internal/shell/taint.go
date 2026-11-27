@@ -178,6 +178,11 @@ func (t *PathTainter) writableTree(path string) string {
 	return kind
 }
 
+// OutputTaint is the taint label the execution's output will carry, as
+// prepared ("" for none): callers warn before approving an action that
+// would taint the session.
+func (x *Execution) OutputTaint() string { return x.outputTaint() }
+
 // outputTaint labels shell output using the shared rule above.
 func (x *Execution) outputTaint() string {
 	if x.mode == remoteRead || slices.ContainsFunc(x.assessment.executables, func(executable string) bool {
@@ -193,6 +198,10 @@ func (x *Execution) outputTaint() string {
 		}
 		taint := NewPathTainter(goos, home, x.engine.Policy.UntrustedRoots())
 		for _, operand := range x.assessment.paths {
+			// A path the command only writes returns no content (I7c).
+			if x.assessment.writeOnly(operand) {
+				continue
+			}
 			target := cleanTarget(x.engine.Options.Dir, operand, false)
 			real := x.reals[secrets.Mask(target)]
 			if kind := taint.Kind(real, target); kind != "" {

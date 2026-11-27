@@ -104,7 +104,21 @@ type Assessment struct {
 	// localMutationFloor identifies a classified local mutation whose
 	// policy still receives the non-direct-execution approval effect.
 	localMutationFloor bool
+	// pathUse records, per local path operand (as in paths), whether the
+	// command reads it (pathRead) or only changes it (pathWrite).
+	pathUse map[string]pathUse
 }
+
+type pathUse uint8
+
+const (
+	pathRead pathUse = 1 << iota
+	pathWrite
+)
+
+// writeOnly reports a local path operand the command only writes,
+// appends to or removes: its content never reaches the output.
+func (a Assessment) writeOnly(operand string) bool { return a.pathUse[operand] == pathWrite }
 
 // Executables returns the local commands the command would invoke, as
 // spelled in their argv[0], including those reached through wrappers (env,
@@ -174,6 +188,9 @@ type analyzer struct {
 	work     int
 	// stdin is what the command being classified reads on standard input.
 	stdin stdinInfo
+	// writing marks the path pathEffect is inspecting as one the command
+	// changes (see Assessment.pathUse).
+	writing bool
 	// vars are prefix and env assignments visible to the command being
 	// classified and the code it runs.
 	vars               map[string]string
@@ -308,7 +325,7 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 
 	plan := &Plan{Mode: LocalRead}
 	if !collect(bash.Stmts[0], calls, sshStages, redirs, plan) {
-		a.result.localMutationFloor = depth == 0 && portable && plainCall(bash.Stmts[0]) &&
+		a.result.localMutationFloor = depth == 0 && portable && plainRedirectedCall(bash.Stmts[0]) &&
 			a.segments == before+1 && a.stableTopLevelCall && slices.ContainsFunc(a.result.Effects, func(effect sp.Effect) bool {
 			return filesystemChange(effect.Setting)
 		})
@@ -518,6 +535,27 @@ func hasStatementControl(stmt *syntax.Stmt) bool {
 func plainCall(stmt *syntax.Stmt) bool {
 	_, ok := stmt.Cmd.(*syntax.CallExpr)
 	return ok && !hasStatementControl(stmt) && len(stmt.Redirs) == 0
+}
+
+// plainRedirectedCall is a plain call whose redirections only read a file
+// or send its output to one (<, >, >>, &>, &>> on stdin, stdout or
+// stderr): the classifier turned each into a file effect, so a classified
+// command with them (echo A >> notes) is still a classified local mutation.
+func plainRedirectedCall(stmt *syntax.Stmt) bool {
+	if _, ok := stmt.Cmd.(*syntax.CallExpr); !ok || hasStatementControl(stmt) {
+		return false
+	}
+	for _, r := range stmt.Redirs {
+		switch r.Op {
+		case syntax.RdrOut, syntax.AppOut, syntax.RdrIn, syntax.RdrAll, syntax.AppAll:
+		default:
+			return false
+		}
+		if r.N != nil && r.N.Value != "0" && r.N.Value != "1" && r.N.Value != "2" {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinInfo) (Stage, bool, bool) {

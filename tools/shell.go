@@ -241,6 +241,9 @@ type ShellReview struct {
 	// Interpreter is the shell that interprets the approved bytes, or ""
 	// when the command is executed directly (no shell) or through sudo.
 	Interpreter string
+	// Taint is the taint label the command's output will carry once it
+	// runs as prepared ("" for none).
+	Taint string
 }
 
 // Preflight classifies args against the host and builds the card and grant
@@ -256,6 +259,7 @@ func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
 		Assessment: a, ExecutionDigest: x.Digest(), NeedsApproval: x.NeedsApproval(),
 		Interpreter: x.Interpreter(),
 		Scope:       t.scope(args, a.Host, x.Digest()),
+		Taint:       x.OutputTaint(),
 	}
 	review.Card = t.card(command, review, x.Confined(), x.ResolvedPaths(), err)
 	return review, refusal(err)

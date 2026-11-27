@@ -77,7 +77,7 @@ Every call of these tools that is not a dry run (`package_manage plan`) needs an
 ### `shell`
 - **Platforms:** Linux, macOS, Windows.
 - **What it does:** Parses commands with both **Bash** and **POSIX** parsers (`shell-ast-v2`), classifies every command, wrapper (`env`, `timeout`, `nohup`, `xargs`, `sudo`, nested `sh -c`), redirection, and path operand, and runs either:
-  - **Direct-exec Tier A read subset** (no shell interpreter spawned): simple pipelines of strictly allowlisted flags for `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `df`, `du`, `stat`, `file`, `pwd`, `uname`, `hostname`, `whoami`, `id`, `uptime`, `free`, `date`, `ps` (Linux only in Tier A), `sort`, `uniq`, `cut`, `tr`, `printf`, plus restricted read-only `find` and `git` (`branch --list`, `remote -v`, `rev-parse`, `ls-files`, `log`, `show`, `diff --cached`).
+  - **Direct-exec Tier A read subset** (no shell interpreter spawned): simple pipelines of strictly allowlisted flags for `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `df`, `du`, `stat`, `file`, `pwd`, `uname`, `hostname`, `whoami`, `id`, `uptime`, `free`, `date`, `ps` (Linux only in Tier A), `sort`, `uniq`, `cut`, `tr`, `printf`, `echo` (`-n` only), plus restricted read-only `find` and `git` (`branch --list`, `remote -v`, `rev-parse`, `ls-files`, `log`, `show`, `diff --cached`).
   - **Human-approved Tier B execution:** runs under `/bin/sh` (when POSIX and Bash parses match) or system-owned Bash ≥ 4 (for Bash-only syntax). Commands outside the read subset **always require approval**, even under `minimal`.
 - **What is refused and why:**
   - Invalid UTF-8 or hidden control/bidi/format characters.

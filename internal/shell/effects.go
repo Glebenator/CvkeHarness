@@ -216,7 +216,9 @@ func inTempRoot(name, root string) bool {
 func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	target := cleanTarget(a.opts.Dir, shown(value), remote)
 	a.add(setting, detail, target)
+	a.writing = filesystemChange(setting)
 	a.inspectPath(value, remote)
+	a.writing = false
 	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) &&
 		startupPath(target) && !startupSecretPath(target) {
 		a.add(sp.SettingCredentialAccess, startupWriteEffect, target)
@@ -241,6 +243,14 @@ func (a *analyzer) inspectPath(value string, remote bool) {
 	}
 	if !remote && !dynamic {
 		a.result.paths = append(a.result.paths, value)
+		use := pathRead
+		if a.writing {
+			use = pathWrite
+		}
+		if a.result.pathUse == nil {
+			a.result.pathUse = make(map[string]pathUse)
+		}
+		a.result.pathUse[value] |= use
 	}
 	if secrets.Confusable(value) {
 		a.add(sp.SettingUnknownCommands, "path contains characters that a case-insensitive filesystem may fold to a different name", target)

@@ -604,8 +604,10 @@ func TestSystemCronLivePolicyReloadAndTargetMutations(t *testing.T) {
 	if status != "denied" {
 		t.Fatalf("expected denied after live policy reload to extra_strict, got %s", status)
 	}
-	// And unknown commands (echo) are refused immediately in Precheck.
-	status, _, _, _ = dispatchCron(t, h.auth, approve, h.tool, addRaw)
+	// And unknown commands are refused immediately in Precheck (echo is a
+	// classified read since I7c, so it is denied like date above).
+	unknownRaw := json.RawMessage(`{"action":"add","name":"nightly-tool","schedule":"0 3 * * *","command":"frobnicate --all"}`)
+	status, _, _, _ = dispatchCron(t, h.auth, approve, h.tool, unknownRaw)
 	if status != "refused" {
 		t.Fatalf("expected refused in Precheck for unknown command under extra_strict, got %s", status)
 	}

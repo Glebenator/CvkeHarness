@@ -265,3 +265,25 @@ func TestFleetCardKeepsItsTargets(t *testing.T) {
 		t.Fatalf("fleet card from a PROD controller: %+v tier %v", card.Target, card.Tier)
 	}
 }
+
+// I7c: the approval reason of an action whose output would taint a clean
+// unattended run says that approving it locks the rest of the run.
+func TestTaintLockWarningOnFirstTaintingApproval(t *testing.T) {
+	f := newFixture(t, fixtureConfig{})
+	f.opts.Unattended = true
+	a := f.agent(t)
+	if w := a.taintLockWarning("shell:log:/srv/app.log"); !strings.Contains(w, "every later change in the run is then denied") {
+		t.Fatalf("warning = %q", w)
+	}
+	if w := a.taintLockWarning(""); w != "" {
+		t.Fatalf("warning without taint = %q", w)
+	}
+	a.recordTaint("log_inspect:journal")
+	if w := a.taintLockWarning("shell:log:/srv/app.log"); w != "" {
+		t.Fatalf("warning in an already tainted run = %q", w)
+	}
+	attended := newFixture(t, fixtureConfig{})
+	if w := attended.agent(t).taintLockWarning("shell:log:/srv/app.log"); w != "" {
+		t.Fatalf("warning in an attended run = %q", w)
+	}
+}

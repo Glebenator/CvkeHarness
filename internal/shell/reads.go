@@ -56,6 +56,9 @@ var readRules = map[string]readRule{
 	"cut":      {short: "s", values: map[byte]flagValue{'b': text, 'c': text, 'd': text, 'f': text}},
 	"tr":       {short: "cdsC", skip: -2, min: 1, max: 2},
 	"printf":   {skip: -2, min: 1},
+	// echo prints its operands; -n (no newline) is the one option GNU and
+	// BSD echo share. Any other option leaves it unclassified.
+	"echo": {short: "n", skip: -2},
 }
 
 func flags(names ...string) map[string]flagValue {
