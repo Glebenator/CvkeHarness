@@ -104,7 +104,7 @@ func runDaemon(c *cobra.Command, _ []string) error {
 	return err
 }
 
-var errTripwire = errors.New("scheduler policy is unacknowledged or invalid; run cvkeharness policy ack on a terminal")
+var errTripwire = errors.New(`Scheduler stopped because its policy needs review. Run "cvkeharness policy show", then "cvkeharness policy ack". Repin the jobs listed by "policy ack" before restarting the scheduler.`)
 
 func firePolicyTripwire(ctx context.Context, cfg *config.Config, auth authority.Authority, store *scheduler.Store, report func(string)) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

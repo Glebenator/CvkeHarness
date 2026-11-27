@@ -230,3 +230,9 @@ type runRefusal struct {
 }
 
 func (e runRefusal) Error() string { return e.reason }
+
+// IsRunRefusal reports whether err carries a closed scheduler reason.
+func IsRunRefusal(err error) bool {
+	var refusal runRefusal
+	return errors.As(err, &refusal)
+}

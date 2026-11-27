@@ -100,14 +100,14 @@ func onlyPending(t *testing.T, s *Store, auth authority.Authority) Approval {
 
 var yes = approval.Decision{Outcome: approval.Approved, Tier: approval.Tier1, Channel: "test"}
 
-func TestOneShotApprovalReplaysAndConsumesOnce(t *testing.T) {
+func TestTwoApprovalsReplayAndConsumeOnceEach(t *testing.T) {
 	s, clock := setup(t)
 	auth := testAuthority(t, s, sp.ProfileReasonable)
 	job := add(t, s, "one shot", "at 2030-01-01T00:00:00Z")
 	orig := take(t, s, "worker:1:initial")
 	executions := 0
 	args := `{"value":"secret=sk-exampleabcdefghijklmnopq"}`
-	if err := agentAttempt(t, s, orig, auth, &executions, args, args); !errors.Is(err, agent.ErrApprovalDeferred) {
+	if err := agentAttempt(t, s, orig, auth, &executions, args, `{"value":"second"}`); !errors.Is(err, agent.ErrApprovalDeferred) {
 		t.Fatalf("initial run did not stop at approval: %v", err)
 	}
 	if r := last(t, s, job.ID); r.Status != WaitingApproval || r.Usage.ToolCalls != 1 || executions != 0 {
@@ -123,7 +123,7 @@ func TestOneShotApprovalReplaysAndConsumesOnce(t *testing.T) {
 	if replay.RunID != orig.RunID {
 		t.Fatal("approved one-shot was not resumed")
 	}
-	if err := agentAttempt(t, s, replay, auth, &executions, args, args); !errors.Is(err, agent.ErrApprovalDeferred) {
+	if err := agentAttempt(t, s, replay, auth, &executions, args, `{"value":"second"}`); !errors.Is(err, agent.ErrApprovalDeferred) {
 		t.Fatalf("second action should require a new approval: %v", err)
 	}
 	if executions != 1 {
@@ -135,12 +135,21 @@ func TestOneShotApprovalReplaysAndConsumesOnce(t *testing.T) {
 		t.Fatalf("grants = %d, consumed = %d", num, consumed)
 	}
 	next := onlyPending(t, s, auth)
-	if next.Request.ID == a.Request.ID || next.Request.GrantDigest != a.Request.GrantDigest {
-		t.Fatalf("duplicate action reused request or changed scope: %+v", next)
+	if next.Request.ID == a.Request.ID || next.Request.GrantDigest == a.Request.GrantDigest {
+		t.Fatalf("distinct actions shared a request or scope: %+v", next)
 	}
-	check(t, s.Decide(t.Context(), next, approval.Decision{Outcome: approval.Rejected, Tier: approval.Tier1}, auth))
-	if r := last(t, s, job.ID); r.Status != Cancelled || r.ErrorCode != CodeRejected {
-		t.Fatalf("rejected run = %+v", r)
+	check(t, s.Decide(t.Context(), next, yes, auth))
+	replay = take(t, s, "worker:1:second")
+	if replay.RunID != orig.RunID {
+		t.Fatal("replay changed run ID")
+	}
+	check(t, agentAttempt(t, s, replay, auth, &executions, args, `{"value":"second"}`))
+	if r := last(t, s, job.ID); r.Status != Succeeded || executions != 2 {
+		t.Fatalf("final run = %+v, executions = %d", r, executions)
+	}
+	check(t, s.db.QueryRow(t.Context(), `SELECT count(*),sum(consumed) FROM authority_grants`).Scan(&num, &consumed))
+	if num != 2 || consumed != 2 {
+		t.Fatalf("grants = %d, consumed = %d", num, consumed)
 	}
 }
 
@@ -278,5 +287,56 @@ func TestEditedApprovalCardFailsVerification(t *testing.T) {
 	check(t, err)
 	if err := s.Decide(t.Context(), a, yes, auth); !errors.Is(err, errInvalidApproval) {
 		t.Fatalf("modified card was not rejected: %v", err)
+	}
+}
+
+func TestApprovalLimitClosesRun(t *testing.T) {
+	s, _ := setup(t)
+	ctx := t.Context()
+	auth := testAuthority(t, s, sp.ProfileReasonable)
+	job := add(t, s, "limit", "at 2030-01-01T00:00:00Z")
+	c := take(t, s, "first")
+	executions := 0
+	if err := agentAttempt(t, s, c, auth, &executions, `{}`); !errors.Is(err, agent.ErrApprovalDeferred) {
+		t.Fatal(err)
+	}
+	first := onlyPending(t, s, auth)
+	check(t, s.Decide(ctx, first, yes, auth))
+	c = take(t, s, "second")
+	b, _ := s.NewBrokerWithLimit(c, auth, 1)
+	req := first.Request
+	req.ID = "second-request"
+	req.GrantDigest = "other-digest"
+	r := execute(ctx, func(ctx context.Context, _ Claim) (Result, error) {
+		_, err := b.Decide(ctx, req)
+		return Result{}, err
+	}, c)
+	check(t, s.complete(ctx, c, r))
+	if got := last(t, s, job.ID); got.Status != Failed || got.ErrorCode != CodeApprovalLimit {
+		t.Fatalf("run = %+v", got)
+	}
+}
+
+func TestRefusalPersistsAcrossApprovalReplay(t *testing.T) {
+	s, _ := setup(t)
+	ctx := t.Context()
+	auth := testAuthority(t, s, sp.ProfileReasonable)
+	job := add(t, s, "refusal", "at 2030-01-01T00:00:00Z")
+	c := take(t, s, "first")
+	b, _ := s.NewBroker(c, auth)
+	_, err := b.Decide(ctx, approval.Request{ID: "card", GrantDigest: strings.Repeat("a", 64), ExpiresAt: s.now().Add(time.Minute)})
+	check(t, err)
+	check(t, s.complete(ctx, c, execution{status: Failed, code: CodeApproval, Result: Result{Refused: true}}))
+	check(t, s.Decide(ctx, onlyPending(t, s, auth), approval.Decision{Outcome: approval.Approved, Tier: approval.Tier2}, auth))
+	c = take(t, s, "replay")
+	notified := false
+	c.notify = func(event Notification) {
+		raw, err := json.Marshal(event)
+		check(t, err)
+		notified = strings.Contains(string(raw), `"status":"completed_with_refusals","reason_code":"action_refused"`)
+	}
+	check(t, s.complete(ctx, c, execution{status: Succeeded}))
+	if got := last(t, s, job.ID); got.Status != CompletedWithRefusals || got.ErrorCode != CodeRefused || !notified {
+		t.Fatalf("run = %+v, refusal notification = %t", got, notified)
 	}
 }

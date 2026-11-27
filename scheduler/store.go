@@ -56,13 +56,14 @@ type Job struct {
 type RunStatus string
 
 const (
-	Queued          RunStatus = "queued"
-	Running         RunStatus = "running"
-	Succeeded       RunStatus = "succeeded"
-	Failed          RunStatus = "failed"
-	WaitingApproval RunStatus = "waiting_approval"
-	Cancelled       RunStatus = "cancelled"
-	Lost            RunStatus = "lost"
+	Queued                RunStatus = "queued"
+	Running               RunStatus = "running"
+	CompletedWithRefusals RunStatus = "completed_with_refusals"
+	Succeeded             RunStatus = "succeeded"
+	Failed                RunStatus = "failed"
+	WaitingApproval       RunStatus = "waiting_approval"
+	Cancelled             RunStatus = "cancelled"
+	Lost                  RunStatus = "lost"
 )
 
 type ErrorCode string
@@ -77,6 +78,11 @@ const (
 	CodeRejected       ErrorCode = "approval_rejected"
 	CodeExpired        ErrorCode = "approval_expired"
 	CodePolicy         ErrorCode = "policy_changed"
+	CodeApprovalLimit  ErrorCode = "approval_limit"
+	CodeActionReplay   ErrorCode = "action_replay"
+	CodeRefused        ErrorCode = "action_refused"
+	CodeSandbox        ErrorCode = "sandbox_unavailable"
+	CodeTokenBudget    ErrorCode = "token_budget"
 	CodeApproval       ErrorCode = "approval_queue"
 	CodePinIntegrity   ErrorCode = "pin_integrity"
 	CodePromptMismatch ErrorCode = "prompt_mismatch"
@@ -131,13 +137,14 @@ var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.S
 	) STRICT`,
 	`CREATE TABLE scheduler_runs (
 		id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES scheduler_jobs(id) ON DELETE CASCADE,
-		status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','failed','waiting_approval','cancelled','lost')),
+		status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','completed_with_refusals','failed','waiting_approval','cancelled','lost')),
 		queued_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, approval_id TEXT,
 		summary TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0,
 		output_tokens INTEGER NOT NULL DEFAULT 0, cached_input_tokens INTEGER NOT NULL DEFAULT 0,
 		steps INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0,
 		error_code TEXT NOT NULL DEFAULT '' CHECK(error_code IN ('','execution','panic','timeout','cancelled',
-			'lease_lost','approval_rejected','approval_expired','policy_changed','approval_queue'))
+			'lease_lost','approval_rejected','approval_expired','policy_changed','approval_queue','approval_limit','action_replay','action_refused','sandbox_unavailable','token_budget')),
+		had_refusal INTEGER NOT NULL DEFAULT 0 CHECK(had_refusal IN (0,1))
 	) STRICT`,
 	`CREATE UNIQUE INDEX scheduler_active_run ON scheduler_runs(job_id)
 		WHERE status IN ('queued','running','waiting_approval')`,
@@ -146,7 +153,7 @@ var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.S
 		id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES scheduler_runs(id) ON DELETE CASCADE,
 		request TEXT NOT NULL, expires_at INTEGER NOT NULL, policy_hash TEXT NOT NULL, card_mac TEXT NOT NULL, request_mac TEXT NOT NULL,
 		state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','approved','rejected','expired','invalid')),
-		grant_id TEXT, grant_until INTEGER, grant_mac TEXT
+		grant_id TEXT UNIQUE, grant_until INTEGER, grant_mac TEXT
 	) STRICT`,
 	`CREATE UNIQUE INDEX scheduler_pending_approval ON scheduler_approvals(run_id) WHERE state='pending'`,
 ), state.SQL(
@@ -174,6 +181,11 @@ var migration = state.Migration{Domain: "scheduler", Steps: []state.Step{state.S
 	`CREATE INDEX scheduler_probe_budget ON scheduler_runs(job_id,llm_window) WHERE llm_window IS NOT NULL`,
 	`CREATE INDEX scheduler_probe_history ON scheduler_runs(job_id,probe_at DESC) WHERE probe_at IS NOT NULL`,
 ), state.SQL(
+	`CREATE TABLE scheduler_actions (
+		run_id TEXT NOT NULL REFERENCES scheduler_runs(id) ON DELETE CASCADE,
+		action_key TEXT NOT NULL, grant_id TEXT NOT NULL UNIQUE REFERENCES scheduler_approvals(grant_id) ON DELETE CASCADE,
+		result BLOB, result_mac TEXT, PRIMARY KEY(run_id,action_key)
+	) STRICT`,
 	`CREATE TABLE scheduler_daemons (
 		token TEXT PRIMARY KEY, host TEXT NOT NULL, pid INTEGER NOT NULL, started_at INTEGER NOT NULL,
 		heartbeat_at INTEGER NOT NULL, alive_until INTEGER NOT NULL

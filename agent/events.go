@@ -70,11 +70,12 @@ type ToolEvent struct {
 	Status ToolStatus
 	// Detail explains a non-OK status (for ToolFailed, the tool's
 	// FailDetail such as "exit status 1").
-	Detail    string
-	Bytes     int
-	Lines     int
-	Truncated bool
-	Taint     string
+	Detail      string
+	Bytes       int
+	Lines       int
+	Truncated   bool
+	Taint       string
+	approvalErr error
 }
 
 // ApprovalEvent is an approval request and, once decided, its decision.

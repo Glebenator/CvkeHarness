@@ -36,13 +36,17 @@ func (n Notification) MarshalJSON() ([]byte, error) {
 		switch n.status {
 		case Failed:
 			switch n.reason {
-			case CodeExecution, CodePanic, CodeTimeout, CodeApproval, CodePinIntegrity, CodePromptMismatch, CodePinPolicy:
+			case CodeExecution, CodePanic, CodeTimeout, CodeApproval, CodePinIntegrity, CodePromptMismatch, CodePinPolicy, CodeApprovalLimit, CodeActionReplay, CodeSandbox, CodeTokenBudget:
 			default:
 				return nil, errors.New("invalid failed notification reason")
 			}
 		case notificationBreakerOpen:
 			if n.reason != CodeBreakerOpen {
 				return nil, errors.New("invalid breaker notification reason")
+			}
+		case CompletedWithRefusals:
+			if n.reason != CodeRefused && n.reason != CodeRejected {
+				return nil, errors.New("invalid action refusal notification reason")
 			}
 		case WaitingApproval:
 			if n.reason != codeApprovalRequired {

@@ -26,6 +26,7 @@ var (
 )
 
 type Approval struct {
+	JobName                           string           `json:"job_name"`
 	JobID                             string           `json:"job_id"`
 	RunID                             string           `json:"run_id"`
 	Request                           approval.Request `json:"request"`
@@ -40,7 +41,7 @@ type Approval struct {
 // flag the drift before asking the operator.
 func (a Approval) PolicyHash() string { return a.policy }
 
-const approvalColumns = `j.id,r.id,a.id,a.request,a.expires_at,a.policy_hash,a.card_mac,a.request_mac,
+const approvalColumns = `j.name,j.id,r.id,a.id,a.request,a.expires_at,a.policy_hash,a.card_mac,a.request_mac,
 	coalesce(a.grant_id,''),coalesce(a.grant_until,0),coalesce(a.grant_mac,'')`
 const approvalJoin = ` FROM scheduler_approvals a JOIN scheduler_runs r ON r.id=a.run_id AND r.approval_id=a.id
 	JOIN scheduler_jobs j ON j.id=r.job_id `
@@ -48,7 +49,7 @@ const approvalJoin = ` FROM scheduler_approvals a JOIN scheduler_runs r ON r.id=
 func scanApproval(row scanner) (Approval, error) {
 	var a Approval
 	var id string
-	err := row.Scan(&a.JobID, &a.RunID, &id, &a.body, &a.expires, &a.policy, &a.cardMAC, &a.requestMAC,
+	err := row.Scan(&a.JobName, &a.JobID, &a.RunID, &id, &a.body, &a.expires, &a.policy, &a.cardMAC, &a.requestMAC,
 		&a.grantID, &a.grantUntil, &a.grantMAC)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
@@ -239,8 +240,12 @@ func finishApproval(ctx context.Context, tx *state.Tx, a Approval, now int64, st
 		status, a.Request.ID)); err != nil {
 		return err
 	}
-	return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status='cancelled',ended_at=?,summary=?,error_code=?
-		WHERE id=? AND status='waiting_approval'`, now, summary, string(code), a.RunID))
+	runStatus := Cancelled
+	if code == CodeRejected {
+		runStatus = CompletedWithRefusals
+	}
+	return one(tx.Exec(ctx, `UPDATE scheduler_runs SET status=?,ended_at=?,summary=?,error_code=?
+		WHERE id=? AND status='waiting_approval'`, runStatus, now, summary, code, a.RunID))
 }
 
 func expireApprovals(ctx context.Context, tx *state.Tx, now int64) error {
@@ -277,6 +282,15 @@ func (a runAuthority) ConsumeGrant(ctx context.Context, scope authority.GrantSco
 	if id == "" {
 		return false, nil
 	}
+	var live bool
+	b := a.broker
+	err := b.store.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM scheduler_jobs j
+		JOIN scheduler_runs r ON r.job_id=j.id JOIN scheduler_approvals a ON a.run_id=r.id
+		WHERE j.id=? AND j.claimed_by=? AND j.lease_until>? AND r.id=? AND r.status='running'
+		AND a.grant_id=? AND a.state='approved')`, b.claim.Job.ID, b.claim.owner, b.store.now().UnixNano(), b.claim.RunID, id).Scan(&live)
+	if err != nil || !live {
+		return false, err
+	}
 	return authority.ConsumeDeferredGrant(ctx, a.Authority, a.bind(scope), id)
 }
 func (a runAuthority) RevokeGrant(ctx context.Context, id string) error {
@@ -291,21 +305,31 @@ func (a runAuthority) MintGrant(context.Context, authority.GrantScope, time.Dura
 	return authority.Grant{}, errors.New("scheduled grants require a queued operator decision")
 }
 
-// QueueBroker durably defers approvals and recognizes the single stored
-// approval on replay. Allocate one per execution, through NewBroker.
+// QueueBroker durably defers approvals and recognizes stored
+// approvals on replay. Allocate one per execution, through NewBroker.
 type QueueBroker struct {
 	store    *Store
 	claim    Claim
 	auth     authority.Authority
 	mu       sync.Mutex
-	used     bool
+	limit    int
 	selected string
 }
 
 // NewBroker returns the broker and the run-bound Authority to use for both
 // the agent and its tools.
+const DefaultApprovalsPerRun = 5
+
 func (s *Store) NewBroker(c Claim, auth authority.Authority) (*QueueBroker, authority.Authority) {
-	b := &QueueBroker{store: s, claim: c, auth: auth}
+	return s.NewBrokerWithLimit(c, auth, DefaultApprovalsPerRun)
+}
+
+// NewBrokerWithLimit sets the maximum number of granted approvals for a run.
+func (s *Store) NewBrokerWithLimit(c Claim, auth authority.Authority, limit int) (*QueueBroker, authority.Authority) {
+	if limit <= 0 {
+		limit = DefaultApprovalsPerRun
+	}
+	b := &QueueBroker{store: s, claim: c, auth: auth, limit: limit}
 	return b, runAuthority{Authority: auth, broker: b}
 }
 
@@ -332,9 +356,18 @@ func (b *QueueBroker) Decide(ctx context.Context, req approval.Request) (approva
 	if err != nil {
 		return dec, err
 	}
-	err = leaseResult(b.store.db.Exec(ctx, `INSERT INTO scheduler_approvals(id,run_id,request,expires_at,policy_hash,card_mac,request_mac)
-		SELECT ?,?,?,?,?,?,? FROM scheduler_jobs WHERE id=? AND claimed_by=? AND lease_until>?`,
-		req.ID, b.claim.RunID, a.body, a.expires, a.policy, a.cardMAC, a.requestMAC, b.claim.Job.ID, b.claim.owner, b.store.now().UnixNano()))
+	err = b.store.db.InTx(ctx, func(tx *state.Tx) error {
+		var approved int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM scheduler_approvals WHERE run_id=? AND state='approved'`, b.claim.RunID).Scan(&approved); err != nil {
+			return err
+		}
+		if approved >= b.limit {
+			return runRefusal{CodeApprovalLimit, "Run reached its operator approval limit. Inspect prior actions before using jobs run-now."}
+		}
+		return leaseResult(tx.Exec(ctx, `INSERT INTO scheduler_approvals(id,run_id,request,expires_at,policy_hash,card_mac,request_mac)
+			SELECT ?,?,?,?,?,?,? FROM scheduler_jobs WHERE id=? AND claimed_by=? AND lease_until>?`,
+			req.ID, b.claim.RunID, a.body, a.expires, a.policy, a.cardMAC, a.requestMAC, b.claim.Job.ID, b.claim.owner, b.store.now().UnixNano()))
+	})
 	if err == nil {
 		dec.Outcome = approval.Deferred
 	}
@@ -378,11 +411,23 @@ func maskValue(v any) any {
 func (b *QueueBroker) Resume(ctx context.Context, req approval.Request) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.used || b.claim.approvalID == "" {
-		return "", nil
+	b.selected = ""
+	values, err := cardFields(req.Card)
+	if err != nil {
+		return "", err
 	}
-	a, err := scanApproval(b.store.db.QueryRow(ctx, `SELECT `+approvalColumns+approvalJoin+
-		`WHERE a.id=? AND r.id=? AND j.id=? AND a.state='approved' AND r.status='running'`, b.claim.approvalID, b.claim.RunID, b.claim.Job.ID))
+	cardMAC, err := sign(ctx, b.auth, cardDomain, values)
+	if err != nil {
+		return "", err
+	}
+	a, err := scanApproval(b.store.db.QueryRow(ctx, `SELECT `+approvalColumns+`
+		FROM scheduler_approvals a JOIN scheduler_runs r ON r.id=a.run_id JOIN scheduler_jobs j ON j.id=r.job_id
+		WHERE r.id=? AND j.id=? AND j.claimed_by=? AND j.lease_until>? AND r.status='running'
+		AND a.state='approved' AND a.grant_until>? AND a.policy_hash=? AND a.card_mac=?
+		AND json_extract(a.request,'$.grant_digest')=?
+		AND NOT EXISTS (SELECT 1 FROM scheduler_actions x WHERE x.grant_id=a.grant_id)
+		ORDER BY a.grant_until DESC LIMIT 1`, b.claim.RunID, b.claim.Job.ID, b.claim.owner, b.store.now().UnixNano(),
+		b.store.now().UnixNano(), b.auth.Policy().Hash, cardMAC, req.GrantDigest))
 	if errors.Is(err, ErrNotFound) {
 		return "", nil
 	}
@@ -395,20 +440,6 @@ func (b *QueueBroker) Resume(ctx context.Context, req approval.Request) (string,
 	if err := verify(ctx, b.auth, receiptDomain, a.grantFields(), a.grantMAC); err != nil {
 		return "", err
 	}
-	if a.grantUntil <= b.store.now().UnixNano() || a.policy != b.auth.Policy().Hash || a.Request.GrantDigest != req.GrantDigest {
-		return "", nil
-	}
-	values, err := cardFields(req.Card)
-	if err != nil {
-		return "", err
-	}
-	err = verify(ctx, b.auth, cardDomain, values, a.cardMAC)
-	if errors.Is(err, errInvalidApproval) {
-		return "", nil
-	}
-	b.used = err == nil
-	if b.used {
-		b.selected = a.grantID
-	}
-	return b.selected, err
+	b.selected = a.grantID
+	return b.selected, nil
 }

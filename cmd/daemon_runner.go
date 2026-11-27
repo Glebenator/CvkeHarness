@@ -49,6 +49,7 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 			return scheduler.Result{}, err
 		}
 		var observation *probeObservation
+		var refused bool
 		if claim.Job.ProbeSpec != nil {
 			if claim.Job.Probe == nil {
 				return scheduler.Result{}, scheduler.PinsIntegrityFailed.Refusal()
@@ -73,8 +74,16 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 		}
 		s, err := openAgentSession(ctx, cfg, sessionOptions{
 			store: db, workDir: workDir, unattended: true, pinnedTools: names,
+			observer: agent.ObserverFunc(func(event agent.Event) {
+				if event.Kind == agent.EventToolFinished {
+					switch event.Tool.Status {
+					case agent.ToolDenied, agent.ToolRefused, agent.ToolRejected:
+						refused = true
+					}
+				}
+			}),
 			bindQueue: func(auth authority.Authority) (*scheduler.QueueBroker, authority.Authority) {
-				return store.NewBroker(claim, auth)
+				return store.NewBrokerWithLimit(claim, auth, cfg.Scheduler.ApprovalsPerRun)
 			},
 		})
 		if err != nil {
@@ -98,19 +107,23 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 				notice(msg)
 			}
 		}
-		out = scheduler.Result{Summary: result.Text, Usage: scheduler.Usage{
+		out = scheduler.Result{Summary: result.Text, Refused: refused, Usage: scheduler.Usage{
 			InputTokens: result.Usage.InputTokens, OutputTokens: result.Usage.OutputTokens,
 			CachedInputTokens: result.Usage.CachedInputTokens, Steps: result.Steps, ToolCalls: result.ToolCalls,
 		}}
 		if errors.Is(err, agent.ErrApprovalDeferred) {
 			// Completion publishes the staged card. If staging failed the
 			// same sentinel records a queue failure instead.
-			return out, scheduler.ErrApprovalQueue
+			return out, errors.Join(scheduler.ErrApprovalQueue, err)
 		}
 		if errors.Is(err, agent.ErrProbeActionDenied) {
 			return out, errors.New("Denied an action in an unattended run carrying untrusted probe output. Use cvkeharness run in a terminal to request the action interactively.")
 		}
 		if err != nil {
+			// Preserve scheduler's closed reasons from the replay journal.
+			if scheduler.IsRunRefusal(err) {
+				return out, err
+			}
 			return out, turnError(err, agent.DefaultMaxSteps)
 		}
 		return out, nil

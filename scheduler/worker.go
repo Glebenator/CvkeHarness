@@ -21,7 +21,6 @@ type Claim struct {
 	Job          Job
 	RunID        string
 	owner        string
-	approvalID   string
 	notify       func(Notification)
 	pinAuthority authority.Authority
 }
@@ -38,14 +37,14 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 		if err := expireApprovals(ctx, tx, now.UnixNano()); err != nil {
 			return err
 		}
-		var id, runID, status, approvalID string
-		err := tx.QueryRow(ctx, `SELECT j.id,coalesce(r.id,''),coalesce(r.status,''),coalesce(r.approval_id,'')
+		var id, runID, status string
+		err := tx.QueryRow(ctx, `SELECT j.id,coalesce(r.id,''),coalesce(r.status,'')
 			FROM scheduler_jobs j LEFT JOIN scheduler_runs r ON r.job_id=j.id
 			AND r.status IN ('queued','running','waiting_approval')
 			WHERE (j.lease_until<=? AND r.status='running') OR (j.enabled=1 AND j.pause_reason IS NULL AND j.claimed_by IS NULL
 				AND (r.status='queued' OR (r.id IS NULL AND j.next_run_at<=?)))
 			ORDER BY CASE WHEN r.status IS NULL THEN j.next_run_at ELSE r.queued_at END,j.id LIMIT 1`,
-			now.UnixNano(), now.UnixNano()).Scan(&id, &runID, &status, &approvalID)
+			now.UnixNano(), now.UnixNano()).Scan(&id, &runID, &status)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -105,7 +104,7 @@ func (s *Store) claimWithEvents(ctx context.Context, owner string, lease time.Du
 			ended_at=NULL,summary='',error_code='',refusal_code=NULL,breaker_skipped=0 WHERE id=? AND status='queued'`, now.UnixNano(), runID)); err != nil {
 			return err
 		}
-		claim = &Claim{Job: job, RunID: runID, owner: owner, approvalID: approvalID, notify: notify}
+		claim = &Claim{Job: job, RunID: runID, owner: owner, notify: notify}
 		return nil
 	})
 	if err == nil && notify != nil && event.status != "" {
@@ -163,6 +162,7 @@ func (s *Store) renew(ctx context.Context, c Claim, lease time.Duration) error {
 // Result contains bounded-history inputs from a runner.
 type Result struct {
 	Summary     string
+	Refused     bool
 	Usage       Usage
 	ProbeLimits BreakerLimits
 }
@@ -204,12 +204,21 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if pending.Valid && r.status != Cancelled && r.code != CodePanic && r.code != CodeTimeout &&
-			r.code != CodePinIntegrity && r.code != CodePromptMismatch && r.code != CodePinPolicy && r.code != CodeBreakerOpen {
+		if pending.Valid && (r.status == Succeeded || (r.status == Failed && (r.code == CodeApproval || r.code == CodeNone))) {
 			r.status, r.code, r.Summary = WaitingApproval, CodeNone, "Operator approval required. See jobs approvals."
 		} else if pending.Valid {
 			if _, err := tx.Exec(ctx, `UPDATE scheduler_approvals SET state='invalid' WHERE id=?`, pending.String); err != nil {
 				return err
+			}
+		}
+		if r.status == Succeeded {
+			var refused bool
+			if err := tx.QueryRow(ctx, `SELECT had_refusal FROM scheduler_runs WHERE id=?`, c.RunID).Scan(&refused); err != nil {
+				return err
+			}
+			if refused || r.Refused {
+				r.status, r.code = CompletedWithRefusals, CodeRefused
+				r.Summary = "One or more actions were refused. " + r.Summary
 			}
 		}
 		u := r.Usage
@@ -224,7 +233,7 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 				}
 			}
 		}
-		if (r.status == Failed && r.code != CodeBreakerOpen) || r.status == WaitingApproval {
+		if (r.status == Failed && r.code != CodeBreakerOpen) || r.status == WaitingApproval || r.status == CompletedWithRefusals {
 			reason := r.code
 			if r.status == WaitingApproval {
 				reason = codeApprovalRequired
@@ -237,10 +246,10 @@ func (s *Store) complete(ctx context.Context, c Claim, r execution) error {
 		}
 		if err := one(tx.Exec(ctx, `UPDATE scheduler_runs SET status=?,ended_at=?,summary=?,error_code=?,refusal_code=?,breaker_skipped=?,
 			input_tokens=input_tokens+?,output_tokens=output_tokens+?,cached_input_tokens=cached_input_tokens+?,
-			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id),
+			steps=steps+?,tool_calls=tool_calls+?,approval_id=coalesce(?,approval_id),had_refusal=max(had_refusal,?),
 			llm_tokens=llm_tokens+CASE WHEN llm_window IS NULL THEN 0 ELSE ? END
 			WHERE id=? AND status='running'`, string(r.status), now, boundSummary(r.Summary), string(code), refusal, skipped,
-			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, max(0, u.InputTokens)+max(0, u.OutputTokens), c.RunID)); err != nil {
+			u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.Steps, u.ToolCalls, pending, r.Refused, max(0, u.InputTokens)+max(0, u.OutputTokens), c.RunID)); err != nil {
 			return err
 		}
 		if r.ProbeLimits.RunsPerHour == 0 || u.InputTokens+u.OutputTokens <= 0 {

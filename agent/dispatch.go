@@ -85,6 +85,21 @@ func (a *Agent) dispatch(ctx context.Context, call provider.ToolCall) (string, e
 	}
 	display := describeArgs(args)
 	ev.Summary = oneLine(display, 200)
+	if journal, ok := a.opts.Broker.(approvedActionJournal); ok {
+		key, err := a.approvedActionKey(ctx, tool.Name(), args)
+		if err == nil {
+			var content string
+			var replayed bool
+			content, replayed, err = a.replayApprovedAction(ctx, journal, key, ev)
+			if replayed {
+				return content, nil
+			}
+		}
+		if err != nil {
+			a.emitTool(EventToolStarted, ev)
+			return a.finish(ev, ToolError, "could not verify the approved action result"), err
+		}
+	}
 	if sh, ok := tool.(shellContract); ok {
 		return a.dispatchShell(ctx, tool, sh, args, display, ev)
 	}
@@ -150,7 +165,7 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	}
 	digest, status, detail, resumedID := a.approve(ctx, ev, display, card, scope, reason)
 	if status != ToolOK {
-		return a.finish(ev, status, detail), a.stopForApproval(status)
+		return a.finish(ev, status, detail), a.stopForApproval(ev, status)
 	}
 	// Derive the action again before anything is minted: if what the
 	// effects describe changed while the operator decided, the approval
@@ -180,7 +195,7 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	}
 	// The marker tells tools that gate their own unconfined steps on an
 	// approval (log_inspect, service_inspect) that this call was approved.
-	return a.runTool(tools.WithGrantRequired(runCtx()), tool, args, ev)
+	return a.runApprovedAction(tools.WithGrantRequired(runCtx()), tool, args, ev, grant.ID)
 }
 
 // dispatchShell follows tools.ShellTool's contract: Preflight, then either
@@ -236,7 +251,7 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 		review.Card.Operation = nil
 		digest, status, detail, resumedID := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason)
 		if status != ToolOK {
-			return a.finish(ev, status, detail), a.stopForApproval(status)
+			return a.finish(ev, status, detail), a.stopForApproval(ev, status)
 		}
 		fresh, err := sh.Preflight(args)
 		if err != nil {
@@ -253,6 +268,11 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 		grant, err := a.approvedGrant(ctx, review.Scope, digest, resumedID)
 		if err != nil {
 			return a.finish(ev, ToolError, err.Error()), nil
+		}
+		if _, queued := a.opts.Broker.(approvedActionJournal); queued {
+			content, stop := a.runApprovedAction(tools.WithGrantRequired(ctx), tool, args, ev, grant.ID)
+			a.revoke(ctx, grant.ID)
+			return content, stop
 		}
 		res, err := a.execute(tools.WithGrantRequired(ctx), tool, args)
 		// A no-op when Run consumed it; otherwise the grant must not
@@ -417,6 +437,7 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	case ctx.Err() != nil || dec.Outcome == approval.Cancelled:
 		return digest, ToolCancelled, "the turn was cancelled while waiting for approval", ""
 	case a.opts.ResumeApproval != nil && err != nil:
+		ev.approvalErr = err
 		return digest, ToolDeferred, "could not queue the approval", ""
 	case dec.Outcome == approval.Deferred:
 		return digest, ToolDeferred, "this action requires operator approval and no operator is present", ""
@@ -437,12 +458,12 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	return digest, ToolOK, "", ""
 }
 
-func (a *Agent) stopForApproval(status ToolStatus) error {
+func (a *Agent) stopForApproval(ev *ToolEvent, status ToolStatus) error {
 	switch {
 	case status == ToolCancelled:
 		return approval.ErrOperatorCancelled
 	case a.opts.ResumeApproval != nil && status == ToolDeferred:
-		return ErrApprovalDeferred
+		return errors.Join(ErrApprovalDeferred, ev.approvalErr)
 	}
 	return nil
 }
@@ -603,9 +624,7 @@ func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res t
 		body := "error: the tool crashed; its outcome is unknown. Do not retry it; tell the user what was attempted and that its effect must be checked."
 		return wrapResult(name, ToolCrashed, "", false, body), ErrToolCrashed
 	}
-	if res.Taint != "" && a.taint.add(res.Taint, a.opts.Now()) {
-		a.emit(Event{Kind: EventNotice, Text: oneLine(taintNotice(res.Taint, a.opts.TaintLock != nil), 300)})
-	}
+	a.recordTaint(res.Taint)
 	out, cut := boundOutput(res.Output, a.opts.MaxOutputBytes)
 	ev.Bytes, ev.Lines, ev.Truncated = len(out), countLines(out), cut || res.Truncated
 	ev.Taint = oneLine(res.Taint, 256)
@@ -639,6 +658,12 @@ func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res t
 	ev.Status = status
 	a.emitTool(EventToolFinished, ev)
 	return wrapResult(name, status, res.Taint, ev.Truncated, out), nil
+}
+
+func (a *Agent) recordTaint(label string) {
+	if label != "" && a.taint.add(label, a.opts.Now()) {
+		a.emit(Event{Kind: EventNotice, Text: oneLine(taintNotice(label, a.opts.TaintLock != nil), 300)})
+	}
 }
 
 func countLines(s string) int {

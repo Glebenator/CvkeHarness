@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"strconv"
 	"text/tabwriter"
 	"time"
 
@@ -303,6 +302,7 @@ func showJob(c *cobra.Command, db *state.Store, s *scheduler.Store, args []strin
 	}
 	printJobProbe(c, j)
 	if j.LastRun != nil {
+		fmt.Fprintln(out, "Last run status:", j.LastRun.Status)
 		fmt.Fprintln(out, "Last run summary:", safeLine(j.LastRun.Summary))
 	}
 	return nil
@@ -348,10 +348,10 @@ func listJobApprovals(c *cobra.Command, _ *state.Store, s *scheduler.Store, _ []
 		fmt.Fprintln(out, "No pending approvals.")
 		return nil
 	}
-	t := jobTable(out, "APPROVAL", "JOB", "TIER", "EXPIRES (UTC)", "ACTION", "REASON")
+	t := jobTable(out, "APPROVAL", "JOB", "TIER", "EXPIRES (UTC)", "ACTION")
 	for _, a := range pending {
 		r := a.Request
-		t.row(r.ID, a.JobID, strconv.Itoa(int(approval.EffectiveTier(r.Card))), jobTime(&r.ExpiresAt), r.Card.Summary, r.Reason)
+		t.row(r.ID, a.JobName, fmt.Sprintf("Tier %d", approval.EffectiveTier(r.Card)), jobTime(&r.ExpiresAt), r.Card.Summary)
 	}
 	if err := t.Flush(); err != nil {
 		return err
@@ -423,9 +423,9 @@ func approvalAction(name, help string, reject bool) *cobra.Command {
 			return fmt.Errorf("record decision: %w; check jobs approvals and jobs runs", err)
 		}
 		if decision.Outcome == approval.Approved {
-			fmt.Fprintln(c.OutOrStdout(), "Approved once. Run queued:", safeLine(review.RunID))
+			fmt.Fprintln(c.OutOrStdout(), "Approved this action once. The scheduler will restart the job from its prompt.")
 		} else {
-			fmt.Fprintln(c.OutOrStdout(), "Rejected. Run cancelled:", safeLine(review.RunID))
+			fmt.Fprintln(c.OutOrStdout(), "Rejected. Run completed with refusals:", safeLine(review.RunID))
 		}
 		return nil
 	}}
