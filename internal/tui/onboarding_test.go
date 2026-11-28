@@ -266,7 +266,7 @@ func TestOnboardingBackNavigationPreservesStateAndCancelWritesNothing(t *testing
 
 	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 4; i++ {
 		sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 	}
 	sendRunes(s, "https://gateway.example.com/v1")

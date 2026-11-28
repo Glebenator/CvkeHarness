@@ -72,6 +72,8 @@ type Options struct {
 	Resolver      *config.Resolver
 	TCPProbe      func(addr string) bool
 	NoResolve     bool
+	LookupEnv     func(string) (string, bool)
+	Now           func() time.Time
 }
 
 func Run(ctx context.Context, opts Options) Report {
@@ -195,6 +197,14 @@ func Run(ctx context.Context, opts Options) Report {
 	checkSecurityPolicy(add, cfg, skipped)
 
 	checkSecrets(ctx, add, cfg, resolver, skipped, opts.NoResolve)
+	lookupEnv, now := opts.LookupEnv, time.Now()
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if opts.Now != nil {
+		now = opts.Now()
+	}
+	checkCodexLogin(add, cfg, lookupEnv, homeDir, now, opts.NoResolve)
 
 	add(checkTrustedPath(goos, lookPath, trustedPath))
 

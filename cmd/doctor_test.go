@@ -836,9 +836,10 @@ models:
     connection: main
     model: fixture
 `, 0o700, 0o600)
-	code, out, errOut = runRootCmd(t, "doctor", "--no-resolve")
-	if code != 1 || !strings.Contains(out, `connections.main.provider: unsupported provider "codex"`) {
-		t.Fatalf("codex config returned %d\n%s\n%s", code, out, errOut)
+	t.Setenv("CODEX_HOME", "")
+	code, out, errOut = runRootCmd(t, "doctor", "--no-resolve=false")
+	if code != 1 || !strings.Contains(out, "[FAIL] Codex CLI login") || !strings.Contains(out, "`codex login`") {
+		t.Fatalf("codex config without a login returned %d\n%s\n%s", code, out, errOut)
 	}
 }
 

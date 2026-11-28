@@ -46,14 +46,15 @@ type OnboardingOptions struct {
 
 type providerPreset struct {
 	ID, Label, DefaultEnv, DefaultURL, HintModel, Description string
-	Local                                                     bool
+	Local, Login                                              bool
 }
 
 var providerPresets = []providerPreset{
-	{"openai", "OpenAI / OpenAI-compatible", "OPENAI_API_KEY", "", "gpt-4o", "OpenAI API or any OpenAI-compatible endpoint.", false},
-	{"openrouter", "OpenRouter", "OPENROUTER_API_KEY", "", "anthropic/claude-sonnet-4.6", "Access multiple model providers through one key.", false},
-	{"lmstudio", "LM Studio (local)", "LMSTUDIO_API_KEY", "http://localhost:1234/v1", "local-model", "Local OpenAI-compatible server (no cloud key needed).", true},
-	{"anthropic", "Anthropic", "ANTHROPIC_API_KEY", "", "claude-sonnet-4-20250514", "Direct Anthropic Claude API.", false},
+	{"openai", "OpenAI / OpenAI-compatible", "OPENAI_API_KEY", "", "gpt-4o", "OpenAI API or any OpenAI-compatible endpoint.", false, false},
+	{"openrouter", "OpenRouter", "OPENROUTER_API_KEY", "", "anthropic/claude-sonnet-4.6", "Access multiple model providers through one key.", false, false},
+	{"lmstudio", "LM Studio (local)", "LMSTUDIO_API_KEY", "http://localhost:1234/v1", "local-model", "Local OpenAI-compatible server (no cloud key needed).", true, false},
+	{"anthropic", "Anthropic", "ANTHROPIC_API_KEY", "", "claude-sonnet-4-20250514", "Direct Anthropic Claude API.", false, false},
+	{config.ProviderCodex, "ChatGPT subscription (Codex CLI login)", "", "", "gpt-6.2-sol", "Uses the Codex CLI's Sign in with ChatGPT login; no API key.", false, true},
 }
 
 type (
@@ -73,6 +74,7 @@ const (
 	refFile
 	refKeychain
 	refNone
+	refLogin
 )
 
 const (
@@ -152,7 +154,7 @@ func (v *OnboardingView) Title() string { return "Setup" }
 func (v *OnboardingView) Badge() string { return "" }
 func (v *OnboardingView) Init() tea.Cmd { return nil }
 func (v *OnboardingView) CapturesInput() bool {
-	return (v.step == stepProvider && v.provFocus == len(providerPresets)) || (v.step == stepSecretRef && v.refKind != refNone) || v.step == stepModels
+	return (v.step == stepProvider && v.provFocus == len(providerPresets)) || (v.step == stepSecretRef && v.refKind != refNone && v.refKind != refLogin) || v.step == stepModels
 }
 
 func (v *OnboardingView) Hints() []KeyHint {
@@ -251,9 +253,7 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 					return v, nil
 				}
 			}
-			if !v.preset().Local && v.refKind == refNone {
-				v.refKind = refEnv
-			}
+			v.alignRefKind()
 			if v.preset().Local && v.refKind == refEnv && !v.envEdited {
 				v.refKind = refNone
 			}
@@ -343,6 +343,13 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 
 func (v *OnboardingView) preset() providerPreset { return providerPresets[v.provIdx] }
 
+func (v *OnboardingView) modelHint() string {
+	if v.preset().Login {
+		return "e.g. " + v.preset().HintModel + "; which models work depends on your subscription"
+	}
+	return "e.g. " + v.preset().HintModel
+}
+
 func (v *OnboardingView) selectProvider(i int) {
 	if i == v.provIdx {
 		return
@@ -354,11 +361,26 @@ func (v *OnboardingView) selectProvider(i int) {
 	if !v.baseEdited {
 		v.baseURL = v.preset().DefaultURL
 	}
-	if !v.preset().Local && v.refKind == refNone {
+	v.alignRefKind()
+}
+
+func (v *OnboardingView) alignRefKind() {
+	switch p := v.preset(); {
+	case p.Login:
+		v.refKind = refLogin
+	case v.refKind == refLogin, !p.Local && v.refKind == refNone:
 		v.refKind = refEnv
 	}
 }
+
+func (v *OnboardingView) codexStatus() config.CodexLoginStatus {
+	return config.CheckCodexLogin(v.lookupEnv, operatorHome(v.opts.HomeDir), v.nowFn())
+}
+
 func (v *OnboardingView) refChoices() []refChoice {
+	if v.preset().Login {
+		return []refChoice{refLogin}
+	}
 	var out []refChoice
 	if v.preset().Local {
 		out = append(out, refNone)
@@ -372,6 +394,11 @@ func (v *OnboardingView) refChoices() []refChoice {
 
 func (v *OnboardingView) buildSecretRef() (config.SecretRef, error) {
 	switch v.refKind {
+	case refLogin:
+		if !v.preset().Login {
+			return "", errors.New("choose an env://, file://, or keychain:// reference for this provider")
+		}
+		return "", nil
 	case refNone:
 		if !v.preset().Local {
 			return "", errors.New("choose an env://, file://, or keychain:// reference for this provider")
@@ -441,7 +468,7 @@ func (v *OnboardingView) BuildConfig() (*config.Config, error) {
 }
 
 func (v *OnboardingView) evalDoctor(dir, home string) doctor.Report {
-	noResolve := v.refKind != refEnv && v.refKind != refFile
+	noResolve := v.refKind != refEnv && v.refKind != refFile && v.refKind != refLogin
 	if v.opts.RunDoctor != nil {
 		return v.opts.RunDoctor(v.ctx, noResolve)
 	}
@@ -558,6 +585,23 @@ func (v *OnboardingView) View(width, height int) string {
 		}
 		rows = append(rows, "", " "+st.Render(clipDisplay(selPtr(foc)+"Base URL for "+v.preset().Label+" (optional): "+val, w)))
 	case stepSecretRef:
+		if v.preset().Login {
+			rows = head(2, "Your ChatGPT sign-in", "CvkeHarness reads the Codex CLI login when it calls the model. It never copies, stores or refreshes it.")
+			st := v.codexStatus()
+			style, label := v.theme.OK, "Ready: "
+			switch {
+			case !st.OK:
+				style, label = v.theme.WarnBold, "Not ready: "
+			case st.Soon:
+				style, label = v.theme.WarnBold, "Expiring soon: "
+			}
+			rows = append(rows, wrapRows(" ", style, label+SafeLine(st.Message), w)...)
+			if st.NextStep != "" {
+				rows = append(rows, wrapRows(" ", v.theme.Body, "Next: "+SafeLine(st.NextStep), w)...)
+			}
+			rows = append(rows, "", " "+v.theme.Muted.Render(clipDisplay("Press Enter to continue; you can sign in later and rerun cvkeharness doctor.", w)))
+			break
+		}
 		rows = head(2, "Where your API key lives", "CvkeHarness never stores raw API keys in config.yaml. Point to an environment variable, a 0600 file, or Keychain.")
 		for _, c := range v.refChoices() {
 			sel, st, line := c == v.refKind, v.theme.Body, ""
@@ -602,7 +646,7 @@ func (v *OnboardingView) View(width, height int) string {
 		rows = append(rows, "", " "+v.theme.Muted.Render(clipDisplay(hint, w)))
 	case stepModels:
 		rows = head(3, "Choose Primary and Fast/Advisor models", "Primary runs the agent loop. Fast is optional — used for quick tasks and approval advice; leave empty to use the Primary.")
-		for i, f := range [2][3]string{{"Primary model (required)", v.primaryModel, "e.g. " + v.preset().HintModel}, {"Fast / Advisor model (optional)", v.fastModel, "leave empty to use Primary"}} {
+		for i, f := range [2][3]string{{"Primary model (required)", v.primaryModel, v.modelHint()}, {"Fast / Advisor model (optional)", v.fastModel, "leave empty to use Primary"}} {
 			sel, st, disp := v.modelField == i, v.theme.Body, fallback(SafeLine(f[1]), "("+f[2]+")")
 			if sel {
 				st, disp = v.theme.Selected, SafeLine(f[1])+"_"
