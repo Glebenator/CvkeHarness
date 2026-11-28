@@ -167,6 +167,8 @@ If cleanup fails while publishing `authority.key`, an owner-only key staging fil
     *Mitigation:* Use `minimal` only on disposable machines and labs; pin `approval.allowed_changes: ask` (or pick `less_strict`) anywhere you cannot rebuild, and review `tool.ran_unapproved` audit events.
 22. **Windows prompt dump file permissions:** `--prompt-dump` relies on the directory ACL and does not enforce owner-only access. A local writer who can change the destination can replace the file between the path check and open.
 23. **Homebrew versions:** Homebrew applies formula names without pinning their versions. CvkeHarness checks the installed keg versions and removals against the reviewed manifest after a successful command. It reports a verification failure or mismatch after the package state may already have changed.
+24. **ChatGPT subscription connections use an undocumented endpoint:** A `codex` connection signs in with the Codex CLI's ChatGPT login and calls an OpenAI endpoint that is not a documented public API. It can change or stop working without notice, and using it is subject to your agreement with OpenAI. CvkeHarness reads the access token from `~/.codex/auth.json` in its own process at request time, masks it in all output, and never stores, copies, or refreshes it; tools still cannot read `~/.codex`.
+    *Mitigation:* Use an API-key connection where you need a supported interface; keep `~/.codex/auth.json` owner-only.
 
 ## Reporting a vulnerability
 

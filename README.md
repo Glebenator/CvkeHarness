@@ -54,6 +54,8 @@ security:
   profile: reasonable
 ```
 
+Supported providers: `openai` (and OpenAI-compatible gateways), `openrouter`, `anthropic`, `lmstudio` (local, no key), and `codex`, which uses your ChatGPT subscription through the Codex CLI login instead of an API key (`provider: codex` with no `api_key`; run `codex login` first). See [docs/configuration.md](docs/configuration.md).
+
 Verify your sandbox, permissions, policy hash, and secret references:
 
 ```sh

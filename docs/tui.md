@@ -106,7 +106,7 @@ Displays the active configuration summary, policy hash, and live `cvkeharness do
 
 When `config.yaml` is missing, unreadable, or lacks `models.primary`, `cvkeharness tui` opens the 5-step setup wizard automatically (you can also launch it anytime with `w` in **4 Config**):
 
-1. **Provider:** choose `openai`, `anthropic`, `openrouter`, or `lmstudio` (plus optional `base_url`). `↑`/`↓` move the focus; `Space` selects the focused provider, and `Enter` selects it and continues. Moving down to the Base URL field keeps the selected provider, so an OpenAI-compatible gateway stays `openai`.
+1. **Provider:** choose `openai`, `anthropic`, `openrouter`, `lmstudio`, or ChatGPT subscription (`codex`, which uses the Codex CLI login and replaces the key step with a sign-in status) (plus optional `base_url`, not for `codex`). `↑`/`↓` move the focus; `Space` selects the focused provider, and `Enter` selects it and continues. Moving down to the Base URL field keeps the selected provider, so an OpenAI-compatible gateway stays `openai`.
 2. **Secret reference:** configure `env://`, `file://`, `exec://`, or `keychain://` (plaintext keys are rejected).
 3. **Models:** set `models.primary` and optional `models.fast`.
 4. **Security profile:** pick from the 5 profiles (`reasonable` default).

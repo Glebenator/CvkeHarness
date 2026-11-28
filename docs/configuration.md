@@ -25,9 +25,9 @@ cvkeharness config show   # Validate and print config with secrets masked
 | :--- | :--- | :--- | :--- |
 | `version` | int | *(required: `2`)* | Configuration schema version. Must be `2`. |
 | `connections.<id>.name` | string | *(optional)* | Human-readable display label for the connection. |
-| `connections.<id>.provider` | string | *(required)* | Provider driver: `openai`, `openrouter`, `anthropic`, or `lmstudio`. Any other value (including v1's `codex`) is refused when the config loads. |
+| `connections.<id>.provider` | string | *(required)* | Provider driver: `openai`, `openrouter`, `anthropic`, `lmstudio`, or `codex` (your ChatGPT subscription through the Codex CLI login; see below). Any other value is refused when the config loads. |
 | `connections.<id>.base_url` | string | Provider default | Optional API base URL override. Accepts `http://` or `https://` with a host and without embedded credentials. Defaults: OpenRouter `https://openrouter.ai/api/v1`, LM Studio `http://localhost:1234/v1`. |
-| `connections.<id>.api_key` | SecretRef | `""` | Credential reference (`env://`, `file://`, `exec://`, `keychain://`). Required to start an agent using `openai`, `openrouter`, or `anthropic`. Optional for `lmstudio`. |
+| `connections.<id>.api_key` | SecretRef | `""` | Credential reference (`env://`, `file://`, `exec://`, `keychain://`). Required to start an agent using `openai`, `openrouter`, or `anthropic`. Optional for `lmstudio`. Refused for `codex`. |
 | `models.primary.connection` | string | *(required for agent sessions)* | Key under `connections:` used by the main agent loop. |
 | `models.primary.model` | string | *(required for agent sessions)* | Provider model identifier for the main agent loop. |
 | `models.fast.connection` | string | `models.primary.connection` | Connection for the optional Fast model (used by `llm_advisor` approval notes). Set both Fast fields or omit the entire binding to inherit Primary. |
@@ -143,10 +143,33 @@ recovery:
   max_bytes: 16777216
 ```
 
+## ChatGPT subscription (`provider: codex`)
+
+A `codex` connection uses your ChatGPT subscription instead of an API key:
+
+```yaml
+connections:
+  chatgpt:
+    provider: codex
+models:
+  primary:
+    connection: chatgpt
+    model: gpt-6.2-sol
+```
+
+- Sign in once with the Codex CLI: run `codex login` and choose **Sign in with ChatGPT**.
+- CvkeHarness reads the login from `$CODEX_HOME/auth.json`, or `~/.codex/auth.json` when `CODEX_HOME` is unset, each time it calls the model. The file must be a regular file you own with mode `0600` or `0400`. `CODEX_HOME` must be an absolute path to a directory named `.codex`.
+- The connection takes no `api_key` and no `base_url`; both are refused.
+- CvkeHarness never copies, stores, or refreshes the login. When the access token expires, run `codex` once so the Codex CLI refreshes it.
+- Which model IDs work depends on your subscription; the ID above is an example.
+- Not available on Windows.
+- `cvkeharness doctor` reports whether the login is present, in ChatGPT mode, and when it expires.
+
 ## Troubleshooting
 
 - **`inline plaintext secret is not allowed`:** Move the key into an environment variable (`env://VAR`) or a `0600` file (`file:///abs/path`).
 - **`field ... not found in type`:** v2 rejects unknown YAML keys. Remove v1 keys (such as `llm_judge`, `reuse_this_session`, or old nested model blocks) and check the table above.
 - **Permission errors on Unix:** Set the config directory to `0700`, `config.yaml` to `0600`, and ordinary secret files to `0600` or `0400`. Check the ownership and permissions of their ancestor directories.
-- **`unsupported provider "codex"` or `unknown YAML field auth_file`:** v2 has no `codex` connection kind and no `auth_file` field; switch `connections.<id>.provider` to `openai`, `anthropic`, `openrouter`, or `lmstudio` and remove `auth_file`.
+- **`unknown YAML field auth_file`:** a `codex` connection has no `auth_file` field; remove it. The login is always read from `$CODEX_HOME/auth.json` or `~/.codex/auth.json`.
+- **`run codex login`:** the Codex CLI login is missing, expired, in API-key mode, or was rejected. Run `codex login` and choose Sign in with ChatGPT (or run `codex` once to let it refresh), then retry. `cvkeharness doctor` shows the login's state.
 - **Inspecting without running helpers:** Run `cvkeharness doctor --no-resolve` to check config structure and file permissions without executing `exec://` or `keychain://` helpers.
