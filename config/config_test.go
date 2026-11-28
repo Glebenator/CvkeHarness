@@ -486,7 +486,8 @@ func TestCheckReady(t *testing.T) {
 		{"unknown connection", func(c *Config) { c.Models.Primary.Connection = "unknown" }, "models.primary.connection"},
 		{"missing key", func(c *Config) { c.Connections["main"] = Connection{Provider: "openai"} }, "connections.main.api_key"},
 		{"malformed key", func(c *Config) { c.Connections["main"] = Connection{Provider: "openai", APIKey: "env://"} }, "connections.main.api_key"},
-		{"codex", func(c *Config) { c.Connections["main"] = Connection{Provider: "codex"} }, `connections.main.provider: unsupported provider "codex"`},
+		{"codex login", func(c *Config) { c.Connections["main"] = Connection{Provider: "codex"} }, ""},
+		{"codex with key", func(c *Config) { c.Connections["main"] = Connection{Provider: "codex", APIKey: "env://OPENAI_API_KEY"} }, "connections.main.api_key"},
 		{"unknown kind", func(c *Config) { c.Connections["main"] = Connection{Provider: "other"} }, "connections.main.provider"},
 		{"fast missing model", func(c *Config) { c.Models.Fast = ModelBinding{Connection: "main"} }, "models.fast.model"},
 		{"fast missing key", func(c *Config) {

@@ -26,6 +26,11 @@ connections: {}
 #  anthropic:
 #    provider: anthropic
 #    api_key: env://ANTHROPIC_API_KEY
+# A codex connection uses your ChatGPT subscription through the Codex CLI
+# login (run "codex login" and choose Sign in with ChatGPT). It takes no
+# api_key; the login is read from $CODEX_HOME/auth.json or ~/.codex/auth.json.
+#  chatgpt:
+#    provider: codex
 
 # Primary runs the agent. Set its connection name and provider's model ID.
 # Fast handles quick tasks and writes advice on approvals with llm_advisor.

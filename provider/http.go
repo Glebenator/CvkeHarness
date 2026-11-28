@@ -90,9 +90,16 @@ func (e endpoint) decodeJSON(body io.Reader, v any) error {
 
 func (e endpoint) errorMessage(raw []byte) string {
 	var env struct {
-		Error json.RawMessage `json:"error"`
+		Error  json.RawMessage `json:"error"`
+		Detail json.RawMessage `json:"detail"`
 	}
 	msg := strings.TrimSpace(string(raw))
+	if json.Unmarshal(raw, &env) == nil && len(env.Error) == 0 && len(env.Detail) > 0 {
+		var detail string
+		if json.Unmarshal(env.Detail, &detail) == nil && detail != "" {
+			msg = detail
+		}
+	}
 	if json.Unmarshal(raw, &env) == nil && len(env.Error) > 0 {
 		var obj struct {
 			Message string `json:"message"`

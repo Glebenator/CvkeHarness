@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -418,7 +419,7 @@ func TestRunCommandNotReadyCreatesNoState(t *testing.T) {
 	cfg := `version: 2
 connections:
   main:
-    provider: codex
+    provider: openai
 models:
   primary:
     connection: main
@@ -431,7 +432,7 @@ security:
 		t.Fatal(err)
 	}
 	code, _, stderr := runWithStdin(t, "", "run", "hello")
-	if code != ExitError || !strings.Contains(stderr, "codex") {
+	if code != ExitError || !strings.Contains(stderr, "api_key") {
 		t.Fatalf("not ready: %d %s", code, stderr)
 	}
 	for _, name := range []string{"state.db", "grant.key"} {
@@ -450,8 +451,24 @@ func TestProviderFactoryKinds(t *testing.T) {
 	if _, ok := p.(*provider.Anthropic); !ok {
 		t.Fatalf("anthropic connection built %T", p)
 	}
-	if _, err := factory(t.Context(), "c", config.Connection{Provider: "codex"}); err == nil || !strings.Contains(err.Error(), `provider "codex" is not supported`) {
-		t.Fatalf("codex: %v", err)
+	t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), ".codex"))
+	p, err = factory(t.Context(), "c", config.Connection{Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.(*provider.Codex); !ok || p.Name() != "codex" {
+		t.Fatalf("codex connection built %T", p)
+	}
+	_, err = p.Chat(t.Context(), provider.Request{Model: "m"}, nil)
+	if !errors.Is(err, provider.ErrCodexLogin) || !strings.Contains(err.Error(), "`codex login`") {
+		t.Fatalf("codex without a login: %v", err)
+	}
+	t.Setenv("CODEX_HOME", "relative/.codex")
+	if _, err := factory(t.Context(), "c", config.Connection{Provider: "codex"}); err == nil || !strings.Contains(err.Error(), "CODEX_HOME") {
+		t.Fatalf("relative CODEX_HOME: %v", err)
+	}
+	if _, err := factory(t.Context(), "x", config.Connection{Provider: "other"}); err == nil || !strings.Contains(err.Error(), `provider "other" is not supported`) {
+		t.Fatalf("other: %v", err)
 	}
 }
 

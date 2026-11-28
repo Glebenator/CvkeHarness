@@ -530,6 +530,9 @@ func (c *Config) checkReadyBinding(field string, binding ModelBinding) error {
 	if err := validateConnection(loc, binding.Connection, conn); err != nil {
 		return err
 	}
+	if conn.Provider == ProviderCodex {
+		return nil
+	}
 	if conn.APIKey.IsZero() && !KeylessProvider(conn.Provider) {
 		return fmt.Errorf("%s.api_key: set a secret_ref for this connection", prefix)
 	}
@@ -725,7 +728,7 @@ func (c *Config) validateModelBinding(loc, field string, b ModelBinding, require
 
 func supportedProvider(kind string) bool {
 	switch kind {
-	case "openrouter", "openai", "lmstudio", "anthropic":
+	case "openrouter", "openai", "lmstudio", "anthropic", ProviderCodex:
 		return true
 	default:
 		return false
@@ -735,7 +738,15 @@ func supportedProvider(kind string) bool {
 func validateConnection(loc, id string, conn Connection) error {
 	prefix := fmt.Sprintf("%s: connections.%s", loc, id)
 	if !supportedProvider(conn.Provider) {
-		return fmt.Errorf("%s.provider: unsupported provider %q (supported: openrouter, openai, lmstudio, anthropic)", prefix, conn.Provider)
+		return fmt.Errorf("%s.provider: unsupported provider %q (supported: openrouter, openai, lmstudio, anthropic, codex)", prefix, conn.Provider)
+	}
+	if conn.Provider == ProviderCodex {
+		if !conn.APIKey.IsZero() {
+			return fmt.Errorf("%s.api_key: a codex connection signs in with the Codex CLI login (run `codex login`), not an API key; remove api_key", prefix)
+		}
+		if conn.BaseURL != "" {
+			return fmt.Errorf("%s.base_url: a codex connection always uses the ChatGPT Codex backend; remove base_url", prefix)
+		}
 	}
 	if conn.BaseURL != "" {
 		u, err := url.Parse(conn.BaseURL)

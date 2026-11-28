@@ -311,8 +311,17 @@ func providerFactory(auth authority.Authority) func(context.Context, string, con
 			return provider.NewOpenAI(provider.OpenAIConfig{Name: "lmstudio", BaseURL: base, APIKey: key, AllowMissingDone: true}), nil
 		case "anthropic":
 			return provider.NewAnthropic(provider.AnthropicConfig{BaseURL: base, APIKey: key}), nil
+		case config.ProviderCodex:
+			home, _ := osroot.Home()
+			path, err := config.CodexAuthPath(os.LookupEnv, home)
+			if err != nil {
+				return nil, err
+			}
+			return provider.NewCodex(provider.CodexConfig{Name: "codex", LoadAuth: func() (provider.CodexAuth, error) {
+				return config.LoadCodexLogin(path)
+			}}), nil
 		default:
-			return nil, fmt.Errorf("connection %q: provider %q is not supported by \"cvkeharness run\"; use an anthropic, openai, openrouter or lmstudio connection", id, conn.Provider)
+			return nil, fmt.Errorf("connection %q: provider %q is not supported by \"cvkeharness run\"; use an anthropic, openai, openrouter, lmstudio or codex connection", id, conn.Provider)
 		}
 	}
 }
