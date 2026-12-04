@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/glebenator/cvkeharness/internal/protected"
 )
@@ -78,12 +79,40 @@ type Dir struct {
 	real  string
 	guard *guard
 	fsys  *FS
+	mu    sync.RWMutex
 	sys   dirSys
 }
 
 func (d *Dir) RealPath() string { return d.real }
 
-func (d *Dir) Close() error { return d.sys.close() }
+func (d *Dir) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sys.close()
+}
+
+func (d *Dir) Stat() (fs.FileInfo, error) {
+	if d == nil {
+		return nil, os.ErrInvalid
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.sys.stat(d.real)
+}
+
+func (d *Dir) WithHandle(fn func(uintptr) error) error {
+	if d == nil || fn == nil {
+		return os.ErrInvalid
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	h, err := d.sys.dup(d.real)
+	if err != nil {
+		return err
+	}
+	defer d.sys.release(h)
+	return fn(h)
+}
 
 func (d *Dir) ReadDir(n int) ([]fs.DirEntry, error) { return d.sys.readDir(d.real, n) }
 

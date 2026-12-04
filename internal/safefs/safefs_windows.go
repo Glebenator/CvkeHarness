@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -73,35 +72,29 @@ func (s dirSys) leafHandle() (windows.Handle, error) {
 	return s.handles[len(s.handles)-1], nil
 }
 
-func (d *Dir) Stat() (fs.FileInfo, error) {
-	if d == nil {
-		return nil, os.ErrInvalid
-	}
-	h, err := d.sys.leafHandle()
+func (s dirSys) dup(real string) (uintptr, error) {
+	h, err := s.leafHandle()
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	cur := windows.CurrentProcess()
 	var dup windows.Handle
 	if err := windows.DuplicateHandle(cur, h, cur, &dup, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
-		return nil, &fs.PathError{Op: "stat", Path: d.real, Err: err}
+		return 0, &fs.PathError{Op: "dup", Path: real, Err: err}
 	}
-	defer runtime.KeepAlive(d)
-	f := os.NewFile(uintptr(dup), d.real)
-	defer f.Close()
-	return f.Stat()
+	return uintptr(dup), nil
 }
 
-func (d *Dir) WithHandle(fn func(uintptr) error) error {
-	if d == nil || fn == nil {
-		return os.ErrInvalid
-	}
-	h, err := d.sys.leafHandle()
+func (dirSys) release(h uintptr) { windows.CloseHandle(windows.Handle(h)) }
+
+func (s dirSys) stat(real string) (fs.FileInfo, error) {
+	h, err := s.dup(real)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer runtime.KeepAlive(d)
-	return fn(uintptr(h))
+	f := os.NewFile(h, real)
+	defer f.Close()
+	return f.Stat()
 }
 
 func (s dirSys) readDir(real string, n int) ([]fs.DirEntry, error) {

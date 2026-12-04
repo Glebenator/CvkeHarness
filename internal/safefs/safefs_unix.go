@@ -39,35 +39,34 @@ func (s dirSys) close() error { return s.file.Close() }
 
 func (d *Dir) File() *os.File { return d.sys.file }
 
-func (d *Dir) Stat() (fs.FileInfo, error) {
-	if d == nil || d.sys.file == nil {
+func (s dirSys) stat(string) (fs.FileInfo, error) {
+	if s.file == nil {
 		return nil, os.ErrInvalid
 	}
-	return d.sys.file.Stat()
+	return s.file.Stat()
 }
 
-func (d *Dir) WithHandle(fn func(uintptr) error) error {
-	if d == nil || d.sys.file == nil || fn == nil {
-		return os.ErrInvalid
+func (s dirSys) dup(real string) (uintptr, error) {
+	if s.file == nil {
+		return 0, os.ErrInvalid
 	}
-	if d.sys.file.Fd() == ^uintptr(0) {
-		return os.ErrClosed
-	}
-	raw, err := d.sys.file.SyscallConn()
+	raw, err := s.file.SyscallConn()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	var cbErr error
-	if err := raw.Control(func(fd uintptr) {
-		cbErr = fn(fd)
+	fd, dupErr := -1, error(nil)
+	if err := raw.Control(func(pinned uintptr) {
+		fd, dupErr = unix.FcntlInt(pinned, unix.F_DUPFD_CLOEXEC, 0)
 	}); err != nil {
-		if d.sys.file.Fd() == ^uintptr(0) {
-			return os.ErrClosed
-		}
-		return err
+		return 0, os.ErrClosed
 	}
-	return cbErr
+	if dupErr != nil {
+		return 0, &fs.PathError{Op: "dup", Path: real, Err: dupErr}
+	}
+	return uintptr(fd), nil
 }
+
+func (dirSys) release(h uintptr) { unix.Close(int(h)) }
 
 func (s dirSys) readDir(_ string, n int) ([]fs.DirEntry, error) { return s.file.ReadDir(n) }
 

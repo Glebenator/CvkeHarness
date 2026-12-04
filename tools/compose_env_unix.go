@@ -21,7 +21,13 @@ func openEnvAt(dir *safefs.Dir, name string, set protected.Set) ([]byte, string,
 	if _, ok := set.Contains(real); ok {
 		return nil, "", safefs.ErrProtected
 	}
-	fd, err := unix.Openat(int(dir.File().Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	fd, err := -1, error(nil)
+	if herr := dir.WithHandle(func(dirfd uintptr) error {
+		fd, err = unix.Openat(int(dirfd), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+		return nil
+	}); herr != nil {
+		return nil, "", herr
+	}
 	switch {
 	case err == unix.ELOOP:
 		return nil, "", safefs.ErrSymlink

@@ -4,10 +4,12 @@ package safefs
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/internal/protected"
 )
@@ -237,5 +239,95 @@ func TestDirStatAndWithHandle(t *testing.T) {
 	}
 	if err := d.WithHandle(func(uintptr) error { return nil }); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("closed d.WithHandle() = %v, want os.ErrClosed", err)
+	}
+}
+
+func TestWithHandleLendsPrivateCopy(t *testing.T) {
+	f := newFixture(t)
+	d, err := f.fsys.OpenDir(f.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	want, err := os.Stat(f.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stillPinned := func(step string) {
+		t.Helper()
+		info, err := d.Stat()
+		if err != nil {
+			t.Fatalf("%s: d.Stat() = %v", step, err)
+		}
+		if !os.SameFile(info, want) {
+			t.Fatalf("%s: d.Stat() no longer matches %s", step, f.work)
+		}
+		file, err := d.OpenFile("notes.txt")
+		if err != nil {
+			t.Fatalf("%s: d.OpenFile() = %v", step, err)
+		}
+		data, err := io.ReadAll(file)
+		file.Close()
+		if err != nil || string(data) != "hello\n" {
+			t.Fatalf("%s: read notes.txt = %q, %v", step, data, err)
+		}
+	}
+
+	if err := d.WithHandle(func(h uintptr) error {
+		return os.NewFile(h, "lent").Close()
+	}); err != nil {
+		t.Fatalf("WithHandle(close lent handle) = %v", err)
+	}
+	stillPinned("after the callback closed its handle")
+
+	var kept uintptr
+	if err := d.WithHandle(func(h uintptr) error {
+		kept = h
+		return nil
+	}); err != nil {
+		t.Fatalf("WithHandle(retain lent handle) = %v", err)
+	}
+	_ = os.NewFile(kept, "kept").Close()
+	stillPinned("after closing a handle kept past the callback")
+
+	if err := d.Close(); err != nil {
+		t.Fatalf("d.Close() = %v", err)
+	}
+}
+
+func TestCloseWaitsForWithHandle(t *testing.T) {
+	f := newFixture(t)
+	d, err := f.fsys.OpenDir(f.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	closed := make(chan error, 1)
+	go func() {
+		<-entered
+		closed <- d.Close()
+	}()
+	err = d.WithHandle(func(uintptr) error {
+		close(entered)
+		select {
+		case err := <-closed:
+			return fmt.Errorf("d.Close() returned %v while the callback was running", err)
+		case <-time.After(200 * time.Millisecond):
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("d.Close() = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("d.Close() did not return after the callback finished")
+	}
+	if err := d.WithHandle(func(uintptr) error { return nil }); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("WithHandle after Close = %v, want os.ErrClosed", err)
 	}
 }
