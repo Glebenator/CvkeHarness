@@ -247,15 +247,21 @@ func TestMaxLiteralLen(t *testing.T) {
 	}
 }
 
-const referenceError = `build provider for connection "anthropic": api_key: env://ANTHROPIC_API_KEY: environment variable ANTHROPIC_API_KEY is not set; export ANTHROPIC_API_KEY or change this secret_ref to file://, exec://, or keychain://`
+const referenceError = `build provider for connection "anthropic": API key env://ANTHROPIC_API_KEY: environment variable ANTHROPIC_API_KEY is not set; export ANTHROPIC_API_KEY or change this secret_ref to file://, exec://, or keychain://`
 
 func TestMaskKeepsSecretReferenceValues(t *testing.T) {
 	for _, input := range []string{
 		referenceError,
 		"api_key: file:///home/u/.cvkeharness/keys/anthropic",
 		`api_key: "keychain://cvkeharness/anthropic"`,
+		`api_key: 'env://ANTHROPIC_API_KEY'`,
 		"token=exec:///usr/local/bin/helper; status=ok",
+		"{api_key: env://X, model: m}",
 		"api_key:\n  env://ANTHROPIC_API_KEY\n",
+		"api_key:\n  \"env://ANTHROPIC_API_KEY\"\nnext: ok",
+		"api_key:\n  'env://ANTHROPIC_API_KEY'\nnext: ok",
+		"api_key: |-\n  env://ANTHROPIC_API_KEY\nnext: ok",
+		"api_key: >-\n  env://ANTHROPIC_API_KEY\nnext: ok",
 	} {
 		if got := Mask(input); got != input {
 			t.Errorf("Mask(%q) = %q, want unchanged", input, got)
@@ -264,24 +270,32 @@ func TestMaskKeepsSecretReferenceValues(t *testing.T) {
 }
 
 func TestMaskStillMasksLiterals(t *testing.T) {
-	if !RegisterLiteral("ref-literal-0123456789") {
+	if !RegisterLiteral("known-value-0123456") {
 		t.Fatal("registration failed")
 	}
-	for _, test := range []struct{ input, secret string }{
-		{"api_key: sk-ant-abc123def456", "sk-ant-abc123def456"},
-		{"token=env-but-not-a-ref", "env-but-not-a-ref"},
-		{"api_key: env://X sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"},
-		{"api_key: env://X ref-literal-0123456789", "ref-literal-0123456789"},
-		{"api_key: env://ref-literal-0123456789", "ref-literal-0123456789"},
-		{"api_key: exec:///bin/helper?arg=token=inline-value", "inline-value"},
-		{"api_key: env://X, password=hunter2", "hunter2"},
-		{`api_key: "env://X" password: hunter2`, "hunter2"},
-		{"api_key: ENV://X", "ENV://X"},
-		{"api_key:\n  plainsecretvalue\n", "plainsecretvalue"},
+	for _, test := range []struct{ input, want string }{
+		{"api_key: sk-ant-abc123def456", "api_key: REDACTED"},
+		{"token=env-but-not-a-ref", "token=REDACTED"},
+		{`api_key: "env://X hunter2"`, `api_key: "REDACTED"`},
+		{"api_key: 'env://X hunter2'", "api_key: 'REDACTED'"},
+		{"api_key: env://X hunter2", "api_key: REDACTED"},
+		{"api_key: env://X: hunter2", "api_key: REDACTED"},
+		{"api_key: env://X;hunter2", "api_key: REDACTED"},
+		{`api_key: "env://X\x20hunter2"`, `api_key: "REDACTED"`},
+		{"{api_key: env://X hunter2, model: m}", "{api_key: REDACTED, model: m}"},
+		{"api_key: env://prefix-known-value-0123456-suffix", "api_key: REDACTED"},
+		{"api_key: env://known-value-0123456", "api_key: REDACTED"},
+		{"api_key: env://", "api_key: REDACTED"},
+		{"api_key: ENV://X", "api_key: REDACTED"},
+		{"api_key:\n  env://X hunter2\nnext: ok", "api_key:\n  REDACTED\nnext: ok"},
+		{"api_key:\n  \"env://X hunter2\"\nnext: ok", "api_key:\n  REDACTED\nnext: ok"},
+		{"api_key:\n  env://X\n  hunter2\nnext: ok", "api_key:\n  REDACTED\nnext: ok"},
+		{"api_key: |-\n  env://X\n  hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"api_key: >-\n  env://X hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"api_key: exec:///bin/helper?arg=token=hunter2", "api_key: exec:///bin/helper?arg=token=REDACTED"},
 	} {
-		got := Mask(test.input)
-		if !strings.Contains(got, "REDACTED") || strings.Contains(got, test.secret) {
-			t.Errorf("Mask(%q) = %q, want %q masked", test.input, got, test.secret)
+		if got := Mask(test.input); got != test.want {
+			t.Errorf("Mask(%q) = %q, want %q", test.input, got, test.want)
 		}
 	}
 }

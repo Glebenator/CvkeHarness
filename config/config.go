@@ -436,7 +436,7 @@ func (c *Config) Validate() error {
 	}
 
 	if err := c.Tools.TavilyAPIKey.Validate(); err != nil {
-		return fmt.Errorf("%s: tools.tavily_api_key: %w", loc, err)
+		return fmt.Errorf("%s: tools.tavily_api_key is invalid: %w", loc, err)
 	}
 
 	if len(c.Connections) > 0 || !c.Models.Primary.IsZero() || !c.Models.Fast.IsZero() {
@@ -755,7 +755,7 @@ func validateConnection(loc, id string, conn Connection) error {
 		}
 	}
 	if err := conn.APIKey.Validate(); err != nil {
-		return fmt.Errorf("%s.api_key: %w", prefix, err)
+		return fmt.Errorf("%s.api_key is invalid: %w", prefix, err)
 	}
 	return nil
 }

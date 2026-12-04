@@ -292,7 +292,7 @@ func providerFactory(auth authority.Authority) func(context.Context, string, con
 				key, err = "", nil
 			}
 			if err != nil {
-				return nil, fmt.Errorf("api_key: %w", err)
+				return nil, fmt.Errorf("API key %w", err)
 			}
 		}
 		base := conn.BaseURL

@@ -71,7 +71,7 @@ func maskText(s string, snapshot *literalSet) string {
 	if strings.IndexAny(s, ":=") >= 0 {
 		s = redactCapture(s, cookieHeader)
 		s = redactCapture(s, authHeader)
-		s = maskAssignments(s, snapshot)
+		s = maskAssignments(s)
 	}
 	return redactCapture(s, tokenPattern(s))
 }

@@ -5,6 +5,7 @@ package secrets
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 const field = `(?:[a-z0-9]+[._-])*(?:[a-z0-9]*(?:password|passwd|pwd|secret)|passphrase|token|api[_-]?key|access[_-]?key|private[_-]?key|(?:access|auth|refresh|id)[_-]?token|secret[_-]?key(?:[_-]base)?|credentials?)`
@@ -19,7 +20,7 @@ var (
 
 var referenceSchemes = []string{"env://", "file://", "keychain://", "exec://"}
 
-func maskAssignments(s string, snapshot *literalSet) string {
+func maskAssignments(s string) string {
 	var valueKeys map[int]bool
 	if strings.Contains(s, "\n") {
 		valueKeys = yamlValueKeys(s)
@@ -64,6 +65,9 @@ func maskAssignments(s string, snapshot *literalSet) string {
 					comment = s[start+header[2] : start+header[3]]
 				}
 				end := yamlBlockEnd(s, key-lineStart, start+header[1]-1, false)
+				if secretReference(s[start+header[1] : end]) {
+					continue
+				}
 				out.add(s, start, end, redacted+comment)
 				offset = end
 				if last := strings.LastIndexByte(s[start:end], '\n'); last >= 0 {
@@ -75,13 +79,13 @@ func maskAssignments(s string, snapshot *literalSet) string {
 
 		from, end := assignmentValue(s, start, equals, flow)
 		if from != end {
-			if _, ok := referenceToken(s[from:end], snapshot); ok {
+			if secretReference(s[from:end]) {
 				continue
 			}
 			out.add(s, from, end, redacted)
 			offset = end
 		} else if !equals && !flow && strings.Trim(s[lineStart:key], " \t-+") == "" {
-			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok && !soleReference(s[child:end], snapshot) {
+			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok && !secretReference(s[child:end]) {
 				out.add(s, child, end, redacted)
 				offset = end
 			}
@@ -94,26 +98,22 @@ func maskAssignments(s string, snapshot *literalSet) string {
 	return out.finish(s)
 }
 
-func referenceToken(value string, snapshot *literalSet) (int, bool) {
-	end := strings.IndexAny(value, " \t\r\n\"'`;,")
-	if end < 0 {
-		end = len(value)
+func secretReference(value string) bool {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+		value = value[1 : len(value)-1]
 	}
-	token := value[:end]
-	if snapshot != nil && snapshot.replacer.Replace(token) != token {
-		return 0, false
+	if strings.Contains(value, redacted) || strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("\"'`;,\\", r)
+	}) {
+		return false
 	}
 	for _, scheme := range referenceSchemes {
-		if strings.HasPrefix(token, scheme) {
-			return end, true
+		if len(value) > len(scheme) && strings.HasPrefix(value, scheme) {
+			return true
 		}
 	}
-	return 0, false
-}
-
-func soleReference(value string, snapshot *literalSet) bool {
-	end, ok := referenceToken(value, snapshot)
-	return ok && strings.TrimSpace(value[end:]) == ""
+	return false
 }
 
 func assignmentInPath(s string, key int) bool {
