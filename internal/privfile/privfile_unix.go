@@ -35,7 +35,7 @@ func openAt(dirfd int, name, path string, flags int) (*os.File, error) {
 	if err != nil {
 		unix.Close(fd)
 		err = &os.PathError{Op: "validate private file", Path: path, Err: err}
-		if flags&os.O_EXCL != 0 {
+		if flags&(os.O_CREATE|os.O_EXCL) == os.O_CREATE|os.O_EXCL {
 			err = errors.Join(err, unlinkAt(dirfd, name, path))
 		}
 		return nil, err
@@ -79,14 +79,14 @@ func (p *parentDir) create(name string) (*os.File, error) {
 	return openAt(p.fd, name, filepath.Join(p.path, name), CreateNew)
 }
 
-func (p *parentDir) rename(from, to string) error {
+func (p *parentDir) rename(_ *os.File, from, to string) error {
 	if err := unix.Renameat(p.fd, from, p.fd, to); err != nil {
 		return &os.LinkError{Op: "rename", Old: filepath.Join(p.path, from), New: filepath.Join(p.path, to), Err: err}
 	}
 	return nil
 }
 
-func (p *parentDir) remove(name string) error {
+func (p *parentDir) remove(_ *os.File, name string) error {
 	return unlinkAt(p.fd, name, filepath.Join(p.path, name))
 }
 

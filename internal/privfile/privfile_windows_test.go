@@ -6,6 +6,7 @@ package privfile
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -38,4 +39,17 @@ func TestOpenRejectsWorldReadableDACL(t *testing.T) {
 		file.Close()
 		t.Fatal("accepted a file with an everyone-read ACE")
 	}
+}
+
+func TestWriteFileRefusesJunctionParent(t *testing.T) {
+	dir := privateDir(t)
+	target := privateDir(t)
+	link := filepath.Join(dir, "keys")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Skipf("junction creation unavailable: %v: %s", err, out)
+	}
+	if err := WriteFile(filepath.Join(link, "a"), []byte("k1234567")); err == nil {
+		t.Fatal("WriteFile wrote through a junction parent")
+	}
+	assertOnlyEntries(t, target)
 }

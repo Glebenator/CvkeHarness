@@ -151,6 +151,22 @@ func TestWriteFileRefusesSymlinkedParent(t *testing.T) {
 	assertOnlyEntries(t, target)
 }
 
+func TestWriteFileRejectsNonFileName(t *testing.T) {
+	dir := privateDir(t)
+	sub := filepath.Join(dir, "a")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+	for _, path := range []string{sub + sep, sub + "/", sub + sep + ".", sub + sep + "..", ""} {
+		if err := WriteFile(path, []byte("k1234567")); err == nil {
+			t.Errorf("WriteFile(%q) succeeded", path)
+		}
+	}
+	assertOnlyEntries(t, sub)
+	assertOnlyEntries(t, dir, "a")
+}
+
 func privateDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")

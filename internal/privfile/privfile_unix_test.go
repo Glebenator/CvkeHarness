@@ -51,3 +51,20 @@ func TestWriteFileRefusesLooseParent(t *testing.T) {
 	}
 	assertOnlyEntries(t, dir)
 }
+
+func TestOpenExclWithoutCreateKeepsExistingFile(t *testing.T) {
+	path := filepath.Join(privateDir(t), "a")
+	if err := os.WriteFile(path, []byte("k1234567"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := Open(path, os.O_RDONLY|os.O_EXCL); err == nil {
+		file.Close()
+		t.Fatal("Open accepted a 0644 file")
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("Open removed a file it did not create: %v", err)
+	}
+}

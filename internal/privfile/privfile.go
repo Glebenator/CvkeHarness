@@ -19,7 +19,11 @@ const (
 )
 
 func WriteFile(path string, data []byte) error {
-	dir, base := filepath.Dir(path), filepath.Base(path)
+	dir, base := filepath.Split(path)
+	if base == "" || base == "." || base == ".." {
+		return &os.PathError{Op: "write private file", Path: path, Err: errors.New("path must name a file")}
+	}
+	dir = filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -39,13 +43,13 @@ func WriteFile(path string, data []byte) error {
 	if err == nil {
 		err = file.Sync()
 	}
-	if err = errors.Join(err, file.Close()); err == nil {
-		err = parent.rename(temp, base)
+	if err == nil {
+		err = parent.rename(file, temp, base)
 	}
 	if err != nil {
-		err = errors.Join(err, parent.remove(temp))
+		err = errors.Join(err, parent.remove(file, temp))
 	}
-	return err
+	return errors.Join(err, file.Close())
 }
 
 func ReadFile(path string, limit int) ([]byte, error) {
