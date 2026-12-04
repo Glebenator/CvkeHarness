@@ -1,0 +1,438 @@
+// Tests the Config › Connection page: provider list, prefill, key modes, repair and goldens.
+
+package tui_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/connection"
+	"github.com/glebenator/cvkeharness/internal/doctor"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/internal/tui"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+var anthropicModels = []string{
+	"claude-3-5-haiku-latest", "claude-3-7-sonnet-latest", "claude-3-haiku-20240307",
+	"claude-haiku-4-5", "claude-opus-4-1", "claude-opus-4-20250514", "claude-opus-4-5",
+	"claude-sonnet-4-20250514", "claude-sonnet-4-5",
+}
+
+type checkFunc = func(context.Context, connection.Provider, string, string) connection.CheckResult
+
+func stubCheck(lmUp bool, models []string) checkFunc {
+	return func(_ context.Context, p connection.Provider, _, _ string) connection.CheckResult {
+		if p.ID == "lmstudio" {
+			if lmUp {
+				return connection.CheckResult{State: connection.KeyWorks, Models: []string{"local-model"}}
+			}
+			return connection.CheckResult{State: connection.Unreachable, Detail: "localhost:1234 (connection refused)"}
+		}
+		return connection.CheckResult{State: connection.KeyWorks, Models: models}
+	}
+}
+
+func lookupFrom(env map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	}
+}
+
+func runeKey(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+
+var (
+	keyUp    = tea.KeyMsg{Type: tea.KeyUp}
+	keyDown  = tea.KeyMsg{Type: tea.KeyDown}
+	keyEnter = tea.KeyMsg{Type: tea.KeyEnter}
+	keyEsc   = tea.KeyMsg{Type: tea.KeyEsc}
+	keyRight = tea.KeyMsg{Type: tea.KeyRight}
+)
+
+func openConnectionPage(t *testing.T, opts tui.ConfigOptions, th tui.Theme, w, h int) *tui.Shell {
+	t.Helper()
+	opts.Theme = th
+	if opts.RunDoctor == nil {
+		opts.RunDoctor = func(context.Context, bool) doctor.Report { return doctor.Report{} }
+	}
+	if opts.SandboxStatus == nil {
+		opts.SandboxStatus = func() sandbox.Status { return sandbox.Status{Available: true, Mechanism: "seatbelt"} }
+	}
+	if opts.LookupEnv == nil {
+		opts.LookupEnv = lookupFrom(nil)
+	}
+	if opts.Check == nil {
+		opts.Check = stubCheck(false, anthropicModels)
+	}
+	cv := tui.NewConfigView(opts)
+	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Width: w, Height: h})
+	sendKey(s, runeKey("4"))
+	sendKey(s, runeKey("c"))
+	return s
+}
+
+func writeConnConfig(t *testing.T, cfgDir string, conn config.Connection, primary, fast string) {
+	t.Helper()
+	cfg := &config.Config{
+		Version:     config.SchemaVersion,
+		Connections: map[string]config.Connection{conn.Provider: conn},
+		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: conn.Provider, Model: primary}},
+		Security:    &sp.Selection{Version: sp.SchemaVersion, Profile: sp.ProfileReasonable},
+		Sandbox:     config.SandboxPreferred,
+	}
+	if fast != "" {
+		cfg.Models.Fast = config.ModelBinding{Connection: conn.Provider, Model: fast}
+	}
+	if err := cfg.SaveToDir(cfgDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeAnthropicConfig(t *testing.T, cfgDir string, key config.SecretRef, fast string) {
+	t.Helper()
+	writeConnConfig(t, cfgDir, config.Connection{Name: "Anthropic", Provider: "anthropic", APIKey: key}, "claude-sonnet-4-20250514", fast)
+}
+
+func focusTop(s *tui.Shell) {
+	for range 8 {
+		sendKey(s, keyUp)
+	}
+}
+
+func frameOf(s *tui.Shell) string { return ansi.Strip(s.View()) }
+
+func lineWith(frame, substr string) string {
+	for _, l := range strings.Split(frame, "\n") {
+		if strings.Contains(l, substr) {
+			return l
+		}
+	}
+	return ""
+}
+
+func TestConnectionPageProvidersFromEmpty(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	env := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-not-shown"}
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(env), Check: stubCheck(true, nil)}, colorTheme(true), 100, 30)
+	frame := frameOf(s)
+	for _, want := range []string{"Config › Connection", "Connect a model", "Continue", "Key found in environment", "Running on port 1234"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("provider list lacks %q:\n%s", want, frame)
+		}
+	}
+	for _, label := range []string{"OpenAI API", "Anthropic API", "OpenRouter", "LM Studio"} {
+		if n := strings.Count(frame, label); n != 1 {
+			t.Fatalf("%q appears %d times:\n%s", label, n, frame)
+		}
+	}
+	if strings.Contains(frame, "ChatGPT") || strings.Contains(frame, "sk-ant-env") {
+		t.Fatalf("provider list shows ChatGPT or an env value:\n%s", frame)
+	}
+	if l := lineWith(frame, "Anthropic API"); !strings.Contains(l, "Key found in environment") {
+		t.Fatalf("env note is not on the Anthropic row: %q", l)
+	}
+
+	down := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, Check: stubCheck(false, nil)}, colorTheme(true), 100, 30)
+	if f := frameOf(down); !strings.Contains(f, "Not reachable at localhost:1234") {
+		t.Fatalf("LM Studio down is not shown:\n%s", f)
+	}
+}
+
+func TestConnectionPagePrefillsExisting(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "x"})}, colorTheme(true), 100, 30)
+	frame := frameOf(s)
+	if !strings.Contains(frame, "Anthropic API") || strings.Contains(frame, "Connect a model") {
+		t.Fatalf("page did not open in edit mode:\n%s", frame)
+	}
+	if l := lineWith(frame, "Primary model"); !strings.Contains(l, "claude-sonnet-4-20250514") {
+		t.Fatalf("Primary row = %q\n%s", l, frame)
+	}
+	for _, want := range []string{"Security profile", "Change in Config", "Sandbox", "Save changes", "Set in this process"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("edit page lacks %q:\n%s", want, frame)
+		}
+	}
+}
+
+func TestKeyRowEnvNotSet(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, colorTheme(true), 100, 30)
+	if l := lineWith(frameOf(s), "API key"); !strings.Contains(l, "Not set in this process") {
+		t.Fatalf("API key row = %q", l)
+	}
+	focusTop(s)
+	sendKey(s, keyDown)
+	sendKey(s, keyEnter)
+	frame := frameOf(s)
+	for _, want := range []string{"Config › Connection › Anthropic API", "Paste key", "Environment variable", "Not set in this process", "Variables exported after the TUI started aren't visible to it.", "Absolute path to a 0600 file, ~ allowed"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("key page lacks %q:\n%s", want, frame)
+		}
+	}
+}
+
+func TestPastedKeyNeverRendered(t *testing.T) {
+	const secret = "sk-ant-secret123"
+	assertMasked := func(t *testing.T, stage, frame string) {
+		t.Helper()
+		for _, bad := range []string{"secret123", "123", "sk-ant", "XYZ789"} {
+			if strings.Contains(frame, bad) {
+				t.Fatalf("%s: frame shows %q:\n%s", stage, bad, frame)
+			}
+		}
+	}
+	for name, th := range map[string]tui.Theme{"color": colorTheme(true), "plain": plainTheme()} {
+		t.Run(name, func(t *testing.T) {
+			home, cfgDir := privateTempHome(t)
+			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+			rejected := func(_ context.Context, p connection.Provider, _, _ string) connection.CheckResult {
+				if p.ID == "lmstudio" {
+					return connection.CheckResult{State: connection.Unreachable, Detail: "localhost:1234 (connection refused)"}
+				}
+				return connection.CheckResult{State: connection.Rejected, Detail: "401 invalid x-api-key"}
+			}
+			s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, Check: rejected}, th, 80, 24)
+			focusTop(s)
+			sendKey(s, keyDown)
+			sendKey(s, keyEnter)
+			sendKey(s, keyUp)
+			sendKey(s, runeKey(secret))
+			sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("XYZ789\n"), Paste: true})
+			frame := frameOf(s)
+			assertMasked(t, "paste field", frame)
+			if !strings.Contains(frame, "••••") {
+				t.Fatalf("paste field shows no mask:\n%s", frame)
+			}
+			sendKey(s, keyEnter)
+			assertMasked(t, "after enter", frameOf(s))
+			sendKey(s, keyEsc)
+			frame = frameOf(s)
+			assertMasked(t, "edit page", frame)
+			if !strings.Contains(lineWith(frame, "API key"), "••••") {
+				t.Fatalf("API key row shows no mask:\n%s", frame)
+			}
+			focusTop(s)
+			sendKey(s, keyDown)
+			sendKey(s, keyDown)
+			_, cmd := s.Update(keyEnter)
+			loading := frameOf(s)
+			assertMasked(t, "loading models", loading)
+			if !strings.Contains(loading, "Loading models…") {
+				t.Fatalf("no loading line:\n%s", loading)
+			}
+			driveCmd(s, cmd)
+			failed := frameOf(s)
+			assertMasked(t, "model load failed", failed)
+			if !strings.Contains(failed, "Couldn't load models (401 invalid x-api-key).") {
+				t.Fatalf("no failure line:\n%s", failed)
+			}
+		})
+	}
+}
+
+func TestRepairBannerMapsFieldLabels(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "", "")
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, colorTheme(true), 100, 30)
+	frame := frameOf(s)
+	if !strings.Contains(frame, "API key: set a secret_ref for this connection") {
+		t.Fatalf("banner does not name the API key row:\n%s", frame)
+	}
+	for _, bad := range []string{"connections.", "api_key:", "REDACTED"} {
+		if strings.Contains(frame, bad) {
+			t.Fatalf("banner shows %q:\n%s", bad, frame)
+		}
+	}
+}
+
+func TestRepairModeOnParseError(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	if err := os.WriteFile(config.PathIn(cfgDir), []byte("version: 2\nconnections: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, colorTheme(true), 80, 24)
+	frame := frameOf(s)
+	for _, want := range []string{"config.yaml doesn't load", "Edit config.yaml", "Start fresh", "line"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("repair page lacks %q:\n%s", want, frame)
+		}
+	}
+	if strings.Contains(frame, home) {
+		t.Fatalf("repair page shows the full home path:\n%s", frame)
+	}
+	sendKey(s, keyRight)
+	sendKey(s, keyEnter)
+	if f := frameOf(s); !strings.Contains(f, "Edit ~/.cvkeharness/config.yaml, then press r on the Config tab.") {
+		t.Fatalf("edit note missing:\n%s", f)
+	}
+	sendKey(s, tea.KeyMsg{Type: tea.KeyLeft})
+	sendKey(s, keyEnter)
+	if f := frameOf(s); !strings.Contains(f, "Connect a model") || !strings.Contains(f, "OpenAI API") {
+		t.Fatalf("start fresh did not open the provider list:\n%s", f)
+	}
+}
+
+func TestCodexConnectionReadOnly(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeConnConfig(t, cfgDir, config.Connection{Provider: config.ProviderCodex}, "gpt-6.2-sol", "")
+	calls := 0
+	check := func(ctx context.Context, p connection.Provider, b, k string) connection.CheckResult {
+		if p.ID != "lmstudio" {
+			calls++
+		}
+		return stubCheck(false, nil)(ctx, p, b, k)
+	}
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, Check: check}, colorTheme(true), 100, 30)
+	frame := frameOf(s)
+	if !strings.Contains(frame, "ChatGPT via Codex CLI login · replaced by Sign in with ChatGPT soon") {
+		t.Fatalf("codex provider row missing:\n%s", frame)
+	}
+	if strings.Contains(frame, "API key") || strings.Contains(frame, "Base URL") {
+		t.Fatalf("codex connection shows a key or base URL row:\n%s", frame)
+	}
+	focusTop(s)
+	sendKey(s, keyDown)
+	sendKey(s, keyEnter)
+	frame = frameOf(s)
+	if calls != 0 || strings.Contains(frame, "Loading models") {
+		t.Fatalf("codex model row fetched models (calls=%d):\n%s", calls, frame)
+	}
+	if !strings.Contains(frame, "Type the full model ID and press Enter.") {
+		t.Fatalf("codex model row is not type-only:\n%s", frame)
+	}
+	sendKey(s, keyEsc)
+	focusTop(s)
+	sendKey(s, keyEnter)
+	if f := frameOf(s); !strings.Contains(f, "Connect a model") || strings.Contains(f, "ChatGPT") {
+		t.Fatalf("provider list offers ChatGPT:\n%s", f)
+	}
+}
+
+func TestEscOnDirtyPageKeepsDraft(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, colorTheme(true), 100, 30)
+	focusTop(s)
+	sendKey(s, keyDown)
+	sendKey(s, keyDown)
+	sendKey(s, keyEnter)
+	sendKey(s, runeKey("my-custom-model"))
+	sendKey(s, keyEnter)
+	frame := frameOf(s)
+	if !strings.Contains(lineWith(frame, "Primary model"), "my-custom-model") || !strings.Contains(frame, "Unsaved changes") {
+		t.Fatalf("typed model not applied:\n%s", frame)
+	}
+	sendKey(s, keyEsc)
+	frame = frameOf(s)
+	if strings.Contains(frame, "Settings") || !strings.Contains(lineWith(frame, "Primary model"), "my-custom-model") {
+		t.Fatalf("Esc on a dirty page closed it or lost the draft:\n%s", frame)
+	}
+	if l := lineWith(frame, "Discard changes"); !strings.Contains(l, "▸ Discard changes") {
+		t.Fatalf("Discard changes is not focused: %q\n%s", l, frame)
+	}
+	sendKey(s, keyEnter)
+	frame = frameOf(s)
+	if !strings.Contains(lineWith(frame, "Primary model"), "claude-sonnet-4-20250514") || strings.Contains(frame, "Unsaved changes") {
+		t.Fatalf("discard did not restore the draft:\n%s", frame)
+	}
+	sendKey(s, keyEsc)
+	if f := frameOf(s); !strings.Contains(f, "Settings") {
+		t.Fatalf("Esc on a clean page did not close it:\n%s", f)
+	}
+}
+
+func TestConnectionPageGoldens(t *testing.T) {
+	type scenario struct {
+		name  string
+		sizes [][2]int
+		plain bool
+		build func(t *testing.T, th tui.Theme, w, h int) *tui.Shell
+	}
+	both := [][2]int{{80, 24}, {100, 30}}
+	scenarios := []scenario{
+		{"connection_providers", both, false, func(t *testing.T, th tui.Theme, w, h int) *tui.Shell {
+			home, cfgDir := privateTempHome(t)
+			env := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value"}
+			return openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(env), Check: stubCheck(true, nil)}, th, w, h)
+		}},
+		{"connection_edit", both, false, func(t *testing.T, th tui.Theme, w, h int) *tui.Shell {
+			home, cfgDir := privateTempHome(t)
+			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "claude-haiku-4-5")
+			env := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value"}
+			s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(env), Check: stubCheck(false, anthropicModels)}, th, w, h)
+			focusTop(s)
+			sendKey(s, keyDown)
+			sendKey(s, keyDown)
+			sendKey(s, keyEnter)
+			sendKey(s, runeKey("sonnet-4"))
+			return s
+		}},
+		{"connection_key", both, false, func(t *testing.T, th tui.Theme, w, h int) *tui.Shell {
+			home, cfgDir := privateTempHome(t)
+			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+			s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, th, w, h)
+			focusTop(s)
+			sendKey(s, keyDown)
+			sendKey(s, keyEnter)
+			sendKey(s, keyUp)
+			sendKey(s, runeKey("sk-ant-api03-golden-secret-0123456789"))
+			return s
+		}},
+		{"connection_repair", [][2]int{{80, 24}}, false, func(t *testing.T, th tui.Theme, w, h int) *tui.Shell {
+			home, cfgDir := privateTempHome(t)
+			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+			if err := os.WriteFile(config.PathIn(cfgDir), []byte("version: 2\nconnections: [\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, th, w, h)
+		}},
+		{"connection_plain", [][2]int{{80, 24}}, true, func(t *testing.T, th tui.Theme, w, h int) *tui.Shell {
+			home, cfgDir := privateTempHome(t)
+			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "claude-haiku-4-5")
+			s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, th, w, h)
+			focusTop(s)
+			sendKey(s, keyDown)
+			sendKey(s, keyEnter)
+			sendKey(s, keyUp)
+			sendKey(s, runeKey("sk-ant-api03-golden-secret-0123456789"))
+			sendKey(s, keyEsc)
+			return s
+		}},
+	}
+	for _, sc := range scenarios {
+		for _, sz := range sc.sizes {
+			w, h := sz[0], sz[1]
+			name := fmt.Sprintf("%s_%dx%d", sc.name, w, h)
+			t.Run(name, func(t *testing.T) {
+				th := colorTheme(true)
+				if sc.plain {
+					th = plainTheme()
+				}
+				raw := sc.build(t, th, w, h).View()
+				assertFrameBounds(t, raw, w, h)
+				if sc.plain && strings.Contains(raw, "\x1b") {
+					t.Fatalf("plain theme emitted ANSI escapes:\n%q", raw)
+				}
+				frame := ansi.Strip(raw)
+				for _, bad := range []string{"golden-secret", "0123456789", "sk-ant", "connections."} {
+					if strings.Contains(frame, bad) {
+						t.Fatalf("golden frame shows %q:\n%s", bad, frame)
+					}
+				}
+				assertGolden(t, name, frame)
+			})
+		}
+	}
+}

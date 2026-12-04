@@ -1,0 +1,1641 @@
+// Implements the Config › Connection page for choosing a provider, key and models in place.
+
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/connection"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+type OpenConnectionMsg struct{}
+
+type connMode int
+
+const (
+	modeProviders connMode = iota
+	modeEdit
+	modeKey
+	modeRepair
+)
+
+type keyMode int
+
+const (
+	keyNone keyMode = iota
+	keyPaste
+	keyEnv
+	keyFile
+	keyKeep
+)
+
+type editRow int
+
+const (
+	rowProvider editRow = iota
+	rowKey
+	rowBaseURL
+	rowPrimary
+	rowFast
+	rowSave
+	rowDiscard
+)
+
+type modelsState int
+
+const (
+	modelsIdle modelsState = iota
+	modelsLoading
+	modelsReady
+	modelsFailed
+	modelsTypeOnly
+)
+
+const (
+	maxPastedKey   = 4096
+	lmProbeTimeout = 2 * time.Second
+	labelWidth     = 16
+	valueCol       = 22
+	providerCol    = 19
+	keyLabelWidth  = 20
+)
+
+var connGen atomic.Uint64
+
+type draft struct {
+	providerID, baseURL, primary, fast, fastConn string
+	keyMode                                      keyMode
+	envVar, filePath                             string
+	pasted                                       []byte
+}
+
+func sameFields(a, b draft) bool {
+	if a.providerID != b.providerID || a.baseURL != b.baseURL || a.primary != b.primary ||
+		a.fast != b.fast || a.fastConn != b.fastConn || a.keyMode != b.keyMode {
+		return false
+	}
+	switch a.keyMode {
+	case keyEnv:
+		return a.envVar == b.envVar
+	case keyFile:
+		return a.filePath == b.filePath
+	}
+	return true
+}
+
+type (
+	connectionLoadedMsg struct {
+		gen      uint64
+		cfg      *config.Config
+		problems []string
+		err      error
+		hash     string
+		envKeys  map[string]bool
+		sandbox  sandbox.Status
+		realDir  string
+	}
+	lmStudioProbeMsg struct {
+		gen uint64
+		res connection.CheckResult
+	}
+	connModelsMsg struct {
+		gen uint64
+		res connection.CheckResult
+	}
+	keyFileCheckMsg struct {
+		gen    uint64
+		reason string
+	}
+)
+
+type listEntry struct{ label, model, conn string }
+
+type ConnectionPage struct {
+	opts      ConfigOptions
+	theme     Theme
+	ctx       context.Context
+	lookupEnv func(string) (string, bool)
+	check     func(context.Context, connection.Provider, string, string) connection.CheckResult
+	sandboxFn func() sandbox.Status
+
+	mode                       connMode
+	loading, wantClose         bool
+	loadGen, keyGen, fileGen   uint64
+	cfg                        *config.Config
+	hash, connID, keepRef      string
+	loadErr, note, errNote     string
+	problems                   []string
+	envKeys                    map[string]bool
+	sandbox                    sandbox.Status
+	lmProbe                    *connection.CheckResult
+	orig, draft                draft
+	provSel, keySel, repairSel int
+	focus                      editRow
+
+	editing     bool
+	editBuf     string
+	listOpen    bool
+	listRow     editRow
+	filter      string
+	listSel     int
+	models      []string
+	modelsSt    modelsState
+	modelsLine  string
+	fileReason  string
+	fileChecked bool
+}
+
+func newConnectionPage(opts ConfigOptions, theme Theme) *ConnectionPage {
+	p := &ConnectionPage{
+		opts: opts, theme: theme, ctx: opts.Context, lookupEnv: opts.LookupEnv,
+		check: opts.Check, sandboxFn: opts.SandboxStatus, loading: true,
+	}
+	if p.ctx == nil {
+		p.ctx = context.Background()
+	}
+	if p.lookupEnv == nil {
+		p.lookupEnv = os.LookupEnv
+	}
+	if p.check == nil {
+		p.check = connection.Check
+	}
+	if p.sandboxFn == nil {
+		p.sandboxFn = func() sandbox.Status { return sandbox.Default().Status() }
+	}
+	return p
+}
+
+func (p *ConnectionPage) Load() tea.Cmd {
+	p.loadGen = connGen.Add(1)
+	p.loading = true
+	gen, dir, lookup, sbFn := p.loadGen, configDirOf(p.opts), p.lookupEnv, p.sandboxFn
+	return func() tea.Msg {
+		hash, herr := config.FileHash(dir)
+		cfg, problems, err := config.LoadForRepair(dir)
+		if err == nil && herr != nil {
+			cfg, problems, err = nil, nil, herr
+		}
+		realDir, _ := filepath.EvalSymlinks(dir)
+		return connectionLoadedMsg{gen: gen, cfg: cfg, problems: problems, err: err, hash: hash, envKeys: connection.DetectEnvKeys(lookup), sandbox: sbFn(), realDir: realDir}
+	}
+}
+
+func (p *ConnectionPage) Dirty() bool {
+	return len(p.draft.pasted) > 0 || !sameFields(p.draft, p.orig)
+}
+
+func (p *ConnectionPage) CapturesInput() bool {
+	return !p.loading && (p.mode == modeKey || (p.mode == modeEdit && (p.listOpen || p.editing)))
+}
+
+func (p *ConnectionPage) Hints() []KeyHint {
+	switch {
+	case p.loading:
+		return []KeyHint{{"Esc", "Back"}}
+	case p.mode == modeProviders:
+		return []KeyHint{{"↑↓", "Choose"}, {"Enter", "Continue"}, {"Esc", "Back"}}
+	case p.mode == modeRepair:
+		return []KeyHint{{"←→", "Choose"}, {"Enter", map[bool]string{true: "Start fresh", false: "Edit config.yaml"}[p.repairSel == 0]}, {"Esc", "Back"}}
+	case p.mode == modeKey:
+		hints := []KeyHint{{"↑↓", "Choose"}, {"Enter", p.keyEnterLabel()}}
+		if p.draft.keyMode == keyPaste {
+			hints = append(hints, KeyHint{"Ctrl+V", "Paste"})
+		}
+		return append(hints, KeyHint{"Esc", "Back"})
+	case p.listOpen:
+		return []KeyHint{{"↑↓", "Choose"}, {"Enter", "Use model"}, {"Esc", "Cancel"}}
+	case p.editing:
+		return []KeyHint{{"Enter", "Use URL"}, {"Esc", "Cancel"}}
+	}
+	label := "Edit"
+	switch p.normFocus() {
+	case rowProvider:
+		label = "Change provider"
+	case rowSave:
+		label = "Save changes"
+	case rowDiscard:
+		label = "Discard changes"
+	}
+	return []KeyHint{{"↑↓", "Move"}, {"Enter", label}, {"Esc", "Back"}}
+}
+
+func (p *ConnectionPage) Update(msg tea.Msg) (*ConnectionPage, tea.Cmd) {
+	switch m := msg.(type) {
+	case connectionLoadedMsg:
+		if m.gen == p.loadGen {
+			return p, p.applyLoaded(m)
+		}
+	case lmStudioProbeMsg:
+		if m.gen == p.loadGen {
+			res := m.res
+			p.lmProbe = &res
+		}
+	case connModelsMsg:
+		if m.gen == p.keyGen && p.modelsSt == modelsLoading {
+			p.applyModels(m.res)
+		}
+	case keyFileCheckMsg:
+		if m.gen == p.fileGen {
+			p.fileReason, p.fileChecked = m.reason, true
+		}
+	case tea.KeyMsg:
+		if p.loading {
+			if m.Type == tea.KeyEsc {
+				p.wantClose = true
+			}
+			return p, nil
+		}
+		return p, p.handleKey(m)
+	}
+	return p, nil
+}
+
+func (p *ConnectionPage) applyLoaded(m connectionLoadedMsg) tea.Cmd {
+	p.zeroPasted()
+	p.loading, p.hash, p.envKeys, p.sandbox = false, m.hash, m.envKeys, m.sandbox
+	p.cfg, p.connID, p.keepRef, p.loadErr, p.problems = nil, "", "", "", nil
+	p.note, p.errNote, p.editing = "", "", false
+	p.closeList()
+	if m.err != nil && !errors.Is(m.err, config.ErrNoConfig) {
+		p.loadErr = p.loadErrorText(m.err, m.realDir)
+		p.orig, p.draft = draft{}, draft{}
+		p.mode, p.repairSel = modeRepair, 0
+	} else {
+		p.cfg = m.cfg
+		for _, pr := range m.problems {
+			p.problems = append(p.problems, problemText(pr))
+		}
+		p.orig = p.draftFromConfig(m.cfg)
+		p.draft = p.orig
+		p.enterDraftMode()
+	}
+	p.bumpKey()
+	return tea.Batch(p.probeLMStudio(), p.checkFileCmd())
+}
+
+func (p *ConnectionPage) enterDraftMode() {
+	if p.draft.providerID == "" {
+		p.mode, p.provSel = modeProviders, 0
+		if p.loadErr != "" {
+			p.mode = modeRepair
+		}
+		return
+	}
+	p.mode, p.focus = modeEdit, rowPrimary
+	if p.hasKeyRow() && !p.keyReady() {
+		p.focus = rowKey
+	}
+}
+
+func (p *ConnectionPage) draftFromConfig(cfg *config.Config) draft {
+	var d draft
+	if cfg == nil {
+		return d
+	}
+	b := cfg.Models.Primary
+	conn, ok := cfg.Connections[b.Connection]
+	if !ok {
+		return d
+	}
+	p.connID = b.Connection
+	d.providerID = strings.ToLower(strings.TrimSpace(conn.Provider))
+	d.baseURL, d.primary = strings.TrimSpace(conn.BaseURL), strings.TrimSpace(b.Model)
+	if f := cfg.Models.Fast; strings.TrimSpace(f.Model) != "" {
+		d.fast = strings.TrimSpace(f.Model)
+		if f.Connection != "" && f.Connection != b.Connection {
+			d.fastConn = f.Connection
+		}
+	}
+	prov := providerOf(d.providerID)
+	d.envVar = prov.EnvVar
+	ref := strings.TrimSpace(string(conn.APIKey))
+	kind, kerr := conn.APIKey.Kind()
+	switch {
+	case d.providerID == config.ProviderCodex, conn.APIKey.IsZero() && prov.Keyless:
+		d.keyMode = keyNone
+	case conn.APIKey.IsZero() && p.envKeys[d.providerID]:
+		d.keyMode = keyEnv
+	case conn.APIKey.IsZero(), kerr != nil:
+		d.keyMode = keyPaste
+	case kind == config.SecretRefEnv:
+		d.keyMode, d.envVar = keyEnv, strings.TrimPrefix(ref, "env://")
+	case kind == config.SecretRefFile:
+		d.keyMode, d.filePath = keyFile, strings.TrimPrefix(ref, "file://")
+	default:
+		d.keyMode, p.keepRef = keyKeep, SafeLine(conn.APIKey.SafeDisplay())
+	}
+	return d
+}
+
+func providerOf(id string) connection.Provider {
+	if pr, ok := connection.ProviderByID(id); ok {
+		return pr
+	}
+	return connection.Provider{ID: id, Label: id}
+}
+
+func (p *ConnectionPage) provider() connection.Provider { return providerOf(p.draft.providerID) }
+
+func (p *ConnectionPage) knownProvider() bool {
+	_, ok := connection.ProviderByID(p.draft.providerID)
+	return ok
+}
+
+func (p *ConnectionPage) hasKeyRow() bool {
+	return p.draft.providerID != config.ProviderCodex && p.knownProvider() && !p.provider().Keyless
+}
+
+func (p *ConnectionPage) keyReady() bool {
+	switch p.draft.keyMode {
+	case keyPaste:
+		return len(p.draft.pasted) > 0
+	case keyEnv:
+		v, ok := p.lookupEnv(p.draft.envVar)
+		return envNameRe.MatchString(p.draft.envVar) && ok && strings.TrimSpace(v) != ""
+	case keyFile:
+		return strings.TrimSpace(p.draft.filePath) != "" && p.fileReason == ""
+	}
+	return true
+}
+
+func (p *ConnectionPage) targetConnID() string {
+	if p.connID != "" && p.draft.providerID == p.orig.providerID {
+		return p.connID
+	}
+	return p.draft.providerID
+}
+
+func (p *ConnectionPage) keyFilePath() string {
+	return expandHome(operatorHome(p.opts.HomeDir), p.draft.filePath)
+}
+
+func (p *ConnectionPage) bumpKey() {
+	p.keyGen = connGen.Add(1)
+	p.models, p.modelsSt, p.modelsLine = nil, modelsIdle, ""
+}
+
+func (p *ConnectionPage) zeroPasted() {
+	clear(p.draft.pasted[:cap(p.draft.pasted)])
+	p.draft.pasted = nil
+}
+
+func (p *ConnectionPage) discard() tea.Cmd {
+	p.zeroPasted()
+	p.draft = p.orig
+	p.editing, p.note, p.errNote = false, "", ""
+	p.closeList()
+	p.bumpKey()
+	p.enterDraftMode()
+	return p.checkFileCmd()
+}
+
+func (p *ConnectionPage) probeLMStudio() tea.Cmd {
+	lm, ok := connection.ProviderByID("lmstudio")
+	if !ok {
+		return nil
+	}
+	gen, ctx, check := p.loadGen, p.ctx, p.check
+	return func() tea.Msg {
+		cctx, cancel := context.WithTimeout(ctx, lmProbeTimeout)
+		defer cancel()
+		return lmStudioProbeMsg{gen, check(cctx, lm, lm.DefaultBaseURL, "")}
+	}
+}
+
+func (p *ConnectionPage) checkFileCmd() tea.Cmd {
+	p.fileGen = connGen.Add(1)
+	p.fileChecked, p.fileReason = false, ""
+	if p.draft.keyMode != keyFile || strings.TrimSpace(p.draft.filePath) == "" {
+		return nil
+	}
+	gen, raw, home := p.fileGen, p.draft.filePath, operatorHome(p.opts.HomeDir)
+	return func() tea.Msg { return keyFileCheckMsg{gen, keyFileProblem(home, raw, runtime.GOOS)} }
+}
+
+func expandHome(home, raw string) string {
+	path := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "file://"))
+	switch {
+	case path == "~":
+		return home
+	case strings.HasPrefix(path, "~/"), strings.HasPrefix(path, `~\`):
+		return filepath.Join(home, path[2:])
+	}
+	return path
+}
+
+func keyFileProblem(home, raw, goos string) string {
+	path := expandHome(home, raw)
+	if !filepath.IsAbs(path) {
+		return "Use an absolute path, or start it with ~/."
+	}
+	fi, err := os.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "No file at this path. Check the path and try again."
+	case err != nil:
+		return "Couldn't check this file. Check the folder's permissions and try again."
+	case fi.IsDir():
+		return "This is a folder. Enter the path to the key file."
+	case !fi.Mode().IsRegular():
+		return "This isn't a regular file. Point to a plain file that holds only the key."
+	}
+	if perm := fi.Mode().Perm(); goos != "windows" && perm != 0o600 && perm != 0o400 {
+		return fmt.Sprintf("The file's mode is %04o, so other users may read it. Run chmod 600 on it, then try again.", perm)
+	}
+	return ""
+}
+
+func (p *ConnectionPage) fetchModels() tea.Cmd {
+	if p.modelsSt != modelsIdle {
+		return nil
+	}
+	prov := p.provider()
+	if prov.ID == config.ProviderCodex {
+		p.modelsSt = modelsTypeOnly
+		return nil
+	}
+	key, why := p.keyForCheck(prov)
+	if why != "" {
+		p.modelsSt, p.modelsLine = modelsFailed, "Couldn't load models ("+why+"). Type a model ID."
+		return nil
+	}
+	p.modelsSt = modelsLoading
+	gen, ctx, check, base := p.keyGen, p.ctx, p.check, p.draft.baseURL
+	return func() tea.Msg { return connModelsMsg{gen, check(ctx, prov, base, key)} }
+}
+
+func (p *ConnectionPage) keyForCheck(prov connection.Provider) (string, string) {
+	if prov.Keyless {
+		return "", ""
+	}
+	switch p.draft.keyMode {
+	case keyPaste:
+		if len(p.draft.pasted) == 0 {
+			return "", "no key yet"
+		}
+		return string(p.draft.pasted), ""
+	case keyEnv:
+		if v, ok := p.lookupEnv(p.draft.envVar); ok && envNameRe.MatchString(p.draft.envVar) && strings.TrimSpace(v) != "" {
+			return v, ""
+		}
+		return "", SafeLine(p.draft.envVar) + " isn't set in this process"
+	case keyFile:
+		return "", "the key file is read when saving"
+	}
+	return "", "the key is read when saving"
+}
+
+func (p *ConnectionPage) applyModels(res connection.CheckResult) {
+	switch {
+	case res.State == connection.KeyWorks && len(res.Models) > 0:
+		p.models, p.modelsSt = slices.Clone(res.Models), modelsReady
+		p.selectCurrent()
+		return
+	case res.State == connection.Unreachable:
+		p.modelsLine = "Couldn't reach " + SafeLine(res.Detail) + ". Type a model ID."
+	case res.Detail != "":
+		p.modelsLine = "Couldn't load models (" + SafeLine(res.Detail) + "). Type a model ID."
+	case res.State == connection.KeyWorks:
+		p.modelsLine = "Couldn't load models (the list was empty). Type a model ID."
+	default:
+		p.modelsLine = "Couldn't load models (" + strings.ToLower(res.State.Label()) + "). Type a model ID."
+	}
+	p.modelsSt = modelsFailed
+}
+
+func (p *ConnectionPage) handleKey(k tea.KeyMsg) tea.Cmd {
+	ks := k.String()
+	if k.Type == tea.KeyRunes && p.CapturesInput() {
+		ks = ""
+	}
+	if ks == "esc" {
+		return p.escape()
+	}
+	switch p.mode {
+	case modeProviders:
+		return p.keyProviders(ks)
+	case modeRepair:
+		return p.keyRepair(ks)
+	case modeKey:
+		return p.keyKeyPage(k, ks)
+	}
+	switch {
+	case p.listOpen:
+		p.keyList(k, ks)
+		return nil
+	case p.editing:
+		p.keyBaseURL(k, ks)
+		return nil
+	}
+	return p.keyEdit(ks)
+}
+
+func (p *ConnectionPage) escape() tea.Cmd {
+	switch {
+	case p.listOpen:
+		p.closeList()
+	case p.editing:
+		p.editing, p.errNote = false, ""
+	case p.mode == modeKey:
+		p.mode, p.focus, p.errNote = modeEdit, rowKey, ""
+	case p.mode == modeProviders && p.draft.providerID != "":
+		p.mode = modeEdit
+	case p.mode == modeProviders && p.loadErr != "":
+		p.mode = modeRepair
+	case p.Dirty() && p.draft.providerID != "":
+		p.mode, p.focus = modeEdit, rowDiscard
+	default:
+		p.wantClose = true
+	}
+	return nil
+}
+
+func (p *ConnectionPage) keyProviders(ks string) tea.Cmd {
+	provs := connection.Providers()
+	switch ks {
+	case "up", "k":
+		p.provSel = clampIdx(p.provSel-1, len(provs))
+	case "down", "j":
+		p.provSel = clampIdx(p.provSel+1, len(provs))
+	case "enter":
+		return p.chooseProvider(provs[clampIdx(p.provSel, len(provs))])
+	}
+	return nil
+}
+
+func (p *ConnectionPage) chooseProvider(pr connection.Provider) tea.Cmd {
+	p.note, p.errNote = "", ""
+	if pr.ID == p.draft.providerID {
+		p.enterDraftMode()
+		return nil
+	}
+	p.zeroPasted()
+	if pr.ID == p.orig.providerID {
+		p.draft = p.orig
+	} else {
+		d := draft{providerID: pr.ID, baseURL: pr.DefaultBaseURL, envVar: pr.EnvVar, keyMode: keyPaste}
+		if p.draft.fastConn != "" {
+			d.fast, d.fastConn = p.draft.fast, p.draft.fastConn
+		}
+		switch {
+		case pr.Keyless:
+			d.keyMode = keyNone
+		case p.envKeys[pr.ID]:
+			d.keyMode = keyEnv
+		}
+		p.draft = d
+	}
+	p.bumpKey()
+	p.enterDraftMode()
+	return p.checkFileCmd()
+}
+
+func (p *ConnectionPage) keyRepair(ks string) tea.Cmd {
+	switch ks {
+	case "left", "up", "h", "k":
+		p.repairSel = 0
+	case "right", "down", "l", "j":
+		p.repairSel = 1
+	case "enter":
+		if p.repairSel == 1 {
+			p.note = "Edit " + p.cfgPathDisplay() + ", then press r on the Config tab."
+			return nil
+		}
+		p.zeroPasted()
+		p.draft, p.note, p.mode, p.provSel = draft{}, "", modeProviders, 0
+	}
+	return nil
+}
+
+func (p *ConnectionPage) cfgPathDisplay() string {
+	return SafeLine(shortenHomePath(p.opts.HomeDir, config.PathIn(configDirOf(p.opts))))
+}
+
+func (p *ConnectionPage) focusables() []editRow {
+	rows := []editRow{rowProvider}
+	if p.hasKeyRow() {
+		rows = append(rows, rowKey)
+	}
+	if p.provider().EditableBaseURL {
+		rows = append(rows, rowBaseURL)
+	}
+	rows = append(rows, rowPrimary, rowFast, rowSave)
+	if p.Dirty() {
+		rows = append(rows, rowDiscard)
+	}
+	return rows
+}
+
+func (p *ConnectionPage) normFocus() editRow {
+	rows := p.focusables()
+	if !slices.Contains(rows, p.focus) {
+		if p.focus == rowDiscard {
+			p.focus = rowSave
+		} else {
+			p.focus = rowPrimary
+		}
+	}
+	return p.focus
+}
+
+func (p *ConnectionPage) keyEdit(ks string) tea.Cmd {
+	rows := p.focusables()
+	i := slices.Index(rows, p.normFocus())
+	switch ks {
+	case "up", "k":
+		p.focus = rows[clampIdx(i-1, len(rows))]
+	case "down", "j":
+		p.focus = rows[clampIdx(i+1, len(rows))]
+	case "enter":
+		return p.activate(rows[i])
+	}
+	return nil
+}
+
+func (p *ConnectionPage) activate(row editRow) tea.Cmd {
+	p.note, p.errNote = "", ""
+	switch row {
+	case rowProvider:
+		p.mode = modeProviders
+		p.provSel = max(0, slices.IndexFunc(connection.Providers(), func(pr connection.Provider) bool { return pr.ID == p.draft.providerID }))
+	case rowKey:
+		p.mode = modeKey
+		p.keySel = max(0, slices.Index(p.keyOptions(), p.draft.keyMode))
+	case rowBaseURL:
+		p.editing, p.editBuf = true, p.draft.baseURL
+	case rowPrimary, rowFast:
+		return p.openList(row)
+	case rowSave:
+		return p.save()
+	case rowDiscard:
+		return p.discard()
+	}
+	return nil
+}
+
+func (p *ConnectionPage) save() tea.Cmd {
+	p.errNote = p.draftProblem()
+	return nil
+}
+
+func (p *ConnectionPage) draftProblem() string {
+	d, prov := p.draft, p.provider()
+	switch {
+	case d.providerID == "":
+		return "Choose a provider first."
+	case !p.knownProvider():
+		return "Provider isn't supported. Choose another provider, then save."
+	case p.hasKeyRow() && d.keyMode == keyPaste && len(d.pasted) == 0:
+		return "API key isn't set. Paste a key, or choose another option."
+	case p.hasKeyRow() && d.keyMode == keyEnv && !envNameRe.MatchString(d.envVar):
+		return "API key: the variable name isn't valid. Use capitals, digits and _, for example " + prov.EnvVar + "."
+	case p.hasKeyRow() && d.keyMode == keyFile && strings.TrimSpace(d.filePath) == "":
+		return "API key: enter the path to the key file."
+	case p.hasKeyRow() && d.keyMode == keyFile && p.fileReason != "":
+		return "API key: " + p.fileReason
+	case strings.TrimSpace(d.primary) == "":
+		return "Primary model isn't set. Choose one, then save."
+	}
+	return ""
+}
+
+func refusalText(r refusal, kind inputField) string {
+	switch r {
+	case refusedSecret:
+		msg := "That looks like an API key, so the field was cleared. Enter " + kind.want() + " instead."
+		if kind == fieldEnv || kind == fieldFile {
+			msg += " To use the key itself, choose Paste key."
+		}
+		return msg
+	case refusedMultiline:
+		return "Paste a single line. The field was cleared."
+	case refusedEnvName:
+		return "Paste only the variable name, for example OPENAI_API_KEY. The field was cleared."
+	}
+	return ""
+}
+
+func (p *ConnectionPage) guarded(ptr *string, k tea.KeyMsg, maxLen int, kind inputField) bool {
+	changed, refused := guardedEdit(ptr, k, maxLen, kind)
+	if refused != refusedNone {
+		p.errNote = refusalText(refused, kind)
+	} else if changed {
+		p.errNote = ""
+	}
+	return changed
+}
+
+func validBaseURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
+}
+
+func (p *ConnectionPage) keyBaseURL(k tea.KeyMsg, ks string) {
+	if ks != "enter" {
+		p.guarded(&p.editBuf, k, 256, fieldURL)
+		return
+	}
+	v := strings.TrimSpace(p.editBuf)
+	if v != "" && !validBaseURL(v) {
+		p.errNote = "Base URL must start with http:// or https:// and include a host, for example http://localhost:1234/v1."
+		return
+	}
+	p.editing, p.errNote = false, ""
+	if v != p.draft.baseURL {
+		p.draft.baseURL = v
+		p.bumpKey()
+	}
+}
+
+func (p *ConnectionPage) openList(row editRow) tea.Cmd {
+	p.listOpen, p.listRow, p.filter, p.errNote = true, row, "", ""
+	cmd := p.fetchModels()
+	p.selectCurrent()
+	return cmd
+}
+
+func (p *ConnectionPage) selectCurrent() {
+	p.listSel = 0
+	model, conn := p.draft.primary, ""
+	if p.listRow == rowFast {
+		model, conn = p.draft.fast, p.draft.fastConn
+	}
+	for i, e := range p.filtered() {
+		if e.model == model && e.conn == conn {
+			p.listSel = i
+		}
+	}
+}
+
+func (p *ConnectionPage) closeList() {
+	p.listOpen, p.filter, p.listSel = false, "", 0
+}
+
+func (p *ConnectionPage) connLabel(id string) string {
+	if p.cfg == nil {
+		return SafeLine(id)
+	}
+	conn := p.cfg.Connections[id]
+	if pr, ok := connection.ProviderByID(conn.Provider); ok {
+		return pr.Label
+	}
+	return SafeLine(fallback(strings.TrimSpace(conn.Name), id))
+}
+
+func (p *ConnectionPage) otherEntries() []listEntry {
+	if p.cfg == nil {
+		return nil
+	}
+	var out []listEntry
+	target := p.targetConnID()
+	bindings := []config.ModelBinding{p.cfg.Models.Primary, p.cfg.Models.Fast}
+	sort.SliceStable(bindings, func(i, j int) bool { return bindings[i].Connection < bindings[j].Connection })
+	for _, b := range bindings {
+		model := strings.TrimSpace(b.Model)
+		if _, ok := p.cfg.Connections[b.Connection]; !ok || b.Connection == target || model == "" {
+			continue
+		}
+		e := listEntry{label: p.connLabel(b.Connection) + " · " + SafeLine(model), model: model, conn: b.Connection}
+		if !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (p *ConnectionPage) filtered() []listEntry {
+	var all []listEntry
+	f := strings.ToLower(strings.TrimSpace(p.filter))
+	if p.listRow == rowFast && f == "" {
+		all = append(all, listEntry{label: "Same as primary model"})
+	}
+	if p.modelsSt == modelsReady {
+		for _, m := range p.models {
+			all = append(all, listEntry{label: SafeLine(m), model: m})
+		}
+	}
+	if p.listRow == rowFast {
+		all = append(all, p.otherEntries()...)
+	}
+	if f == "" {
+		return all
+	}
+	out := all[:0]
+	for _, e := range all {
+		if strings.Contains(strings.ToLower(e.label), f) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (p *ConnectionPage) keyList(k tea.KeyMsg, ks string) {
+	entries := p.filtered()
+	switch ks {
+	case "up":
+		p.listSel = clampIdx(p.listSel-1, len(entries))
+	case "down":
+		p.listSel = clampIdx(p.listSel+1, len(entries))
+	case "enter":
+		p.pick(entries)
+	default:
+		if p.guarded(&p.filter, k, 128, fieldModel) {
+			p.listSel = 0
+		}
+	}
+}
+
+func (p *ConnectionPage) pick(entries []listEntry) {
+	typed := strings.TrimSpace(p.filter)
+	var e listEntry
+	switch exact := slices.IndexFunc(entries, func(e listEntry) bool { return e.model == typed && e.conn == "" }); {
+	case typed != "" && exact >= 0:
+		e = entries[exact]
+	case len(entries) > 0:
+		e = entries[clampIdx(p.listSel, len(entries))]
+	case typed != "":
+		e = listEntry{model: typed}
+	default:
+		p.closeList()
+		return
+	}
+	if p.listRow == rowPrimary {
+		if e.model != "" {
+			p.draft.primary = e.model
+		}
+	} else {
+		p.draft.fast, p.draft.fastConn = e.model, e.conn
+	}
+	p.closeList()
+}
+
+func (p *ConnectionPage) keyOptions() []keyMode {
+	var opts []keyMode
+	if p.orig.keyMode == keyKeep && p.draft.providerID == p.orig.providerID {
+		opts = append(opts, keyKeep)
+	}
+	return append(opts, keyPaste, keyEnv, keyFile)
+}
+
+func (p *ConnectionPage) keyEnterLabel() string {
+	if strings.TrimSpace(p.draft.primary) == "" {
+		return "Continue"
+	}
+	return "Save changes"
+}
+
+func (p *ConnectionPage) keyKeyPage(k tea.KeyMsg, ks string) tea.Cmd {
+	opts := p.keyOptions()
+	switch ks {
+	case "up", "down":
+		p.keySel = clampIdx(p.keySel+map[string]int{"up": -1, "down": 1}[ks], len(opts))
+		return p.setKeyMode(opts[p.keySel])
+	case "enter":
+		if strings.TrimSpace(p.draft.primary) == "" {
+			p.mode, p.focus, p.errNote = modeEdit, rowPrimary, ""
+			return nil
+		}
+		return p.save()
+	}
+	switch p.draft.keyMode {
+	case keyPaste:
+		p.editPasted(k)
+	case keyEnv:
+		if p.guarded(&p.draft.envVar, k, 64, fieldEnv) {
+			p.bumpKey()
+		}
+	case keyFile:
+		if p.guarded(&p.draft.filePath, k, 1024, fieldFile) {
+			p.bumpKey()
+			return p.checkFileCmd()
+		}
+	}
+	return nil
+}
+
+func (p *ConnectionPage) setKeyMode(m keyMode) tea.Cmd {
+	if m == p.draft.keyMode {
+		return nil
+	}
+	p.zeroPasted()
+	p.draft.keyMode, p.errNote = m, ""
+	p.bumpKey()
+	return p.checkFileCmd()
+}
+
+func (p *ConnectionPage) editPasted(k tea.KeyMsg) {
+	switch k.Type {
+	case tea.KeyBackspace:
+		if n := len(p.draft.pasted); n > 0 {
+			p.draft.pasted[n-1] = 0
+			p.draft.pasted = p.draft.pasted[:n-1]
+		}
+	case tea.KeyCtrlU:
+		p.zeroPasted()
+	case tea.KeyRunes:
+		if p.draft.pasted == nil {
+			p.draft.pasted = make([]byte, 0, maxPastedKey)
+		}
+		for _, r := range k.Runes {
+			if unicode.IsSpace(r) || unicode.IsControl(r) || r == utf8.RuneError {
+				continue
+			}
+			if len(p.draft.pasted)+utf8.RuneLen(r) > maxPastedKey {
+				break
+			}
+			p.draft.pasted = utf8.AppendRune(p.draft.pasted, r)
+		}
+	default:
+		return
+	}
+	p.errNote = ""
+	p.bumpKey()
+}
+
+var (
+	pathSeg       = `(?:"[^"]*"|[A-Za-z0-9_-]+)`
+	configRoots   = `(?:connections|models|security|sandbox|target|tools|notifications|scheduler|taint|recovery|version|env_passthrough)`
+	leadingPathRe = regexp.MustCompile(`^(?:([a-z_]+(?:\.` + pathSeg + `)+)(:\s*|\s+)|(` + configRoots + `)(:\s*))`)
+	inlinePathRe  = regexp.MustCompile(`\b` + configRoots + `(?:\.` + pathSeg + `)+`)
+)
+
+func fieldLabel(path string) string {
+	root, rest, _ := strings.Cut(path, ".")
+	switch root {
+	case "connections":
+		switch path[strings.LastIndex(path, ".")+1:] {
+		case "api_key":
+			return "API key"
+		case "base_url":
+			return "Base URL"
+		case "provider":
+			return "Provider"
+		}
+		return "Connection"
+	case "models":
+		if strings.HasPrefix(rest, "fast") {
+			return "Fast model"
+		}
+		return "Primary model"
+	case "security":
+		return "Security profile"
+	case "sandbox":
+		return "Sandbox"
+	case "target":
+		return "Target"
+	case "tools":
+		return "Web search key"
+	case "notifications":
+		return "Notifications"
+	case "scheduler":
+		return "Scheduler"
+	}
+	return "Config file"
+}
+
+func splitFieldPath(raw string) (label, sep, text string) {
+	text = strings.TrimSpace(raw)
+	if m := leadingPathRe.FindStringSubmatch(text); m != nil {
+		path, sep := m[1], m[2]
+		if path == "" {
+			path, sep = m[3], m[4]
+		}
+		label, text = fieldLabel(path), text[len(m[0]):]
+		if strings.HasPrefix(sep, ":") {
+			sep = ": "
+		} else {
+			sep = " "
+		}
+		return label, sep, replaceInlinePaths(text)
+	}
+	if loc := inlinePathRe.FindStringIndex(text); loc != nil {
+		label = fieldLabel(text[loc[0]:loc[1]])
+		return label, ": ", replaceInlinePaths(text)
+	}
+	return "", "", text
+}
+
+func replaceInlinePaths(s string) string {
+	s = inlinePathRe.ReplaceAllStringFunc(s, fieldLabel)
+	for _, l := range []string{"Primary model", "Fast model", "API key", "Base URL", "Provider", "Connection"} {
+		s = strings.ReplaceAll(s, l+" and "+l, l)
+	}
+	return s
+}
+
+func problemText(raw string) string {
+	label, sep, text := splitFieldPath(raw)
+	if label == "" {
+		label, sep = "Config file", ": "
+	}
+	return SafeLine(label + sep + text)
+}
+
+func (p *ConnectionPage) loadErrorText(err error, realDir string) string {
+	s := err.Error()
+	dir := configDirOf(p.opts)
+	dirDisp := shortenHomePath(p.opts.HomeDir, dir)
+	for _, d := range []string{realDir, dir} {
+		if d == "" {
+			continue
+		}
+		path := config.PathIn(d)
+		s = strings.TrimPrefix(s, path+": ")
+		s = strings.ReplaceAll(s, path, config.PathIn(dirDisp))
+		s = strings.ReplaceAll(s, d, dirDisp)
+	}
+	label, sep, text := splitFieldPath(s)
+	return SafeLine(label + sep + text)
+}
+
+func (p *ConnectionPage) mark(focused bool) string { return "  " + p.markInline(focused) }
+
+func (p *ConnectionPage) markInline(focused bool) string {
+	switch {
+	case !focused:
+		return "  "
+	case p.theme.Plain:
+		return "> "
+	}
+	return p.theme.Accent.Render("▸") + " "
+}
+
+func (p *ConnectionPage) btn(label string) string {
+	if p.theme.Plain {
+		return "[ " + label + " ]"
+	}
+	return p.theme.Accent.Reverse(true).Render(" " + label + " ")
+}
+
+func (p *ConnectionPage) radio(on bool) string {
+	switch {
+	case p.theme.Plain && on:
+		return "(*)"
+	case p.theme.Plain:
+		return "( )"
+	case on:
+		return p.theme.Accent.Render("◉")
+	}
+	return "○"
+}
+
+func (p *ConnectionPage) status(tone connection.Tone, text string) string {
+	if p.theme.Plain {
+		return map[connection.Tone]string{connection.ToneOK: "ok: ", connection.ToneWarn: "warning: ", connection.ToneDanger: "error: "}[tone] + text
+	}
+	switch tone {
+	case connection.ToneOK:
+		return p.theme.OK.Render("●") + " " + p.theme.Body.Render(text)
+	case connection.ToneWarn:
+		return p.theme.Warn.Render("●") + " " + p.theme.Body.Render(text)
+	case connection.ToneDanger:
+		return p.theme.Err.Render("●") + " " + p.theme.Body.Render(text)
+	}
+	return p.theme.Muted.Render("○ " + text)
+}
+
+func (p *ConnectionPage) errorRows(indent, text string, w int) []string {
+	mark := p.theme.Err.Render("✗") + " "
+	if p.theme.Plain {
+		mark = "error: "
+	}
+	cont := indent + strings.Repeat(" ", ansi.StringWidth(mark))
+	lines := wrapPlain(text, max(8, w-ansi.StringWidth(cont)-1))
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		if i == 0 {
+			out[i] = indent + mark + p.theme.Err.Render(l)
+		} else {
+			out[i] = cont + p.theme.Err.Render(l)
+		}
+	}
+	return out
+}
+
+func withRight(left, right, indent string, w int) []string {
+	if right == "" {
+		return []string{left}
+	}
+	lw, rw := ansi.StringWidth(left), ansi.StringWidth(right)
+	if lw+2+rw+2 <= w {
+		return []string{left + strings.Repeat(" ", w-2-lw-rw) + right}
+	}
+	return []string{left, indent + right}
+}
+
+func padTo(s string, n int) string {
+	return s + strings.Repeat(" ", max(0, n-ansi.StringWidth(s)))
+}
+
+func (p *ConnectionPage) field(text string, width int) string {
+	width = max(4, width)
+	content := text + "▏"
+	if over := ansi.StringWidth(content) - width; over > 0 {
+		rs := []rune(content)
+		content = "…" + string(rs[min(len(rs), over+1):])
+	}
+	content = padTo(content, width)
+	if p.theme.Plain {
+		return "[" + content + "]"
+	}
+	return p.theme.Selected.Render(content + " ")
+}
+
+func (p *ConnectionPage) header(title string, extra ...string) []string {
+	sep := " › "
+	if p.theme.Plain {
+		sep = " > "
+	}
+	crumb := strings.Join(append([]string{"Config", "Connection"}, extra...), sep)
+	return []string{"  " + p.theme.Muted.Render(crumb), "  " + p.theme.Bold.Render(title)}
+}
+
+func (p *ConnectionPage) kvRows(focused bool, label, value string, st lipgloss.Style, right string, w int) []string {
+	lines := wrapPlain(value, max(8, w-valueCol-2))
+	first := p.mark(focused) + p.theme.Muted.Render(padTo(label, labelWidth)) + "  " + st.Render(lines[0])
+	indent := strings.Repeat(" ", valueCol)
+	out := []string{first}
+	if right != "" && ansi.StringWidth(first)+2+ansi.StringWidth(right)+2 <= w {
+		out = withRight(first, right, indent, w)
+		right = ""
+	}
+	for _, l := range lines[1:] {
+		out = append(out, indent+st.Render(l))
+	}
+	if right != "" {
+		out = append(out, indent+right)
+	}
+	return out
+}
+
+func (p *ConnectionPage) lmStatus() string {
+	if p.lmProbe == nil {
+		return ""
+	}
+	lm, _ := connection.ProviderByID("lmstudio")
+	u, err := url.Parse(lm.DefaultBaseURL)
+	if err != nil {
+		return ""
+	}
+	if p.lmProbe.State == connection.KeyWorks {
+		return p.status(connection.ToneOK, "Running on port "+u.Port())
+	}
+	return p.status(connection.ToneMuted, "Not reachable at "+u.Host)
+}
+
+func (p *ConnectionPage) envStatus(name string) (connection.Tone, string) {
+	if !envNameRe.MatchString(name) {
+		return connection.ToneDanger, "Not a valid variable name"
+	}
+	if v, ok := p.lookupEnv(name); ok && strings.TrimSpace(v) != "" {
+		return connection.ToneOK, "Set in this process"
+	}
+	return connection.ToneWarn, "Not set in this process"
+}
+
+func (p *ConnectionPage) View(width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	var rows []string
+	if height > 22 {
+		rows = append(rows, "")
+	}
+	focusLine := 0
+	switch {
+	case p.loading:
+		rows = append(rows, p.header("Connection")...)
+		rows = append(rows, "", "    "+p.theme.Muted.Render("Loading the connection…"))
+	case p.mode == modeProviders:
+		rows, focusLine = p.viewProviders(rows, width)
+	case p.mode == modeKey:
+		rows, focusLine = p.viewKey(rows, width)
+	case p.mode == modeRepair:
+		rows, focusLine = p.viewRepair(rows, width)
+	default:
+		rows, focusLine = p.viewEdit(rows, width, height)
+	}
+	if len(rows) > height {
+		start := min(max(0, focusLine-height+2), len(rows)-height)
+		rows = rows[start : start+height]
+	}
+	return clampFrame(strings.Join(rows, "\n"), width)
+}
+
+func (p *ConnectionPage) problemRows(w int) []string {
+	var rows []string
+	for _, pr := range p.problems {
+		rows = append(rows, p.errorRows("    ", pr, w)...)
+	}
+	return rows
+}
+
+func (p *ConnectionPage) noteRows(w int) []string {
+	var rows []string
+	if p.errNote != "" {
+		rows = append(rows, p.errorRows("    ", p.errNote, w)...)
+	}
+	if p.note != "" {
+		rows = append(rows, wrapRows("    ", p.theme.Muted, p.note, w)...)
+	}
+	return rows
+}
+
+func (p *ConnectionPage) viewProviders(rows []string, w int) ([]string, int) {
+	rows = append(rows, p.header("Connect a model")...)
+	if probs := p.problemRows(w); len(probs) > 0 {
+		rows = append(append(rows, ""), probs...)
+	}
+	rows = append(rows, "")
+	provs := connection.Providers()
+	right := func(pr connection.Provider) string {
+		switch {
+		case p.envKeys[pr.ID]:
+			return p.status(connection.ToneOK, "Key found in environment")
+		case pr.ID == "lmstudio":
+			return p.lmStatus()
+		}
+		return ""
+	}
+	single := true
+	for _, pr := range provs {
+		need := 4 + providerCol + ansi.StringWidth(pr.Description) + 2
+		if rw := ansi.StringWidth(right(pr)); rw > 0 {
+			need += rw + 2
+		}
+		single = single && need <= w
+	}
+	focusLine := 0
+	for i, pr := range provs {
+		sel := i == p.provSel
+		st := p.theme.Body
+		if sel {
+			st, focusLine = p.theme.Selected, len(rows)+1
+		}
+		left := p.mark(sel) + st.Render(pr.Label)
+		if single {
+			left += strings.Repeat(" ", max(1, providerCol-ansi.StringWidth(pr.Label))) + p.theme.Muted.Render(pr.Description)
+			rows = append(rows, withRight(left, right(pr), "    ", w)...)
+			continue
+		}
+		rows = append(rows, withRight(left, right(pr), "    ", w)...)
+		rows = append(rows, wrapRows("    ", p.theme.Muted, pr.Description, w)...)
+	}
+	rows = append(rows, "", "    "+p.btn("Continue"))
+	rows = append(rows, p.noteRows(w)...)
+	return rows, focusLine
+}
+
+func (p *ConnectionPage) viewRepair(rows []string, w int) ([]string, int) {
+	rows = append(rows, p.header("config.yaml doesn't load")...)
+	rows = append(rows, "")
+	rows = append(rows, p.errorRows("    ", p.loadErr, w)...)
+	rows = append(rows, wrapRows("    ", p.theme.Muted, "Fix the file by hand, or start fresh. Saving a new connection keeps a backup of the current file.", w)...)
+	rows = append(rows, "")
+	focusLine := len(rows)
+	rows = append(rows, "  "+p.markInline(p.repairSel == 0)+p.btn("Start fresh")+"  "+p.markInline(p.repairSel == 1)+p.theme.Accent.Render("Edit config.yaml"))
+	if p.note != "" {
+		rows = append(rows, wrapRows("    ", p.theme.Muted, p.note, w)...)
+	}
+	return rows, focusLine
+}
+
+func (p *ConnectionPage) keyPathDisplay() string {
+	home := operatorHome(p.opts.HomeDir)
+	path := connection.KeyPath(home, p.targetConnID())
+	if path == "" {
+		path = filepath.Join(home, config.DirName, "keys")
+	}
+	return SafeLine(shortenHomePath(p.opts.HomeDir, path))
+}
+
+func keyModeLabel(m keyMode) string {
+	switch m {
+	case keyPaste:
+		return "Paste key"
+	case keyEnv:
+		return "Environment variable"
+	case keyFile:
+		return "File"
+	}
+	return "Current setting"
+}
+
+func (p *ConnectionPage) viewKey(rows []string, w int) ([]string, int) {
+	prov := p.provider()
+	rows = append(rows, p.header("API key", SafeLine(prov.Label))...)
+	rows = append(rows, "")
+	focusLine := 0
+	for i, m := range p.keyOptions() {
+		sel := i == p.keySel
+		on := m == p.draft.keyMode
+		prefix := p.mark(sel) + p.radio(on) + " "
+		left := prefix + p.theme.Body.Render(padTo(keyModeLabel(m), keyLabelWidth)) + "  "
+		col := ansi.StringWidth(left)
+		indent := strings.Repeat(" ", col)
+		fw := min(32, max(8, w-col-6))
+		if sel {
+			focusLine = len(rows)
+		}
+		var right string
+		var below []string
+		switch m {
+		case keyPaste:
+			if on {
+				left += p.field(strings.Repeat("•", min(len(p.draft.pasted), fw-1)), fw)
+			}
+			below = wrapRows(indent, p.theme.Muted, "Kept in "+p.keyPathDisplay()+", never in config.yaml.", w)
+		case keyEnv:
+			name := p.draft.envVar
+			if on {
+				left += p.field(SafeLine(name), fw)
+			} else {
+				left += p.theme.Body.Render(SafeLine(name))
+			}
+			tone, text := p.envStatus(name)
+			right = p.status(tone, text)
+			if tone == connection.ToneWarn {
+				below = wrapRows(indent, p.theme.Muted, "Variables exported after the TUI started aren't visible to it.", w)
+			}
+		case keyFile:
+			path := strings.TrimSpace(p.draft.filePath)
+			switch {
+			case on:
+				left += p.field(SafeLine(path), fw)
+			case path == "":
+				left += p.theme.Muted.Render("Absolute path to a 0600 file, ~ allowed")
+			default:
+				left += p.theme.Body.Render(SafeLine(path))
+			}
+			if on && path == "" {
+				below = wrapRows(indent, p.theme.Muted, "Absolute path to a 0600 file, ~ allowed", w)
+			}
+			if on && path != "" && p.fileChecked {
+				if p.fileReason == "" {
+					right = p.status(connection.ToneOK, "File found")
+				} else {
+					right = p.status(connection.ToneDanger, "Can't use this file")
+					below = wrapRows(indent, p.theme.Err, p.fileReason, w)
+				}
+			}
+		case keyKeep:
+			left += p.theme.Body.Render(p.keepRef)
+			below = wrapRows(indent, p.theme.Muted, "Set in config.yaml. Choose another option to replace it.", w)
+		}
+		rows = append(rows, withRight(left, right, indent, w)...)
+		rows = append(rows, below...)
+	}
+	rows = append(rows, "", "    "+p.btn(p.keyEnterLabel()))
+	rows = append(rows, p.noteRows(w)...)
+	return rows, focusLine
+}
+
+func profileTitle(pr sp.Profile) string {
+	switch pr {
+	case sp.ProfileExtraStrict:
+		return "Extra strict"
+	case sp.ProfileReasonable:
+		return "Reasonable"
+	case sp.ProfileLLMAdvisor:
+		return "LLM advisor"
+	case sp.ProfileLessStrict:
+		return "Less strict"
+	case sp.ProfileMinimal:
+		return "Minimal"
+	}
+	return SafeLine(string(pr))
+}
+
+func capFirst(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	if n == 0 {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[n:]
+}
+
+func (p *ConnectionPage) viewEdit(rows []string, w, h int) ([]string, int) {
+	prov := p.provider()
+	focus := p.normFocus()
+	rows = append(rows, p.header("Connection")...)
+	if probs := p.problemRows(w); len(probs) > 0 {
+		rows = append(append(rows, ""), probs...)
+	}
+	rows = append(rows, "")
+	focusLine := 0
+	at := func(row editRow) bool {
+		if focus == row {
+			focusLine = len(rows)
+			return true
+		}
+		return false
+	}
+
+	provVal, provRight := SafeLine(prov.Label), ""
+	switch {
+	case prov.ID == config.ProviderCodex:
+		provVal = prov.Label + " · " + strings.ToLower(prov.Description[:1]) + prov.Description[1:]
+	case !p.knownProvider():
+		provRight = p.status(connection.ToneDanger, "Not supported")
+	case prov.ID == "lmstudio" && (p.draft.baseURL == "" || p.draft.baseURL == prov.DefaultBaseURL):
+		provRight = p.lmStatus()
+	}
+	rows = append(rows, p.kvRows(at(rowProvider), "Provider", provVal, p.theme.Body, provRight, w)...)
+
+	switch {
+	case prov.Keyless:
+		rows = append(rows, p.kvRows(false, "API key", "No key needed", p.theme.Muted, "", w)...)
+	case p.hasKeyRow():
+		rows = append(rows, p.keyRow(at(rowKey), w)...)
+	}
+
+	if prov.EditableBaseURL {
+		focused := at(rowBaseURL)
+		switch {
+		case p.editing:
+			first := p.mark(focused) + p.theme.Muted.Render(padTo("Base URL", labelWidth)) + "  " + p.field(SafeLine(p.editBuf), min(48, max(8, w-valueCol-6)))
+			rows = append(rows, first)
+		case p.draft.baseURL == "":
+			rows = append(rows, p.kvRows(focused, "Base URL", "Default", p.theme.Muted, "", w)...)
+		default:
+			rows = append(rows, p.kvRows(focused, "Base URL", SafeLine(p.draft.baseURL), p.theme.Body, "", w)...)
+		}
+	}
+
+	for _, row := range []editRow{rowPrimary, rowFast} {
+		focused := at(row)
+		label, value, st := "Primary model", SafeLine(p.draft.primary), p.theme.Body
+		if row == rowFast {
+			label = "Fast model"
+			switch {
+			case p.draft.fast == "":
+				value, st = "Same as primary model", p.theme.Muted
+			case p.draft.fastConn != "":
+				value = p.connLabel(p.draft.fastConn) + " · " + SafeLine(p.draft.fast)
+			default:
+				value = SafeLine(p.draft.fast)
+			}
+		} else if value == "" {
+			value, st = "Not set", p.theme.Muted
+		}
+		if !p.listOpen || p.listRow != row {
+			rows = append(rows, p.kvRows(focused, label, value, st, "", w)...)
+			continue
+		}
+		rows, focusLine = p.listRows(rows, focused, label, w, h)
+	}
+
+	prof := sp.ProfileReasonable
+	if p.cfg != nil && p.cfg.Security != nil && p.cfg.Security.Profile != "" {
+		prof = p.cfg.Security.Profile
+	}
+	rows = append(rows, p.kvRows(false, "Security profile", profileTitle(prof), p.theme.Body, p.theme.Muted.Render("Change in Config"), w)...)
+	rows = append(rows, wrapRows(strings.Repeat(" ", valueCol), p.theme.Muted, profileDescription(prof), w-2)...)
+	rows = append(rows, p.sandboxRows(w)...)
+
+	rows = append(rows, "")
+	if focus == rowSave || focus == rowDiscard {
+		focusLine = len(rows)
+	}
+	line := "  " + p.markInline(focus == rowSave) + p.btn("Save changes")
+	right := ""
+	if p.Dirty() {
+		line += "  " + p.markInline(focus == rowDiscard) + p.theme.Accent.Render("Discard changes")
+		right = p.status(connection.ToneWarn, "Unsaved changes")
+	}
+	rows = append(rows, withRight(line, right, "    ", w)...)
+	if !p.listOpen {
+		rows = append(rows, p.noteRows(w)...)
+	}
+	if focus == rowSave || focus == rowDiscard {
+		focusLine = len(rows) - 1
+	}
+	return rows, focusLine
+}
+
+func (p *ConnectionPage) keyRow(focused bool, w int) []string {
+	avail := max(8, w-valueCol-2)
+	switch p.draft.keyMode {
+	case keyPaste:
+		if n := len(p.draft.pasted); n > 0 {
+			return p.kvRows(focused, "API key", strings.Repeat("•", min(n, 32, avail)), p.theme.Body, p.status(connection.ToneMuted, "Checked when saved"), w)
+		}
+		return p.kvRows(focused, "API key", "Not set", p.theme.Muted, p.status(connection.ToneWarn, "Needs a key"), w)
+	case keyEnv:
+		tone, text := p.envStatus(p.draft.envVar)
+		return p.kvRows(focused, "API key", SafeLine(p.draft.envVar), p.theme.Body, p.status(tone, text), w)
+	case keyFile:
+		right := ""
+		if p.fileChecked && p.fileReason == "" {
+			right = p.status(connection.ToneOK, "File found")
+		} else if p.fileChecked {
+			right = p.status(connection.ToneDanger, "Can't use this file")
+		}
+		path := SafeLine(shortenHomePath(p.opts.HomeDir, p.keyFilePath()))
+		rows := p.kvRows(focused, "API key", fallback(path, "Not set"), p.theme.Body, right, w)
+		if p.fileChecked && p.fileReason != "" {
+			rows = append(rows, wrapRows(strings.Repeat(" ", valueCol), p.theme.Err, p.fileReason, w)...)
+		}
+		return rows
+	}
+	return p.kvRows(focused, "API key", p.keepRef, p.theme.Body, "", w)
+}
+
+func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, h int) ([]string, int) {
+	indent := strings.Repeat(" ", valueCol)
+	right := ""
+	if p.modelsSt == modelsReady {
+		n := 0
+		for _, e := range p.filtered() {
+			if e.conn == "" && e.model != "" {
+				n++
+			}
+		}
+		right = p.theme.Muted.Render(fmt.Sprintf("%d of %d models", n, len(p.models)))
+	}
+	first := p.mark(focused) + p.theme.Muted.Render(padTo(label, labelWidth)) + "  " + p.field(SafeLine(p.filter), min(32, max(8, w-valueCol-6)))
+	rows = append(rows, withRight(first, right, indent, w)...)
+	switch p.modelsSt {
+	case modelsLoading:
+		rows = append(rows, indent+p.theme.Muted.Render("Loading models…"))
+	case modelsFailed:
+		rows = append(rows, wrapRows(indent, p.theme.Warn, p.modelsLine, w)...)
+	}
+	entries := p.filtered()
+	maxItems := 6
+	if h < 26 {
+		maxItems = 4
+	}
+	start := min(max(0, p.listSel-maxItems+1), max(0, len(entries)-maxItems))
+	focusLine := len(rows)
+	for i := start; i < min(len(entries), start+maxItems); i++ {
+		e, sel := entries[i], i == p.listSel
+		st := p.theme.Body
+		if sel {
+			st, focusLine = p.theme.Selected, len(rows)
+		}
+		if e.model == "" {
+			st = st.Inherit(p.theme.Muted)
+		}
+		rows = append(rows, clampFrame(indent+p.markInline(sel)+st.Render(e.label), w))
+	}
+	switch p.modelsSt {
+	case modelsTypeOnly:
+		rows = append(rows, wrapRows(indent, p.theme.Muted, "Type the full model ID and press Enter.", w)...)
+	case modelsReady, modelsIdle:
+		rows = append(rows, wrapRows(indent, p.theme.Muted, "Not listed? Type the full model ID and press Enter.", w)...)
+	}
+	rows = append(rows, p.noteRowsInline(indent, w)...)
+	return rows, max(focusLine, len(rows)-1)
+}
+
+func (p *ConnectionPage) noteRowsInline(indent string, w int) []string {
+	if p.errNote == "" {
+		return nil
+	}
+	return p.errorRows(indent, p.errNote, w)
+}
+
+func (p *ConnectionPage) sandboxRows(w int) []string {
+	mode := config.SandboxPreferred
+	if p.cfg != nil {
+		mode = p.cfg.EffectiveSandboxMode(false)
+	}
+	var st, note string
+	switch {
+	case p.sandbox.Available:
+		st = p.status(connection.ToneOK, "On ("+capFirst(SafeLine(fallback(p.sandbox.Mechanism, "sandbox")))+")")
+		note = "routine reads run in a read-only sandbox"
+	case mode == config.SandboxRequired:
+		st, note = p.status(connection.ToneWarn, "Off"), "commands that need it are blocked"
+	default:
+		st, note = p.status(connection.ToneWarn, "Off"), "reads ask first"
+	}
+	head := p.mark(false) + p.theme.Muted.Render(padTo("Sandbox", labelWidth)) + "  " + st
+	if ansi.StringWidth(head)+3+ansi.StringWidth(note) <= w {
+		return []string{head + p.theme.Muted.Render(" · "+note)}
+	}
+	return append([]string{head}, wrapRows(strings.Repeat(" ", valueCol), p.theme.Muted, capFirst(note)+".", w)...)
+}

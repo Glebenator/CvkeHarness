@@ -1,0 +1,24 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+1 Chat · 2 Approvals · 3 Jobs · [4 Config]                         claude-sonnet
+  Config > Connection
+  Connection
+
+    Provider          Anthropic API
+  > API key           ••••••••••••••••••••••••••••••••      Checked when saved
+    Primary model     claude-sonnet-4-20250514
+    Fast model        claude-haiku-4-5
+    Security profile  Reasonable                              Change in Config
+                      Allows routine reads; asks before changing files or the
+                      system.
+    Sandbox           ok: On (Seatbelt)
+                      Routine reads run in a read-only sandbox.
+
+    [ Save changes ]    Discard changes               warning: Unsaved changes
+
+
+
+
+
+
+
+↑↓ Move · Enter Edit · Esc Back

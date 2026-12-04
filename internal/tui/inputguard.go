@@ -1,0 +1,244 @@
+// Detects and rejects secret-like values pasted or typed into TUI text fields.
+
+package tui
+
+import (
+	"net/url"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/glebenator/cvkeharness/internal/secrets"
+)
+
+var (
+	envNameRe      = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
+	keychainPartRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
+)
+
+type inputField int
+
+const (
+	fieldURL inputField = iota
+	fieldEnv
+	fieldFile
+	fieldKeychain
+	fieldModel
+)
+
+func (f inputField) want() string {
+	switch f {
+	case fieldURL:
+		return "a URL"
+	case fieldEnv:
+		return "the environment variable name"
+	case fieldFile:
+		return "the path to a 0600 file holding the key"
+	case fieldKeychain:
+		return "service/account"
+	default:
+		return "a model ID"
+	}
+}
+
+func secretLike(s string) bool { return secrets.PolicyTrigger(s) || looksLikeToken(s) }
+
+func fieldSecretLike(s string, kind inputField) bool {
+	if kind != fieldURL {
+		return secretLike(s)
+	}
+	if secrets.PolicyTrigger(s) {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || u.Host == "" {
+		return looksLikeToken(s)
+	}
+	if u.User != nil {
+		if _, hasPassword := u.User.Password(); hasPassword || secretLike(u.User.Username()) {
+			return true
+		}
+	}
+	for _, label := range strings.Split(u.Hostname(), ".") {
+		if secretLike(label) {
+			return true
+		}
+	}
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		if plain, err := url.PathUnescape(seg); err == nil {
+			seg = plain
+		}
+		if seg != "" && !opaqueID(seg) && secretLike(seg) {
+			return true
+		}
+	}
+	values, err := url.ParseQuery(u.RawQuery)
+	for key, vals := range values {
+		for _, v := range append(vals, key) {
+			if secretLike(v) {
+				return true
+			}
+		}
+	}
+	if err != nil {
+		for _, part := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' || r == '=' }) {
+			if plain, err := url.QueryUnescape(part); err == nil {
+				part = plain
+			}
+			if secretLike(part) {
+				return true
+			}
+		}
+	}
+	return secretLike(u.Fragment)
+}
+
+var opaqueIDRe = regexp.MustCompile(`^(?:[0-9a-fA-F]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`)
+
+func opaqueID(seg string) bool { return opaqueIDRe.MatchString(seg) }
+
+func looksLikeToken(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 20 {
+		return false
+	}
+	if !strings.HasPrefix(s, "/") && len(s) >= 30 && onlyBase64(s) {
+		if lower, upper, digit := classes(s); lower && upper && digit && meanRun(s) <= maxTokenRun {
+			return true
+		}
+	}
+	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("/_-.@:", r) || unicode.IsSpace(r) }) {
+		if len(seg) < 20 {
+			continue
+		}
+		if strings.ContainsAny(seg, "+=") {
+			return true
+		}
+		if lower, upper, digit := classes(seg); digit && (lower || upper) && meanRun(seg) <= maxTokenRun {
+			return true
+		}
+	}
+	return false
+}
+
+const maxTokenRun = 2.6
+
+func meanRun(s string) float64 {
+	class := func(r rune) int {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return 0
+		case r >= 'A' && r <= 'Z':
+			return 1
+		case r >= '0' && r <= '9':
+			return 2
+		}
+		return 3
+	}
+	rs := []rune(s)
+	if len(rs) == 0 {
+		return 0
+	}
+	runs := 1
+	for i := 1; i < len(rs); i++ {
+		if class(rs[i]) != class(rs[i-1]) {
+			runs++
+		}
+	}
+	return float64(len(rs)) / float64(runs)
+}
+
+func onlyBase64(s string) bool {
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '/' || r == '=') {
+			return false
+		}
+	}
+	return true
+}
+
+func classes(s string) (lower, upper, digit bool) {
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z':
+			lower = true
+		case r >= 'A' && r <= 'Z':
+			upper = true
+		case r >= '0' && r <= '9':
+			digit = true
+		}
+	}
+	return lower, upper, digit
+}
+
+type refusal int
+
+const (
+	refusedNone refusal = iota
+	refusedSecret
+	refusedMultiline
+	refusedEnvName
+)
+
+func guardedEdit(ptr *string, k tea.KeyMsg, maxLen int, kind inputField) (bool, refusal) {
+	if k.Type == tea.KeyRunes {
+		raw := string(k.Runes)
+		if fieldSecretLike(raw, kind) {
+			*ptr = ""
+			return true, refusedSecret
+		}
+		if k.Paste && strings.ContainsAny(raw, "\r\n") {
+			*ptr = ""
+			return true, refusedMultiline
+		}
+		if k.Paste && kind == fieldEnv {
+			name := strings.TrimPrefix(strings.TrimSpace(raw), "env://")
+			if !envNameRe.MatchString(name) {
+				*ptr = ""
+				return true, refusedEnvName
+			}
+			*ptr = name
+			return true, refusedNone
+		}
+	}
+	if !editTextField(ptr, k, maxLen) {
+		return false, refusedNone
+	}
+	if fieldSecretLike(*ptr, kind) {
+		*ptr = ""
+		return true, refusedSecret
+	}
+	return true, refusedNone
+}
+
+func editTextField(dst *string, k tea.KeyMsg, maxLen int) bool {
+	switch k.Type {
+	case tea.KeyCtrlU:
+		*dst = ""
+		return true
+	case tea.KeyBackspace:
+		if len(*dst) > 0 {
+			_, sz := utf8.DecodeLastRuneInString(*dst)
+			*dst = (*dst)[:len(*dst)-sz]
+			return true
+		}
+	case tea.KeySpace:
+		if len(*dst) < maxLen {
+			*dst += " "
+			return true
+		}
+	case tea.KeyRunes:
+		changed := false
+		for _, r := range k.Runes {
+			if r >= 0x20 && r != 0x7f && len(*dst) < maxLen {
+				*dst += string(r)
+				changed = true
+			}
+		}
+		return changed
+	}
+	return false
+}

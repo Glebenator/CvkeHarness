@@ -16,8 +16,10 @@ import (
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/connection"
 	"github.com/glebenator/cvkeharness/internal/doctor"
 	"github.com/glebenator/cvkeharness/internal/osroot"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -29,8 +31,8 @@ type profileInfo struct {
 
 var securityProfiles = []profileInfo{
 	{sp.ProfileExtraStrict, "extra_strict", "Denies most changes and unknown commands; asks before file creation or network access.", false},
-	{sp.ProfileReasonable, "reasonable", "Allows routine reads; asks for approval before file or system mutations.", true},
-	{sp.ProfileLLMAdvisor, "llm_advisor", "Same rules as reasonable, plus your Fast model adds untrusted advice on approval cards.", false},
+	{sp.ProfileReasonable, "reasonable", "Allows routine reads; asks before changing files or the system.", true},
+	{sp.ProfileLLMAdvisor, "llm_advisor", "Same rules as reasonable, plus the Fast model adds untrusted advice on approval cards.", false},
 	{sp.ProfileLessStrict, "less_strict", "Like reasonable, but credential access can be approved instead of denied, with larger limits; every change still asks.", false},
 	{sp.ProfileMinimal, "minimal", "For disposable machines and labs: runs the changes it allows without asking (tainted sessions, scheduled changes, irreversible PROD changes and critical system paths still ask); raw devices and credentials can be approved; largest limits.", false},
 }
@@ -57,6 +59,17 @@ type ConfigOptions struct {
 	Now             func() time.Time
 	RunDoctor       func(ctx context.Context, verifyHelpers bool) doctor.Report
 	PinnedJobsCount func(ctx context.Context, oldHash string) int
+	LookupEnv       func(string) (string, bool)
+	Check           func(ctx context.Context, p connection.Provider, baseURL, key string) connection.CheckResult
+	SandboxStatus   func() sandbox.Status
+}
+
+func configDirOf(opts ConfigOptions) string {
+	if opts.ConfigDir != "" {
+		return opts.ConfigDir
+	}
+	dir, _ := config.Dir()
+	return dir
 }
 
 type (
@@ -93,6 +106,7 @@ type ConfigView struct {
 	report                           doctor.Report
 	scroll, lastHeight               int
 	busy                             func() string
+	conn                             *ConnectionPage
 }
 
 func (v *ConfigView) setBusyCheck(f func() string) { v.busy = f }
@@ -118,18 +132,22 @@ func NewConfigView(opts ConfigOptions) *ConfigView {
 func (v *ConfigView) ID() ViewID          { return ViewConfig }
 func (v *ConfigView) Title() string       { return "Config" }
 func (v *ConfigView) Badge() string       { return "" }
-func (v *ConfigView) CapturesInput() bool { return false }
+func (v *ConfigView) CapturesInput() bool { return v.conn != nil && v.conn.CapturesInput() }
 func (v *ConfigView) Init() tea.Cmd       { return nil }
 func (v *ConfigView) Hints() []KeyHint {
+	if v.conn != nil {
+		return v.conn.Hints()
+	}
 	return []KeyHint{{"r", "refresh"}, {"v", "verify secret helpers"}, {"p", "profile"}, {"w", "setup wizard"}, {"↑↓", "scroll"}, {"F1", "help"}}
 }
 
-func (v *ConfigView) configDir() string {
-	if v.opts.ConfigDir != "" {
-		return v.opts.ConfigDir
+func (v *ConfigView) configDir() string { return configDirOf(v.opts) }
+
+func (v *ConfigView) closeConnection() {
+	if v.conn != nil {
+		v.conn.zeroPasted()
+		v.conn = nil
 	}
-	dir, _ := config.Dir()
-	return dir
 }
 
 func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
@@ -159,7 +177,26 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 }
 
 func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
+	if v.conn != nil {
+		switch msg.(type) {
+		case configRefreshMsg, configProfileSavedMsg, ConfigReloadedMsg, ViewFocusedMsg, OpenConnectionMsg:
+		default:
+			var cmd tea.Cmd
+			v.conn, cmd = v.conn.Update(msg)
+			if v.conn.wantClose {
+				v.closeConnection()
+			}
+			return v, cmd
+		}
+	}
 	switch m := msg.(type) {
+	case OpenConnectionMsg:
+		if v.conn != nil && v.conn.Dirty() {
+			return v, nil
+		}
+		v.closeConnection()
+		v.conn = newConnectionPage(v.opts, v.theme)
+		return v, v.conn.Load()
 	case ViewFocusedMsg:
 		if m.ID == ViewConfig {
 			return v, v.RefreshCmd(false)
@@ -201,6 +238,8 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 		return v, v.RefreshCmd(true)
 	case "w":
 		return v, func() tea.Msg { return OpenOnboardingMsg{} }
+	case "c":
+		return v, func() tea.Msg { return OpenConnectionMsg{} }
 	case "p":
 		if v.loading || v.saving {
 			return v, nil
@@ -322,6 +361,9 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 func (v *ConfigView) View(width, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
+	}
+	if v.conn != nil {
+		return v.conn.View(width, height)
 	}
 	v.lastHeight = height
 	w := max(1, width-2)

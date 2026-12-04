@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"gopkg.in/yaml.v3"
@@ -285,7 +284,7 @@ func (v *OnboardingView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 			v.stepErr, v.step = "", stepModels
 		default:
 			ptr := map[refChoice]*string{refEnv: &v.envVar, refFile: &v.filePath, refKeychain: &v.keychainIn}[v.refKind]
-			kind := map[refChoice]onboardField{refEnv: fieldEnv, refFile: fieldFile, refKeychain: fieldKeychain}[v.refKind]
+			kind := map[refChoice]inputField{refEnv: fieldEnv, refFile: fieldFile, refKeychain: fieldKeychain}[v.refKind]
 			if ptr != nil && v.editField(ptr, k, 256, kind) && v.refKind == refEnv {
 				v.envEdited = true
 			}
@@ -716,33 +715,4 @@ func (v *OnboardingView) View(width, height int) string {
 		rows = append(rows, "", " "+v.theme.ErrBold.Render(clipDisplay(v.stepErr, w)))
 	}
 	return clampFrame(strings.Join(rows[:min(len(rows), height)], "\n"), width)
-}
-
-func editTextField(dst *string, k tea.KeyMsg, maxLen int) bool {
-	switch k.Type {
-	case tea.KeyCtrlU:
-		*dst = ""
-		return true
-	case tea.KeyBackspace:
-		if len(*dst) > 0 {
-			_, sz := utf8.DecodeLastRuneInString(*dst)
-			*dst = (*dst)[:len(*dst)-sz]
-			return true
-		}
-	case tea.KeySpace:
-		if len(*dst) < maxLen {
-			*dst += " "
-			return true
-		}
-	case tea.KeyRunes:
-		changed := false
-		for _, r := range k.Runes {
-			if r >= 0x20 && r != 0x7f && len(*dst) < maxLen {
-				*dst += string(r)
-				changed = true
-			}
-		}
-		return changed
-	}
-	return false
 }

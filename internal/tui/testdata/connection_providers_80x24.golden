@@ -1,0 +1,24 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+1 Chat · 2 Approvals · 3 Jobs · 4 Config                           claude-sonnet
+  Config › Connection
+  Connect a model
+
+  ▸ OpenAI API
+    API key, or any OpenAI-compatible gateway
+    Anthropic API                                   ● Key found in environment
+    API key from the Anthropic console
+    OpenRouter
+    One API key for many providers
+    LM Studio                                           ● Running on port 1234
+    Local server on this machine. No key.
+
+     Continue 
+
+
+
+
+
+
+
+
+↑↓ Choose · Enter Continue · Esc Back
