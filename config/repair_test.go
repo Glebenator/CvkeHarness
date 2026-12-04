@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -289,5 +290,184 @@ func TestSaveWithBackupCollisionFails(t *testing.T) {
 	}
 	if string(gotCfg) != minimalValidYAML {
 		t.Fatalf("config.yaml changed after backup collision:\ngot:\n%s", gotCfg)
+	}
+}
+
+func TestSaveWithBackupTightensLooseDir(t *testing.T) {
+	skipOnWindows(t)
+	dir := filepath.Join(privateDir(t), DirName)
+	mkdirMode(t, dir, 0o755)
+	writeMode(t, PathIn(dir), minimalValidYAML, 0o600)
+
+	hash, err := FileHash(dir)
+	if err != nil || hash == "" {
+		t.Fatalf("FileHash() = (%q, %v), want non-empty hash", hash, err)
+	}
+
+	next := validTestConfig(securitypolicy.ProfileExtraStrict)
+	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
+	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	if err != nil {
+		t.Fatalf("SaveWithBackup() error = %v", err)
+	}
+	if got := modeOf(t, dir).Perm(); got != 0o700 {
+		t.Fatalf("config dir mode = %04o, want 0700", got)
+	}
+	if got := modeOf(t, backupPath).Perm(); got != 0o600 {
+		t.Fatalf("backup mode = %04o, want 0600", got)
+	}
+	gotBak, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotBak) != minimalValidYAML {
+		t.Fatalf("backup content mismatch:\ngot:\n%s", gotBak)
+	}
+	loaded, err := LoadFromDir(dir)
+	if err != nil {
+		t.Fatalf("LoadFromDir() error = %v", err)
+	}
+	if loaded.Security == nil || loaded.Security.Profile != securitypolicy.ProfileExtraStrict {
+		t.Fatalf("loaded profile = %+v, want extra_strict", loaded.Security)
+	}
+}
+
+func TestSaveWithBackupRefusesSymlinkDir(t *testing.T) {
+	base := privateDir(t)
+	target := filepath.Join(base, "target")
+	mkdirMode(t, target, 0o755)
+	writeMode(t, PathIn(target), minimalValidYAML, 0o600)
+
+	link := filepath.Join(base, DirName)
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+
+	hash, err := FileHash(target)
+	if err != nil || hash == "" {
+		t.Fatalf("FileHash(target) = (%q, %v), want non-empty hash", hash, err)
+	}
+
+	next := validTestConfig(securitypolicy.ProfileExtraStrict)
+	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
+	backupPath, err := SaveWithBackup(link, next, hash, now)
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("SaveWithBackup(symlink) = (%q, %v), want symlink refusal", backupPath, err)
+	}
+	if backupPath != "" {
+		t.Fatalf("SaveWithBackup(symlink) backupPath = %q, want empty", backupPath)
+	}
+	if runtime.GOOS != "windows" {
+		if got := modeOf(t, target).Perm(); got != 0o755 {
+			t.Fatalf("symlink target mode changed to %04o, want 0755", got)
+		}
+	}
+	backups, err := filepath.Glob(filepath.Join(target, "config.yaml.bak-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("symlink target got backup files: %v", backups)
+	}
+	gotCfg, err := os.ReadFile(PathIn(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotCfg) != minimalValidYAML {
+		t.Fatalf("target config.yaml changed through symlink:\ngot:\n%s", gotCfg)
+	}
+}
+
+func TestSaveWithBackupRejectsInheritedACL(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS ACL test")
+	}
+	dir := writeSecureConfig(t, minimalValidYAML)
+	if out, err := exec.Command("/bin/chmod", "+a", "everyone allow read,file_inherit", dir).CombinedOutput(); err != nil {
+		t.Fatalf("add inherited ACL: %v: %s", err, out)
+	}
+	hash, err := FileHash(dir)
+	if err != nil || hash == "" {
+		t.Fatalf("FileHash() = (%q, %v), want non-empty hash", hash, err)
+	}
+
+	next := validTestConfig(securitypolicy.ProfileExtraStrict)
+	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
+	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	if err == nil {
+		t.Fatalf("SaveWithBackup() succeeded in a directory with an inherited read ACL (backupPath=%q)", backupPath)
+	}
+	if backupPath != "" {
+		t.Fatalf("backupPath = %q, want empty on backup creation error", backupPath)
+	}
+	backups, err := filepath.Glob(filepath.Join(dir, "config.yaml.bak-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("left behind ACL-exposed backup files: %v", backups)
+	}
+	gotCfg, err := os.ReadFile(PathIn(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotCfg) != minimalValidYAML {
+		t.Fatalf("config.yaml changed after backup failure:\ngot:\n%s", gotCfg)
+	}
+}
+
+func TestSaveWithBackupReturnsBackupOnSaveError(t *testing.T) {
+	dir := filepath.Join(privateDir(t), DirName)
+	if runtime.GOOS != "windows" {
+		mkdirMode(t, dir, 0o755)
+	} else {
+		mkdirMode(t, dir, 0o700)
+	}
+	writeMode(t, PathIn(dir), minimalValidYAML, 0o600)
+
+	hash, err := FileHash(dir)
+	if err != nil || hash == "" {
+		t.Fatalf("FileHash() = (%q, %v), want non-empty hash", hash, err)
+	}
+
+	wantErr := errors.New("simulated save failure")
+	origSave := saveConfigToDir
+	saveConfigToDir = func(*Config, string) error { return wantErr }
+	t.Cleanup(func() { saveConfigToDir = origSave })
+
+	next := validTestConfig(securitypolicy.ProfileExtraStrict)
+	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
+	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("SaveWithBackup() error = %v, want %v", err, wantErr)
+	}
+	wantName := "config.yaml.bak-20261202-150405"
+	if filepath.Base(backupPath) != wantName {
+		t.Fatalf("backupPath = %q, want basename %q", backupPath, wantName)
+	}
+	if runtime.GOOS != "windows" {
+		if got := modeOf(t, dir).Perm(); got != 0o700 {
+			t.Fatalf("config dir mode = %04o, want 0700 even when SaveToDir fails", got)
+		}
+		if got := modeOf(t, backupPath).Perm(); got != 0o600 {
+			t.Fatalf("backup mode = %04o, want 0600", got)
+		}
+	}
+	gotBak, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if string(gotBak) != minimalValidYAML {
+		t.Fatalf("backup content mismatch:\ngot:\n%s", gotBak)
+	}
+	gotCfg, err := os.ReadFile(PathIn(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotCfg) != minimalValidYAML {
+		t.Fatalf("config.yaml changed after SaveToDir failure:\ngot:\n%s", gotCfg)
 	}
 }

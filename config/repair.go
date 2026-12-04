@@ -15,9 +15,15 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/glebenator/cvkeharness/internal/privfile"
 )
 
 var ErrConfigChanged = errors.New("config.yaml changed on disk since this page loaded")
+
+var saveConfigToDir = func(cfg *Config, dir string) error {
+	return cfg.SaveToDir(dir)
+}
 
 func LoadForRepair(dir string) (cfg *Config, problems []string, err error) {
 	td, err := openConfigDir(dir)
@@ -70,7 +76,10 @@ func LoadForRepair(dir string) (cfg *Config, problems []string, err error) {
 }
 
 func FileHash(dir string) (string, error) {
-	data, _, exists, err := readExistingConfig(dir)
+	td, data, exists, err := openExistingConfig(dir)
+	if td != nil {
+		_ = td.Close()
+	}
 	if err != nil || !exists {
 		return "", err
 	}
@@ -81,10 +90,15 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 	if cfg == nil {
 		return "", errors.New("configuration is required")
 	}
-	raw, realDir, exists, err := readExistingConfig(dir)
+	td, raw, exists, err := openExistingConfig(dir)
 	if err != nil {
 		return "", err
 	}
+	defer func() {
+		if td != nil {
+			_ = td.Close()
+		}
+	}()
 	gotHash := ""
 	if exists {
 		gotHash = hashBytes(raw)
@@ -97,49 +111,62 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 		return "", err
 	}
 	if exists {
-		backupPath = filepath.Join(realDir, FileName+".bak-"+now.UTC().Format("20060102-150405"))
+		if ownershipChecks && td.info.Mode().Perm() != 0o700 {
+			if err := chmodVerifiedDir(td.path, td.info, 0o700); err != nil {
+				return "", fmt.Errorf("secure config directory %s: %w", td.path, err)
+			}
+		}
+		backupPath = filepath.Join(td.path, FileName+".bak-"+now.UTC().Format("20060102-150405"))
 		if err := writeBackupExclusive(backupPath, raw); err != nil {
 			return "", err
 		}
 	}
-	if err := cfg.SaveToDir(dir); err != nil {
-		return "", err
+	if td != nil {
+		_ = td.Close()
+		td = nil
+	}
+	if err := saveConfigToDir(cfg, dir); err != nil {
+		return backupPath, err
 	}
 	return backupPath, nil
 }
 
-func readExistingConfig(dir string) (data []byte, realDir string, exists bool, err error) {
-	td, err := openConfigDir(dir)
+func openExistingConfig(dir string) (td *trustedDir, data []byte, exists bool, err error) {
+	td, err = openConfigDir(dir)
 	if err != nil {
 		if errors.Is(err, ErrNoConfig) {
-			return nil, "", false, nil
+			return nil, nil, false, nil
 		}
-		return nil, "", false, err
+		return nil, nil, false, err
 	}
-	defer td.Close()
 	if err := checkOwner("config directory", td.path, td.info); err != nil {
-		return nil, "", false, err
+		_ = td.Close()
+		return nil, nil, false, err
 	}
 	f, fi, err := openConfigFile(td)
 	if err != nil {
 		if errors.Is(err, ErrNoConfig) {
-			return nil, td.path, false, nil
+			return td, nil, false, nil
 		}
-		return nil, "", false, err
+		_ = td.Close()
+		return nil, nil, false, err
 	}
 	defer f.Close()
 	path := filepath.Join(td.path, FileName)
 	if !fi.Mode().IsRegular() {
-		return nil, "", false, fmt.Errorf("config file %s is not a regular file", path)
+		_ = td.Close()
+		return nil, nil, false, fmt.Errorf("config file %s is not a regular file", path)
 	}
 	if err := checkOwner("config file", path, fi); err != nil {
-		return nil, "", false, err
+		_ = td.Close()
+		return nil, nil, false, err
 	}
 	data, err = readCapped(f.File, maxConfigFileBytes, path)
 	if err != nil {
-		return nil, "", false, err
+		_ = td.Close()
+		return nil, nil, false, err
 	}
-	return data, td.path, true, nil
+	return td, data, true, nil
 }
 
 func hashBytes(data []byte) string {
@@ -148,7 +175,7 @@ func hashBytes(data []byte) string {
 }
 
 func writeBackupExclusive(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := privfile.Open(path, privfile.CreateNew)
 	if err != nil {
 		return fmt.Errorf("create config backup %s: %w", path, err)
 	}

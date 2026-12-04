@@ -61,6 +61,7 @@ type ConfigOptions struct {
 type (
 	configRefreshMsg struct {
 		cfg             *config.Config
+		cfgHash         string
 		cfgPath         string
 		cfgErr          error
 		policy          sp.EffectivePolicy
@@ -80,6 +81,7 @@ type ConfigView struct {
 	theme                    Theme
 	ctx                      context.Context
 	cfg                      *config.Config
+	cfgHash                  string
 	cfgPath, cfgErr, notice  string
 	policy                   sp.EffectivePolicy
 	hasPolicy, hasReport     bool
@@ -127,7 +129,11 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 	v.loading = true
 	dir, home, runDoc, ctx := v.configDir(), operatorHome(v.opts.HomeDir), v.opts.RunDoctor, v.ctx
 	return func() tea.Msg {
+		cfgHash, hashErr := config.FileHash(dir)
 		cfg, cfgErr := config.LoadFromDir(dir)
+		if cfgErr == nil && hashErr != nil {
+			cfg, cfgErr = nil, hashErr
+		}
 		var pol sp.EffectivePolicy
 		var polErr error
 		if cfg != nil {
@@ -139,7 +145,7 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 		} else {
 			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, SkipHelpers: !verifyHelpers})
 		}
-		return configRefreshMsg{cfg, config.PathIn(dir), cfgErr, pol, polErr, rep, verifyHelpers}
+		return configRefreshMsg{cfg, cfgHash, config.PathIn(dir), cfgErr, pol, polErr, rep, verifyHelpers}
 	}
 }
 
@@ -152,7 +158,7 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 	case ConfigReloadedMsg:
 		return v, v.RefreshCmd(false)
 	case configRefreshMsg:
-		v.loading, v.cfg, v.cfgPath, v.cfgErr = false, m.cfg, m.cfgPath, ""
+		v.loading, v.cfg, v.cfgHash, v.cfgPath, v.cfgErr = false, m.cfg, m.cfgHash, m.cfgPath, ""
 		if m.cfgErr != nil && !errors.Is(m.cfgErr, config.ErrNoConfig) {
 			v.cfgErr = SafeLine(m.cfgErr.Error())
 		}
@@ -191,11 +197,6 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 			v.notice = "Error: the security profile cannot change now: " + reason + "."
 			return v, nil
 		}
-		expectHash, err := config.FileHash(v.configDir())
-		if err != nil {
-			v.notice = "Error: " + SafeLine(err.Error())
-			return v, nil
-		}
 		cur := sp.ProfileReasonable
 		if v.hasPolicy {
 			cur = v.policy.Profile
@@ -211,7 +212,7 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 			selected: idx,
 			theme:    v.theme,
 			onPick: func(chosen sp.Profile) tea.Cmd {
-				return v.confirmProfileChangeCmd(chosen, expectHash)
+				return v.confirmProfileChangeCmd(chosen)
 			},
 		}
 		return v, func() tea.Msg { return OpenModalMsg{Modal: picker} }
@@ -229,10 +230,11 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 	return v, nil
 }
 
-func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile, expectHash string) tea.Cmd {
+func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 	if v.cfg == nil {
 		return nil
 	}
+	expectHash := v.cfgHash
 	nextCfg := v.cfg.Clone()
 	if nextCfg.Security == nil {
 		nextCfg.Security = sp.DefaultSelection()
