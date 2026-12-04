@@ -15,6 +15,7 @@ var (
 	jsonField    = regexp.MustCompile(`(?i)^(?:` + field + `|authorization|set-cookie)$`)
 	doubleQuoted = regexp.MustCompile(`(?s)^"(?:[^"\\]|\\.)*"`)
 	singleQuoted = regexp.MustCompile(`^'(?:[^']|'')*'`)
+	entryKey     = regexp.MustCompile(`^[A-Za-z0-9_."'-][^\s:#,\[\]{}]*:(?:[ \t]|$)`)
 	blockHeader  = regexp.MustCompile(`^[|>](?:[+-][1-9]?|[1-9][+-]?)?([ \t]+#[^\r\n]*)?[ \t]*\r?\n`)
 )
 
@@ -66,7 +67,11 @@ func maskAssignments(s string) string {
 				}
 				end := yamlBlockEnd(s, key-lineStart, start+header[1]-1, false)
 				if body := start + header[1]; end > body && secretReference(strings.TrimSpace(s[body:end])) {
-					continue
+					more, keep := referenceEnd(s, end, lineStart, false)
+					if keep {
+						continue
+					}
+					end = more
 				}
 				out.add(s, start, end, redacted+comment)
 				offset = end
@@ -80,24 +85,33 @@ func maskAssignments(s string) string {
 		from, end := assignmentValue(s, start, equals, flow)
 		if from != end {
 			if secretReference(s[from:end]) {
-				if from != start {
+				after := end
+				if from != start && end < len(s) {
+					after = end + 1
+				}
+				more, keep := referenceEnd(s, after, lineStart, flow)
+				if keep {
 					continue
 				}
-				more := continuationEnd(s, end, lineStart)
-				if flow {
-					more = flowContinuationEnd(s, end)
+				if more > after {
+					from, end = start, more
 				}
-				if more == end {
-					continue
-				}
-				end = more
 			}
 			out.add(s, from, end, redacted)
 			offset = end
 		} else if !equals && !flow && strings.Trim(s[lineStart:key], " \t-+") == "" {
-			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok && !secretReference(unquoteScalar(strings.TrimSpace(s[child:end]))) {
-				out.add(s, child, end, redacted)
-				offset = end
+			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok {
+				keep := false
+				if secretReference(unquoteScalar(strings.TrimSpace(s[child:end]))) {
+					var more int
+					if more, keep = referenceEnd(s, end, lineStart, false); !keep {
+						end = more
+					}
+				}
+				if !keep {
+					out.add(s, child, end, redacted)
+					offset = end
+				}
 			}
 		}
 		if last := strings.LastIndexByte(s[start:offset], '\n'); last >= 0 {
@@ -115,35 +129,64 @@ func unquoteScalar(value string) string {
 	return value
 }
 
-func continuationEnd(s string, end, lineStart int) int {
-	keyIndent := len(s[lineStart:]) - len(strings.TrimLeft(s[lineStart:], " \t"))
-	next := strings.IndexByte(s[end:], '\n')
-	if next < 0 {
-		return end
+func referenceEnd(s string, after, lineStart int, flow bool) (int, bool) {
+	keyIndent := indentWidth(s[lineStart:])
+	i := after
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
 	}
-	for i := end + next + 1; i < len(s); {
-		line, _, _ := strings.Cut(s[i:], "\n")
-		i += len(line) + 1
-		content := strings.TrimLeft(line, " \t")
-		if strings.TrimSpace(content) != "" {
-			if len(line)-len(content) <= keyIndent {
-				return end
-			}
-			return yamlBlockEnd(s, keyIndent, end+next, false)
+	if i == len(s) || flow && strings.IndexByte(",}]", s[i]) >= 0 {
+		return after, true
+	}
+	if s[i] != '\r' && s[i] != '\n' {
+		return after, false
+	}
+	maskEnd := after
+	for i < len(s) {
+		next := i + 1
+		if s[i] == '\r' && next < len(s) && s[next] == '\n' {
+			next++
 		}
+		lineEnd := next
+		for lineEnd < len(s) && s[lineEnd] != '\n' && s[lineEnd] != '\r' {
+			lineEnd++
+		}
+		line := s[next:lineEnd]
+		i = lineEnd
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if entryLine(line, keyIndent) {
+			break
+		}
+		maskEnd = lineEnd
 	}
-	return end
+	return maskEnd, maskEnd == after
 }
 
-func flowContinuationEnd(s string, end int) int {
-	stop := strings.IndexAny(s[end:], ",]}")
-	if stop < 0 {
-		stop = len(s) - end
+func indentWidth(line string) int {
+	n := 0
+	for n < len(line) && (line[n] == ' ' || line[n] == '\t') {
+		n++
 	}
-	if !strings.ContainsAny(s[end:end+stop], "\r\n") {
-		return end
+	return n
+}
+
+func entryLine(line string, keyIndent int) bool {
+	indent := indentWidth(line)
+	content := line[indent:]
+	trimmed := strings.TrimRight(content, " \t")
+	switch {
+	case indent < keyIndent, content[0] == '#', entryKey.MatchString(content):
+		return true
+	case indent == 0 && (trimmed == "---" || trimmed == "..."):
+		return true
+	case content[0] == '-':
+		return indent <= keyIndent && (len(content) == 1 || content[1] == ' ' || content[1] == '\t')
+	case content[0] == '}' || content[0] == ']':
+		return strings.Trim(content, "}], \t") == ""
 	}
-	return end + len(strings.TrimRight(s[end:end+stop], " \t\r\n"))
+	return false
 }
 
 func secretReference(value string) bool {
