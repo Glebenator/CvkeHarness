@@ -253,26 +253,23 @@ func TestMaskKeepsSecretReferenceValues(t *testing.T) {
 	for _, input := range []string{
 		referenceError,
 		"api_key: file:///home/u/.cvkeharness/keys/anthropic",
+		"api_key: file:///home/u/.cvkeharness/keys/anthropic\n",
 		`api_key: "keychain://cvkeharness/anthropic"`,
 		`api_key: 'env://ANTHROPIC_API_KEY'`,
 		"{api_key: env://X, model: m}",
-		"api_key:\n  env://ANTHROPIC_API_KEY\n",
-		"api_key:\n  \"env://ANTHROPIC_API_KEY\"\nnext: ok",
-		"api_key:\n  'env://ANTHROPIC_API_KEY'\nnext: ok",
-		"api_key: |-\n  env://ANTHROPIC_API_KEY\nnext: ok",
-		"api_key: >-\n  env://ANTHROPIC_API_KEY\nnext: ok",
-		"api_key: env://X\nnext: ok",
-		"- api_key: env://X\n- api_key: env://Y\n",
 		"{api_key: env://X,\n  model: m}",
-		"api_key: env://X\nmodel: m\n",
-		"  api_key: env://X\n  model: m",
-		"  api_key: env://X\nnext: ok",
+		`{api_key: "env://X" , model: m}`,
+		"[x, api_key: env://X]",
+		"api_key:\n  env://ANTHROPIC_API_KEY\n",
+		"api_key:\n  \"env://ANTHROPIC_API_KEY\"\n",
+		"api_key:\n  'env://ANTHROPIC_API_KEY'\n",
+		"api_key: |-\n  env://ANTHROPIC_API_KEY\n",
+		"api_key: >-\n  env://ANTHROPIC_API_KEY\n",
+		"api_key: |-\n  env://ANTHROPIC_API_KEY",
 		"api_key: env://X",
 		"api_key: env://X\n",
-		"api_key: env://X\n\n# note\n",
-		"items:\n  - api_key: env://X\n  - api_key: env://Y\n",
-		"{\n  api_key: env://X\n}",
-		"api_key: env://X\n---\nnext: ok",
+		"api_key: env://X\r\n",
+		"api_key: env://X \t\n\n  \n",
 	} {
 		if got := Mask(input); got != input {
 			t.Errorf("Mask(%q) = %q, want unchanged", input, got)
@@ -304,31 +301,99 @@ func TestMaskStillMasksLiterals(t *testing.T) {
 		{"api_key: |-\n  env://X\n  hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
 		{"api_key: >-\n  env://X hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
 		{"api_key: exec:///bin/helper?arg=token=hunter2", "api_key: exec:///bin/helper?arg=token=REDACTED"},
-		{"api_key: env://X\n  hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
-		{"  api_key: env://X\n\n    hunter2\n  next: ok", "  api_key: REDACTED\n  next: ok"},
-		{"token=env://X\n  hunter2", "token=REDACTED"},
-		{"{api_key: env://X\n  hunter2, model: m}", "{api_key: REDACTED"},
-		{"{\napi_key: env://X\nhunter2 }", "{\napi_key: REDACTED"},
-		{"- api_key: env://X\n  - hunter2\n", "- api_key: REDACTED\n"},
-		{"{\n  api_key: env://X\n  hunter2\n  hunter3 }\nnext: ok", "{\n  api_key: REDACTED\nnext: ok"},
-		{"api_key: env://X\nhunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
-		{"  api_key: env://X\n  hunter2", "  api_key: REDACTED"},
-		{"api_key: env://X\n  - hunter2", "api_key: REDACTED"},
-		{"api_key: env://X\n  ] hunter2", "api_key: REDACTED"},
-		{"api_key: env://X\n  ...\n", "api_key: REDACTED\n"},
-		{`api_key: "env://X"` + "\n  hunter2", "api_key: REDACTED"},
-		{"api_key: |-\n  env://X\nhunter2 }", "api_key: REDACTED"},
-		{"api_key:\n  env://X\nhunter2 }", "api_key:\n  REDACTED"},
 		{"token=exec:///usr/local/bin/helper; status=ok", "token=REDACTED; status=ok"},
+		{"token=env://X, status=ok", "token=REDACTED, status=ok"},
 		{"api_key: env://X # note", "api_key: REDACTED # note"},
-		{"api_key: |-\n  \"env://X\"\nnext: ok", "api_key: REDACTED\nnext: ok"},
-		{"api_key: >-\n  'env://X'\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"- api_key: env://X\n- api_key: env://Y\n", "- api_key: REDACTED\n- api_key: env://Y\n"},
+		{"items:\n  - api_key: env://X\n  - api_key: env://Y\n", "items:\n  - api_key: REDACTED\n  - api_key: env://Y\n"},
+		{"api_key: |-\n  \"env://X\"\n", "api_key: REDACTED\n"},
+		{"api_key: >-\n  'env://X'\n", "api_key: REDACTED\n"},
 		{`api_key: "'env://X'"`, `api_key: "REDACTED"`},
 		{`api_key: '"env://X"'`, `api_key: 'REDACTED'`},
 	} {
 		if got := Mask(test.input); got != test.want {
 			t.Errorf("Mask(%q) = %q, want %q", test.input, got, test.want)
 		}
+	}
+}
+
+func TestMaskReferenceBeforeLaterLinesMatchesBaseline(t *testing.T) {
+	for _, test := range []struct{ name, input, baseline string }{
+		{"sibling key", "api_key: env://X\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"sibling secret key", "api_key: env://X\npassword: hunter2", "api_key: REDACTED\npassword: REDACTED"},
+		{"same-indent sibling key", "  api_key: env://X\n  model: m", "  api_key: REDACTED\n  model: m"},
+		{"bracket line", "api_key: env://X\n]", "api_key: REDACTED\n]"},
+		{"bracket line after a flow value", "[api_key: env://X hunter2\n]", "[api_key: REDACTED\n]"},
+		{"closing brace line", "{\n  api_key: env://X\n}", "{\n  api_key: REDACTED\n}"},
+		{"flow comma on the next line", "{api_key: env://X\n, model: m}", "{api_key: REDACTED\n, model: m}"},
+		{"dedent", "  api_key: env://X\nnext: ok", "  api_key: REDACTED\nnext: ok"},
+		{"dedent to a secret key", "  api_key: env://X\npassword: hunter2", "  api_key: REDACTED\npassword: REDACTED"},
+		{"sequence item", "- api_key: env://X\n- password: hunter2\n", "- api_key: REDACTED\n- password: REDACTED\n"},
+		{"sequence of references", "- api_key: env://X\n- api_key: env://Y\nnext: ok", "- api_key: REDACTED\n- api_key: REDACTED\nnext: ok"},
+		{"nested sequence of references", "items:\n  - api_key: env://X\n  - api_key: env://Y\nnext: ok", "items:\n  - api_key: REDACTED\n  - api_key: REDACTED\nnext: ok"},
+		{"hunter2 on the reference line", "api_key: env://X hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"blank line and comment", "api_key: env://X\n\n# note\n", "api_key: REDACTED\n\n# note\n"},
+		{"document marker", "api_key: env://X\n---\nnext: ok", "api_key: REDACTED\n---\nnext: ok"},
+		{"indented document end", "api_key: env://X\n  ...\n", "api_key: REDACTED\n  ...\n"},
+		{"quoted child", "api_key:\n  \"env://ANTHROPIC_API_KEY\"\nnext: ok", "api_key:\n  REDACTED\nnext: ok"},
+		{"single-quoted child", "api_key:\n  'env://ANTHROPIC_API_KEY'\nnext: ok", "api_key:\n  REDACTED\nnext: ok"},
+		{"literal block", "api_key: |-\n  env://ANTHROPIC_API_KEY\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"folded block", "api_key: >-\n  env://ANTHROPIC_API_KEY\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"nested assignment", "api_key: exec:///bin/helper?arg=token=hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := Mask(test.input)
+			if got != test.baseline {
+				t.Errorf("Mask(%q) = %q, want baseline %q", test.input, got, test.baseline)
+			}
+			if strings.Contains(got, "hunter2") {
+				t.Errorf("Mask(%q) = %q shows hunter2", test.input, got)
+			}
+		})
+	}
+}
+
+func TestMaskReferenceBeforeContinuationMatchesBaselineWithPredatingPlainScalarLimitation(t *testing.T) {
+	for _, test := range []struct{ name, input, baseline string }{
+		{"indented continuation", "api_key: env://X\n  hunter2\nnext: ok", "api_key: REDACTED\n  hunter2\nnext: ok"},
+		{"continuation after a blank line", "  api_key: env://X\n\n    hunter2\n  next: ok", "  api_key: REDACTED\n\n    hunter2\n  next: ok"},
+		{"same-indent text", "api_key: env://X\nhunter2\nnext: ok", "api_key: REDACTED\nhunter2\nnext: ok"},
+		{"indented same-indent text", "  api_key: env://X\n  hunter2", "  api_key: REDACTED\n  hunter2"},
+		{"equals continuation", "token=env://X\n  hunter2", "token=REDACTED\n  hunter2"},
+		{"indented bracket line then text", "api_key: env://X\n  ]\n  hunter2", "api_key: REDACTED\n  ]\n  hunter2"},
+		{"bracket then text", "api_key: env://X\n  ] hunter2", "api_key: REDACTED\n  ] hunter2"},
+		{"indented sequence marker", "api_key: env://X\n  - hunter2", "api_key: REDACTED\n  - hunter2"},
+		{"sequence marker at column 0", "api_key: env://X\n- hunter2", "api_key: REDACTED\n- hunter2"},
+		{"sequence marker under a sequence entry", "- api_key: env://X\n  - hunter2\n", "- api_key: REDACTED\n  - hunter2\n"},
+		{"flow mapping continuation", "{api_key: env://X\n  hunter2, model: m}", "{api_key: REDACTED\n  hunter2, model: m}"},
+		{"brace on its own line", "{\napi_key: env://X\nhunter2 }", "{\napi_key: REDACTED\nhunter2 }"},
+		{"brace on its own line with two lines", "{\n  api_key: env://X\n  hunter2\n  hunter3 }\nnext: ok", "{\n  api_key: REDACTED\n  hunter2\n  hunter3 }\nnext: ok"},
+		{"flow continuation dedented below the key", "{\n    api_key: env://X\n  hunter2 }", "{\n    api_key: REDACTED\n  hunter2 }"},
+		{"flow continuation with a sequence marker", "{\n  api_key: env://X\n  - hunter2 }", "{\n  api_key: REDACTED\n  - hunter2 }"},
+		{"text after a closing quote", `api_key: "env://X"` + "\n  hunter2", `api_key: "REDACTED"` + "\n  hunter2"},
+		{"text after a closing quote in a flow mapping", `{api_key: "env://X" hunter2, model: m}`, `{api_key: "REDACTED" hunter2, model: m}`},
+		{"text after a literal block", "api_key: |-\n  env://X\nhunter2 }", "api_key: REDACTED\nhunter2 }"},
+		{"text after a child scalar", "api_key:\n  env://X\nhunter2 }", "api_key:\n  REDACTED\nhunter2 }"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := Mask(test.input); got != test.baseline {
+				t.Errorf("Mask(%q) = %q, want baseline %q", test.input, got, test.baseline)
+			}
+		})
+	}
+}
+
+func TestMaskNestedReferencesInLinearTime(t *testing.T) {
+	input := "api_key: " + strings.Repeat("exec://x?token=", 20000) + "X"
+	done := make(chan string, 1)
+	go func() { done <- Mask(input) }()
+	select {
+	case got := <-done:
+		if want := "api_key: exec://x?token=REDACTED"; got != want {
+			t.Errorf("Mask() = %q, want %q", got, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("masking nested references exceeded 10 seconds")
 	}
 }
 
