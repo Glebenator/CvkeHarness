@@ -53,3 +53,13 @@ func TestWriteFileRefusesJunctionParent(t *testing.T) {
 	}
 	assertOnlyEntries(t, target)
 }
+
+func TestWriteFileRejectsWin32AliasNames(t *testing.T) {
+	dir := privateDir(t)
+	for _, name := range []string{"key.", "key ", "key:stream", "NUL"} {
+		if err := WriteFile(dir+string(filepath.Separator)+name, []byte("k1234567")); err == nil {
+			t.Errorf("WriteFile(%q) succeeded", name)
+		}
+	}
+	assertOnlyEntries(t, dir)
+}

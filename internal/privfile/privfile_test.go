@@ -167,6 +167,19 @@ func TestWriteFileRejectsNonFileName(t *testing.T) {
 	assertOnlyEntries(t, dir, "a")
 }
 
+func TestCheckWin32Name(t *testing.T) {
+	for _, name := range []string{"openrouter", "key.txt", "a", "conn-1", "console", "nullable.key", "com0"} {
+		if err := checkWin32Name(name); err != nil {
+			t.Errorf("checkWin32Name(%q) = %v, want nil", name, err)
+		}
+	}
+	for _, name := range []string{"key.", "key ", "a:b", "a*", "a?", "a\"b", "a<b", "a>b", "a|b", "a\x01b", "CON", "nul", "Aux.txt", "com1", "LPT9.key", "prn"} {
+		if err := checkWin32Name(name); err == nil {
+			t.Errorf("checkWin32Name(%q) = nil, want error", name)
+		}
+	}
+}
+
 func privateDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")

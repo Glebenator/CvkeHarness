@@ -11,6 +11,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 const (
@@ -22,6 +24,11 @@ func WriteFile(path string, data []byte) error {
 	dir, base := filepath.Split(path)
 	if base == "" || base == "." || base == ".." {
 		return &os.PathError{Op: "write private file", Path: path, Err: errors.New("path must name a file")}
+	}
+	if runtime.GOOS == "windows" {
+		if err := checkWin32Name(base); err != nil {
+			return &os.PathError{Op: "write private file", Path: path, Err: err}
+		}
 	}
 	dir = filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -43,13 +50,27 @@ func WriteFile(path string, data []byte) error {
 	if err == nil {
 		err = file.Sync()
 	}
-	if err == nil {
-		err = parent.rename(file, temp, base)
-	}
 	if err != nil {
-		err = errors.Join(err, parent.remove(file, temp))
+		return errors.Join(err, parent.discard(file, temp))
 	}
-	return errors.Join(err, file.Close())
+	return parent.publish(file, temp, base)
+}
+
+func checkWin32Name(name string) error {
+	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return errors.New("file name must not end in a dot or space")
+	}
+	if strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || strings.ContainsRune(`:*?"<>|\/`, r) }) {
+		return errors.New(`file name must not contain control characters or any of : * ? " < > | \ /`)
+	}
+	stem, _, _ := strings.Cut(name, ".")
+	switch strings.ToUpper(stem) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return errors.New("file name must not be a reserved Windows device name")
+	}
+	return nil
 }
 
 func ReadFile(path string, limit int) ([]byte, error) {

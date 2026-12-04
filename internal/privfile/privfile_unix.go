@@ -79,15 +79,21 @@ func (p *parentDir) create(name string) (*os.File, error) {
 	return openAt(p.fd, name, filepath.Join(p.path, name), CreateNew)
 }
 
-func (p *parentDir) rename(_ *os.File, from, to string) error {
-	if err := unix.Renameat(p.fd, from, p.fd, to); err != nil {
-		return &os.LinkError{Op: "rename", Old: filepath.Join(p.path, from), New: filepath.Join(p.path, to), Err: err}
+func (p *parentDir) publish(file *os.File, temp, base string) error {
+	err := file.Close()
+	if err == nil {
+		if err = unix.Renameat(p.fd, temp, p.fd, base); err != nil {
+			err = &os.LinkError{Op: "rename", Old: filepath.Join(p.path, temp), New: filepath.Join(p.path, base), Err: err}
+		}
 	}
-	return nil
+	if err != nil {
+		err = errors.Join(err, unlinkAt(p.fd, temp, filepath.Join(p.path, temp)))
+	}
+	return err
 }
 
-func (p *parentDir) remove(_ *os.File, name string) error {
-	return unlinkAt(p.fd, name, filepath.Join(p.path, name))
+func (p *parentDir) discard(file *os.File, temp string) error {
+	return errors.Join(file.Close(), unlinkAt(p.fd, temp, filepath.Join(p.path, temp)))
 }
 
 func (p *parentDir) close() error {

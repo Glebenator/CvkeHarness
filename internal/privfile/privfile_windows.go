@@ -187,6 +187,18 @@ func (p *parentDir) create(name string) (*os.File, error) {
 	return validateHandle(handle, owner, path, true)
 }
 
+func (p *parentDir) publish(file *os.File, temp, base string) error {
+	err := p.rename(file, temp, base)
+	if err != nil {
+		err = errors.Join(err, deleteHandle(windows.Handle(file.Fd()), filepath.Join(p.path, temp)))
+	}
+	return errors.Join(err, file.Close())
+}
+
+func (p *parentDir) discard(file *os.File, temp string) error {
+	return errors.Join(deleteHandle(windows.Handle(file.Fd()), filepath.Join(p.path, temp)), file.Close())
+}
+
 func (p *parentDir) rename(file *os.File, from, to string) error {
 	name, err := windows.UTF16FromString(to)
 	if err != nil {
@@ -194,7 +206,7 @@ func (p *parentDir) rename(file *os.File, from, to string) error {
 	}
 	name = name[:len(name)-1]
 	offset := unsafe.Offsetof(fileRenameInformation{}.FileName)
-	size := max(offset+uintptr(len(name))*2, unsafe.Sizeof(fileRenameInformation{}))
+	size := unsafe.Sizeof(fileRenameInformation{}) + uintptr(len(name))*2
 	buf := make([]byte, size)
 	info := (*fileRenameInformation)(unsafe.Pointer(&buf[0]))
 	info.ReplaceIfExists = 1
@@ -206,10 +218,6 @@ func (p *parentDir) rename(file *os.File, from, to string) error {
 		return &os.LinkError{Op: "rename", Old: filepath.Join(p.path, from), New: filepath.Join(p.path, to), Err: err}
 	}
 	return nil
-}
-
-func (p *parentDir) remove(file *os.File, name string) error {
-	return deleteHandle(windows.Handle(file.Fd()), filepath.Join(p.path, name))
 }
 
 func (p *parentDir) close() error {
