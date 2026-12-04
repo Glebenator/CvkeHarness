@@ -288,6 +288,105 @@ func TestRemoveInRemovesFile(t *testing.T) {
 	}
 }
 
+func TestWriteFileInCreatesReplacesAndCleansUp(t *testing.T) {
+	dir := privateDir(t)
+	d := openSafeDir(t, dir)
+	defer d.Close()
+
+	if err := WriteFileIn(d, "openai", []byte("first-key")); err != nil {
+		t.Fatalf("WriteFileIn(first) error = %v", err)
+	}
+	path := filepath.Join(dir, "openai")
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("file mode = %04o, want 0600", got)
+		}
+	}
+	data, err := ReadFile(path, 64)
+	if err != nil || string(data) != "first-key" {
+		t.Fatalf("ReadFile(first) = (%q, %v), want (%q, nil)", data, err, "first-key")
+	}
+
+	if err := WriteFileIn(d, "openai", []byte("second-key")); err != nil {
+		t.Fatalf("WriteFileIn(second) error = %v", err)
+	}
+	data, err = ReadFile(path, 64)
+	if err != nil || string(data) != "second-key" {
+		t.Fatalf("ReadFile(second) = (%q, %v), want (%q, nil)", data, err, "second-key")
+	}
+	assertOnlyEntries(t, dir, "openai")
+
+	blocked := filepath.Join(dir, "blocked")
+	if err := os.MkdirAll(filepath.Join(blocked, "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileIn(d, "blocked", []byte("k1234567")); err == nil || !strings.Contains(err.Error(), "rename") {
+		t.Fatalf("WriteFileIn(blocked) error = %v, want rename failure", err)
+	}
+	assertOnlyEntries(t, dir, "blocked", "openai")
+
+	if err := WriteFileIn(nil, "a", []byte("k1234567")); err == nil {
+		t.Fatal("WriteFileIn(nil, ...) succeeded")
+	}
+	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "../a", "/a", "a\x00b"} {
+		if err := WriteFileIn(d, bad, []byte("k1234567")); err == nil {
+			t.Errorf("WriteFileIn(dir, %q) succeeded", bad)
+		}
+	}
+
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileIn(d, "after-close", []byte("k1234567")); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("WriteFileIn(closed) error = %v, want os.ErrClosed", err)
+	}
+}
+
+func TestMkdirInCreatesPrivateDir(t *testing.T) {
+	dir := privateDir(t)
+	d := openSafeDir(t, dir)
+	defer d.Close()
+
+	if err := MkdirIn(d, "keys"); err != nil {
+		t.Fatalf("MkdirIn() error = %v", err)
+	}
+	subPath := filepath.Join(dir, "keys")
+	info, err := os.Lstat(subPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("%q is not a directory", subPath)
+	}
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Fatalf("dir mode = %04o, want 0700", got)
+		}
+	}
+	if err := MkdirIn(d, "keys"); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("second MkdirIn() error = %v, want os.ErrExist", err)
+	}
+	if err := MkdirIn(nil, "a"); err == nil {
+		t.Fatal("MkdirIn(nil, ...) succeeded")
+	}
+	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "../a", "/a", "a\x00b"} {
+		if err := MkdirIn(d, bad); err == nil {
+			t.Errorf("MkdirIn(dir, %q) succeeded", bad)
+		}
+	}
+
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := MkdirIn(d, "after-close"); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("MkdirIn(closed) error = %v, want os.ErrClosed", err)
+	}
+}
+
 func openSafeDir(t *testing.T, dir string) *safefs.Dir {
 	t.Helper()
 	fsys, err := safefs.New(safefs.Options{Unguarded: true})

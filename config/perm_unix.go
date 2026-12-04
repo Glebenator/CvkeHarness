@@ -54,14 +54,14 @@ func sameFileInfo(a, b fs.FileInfo) bool {
 func checkAncestorDir(path string, fi fs.FileInfo) error {
 	uid, ok := statOwner(fi)
 	if !ok {
-		return fmt.Errorf("directory %s: unable to verify its owner", path)
+		return taggedError{sentinel: ErrDirOwner, msg: fmt.Sprintf("directory %s: unable to verify its owner", path)}
 	}
 	me := uint32(currentUID())
 	if uid != 0 && uid != me {
-		return fmt.Errorf("directory %s is owned by uid %d, not by you (uid %d) or root; %s — move it under a directory you own", path, uid, me, untrustedAncestorHint)
+		return taggedError{sentinel: ErrDirOwner, msg: fmt.Sprintf("directory %s is owned by uid %d, not by you (uid %d) or root; %s — move it under a directory you own", path, uid, me, untrustedAncestorHint)}
 	}
 	if perm := fi.Mode().Perm(); perm&0o022 != 0 {
-		return fmt.Errorf("directory %s is writable by group or others (mode %04o); %s — fix with: chmod go-w %s, or move it somewhere private", path, perm|stickyBits(fi), untrustedAncestorHint, path)
+		return taggedError{sentinel: ErrDirWritable, msg: fmt.Sprintf("directory %s is writable by group or others (mode %04o); %s — fix with: chmod go-w %s, or move it somewhere private", path, perm|stickyBits(fi), untrustedAncestorHint, path)}
 	}
 	return nil
 }

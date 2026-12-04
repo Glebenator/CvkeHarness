@@ -131,7 +131,7 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 	return backupPath, nil
 }
 
-func openExistingConfig(dir string) (td *trustedDir, data []byte, exists bool, err error) {
+func openExistingConfig(dir string) (td *TrustedDir, data []byte, exists bool, err error) {
 	td, err = openConfigDir(dir)
 	if err != nil {
 		if errors.Is(err, ErrNoConfig) {
@@ -174,7 +174,7 @@ func hashBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func writeBackupExclusive(td *trustedDir, name string, data []byte) error {
+func writeBackupExclusive(td *TrustedDir, name string, data []byte) error {
 	path := filepath.Join(td.path, name)
 	f, err := privfile.CreateIn(td.Dir, name)
 	if err != nil {

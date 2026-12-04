@@ -3,6 +3,7 @@
 package connection
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -70,12 +71,20 @@ func TestStoreKeyWritesPrivateFile(t *testing.T) {
 		}
 	}
 
+	raw, err := os.ReadFile(gotPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) error = %v", gotPath, err)
+	}
+	if !bytes.Equal(raw, []byte(secret)) {
+		t.Fatal("stored key file bytes did not match expected key")
+	}
+
 	resolved, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), ref)
 	if err != nil {
 		t.Fatalf("Resolve(%q) error = %v", ref, err)
 	}
 	if resolved != secret {
-		t.Fatalf("resolved secret = %q, want %q", resolved, secret)
+		t.Fatal("resolved secret did not match expected key")
 	}
 }
 
@@ -168,14 +177,21 @@ func TestStoreKeyAndKeyPathRejectUnsafeConnID(t *testing.T) {
 	secret := "sk-another-secret-never-leak-456789"
 	badIDs := []string{
 		"",
+		"openai ",
+		"Open AI",
+		"../x",
+		"a/b",
 		".",
 		"..",
 		"../evil",
 		"..\\evil",
-		"a/b",
 		"a\\b",
 		"/etc/passwd",
 		"bad\x00id",
+		"-leading-dash",
+		"_leading_under",
+		"UpperCase",
+		strings.Repeat("a", 65),
 	}
 
 	for _, id := range badIDs {
@@ -188,12 +204,211 @@ func TestStoreKeyAndKeyPathRejectUnsafeConnID(t *testing.T) {
 			continue
 		}
 		if strings.Contains(err.Error(), secret) {
-			t.Errorf("StoreKey(home, %q, secret) error leaked key: %q", id, err.Error())
+			t.Fatal("StoreKey() error leaked secret for unsafe connID")
 		}
 	}
 
 	if _, err := os.Lstat(filepath.Join(home, config.DirName, "evil")); err == nil {
 		t.Fatal("unsafe connID wrote a file outside keys directory")
+	}
+
+	for _, id := range []string{"openai", "my-gateway_2"} {
+		if got := KeyPath(home, id); got != filepath.Join(home, config.DirName, "keys", id) {
+			t.Errorf("KeyPath(home, %q) = %q, want keys/%s", id, got, id)
+		}
+		ref, err := StoreKey(home, id, secret)
+		if err != nil {
+			t.Errorf("StoreKey(home, %q, secret) error = %v", id, err)
+			continue
+		}
+		resolved, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), ref)
+		if err != nil {
+			t.Errorf("Resolve(%q) error = %v", ref, err)
+			continue
+		}
+		if resolved != secret {
+			t.Fatal("resolved secret did not match expected key")
+		}
+	}
+}
+
+func TestStoreKeyRefusesGroupWritableConfigDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	home := privateTempHome(t)
+	cfgDir := filepath.Join(home, config.DirName)
+	if err := os.Mkdir(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfgDir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+
+	secret := "sk-group-writable-secret-123456"
+	_, err := StoreKey(home, "openai", secret)
+	if err == nil {
+		t.Fatal("StoreKey() succeeded with a group-writable .cvkeharness directory, want error")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, secret) {
+		t.Fatal("StoreKey() error leaked secret")
+	}
+	if strings.Contains(strings.ToLower(msg), "your") || strings.Contains(msg, "!") {
+		t.Fatalf("StoreKey() error violates copy rules: %q", msg)
+	}
+	if _, statErr := os.Lstat(filepath.Join(cfgDir, "keys")); !os.IsNotExist(statErr) {
+		t.Fatalf("StoreKey() created keys directory under group-writable .cvkeharness: %v", statErr)
+	}
+}
+
+func TestStoreKeyRefusesSymlinkedConfigAndKeysDirs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on Windows")
+	}
+	secret := "sk-symlink-refuse-secret-123456"
+
+	t.Run("symlinked config dir", func(t *testing.T) {
+		home := privateTempHome(t)
+		target := filepath.Join(privateTempHome(t), "target")
+		if err := os.Mkdir(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(home, config.DirName)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := StoreKey(home, "openai", secret)
+		if err == nil {
+			t.Fatal("StoreKey() succeeded with a symlinked .cvkeharness directory, want error")
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatal("StoreKey() error leaked secret")
+		}
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("symlink target was modified: %d entries", len(entries))
+		}
+	})
+
+	t.Run("symlinked keys dir", func(t *testing.T) {
+		home := privateTempHome(t)
+		cfgDir := filepath.Join(home, config.DirName)
+		if err := os.Mkdir(cfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(privateTempHome(t), "target-keys")
+		if err := os.Mkdir(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(cfgDir, "keys")); err != nil {
+			t.Fatal(err)
+		}
+		_, err := StoreKey(home, "openai", secret)
+		if err == nil {
+			t.Fatal("StoreKey() succeeded with a symlinked keys directory, want error")
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatal("StoreKey() error leaked secret")
+		}
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("symlink target was modified: %d entries", len(entries))
+		}
+	})
+}
+
+func TestStoreKeyPublishFailureDoesNotDiscloseConnIDOrKey(t *testing.T) {
+	home := privateTempHome(t)
+	connID := "overlap-conn-12345"
+	secret := "sk-overlap-conn-12345-secret"
+
+	cfgDir := filepath.Join(home, config.DirName)
+	keysDir := filepath.Join(cfgDir, "keys")
+	if err := os.Mkdir(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(keysDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(keysDir, connID, "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	_, err := StoreKey(home, connID, secret)
+	if err == nil {
+		t.Fatal("StoreKey() succeeded when publish destination was a non-empty directory, want error")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, connID) {
+		t.Fatal("StoreKey() publish error disclosed connection ID")
+	}
+	if strings.Contains(msg, secret) {
+		t.Fatal("StoreKey() publish error disclosed secret")
+	}
+	if !strings.Contains(msg, "~/.cvkeharness/keys") && !strings.Contains(msg, shortenHome(keysDir)) {
+		t.Fatalf("StoreKey() publish error = %q, want shortened keys directory", msg)
+	}
+	if strings.Contains(strings.ToLower(msg), "your") || strings.Contains(msg, "!") {
+		t.Fatalf("StoreKey() publish error violates copy rules: %q", msg)
+	}
+
+	entries, err := os.ReadDir(keysDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != connID {
+		t.Fatalf("keys directory left stray temp files after failed publish: %d entries", len(entries))
+	}
+}
+
+func TestStoreKeyRejectsOversizedWithoutOverwritingExisting(t *testing.T) {
+	home := privateTempHome(t)
+	existing := "sk-existing-valid-key-123456"
+
+	if _, err := StoreKey(home, "openai", existing); err != nil {
+		t.Fatalf("initial StoreKey() error = %v", err)
+	}
+	keyPath := KeyPath(home, "openai")
+	before, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("ReadFile(existing) error = %v", err)
+	}
+
+	oversized := strings.Repeat("k", config.MaxSecretFileBytes+1)
+	_, err = StoreKey(home, "openai", oversized)
+	if err == nil {
+		t.Fatal("StoreKey() accepted oversized key, want error")
+	}
+	if err.Error() != "That doesn't look like an API key" {
+		t.Fatalf("StoreKey(oversized) error = %q, want %q", err.Error(), "That doesn't look like an API key")
+	}
+
+	after, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("ReadFile(after) error = %v", err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Fatal("oversized StoreKey() altered existing key file")
+	}
+
+	atLimit := strings.Repeat("m", config.MaxSecretFileBytes)
+	ref, err := StoreKey(home, "openai", atLimit)
+	if err != nil {
+		t.Fatalf("StoreKey(atLimit) error = %v", err)
+	}
+	resolved, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("Resolve(atLimit) error = %v", err)
+	}
+	if resolved != atLimit {
+		t.Fatal("resolved max-size secret did not match expected key")
 	}
 }
 

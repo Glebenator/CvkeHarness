@@ -13,6 +13,20 @@ import (
 	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
+var (
+	ErrNotDirectory = errors.New("not a directory")
+	ErrDirWritable  = errors.New("directory is writable by group or others")
+	ErrDirOwner     = errors.New("directory has untrusted owner")
+)
+
+type taggedError struct {
+	sentinel error
+	msg      string
+}
+
+func (e taggedError) Error() string { return e.msg }
+func (e taggedError) Unwrap() error { return e.sentinel }
+
 var trustedRoots []string
 
 var beforeOpenDirHook func(path string, leaf bool)
@@ -24,14 +38,21 @@ func verifyDirIdentity(path string, want, got fs.FileInfo) error {
 	return nil
 }
 
-type trustedDir struct {
+type TrustedDir struct {
 	*safefs.Dir
 	path  string
 	info  fs.FileInfo
 	chain []*safefs.Dir
 }
 
-func (t *trustedDir) Close() error {
+func (t *TrustedDir) Info() fs.FileInfo {
+	if t == nil {
+		return nil
+	}
+	return t.info
+}
+
+func (t *TrustedDir) Close() error {
 	if t == nil {
 		return nil
 	}
@@ -45,6 +66,57 @@ func (t *trustedDir) Close() error {
 	return err
 }
 
+func OpenTrustedDir(dir string) (*TrustedDir, error) {
+	td, err := openTrustedDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	if ownershipChecks && !coveredByTrustedRoot(td.path) {
+		if err := checkAncestorDir(td.path, td.info); err != nil {
+			_ = td.Close()
+			return nil, err
+		}
+	}
+	return td, nil
+}
+
+func (t *TrustedDir) OpenChildDir(name string) (*TrustedDir, error) {
+	if t == nil || t.Dir == nil {
+		return nil, os.ErrInvalid
+	}
+	next := t.ChildPath(name)
+	fi, err := t.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is a symlink: %w", next, safefs.ErrSymlink)
+	}
+	if !fi.IsDir() {
+		return nil, taggedError{sentinel: ErrNotDirectory, msg: fmt.Sprintf("%s is not a directory", next)}
+	}
+	child, err := t.OpenDir(name)
+	if err != nil {
+		return nil, err
+	}
+	childInfo, err := child.Stat()
+	if err != nil {
+		_ = child.Close()
+		return nil, err
+	}
+	if err := verifyDirIdentity(next, fi, childInfo); err != nil {
+		_ = child.Close()
+		return nil, err
+	}
+	if ownershipChecks && !coveredByTrustedRoot(next) {
+		if err := checkAncestorDir(next, childInfo); err != nil {
+			_ = child.Close()
+			return nil, err
+		}
+	}
+	return &TrustedDir{Dir: child, path: next, info: childInfo}, nil
+}
+
 func coveredByTrustedRoot(p string) bool {
 	for _, root := range trustedRoots {
 		if p == root || strings.HasPrefix(root, strings.TrimSuffix(p, string(filepath.Separator))+string(filepath.Separator)) {
@@ -54,7 +126,7 @@ func coveredByTrustedRoot(p string) bool {
 	return false
 }
 
-func openTrustedDir(dir string) (*trustedDir, error) {
+func openTrustedDir(dir string) (*TrustedDir, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, fmt.Errorf("%s must be an absolute path", dir)
 	}
@@ -86,8 +158,8 @@ func openTrustedDir(dir string) (*trustedDir, error) {
 	if err != nil {
 		return nil, err
 	}
-	td := &trustedDir{}
-	fail := func(err error) (*trustedDir, error) {
+	td := &TrustedDir{}
+	fail := func(err error) (*TrustedDir, error) {
 		_ = cur.Close()
 		_ = td.Close()
 		return nil, err
@@ -115,7 +187,7 @@ func openTrustedDir(dir string) (*trustedDir, error) {
 			return fail(fmt.Errorf("%s changed while it was being verified: %w", next, safefs.ErrChanged))
 		}
 		if !fi.IsDir() {
-			return fail(fmt.Errorf("%s is not a directory", next))
+			return fail(taggedError{sentinel: ErrNotDirectory, msg: fmt.Sprintf("%s is not a directory", next)})
 		}
 		if !leaf && ownershipChecks && !coveredByTrustedRoot(next) {
 			if err := checkAncestorDir(next, fi); err != nil {
@@ -150,7 +222,7 @@ func openTrustedDir(dir string) (*trustedDir, error) {
 
 const untrustedAncestorHint = "every directory above the CvkeHarness config, its secrets and exec:// helpers must be owned by you or root and not writable by group or others (shared or sticky directories such as /tmp are not allowed)"
 
-func openTrustedFile(path, what string) (*safefs.File, *trustedDir, error) {
+func openTrustedFile(path, what string) (*safefs.File, *TrustedDir, error) {
 	td, err := openTrustedDir(filepath.Dir(path))
 	if err != nil {
 		return nil, nil, describeOpenError(what, path, err)

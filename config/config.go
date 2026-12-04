@@ -167,7 +167,7 @@ func (missingConfigError) Error() string {
 
 func (missingConfigError) Unwrap() error { return fs.ErrNotExist }
 
-func openConfigDir(dir string) (*trustedDir, error) {
+func openConfigDir(dir string) (*TrustedDir, error) {
 	td, err := openTrustedDir(dir)
 	if err == nil {
 		return td, nil
@@ -182,7 +182,7 @@ func openConfigDir(dir string) (*trustedDir, error) {
 	}
 }
 
-func openConfigFile(td *trustedDir) (*safefs.File, fs.FileInfo, error) {
+func openConfigFile(td *TrustedDir) (*safefs.File, fs.FileInfo, error) {
 	path := filepath.Join(td.path, FileName)
 	f, err := td.OpenFile(FileName)
 	if err != nil {

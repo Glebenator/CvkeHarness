@@ -86,6 +86,47 @@ func RemoveIn(dir *safefs.Dir, name string) error {
 	return cbErr
 }
 
+func WriteFileIn(dir *safefs.Dir, name string, data []byte) error {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: err}
+	}
+	var cbErr error
+	if err := dir.WithHandle(func(handle uintptr) error {
+		if err := validateParentHandle(windows.Handle(handle), dir.RealPath()); err != nil {
+			cbErr = err
+			return nil
+		}
+		parent := &parentDir{handle: windows.Handle(handle), path: dir.RealPath()}
+		cbErr = writeInParent(parent, name, data)
+		return nil
+	}); err != nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: err}
+	}
+	return cbErr
+}
+
+func MkdirIn(dir *safefs.Dir, name string) error {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	var cbErr error
+	if err := dir.WithHandle(func(handle uintptr) error {
+		cbErr = mkdirAt(windows.Handle(handle), name, path)
+		return nil
+	}); err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	return cbErr
+}
+
 func ntError(err error) error {
 	if status, ok := err.(windows.NTStatus); ok {
 		if status == windows.STATUS_OBJECT_NAME_COLLISION {
@@ -248,6 +289,52 @@ type fileRenameInformation struct {
 	FileName        [1]uint16
 }
 
+func mkdirAt(dir windows.Handle, name, path string) error {
+	owner, err := currentOwner()
+	if err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	sd, err := ownerOnlyDescriptor(owner)
+	if err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	objectName, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{
+		RootDirectory:      dir,
+		ObjectName:         objectName,
+		Attributes:         windows.OBJ_CASE_INSENSITIVE,
+		SecurityDescriptor: sd,
+	}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var handle windows.Handle
+	var iosb windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&handle,
+		windows.FILE_LIST_DIRECTORY|windows.SYNCHRONIZE,
+		&attrs, &iosb, nil, windows.FILE_ATTRIBUTE_DIRECTORY,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_CREATE,
+		windows.FILE_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
+	if err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: ntError(err)}
+	}
+	_ = windows.CloseHandle(handle)
+	return nil
+}
+
+func validateParentHandle(handle windows.Handle, dir string) error {
+	var info windows.ByHandleFileInformation
+	err := windows.GetFileInformationByHandle(handle, &info)
+	if err == nil && (info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+		err = errors.New("expected a directory that is not a reparse point")
+	}
+	if err != nil {
+		return &os.PathError{Op: "validate private directory", Path: dir, Err: err}
+	}
+	return nil
+}
+
 func openParent(dir string) (*parentDir, error) {
 	name, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
@@ -259,14 +346,9 @@ func openParent(dir string) (*parentDir, error) {
 	if err != nil {
 		return nil, &os.PathError{Op: "open private directory", Path: dir, Err: err}
 	}
-	var info windows.ByHandleFileInformation
-	err = windows.GetFileInformationByHandle(handle, &info)
-	if err == nil && (info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0) {
-		err = errors.New("expected a directory that is not a reparse point")
-	}
-	if err != nil {
+	if err := validateParentHandle(handle, dir); err != nil {
 		windows.CloseHandle(handle)
-		return nil, &os.PathError{Op: "validate private directory", Path: dir, Err: err}
+		return nil, err
 	}
 	return &parentDir{handle: handle, path: dir}, nil
 }

@@ -21,6 +21,8 @@ const (
 	Append    = os.O_WRONLY | os.O_CREATE | os.O_APPEND
 )
 
+var ErrExtendedACL = errors.New("expected a private file without an extended ACL")
+
 func WriteFile(path string, data []byte) error {
 	dir, base := filepath.Split(path)
 	if base == "" || base == "." || base == ".." {
@@ -38,8 +40,14 @@ func WriteFile(path string, data []byte) error {
 		return err
 	}
 	defer parent.close()
+	return writeInParent(parent, base, data)
+}
+
+func writeInParent(parent *parentDir, base string, data []byte) error {
 	var suffix [16]byte
-	rand.Read(suffix[:])
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return err
+	}
 	temp := base + "." + hex.EncodeToString(suffix[:])
 	file, err := parent.create(temp)
 	if err != nil {

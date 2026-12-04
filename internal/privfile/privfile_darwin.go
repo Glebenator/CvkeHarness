@@ -27,7 +27,7 @@ func checkPrivateACL(fd uintptr) error {
 		return errors.New("could not read file ACL attributes")
 	}
 	if result[1]&unix.ATTR_CMN_EXTENDED_SECURITY != 0 {
-		return errors.New("expected a private file without an extended ACL")
+		return ErrExtendedACL
 	}
 	return nil
 }

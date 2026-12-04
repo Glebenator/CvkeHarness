@@ -55,6 +55,49 @@ func RemoveIn(dir *safefs.Dir, name string) error {
 	return cbErr
 }
 
+func WriteFileIn(dir *safefs.Dir, name string, data []byte) error {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: err}
+	}
+	var cbErr error
+	if err := dir.WithHandle(func(fd uintptr) error {
+		if err := validateParentFD(int(fd), dir.RealPath()); err != nil {
+			cbErr = err
+			return nil
+		}
+		parent := &parentDir{fd: int(fd), path: dir.RealPath()}
+		cbErr = writeInParent(parent, name, data)
+		return nil
+	}); err != nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: err}
+	}
+	return cbErr
+}
+
+func MkdirIn(dir *safefs.Dir, name string) error {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	var cbErr error
+	if err := dir.WithHandle(func(fd uintptr) error {
+		if err := unix.Mkdirat(int(fd), name, 0o700); err != nil {
+			cbErr = &os.PathError{Op: "mkdir", Path: path, Err: err}
+		}
+		return nil
+	}); err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	return cbErr
+}
+
 func checkFileName(string) error { return nil }
 
 func openAt(dirfd int, name, path string, flags int) (*os.File, error) {
@@ -96,13 +139,9 @@ type parentDir struct {
 	path string
 }
 
-func openParent(dir string) (*parentDir, error) {
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open private directory", Path: dir, Err: err}
-	}
+func validateParentFD(fd int, dir string) error {
 	var st unix.Stat_t
-	err = unix.Fstat(fd, &st)
+	err := unix.Fstat(fd, &st)
 	if err == nil && (st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&0o777 != 0o700 || st.Uid != uint32(os.Geteuid())) {
 		err = errors.New("expected an owner-owned directory with mode 0700")
 	}
@@ -110,8 +149,19 @@ func openParent(dir string) (*parentDir, error) {
 		err = checkPrivateACL(uintptr(fd))
 	}
 	if err != nil {
+		return &os.PathError{Op: "validate private directory", Path: dir, Err: err}
+	}
+	return nil
+}
+
+func openParent(dir string) (*parentDir, error) {
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open private directory", Path: dir, Err: err}
+	}
+	if err := validateParentFD(fd, dir); err != nil {
 		unix.Close(fd)
-		return nil, &os.PathError{Op: "validate private directory", Path: dir, Err: err}
+		return nil, err
 	}
 	return &parentDir{fd: fd, path: dir}, nil
 }

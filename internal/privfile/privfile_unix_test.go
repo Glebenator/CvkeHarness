@@ -132,3 +132,81 @@ func TestCreateInRemovesRejectedFile(t *testing.T) {
 	}
 	assertOnlyEntries(t, dir)
 }
+
+func TestWriteFileInFollowsRenamedDirHandle(t *testing.T) {
+	base := privateDir(t)
+	orig := filepath.Join(base, "orig")
+	if err := os.Mkdir(orig, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d := openSafeDir(t, orig)
+	defer d.Close()
+
+	moved := filepath.Join(base, "moved")
+	if err := os.Rename(orig, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(orig, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := WriteFileIn(d, "key", []byte("sk-123456")); err != nil {
+		t.Fatalf("WriteFileIn() after rename error = %v", err)
+	}
+	assertOnlyEntries(t, orig)
+	assertOnlyEntries(t, moved, "key")
+	data, err := ReadFile(filepath.Join(moved, "key"), 64)
+	if err != nil || string(data) != "sk-123456" {
+		t.Fatalf("ReadFile(moved) = (%q, %v), want (%q, nil)", data, err, "sk-123456")
+	}
+}
+
+func TestWriteFileInRefusesLooseParentAndRemovesRejectedTemp(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "keys")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := openSafeDir(t, dir)
+	defer d.Close()
+
+	if err := WriteFileIn(d, "a", []byte("k1234567")); err == nil || !strings.Contains(err.Error(), "validate private directory") {
+		t.Fatalf("WriteFileIn(0755) error = %v, want validate private directory failure", err)
+	}
+	assertOnlyEntries(t, dir)
+
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	withUmask(t, 0o277)
+	if err := WriteFileIn(d, "a", []byte("k1234567")); err == nil || !strings.Contains(err.Error(), "validate private file") {
+		t.Fatalf("WriteFileIn(umask 0277) error = %v, want validate private file failure", err)
+	}
+	assertOnlyEntries(t, dir)
+}
+
+func TestMkdirInFollowsRenamedDirHandle(t *testing.T) {
+	base := privateDir(t)
+	orig := filepath.Join(base, "orig")
+	if err := os.Mkdir(orig, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d := openSafeDir(t, orig)
+	defer d.Close()
+
+	moved := filepath.Join(base, "moved")
+	if err := os.Rename(orig, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(orig, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := MkdirIn(d, "keys"); err != nil {
+		t.Fatalf("MkdirIn() after rename error = %v", err)
+	}
+	assertOnlyEntries(t, orig)
+	assertOnlyEntries(t, moved, "keys")
+}
