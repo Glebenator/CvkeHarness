@@ -262,6 +262,9 @@ func TestMaskKeepsSecretReferenceValues(t *testing.T) {
 		"api_key:\n  'env://ANTHROPIC_API_KEY'\nnext: ok",
 		"api_key: |-\n  env://ANTHROPIC_API_KEY\nnext: ok",
 		"api_key: >-\n  env://ANTHROPIC_API_KEY\nnext: ok",
+		"api_key: env://X\nnext: ok",
+		"- api_key: env://X\n- api_key: env://Y\n",
+		"{api_key: env://X,\n  model: m}",
 	} {
 		if got := Mask(input); got != input {
 			t.Errorf("Mask(%q) = %q, want unchanged", input, got)
@@ -293,6 +296,28 @@ func TestMaskStillMasksLiterals(t *testing.T) {
 		{"api_key: |-\n  env://X\n  hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
 		{"api_key: >-\n  env://X hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
 		{"api_key: exec:///bin/helper?arg=token=hunter2", "api_key: exec:///bin/helper?arg=token=REDACTED"},
+		{"api_key: env://X\n  hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"  api_key: env://X\n\n    hunter2\n  next: ok", "  api_key: REDACTED\n  next: ok"},
+		{"token=env://X\n  hunter2", "token=REDACTED"},
+		{"{api_key: env://X\n  hunter2, model: m}", "{api_key: REDACTED, model: m}"},
+		{"api_key: |-\n  \"env://X\"\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"api_key: >-\n  'env://X'\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{`api_key: "'env://X'"`, `api_key: "REDACTED"`},
+		{`api_key: '"env://X"'`, `api_key: 'REDACTED'`},
+	} {
+		if got := Mask(test.input); got != test.want {
+			t.Errorf("Mask(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
+func TestMaskEmptyBlockScalar(t *testing.T) {
+	for _, test := range []struct{ input, want string }{
+		{"api_key: |-\n", "api_key: REDACTED\n"},
+		{"api_key: |-", "api_key: REDACTED"},
+		{"api_key: |-\nnext: ok", "api_key: REDACTED\nnext: ok"},
+		{"api_key: >-\r\nnext: ok", "api_key: REDACTED\r\nnext: ok"},
+		{"  api_key: >\n  next: ok", "  api_key: REDACTED\n  next: ok"},
 	} {
 		if got := Mask(test.input); got != test.want {
 			t.Errorf("Mask(%q) = %q, want %q", test.input, got, test.want)

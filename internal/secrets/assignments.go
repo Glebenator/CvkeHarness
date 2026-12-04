@@ -65,7 +65,7 @@ func maskAssignments(s string) string {
 					comment = s[start+header[2] : start+header[3]]
 				}
 				end := yamlBlockEnd(s, key-lineStart, start+header[1]-1, false)
-				if secretReference(s[start+header[1] : end]) {
+				if body := start + header[1]; end > body && secretReference(strings.TrimSpace(s[body:end])) {
 					continue
 				}
 				out.add(s, start, end, redacted+comment)
@@ -80,12 +80,22 @@ func maskAssignments(s string) string {
 		from, end := assignmentValue(s, start, equals, flow)
 		if from != end {
 			if secretReference(s[from:end]) {
-				continue
+				if from != start {
+					continue
+				}
+				more := continuationEnd(s, end, lineStart)
+				if flow {
+					more = flowContinuationEnd(s, end)
+				}
+				if more == end {
+					continue
+				}
+				end = more
 			}
 			out.add(s, from, end, redacted)
 			offset = end
 		} else if !equals && !flow && strings.Trim(s[lineStart:key], " \t-+") == "" {
-			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok && !secretReference(s[child:end]) {
+			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok && !secretReference(unquoteScalar(strings.TrimSpace(s[child:end]))) {
 				out.add(s, child, end, redacted)
 				offset = end
 			}
@@ -98,11 +108,45 @@ func maskAssignments(s string) string {
 	return out.finish(s)
 }
 
-func secretReference(value string) bool {
-	value = strings.TrimSpace(value)
+func unquoteScalar(value string) string {
 	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
-		value = value[1 : len(value)-1]
+		return value[1 : len(value)-1]
 	}
+	return value
+}
+
+func continuationEnd(s string, end, lineStart int) int {
+	keyIndent := len(s[lineStart:]) - len(strings.TrimLeft(s[lineStart:], " \t"))
+	next := strings.IndexByte(s[end:], '\n')
+	if next < 0 {
+		return end
+	}
+	for i := end + next + 1; i < len(s); {
+		line, _, _ := strings.Cut(s[i:], "\n")
+		i += len(line) + 1
+		content := strings.TrimLeft(line, " \t")
+		if strings.TrimSpace(content) != "" {
+			if len(line)-len(content) <= keyIndent {
+				return end
+			}
+			return yamlBlockEnd(s, keyIndent, end+next, false)
+		}
+	}
+	return end
+}
+
+func flowContinuationEnd(s string, end int) int {
+	stop := strings.IndexAny(s[end:], ",]}")
+	if stop < 0 {
+		stop = len(s) - end
+	}
+	if !strings.ContainsAny(s[end:end+stop], "\r\n") {
+		return end
+	}
+	return end + len(strings.TrimRight(s[end:end+stop], " \t\r\n"))
+}
+
+func secretReference(value string) bool {
 	if strings.Contains(value, redacted) || strings.ContainsFunc(value, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("\"'`;,\\", r)
 	}) {
