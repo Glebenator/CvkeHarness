@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup mockups v2</title>
+<style>
+:root {
+  --ds-bg: #f6f7f9; --ds-surface: #ffffff; --ds-surface-sunken: #eef0f3; --ds-border: #e1e4e9; --ds-border-control: #858d99;
+  --ds-ink: #161a1f; --ds-ink-muted: #5b6470; --ds-accent: #0a5cff; --ds-accent-ink: #ffffff; --ds-accent-subtle: #e5edff;
+  --ds-apricot: #d9661f; --ds-success: #1a7f4b; --ds-warning: #9a5b00; --ds-warning-subtle: #fbf0dc;
+  --ds-danger: #b42318; --ds-danger-subtle: #fdecea;
+  --ds-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --ds-mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Roboto Mono", monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ds-bg: #12161b; --ds-surface: #1a2027; --ds-surface-sunken: #0d1014; --ds-border: #2a323c; --ds-border-control: #6b7684;
+    --ds-ink: #e9edf1; --ds-ink-muted: #9fa9b4; --ds-accent: #6f9bff; --ds-accent-ink: #0a1633; --ds-accent-subtle: #132552;
+    --ds-apricot: #f5a578; --ds-success: #5fd39a; --ds-warning: #f5b14c; --ds-warning-subtle: #33270f;
+    --ds-danger: #f97066; --ds-danger-subtle: #3a1614;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --ds-bg: #12161b; --ds-surface: #1a2027; --ds-surface-sunken: #0d1014; --ds-border: #2a323c; --ds-border-control: #6b7684;
+  --ds-ink: #e9edf1; --ds-ink-muted: #9fa9b4; --ds-accent: #6f9bff; --ds-accent-ink: #0a1633; --ds-accent-subtle: #132552;
+  --ds-apricot: #f5a578; --ds-success: #5fd39a; --ds-warning: #f5b14c; --ds-warning-subtle: #33270f;
+  --ds-danger: #f97066; --ds-danger-subtle: #3a1614;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/20px var(--font-sans, system-ui); }
+main { padding: 0 0 16px; }
+header.page { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 20px; line-height: 26px; font-weight: 500; margin: 0 0 8px; }
+h2 { font-size: 16px; line-height: 22px; font-weight: 500; margin: 0 0 4px; }
+p { margin: 0; max-width: 720px; }
+.muted { color: var(--muted-foreground, var(--ds-ink-muted)); }
+.seg { display: inline-flex; border: 1px solid var(--ds-border-control); border-radius: 4px; overflow: hidden; }
+.seg button { font: 600 14px/20px var(--ds-sans); color: var(--ds-ink); background: var(--ds-surface); border: 0; padding: 6px 12px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--ds-border-control); }
+.seg button[aria-pressed="true"] { background: var(--ds-accent-subtle); color: var(--ds-accent); }
+.seg button:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: 2px; }
+section.shot { margin-top: 48px; }
+section.shot > p { margin-bottom: 12px; }
+.scroll { overflow-x: auto; border: 1px solid var(--ds-border); border-radius: 8px; }
+.scroll.fit { display: inline-block; max-width: 100%; vertical-align: top; }
+.t {
+  --lh: 16px;
+  font: 11.5px/var(--lh) var(--ds-mono);
+  width: calc(100ch + 2px); min-width: calc(100ch + 2px);
+  height: calc(30 * var(--lh));
+  display: flex; flex-direction: column;
+  background: var(--ds-bg); color: var(--ds-ink);
+}
+.t.c80 { width: calc(80ch + 2px); min-width: calc(80ch + 2px); height: calc(24 * var(--lh)); }
+.ln { white-space: pre; display: block; min-height: var(--lh); }
+.ln:has(> .sp), .ln:has(> .box) { display: flex; }
+.ln .sp { flex: 1; }
+.fill { flex: 1; }
+.m { color: var(--ds-ink-muted); }
+.a { color: var(--ds-accent); }
+.ok { color: var(--ds-success); }
+.w { color: var(--ds-warning); }
+.d { color: var(--ds-danger); }
+.ap { color: var(--ds-apricot); }
+.status { background: var(--ds-surface-sunken); }
+.tabs .on { background: var(--ds-accent-subtle); color: var(--ds-accent); }
+.sel { background: var(--ds-accent-subtle); }
+.btn { background: var(--ds-accent); color: var(--ds-accent-ink); font-weight: 600; }
+.field { outline: 1px solid var(--ds-border-control); outline-offset: -1px; background: var(--ds-surface); }
+.box { margin: 0 1ch; border: 1px solid var(--ds-border-control); border-radius: 4px; background: var(--ds-surface); padding: 0 1ch; }
+.box.off { border-color: var(--ds-border); background: var(--ds-surface-sunken); color: var(--ds-ink-muted); }
+.banner-d { background: var(--ds-danger-subtle); }
+.banner-w { background: var(--ds-warning-subtle); }
+.chip-w { background: var(--ds-warning-subtle); }
+.foot { color: var(--ds-ink-muted); }
+.foot b { color: var(--ds-ink); font-weight: 400; }
+.dim { opacity: .55; }
+.t.plain, .t.plain * { color: var(--ds-ink) !important; background: transparent !important; font-weight: 400 !important; }
+.t.plain .box { border-color: var(--ds-ink); }
+.compare { display: grid; gap: 8px; margin-top: 12px; }
+.compare .lbl { font: 600 12px/16px var(--ds-sans); color: var(--muted-foreground, var(--ds-ink-muted)); margin-top: 8px; }
+.compare .t { height: auto; }
+ul.notes { margin: 8px 0 0; padding-left: 20px; max-width: 720px; }
+ul.notes li { margin: 2px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header class="page">
+    <div>
+      <h1>Setup mockups v2</h1>
+      <p class="muted">Terminal frames using the My Design Language tokens. Revision 2, after reviews by GPT 6.2 Sol and Gemini 4 Neon: pasted keys go to a private file on every OS and are never shown, sign-in uses any free port, the plan is confirmed once after sign-in, the security profile is read-only here, and warnings use ▲ instead of !.</p>
+    </div>
+    <div class="seg" role="group" aria-label="Theme">
+      <button type="button" data-t="light" aria-pressed="false">Light</button>
+      <button type="button" data-t="dark" aria-pressed="false">Dark</button>
+    </div>
+  </header>
+
+  <!-- A -->
+  <section class="shot">
+    <h2>A · First launch, nothing set up</h2>
+    <p class="muted">The TUI opens normally and every tab works. Chat shows one action. Connect is also reachable from any tab with <code>c</code>, or from Chat with <code>/connect</code>.</p>
+    <div class="scroll"><div class="t">
+      <div class="ln status"><span> Glebs-MacBook-Pro <span class="m">· environment not set</span>   <span class="ok">●</span> Sandbox on   <span class="m">Profile</span> Reasonable</span><span class="sp"></span><span><span class="m">○</span> Not connected </span></div>
+      <div class="ln tabs"><span> <span class="on"> 1 Chat </span>  <span class="m">2 Approvals</span>   <span class="m">3 Jobs</span>   <span class="m">4 Config</span></span></div>
+      <div class="ln"> </div><div class="ln"> </div><div class="ln"> </div><div class="ln"> </div>
+      <div class="ln">    <span class="ap">◖ ◗</span></div>
+      <div class="ln"> </div>
+      <div class="ln">    Not connected</div>
+      <div class="ln m">    Chat needs a model. Sign in with a ChatGPT plan, use an API key, or a local LM Studio server.</div>
+      <div class="ln m">    Approvals, Jobs and Config work without one.</div>
+      <div class="ln"> </div>
+      <div class="ln">    <span class="btn"> Connect a model </span>   <span class="a">Edit config.yaml instead</span></div>
+      <div class="fill"></div>
+      <div class="ln"><div class="box off" style="flex:1">› Connect a model to start chatting</div></div>
+      <div class="ln"> </div>
+      <div class="ln foot"> <b>Enter</b> Connect a model · <b>Tab</b> Next tab · <b>F1</b> Help</div>
+    </div></div>
+  </section>
+
+  <!-- B -->
+  <section class="shot">
+    <h2>B · Choosing how to connect</h2>
+    <p class="muted">One page under Config. Each provider is one row with a full description. A provider whose key variable is already set says so. The primary button changes with the row: here it's OpenAI's recommended "Continue with ChatGPT".</p>
+    <div class="scroll"><div class="t">
+      <div class="ln status"><span> Glebs-MacBook-Pro <span class="m">· environment not set</span>   <span class="ok">●</span> Sandbox on   <span class="m">Profile</span> Reasonable</span><span class="sp"></span><span><span class="m">○</span> Not connected </span></div>
+      <div class="ln tabs"><span> <span class="m">1 Chat</span>   <span class="m">2 Approvals</span>   <span class="m">3 Jobs</span>  <span class="on"> 4 Config </span></span></div>
+      <div class="ln"> </div>
+      <div class="ln m">  Config › Connection</div>
+      <div class="ln">  Connect a model</div>
+      <div class="ln"> </div>
+      <div class="ln sel">  <span class="a">▸</span> ChatGPT plan       <span class="m">Uses ChatGPT Plus or Pro plan usage. No API key.</span></div>
+      <div class="ln">    OpenAI API         <span class="m">API key, or any OpenAI-compatible gateway</span></div>
+      <div class="ln"><span>    Anthropic API      <span class="m">API key from the Anthropic console</span></span><span class="sp"></span><span><span class="ok">●</span> Key found in environment  </span></div>
+      <div class="ln">    OpenRouter         <span class="m">One API key for many providers</span></div>
+      <div class="ln"><span>    LM Studio          <span class="m">Local server on this machine. No key.</span></span><span class="sp"></span><span><span class="ok">●</span> Running on port 1234  </span></div>
+      <div class="ln"> </div>
+      <div class="ln">    <span class="btn"> Continue with ChatGPT </span>   <span class="m">Opens chatgpt.com to sign in and allow plan usage</span></div>
+      <div class="ln"> </div>
+      <div class="ln m">    Requests count toward the ChatGPT plan. A weekly cap for this app can be set in ChatGPT.</div>
+      <div class="fill"></div>
+      <div class="ln foot"> <b>↑↓</b> Choose · <b>Enter</b> Continue with ChatGPT · <b>Esc</b> Back</div>
+    </div></div>
+  </section>
+
+  <!-- C -->
+  <section class="shot">
+    <h2>C · Waiting for the browser</h2>
+    <p class="muted">The TUI listens on a free port on 127.0.0.1 (here 51823) and opens the browser. Esc always cancels. Over SSH it skips opening a browser and leads with the port-forward line instead, because OpenAI offers no device-code option for other apps.</p>
+    <div class="scroll"><div class="t">
+      <div class="ln status"><span> Glebs-MacBook-Pro <span class="m">· environment not set</span>   <span class="ok">●</span> Sandbox on   <span class="m">Profile</span> Reasonable</span><span class="sp"></span><span><span class="m">○</span> Not connected </span></div>
+      <div class="ln tabs"><span> <span class="m">1 Chat</span>   <span class="m">2 Approvals</span>   <span class="m">3 Jobs</span>  <span class="on"> 4 Config </span></span></div>
+      <div class="ln"> </div>
+      <div class="ln m">  Config › Connection › ChatGPT plan</div>
+      <div class="ln">  Sign in with ChatGPT</div>
+      <div class="ln"> </div>
+      <div class="ln">    <span class="a">⠼</span> Waiting for sign-in in the browser…</div>
+      <div class="ln m">      Choose a workspace and allow plan usage on the page that opened.</div>
+      <div class="ln"> </div>
+      <div class="ln m">    Didn't open? Copy the link and open it on this computer:</div>
+      <div class="ln">    https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&amp;…  <span class="a">y Copy link</span></div>
+      <div class="ln"> </div>
+      <div class="ln">    Signing in over SSH</div>
+      <div class="ln m">    The sign-in page returns to port 51823 on this machine. On the computer with the browser, run</div>
+      <div class="ln">      ssh -L 51823:127.0.0.1:51823 build-box</div>
+      <div class="ln m">    then open the link there.</div>
+      <div class="ln"> </div>
+      <div class="ln m">    Other results, shown in place of the spinner:</div>
+      <div class="ln">      <span class="ok">✓</span> Signed in as name@example.com · Pro</div>
+      <div class="ln">      <span class="d">✗</span> Sign-in didn't finish. The browser was closed or the link expired. <span class="a">Try again</span></div>
+      <div class="ln">      <span class="d">✗</span> This ChatGPT account can't share plan usage. Plus or Pro is required. <span class="a">Use an API key</span></div>
+      <div class="ln">      <span class="d">✗</span> Signed in as other@example.com, not name@example.com. <span class="a">Use this account</span></div>
+      <div class="fill"></div>
+      <div class="ln foot"> <b>Esc</b> Cancel sign-in · <b>o</b> Open browser again · <b>y</b> Copy link</div>
+    </div></div>
+  </section>
+
+  <!-- D -->
+  <section class="shot">
+    <h2>D · Signed in, choosing models</h2>
+    <p class="muted">The model list comes from the account itself. "Manage usage" opens ChatGPT's usage settings, as OpenAI recommends. Saving shows its result next to the button. The security profile is shown here and changed in Config.</p>
+    <div class="scroll"><div class="t">
+      <div class="ln status"><span> Glebs-MacBook-Pro <span class="m">· environment not set</span>   <span class="ok">●</span> Sandbox on   <span class="m">Profile</span> Reasonable</span><span class="sp"></span><span><span class="ok">●</span> Connected </span></div>
+      <div class="ln tabs"><span> <span class="m">1 Chat</span>   <span class="m">2 Approvals</span>   <span class="m">3 Jobs</span>  <span class="on"> 4 Config </span></span><span class="sp"></span><span class="m">gpt-6.2-sol </span></div>
+      <div class="ln"> </div>
+      <div class="ln m">  Config › Connection</div>
+      <div class="ln">  Connection</div>
+      <div class="ln"> </div>
+      <div class="ln">    <span class="m">Provider        </span>  ChatGPT plan</div>
+      <div class="ln"><span>    <span class="m">Account         </span>  name@example.com · Pro</span><span class="sp"></span><span><span class="ok">●</span> Signed in  </span></div>
+      <div class="ln"><span>    <span class="m">Plan usage      </span>  Counts toward the ChatGPT plan</span><span class="sp"></span><span class="a">u Manage usage  </span></div>
+      <div class="ln"><span>  <span class="a">▸</span> <span class="m">Primary model   </span>  <span class="field"> sol▏                            </span></span><span class="sp"></span><span class="m">2 of 9 models  </span></div>
+      <div class="ln sel">                        <span class="a">▸</span> gpt-6.2-sol</div>
+      <div class="ln">                          gpt-6.1-sol</div>
+      <div class="ln m">                        Not listed? Type the full model ID and press Enter.</div>
+      <div class="ln">    <span class="m">Fast model      </span>  gpt-6.2-mini</div>
+      <div class="ln"><span>    <span class="m">Security profile</span>  Reasonable</span><span class="sp"></span><span class="m">Change in Config  </span></div>
+      <div class="ln m">                        Allows routine reads; asks before changing files or the system.</div>
+      <div class="ln">    <span class="m">Sandbox         </span>  <span class="ok">●</span> On (Seatbelt) <span class="m">· routine reads run in a read-only sandbox</span></div>
+      <div class="ln"> </div>
+      <div class="ln">    <span class="btn"> Save changes </span>   <span class="ok">✓</span> Saved. Chat is ready.   <span class="a">1 Go to chat</span></div>
+      <div class="ln m">    Sign-in kept in ~/.cvkeharness, readable only by this user. Previous config kept as config.yaml.bak-20261202-0915.</div>
+      <div class="fill"></div>
+      <div class="ln foot"> <b>↑↓</b> Move · <b>Enter</b> Edit · <b>u</b> Manage usage · <b>s</b> Sign out · <b>1</b> Go to chat · <b>Esc</b> Back</div>
+    </div></div>
+  </section>
+
+  <!-- E -->
+  <section class="shot">
+    <h2>E · API key, checked before saving</h2>
+    <p class="muted">A pasted key goes to a file in ~/.cvkeharness that only this user can read, on every OS, and is never shown. An environment variable still works, and the page says when this process can't see it. Each check ends in one of three results.</p>
+    <div class="scroll"><div class="t">
+      <div class="ln status"><span> Glebs-MacBook-Pro <span class="m">· environment not set</span>   <span class="ok">●</span> Sandbox on   <span class="m">Profile</span> Reasonable</span><span class="sp"></span><span><span class="m">○</span> Not connected </span></div>
+      <div class="ln tabs"><span> <span class="m">1 Chat</span>   <span class="m">2 Approvals</span>   <span class="m">3 Jobs</span>  <span class="on"> 4 Config </span></span></div>
+      <div class="ln"> </div>
+      <div class="ln m">  Config › Connection › Anthropic API</div>
+      <div class="ln">  API key</div>
+      <div class="ln"> </div>
+      <div class="ln sel"><span>  <span class="a">▸</span> <span class="a">◉</span> Paste key           <span class="field"> •••••••••••••••••••••••••▏ </span></span></div>
+      <div class="ln m">                            Kept in ~/.cvkeharness/keys/anthropic, never in config.yaml.</div>
+      <div class="ln"><span>    ○ Environment variable  ANTHROPIC_API_KEY</span><span class="sp"></span><span><span class="w">●</span> Not set in this process  </span></div>
+      <div class="ln m">                            Variables exported after the TUI started aren't visible to it.</div>
+      <div class="ln">    ○ File                  <span class="m">Absolute path to a 0600 file, ~ allowed</span></div>
+      <div class="ln"> </div>
+      <div class="ln">    <span class="btn"> Save changes </span>   <span class="ok">✓</span> Key works · 14 models available</div>
+      <div class="ln"> </div>
+      <div class="ln m">    Other results, shown in the same place:</div>
+      <div class="ln">      <span class="a">⠼</span> Checking with api.anthropic.com…</div>
+      <div class="ln">      <span class="d">✗</span> Anthropic rejected the key (401 invalid x-api-key). Not saved. <span class="a">Paste again</span></div>
+      <div class="ln">      <span class="w">▲</span> Saved, not checked. Couldn't reach api.anthropic.com (timed out after 10s). <span class="a">Check again</span></div>
+      <div class="fill"></div>
+      <div class="ln foot"> <b>↑↓</b> Choose · <b>Enter</b> Save changes · <b>Ctrl+V</b> Paste · <b>Esc</b> Back</div>
+    </div></div>
+  </section>
+
+  <!-- F -->
+  <section class="shot">
+    <h2>F · Chat on the ChatGPT plan, limit reached</h2>
+    <p class="muted">The plan indicator sits under the input, as OpenAI asks. When the plan's limit for this app is reached, "Manage usage" becomes the one primary action, with no guessed reset time.</p>
+    <div class="scroll"><div class="t">
+      <div class="ln status"><span> Glebs-MacBook-Pro <span class="m">· environment not set</span>   <span class="ok">●</span> Sandbox on   <span class="m">Profile</span> Reasonable</span><span class="sp"></span><span><span class="w">●</span> Plan limit reached </span></div>
+      <div class="ln tabs"><span> <span class="on"> 1 Chat </span>  <span class="m">2 Approvals</span>   <span class="m">3 Jobs</span>   <span class="m">4 Config</span></span><span class="sp"></span><span class="m">gpt-6.2-sol </span></div>
+      <div class="ln banner-w"><span> <span class="w">▲</span> Plan limit for this app reached. Requests are paused until the plan allows more.</span><span class="sp"></span><span><span class="btn"> Manage usage </span> </span></div>
+      <div class="ln"> </div>
+      <div class="ln m">  You · 2 hours ago</div>
+      <div class="ln">    what is the uptime of this machine?</div>
+      <div class="ln"> </div>
+      <div class="ln">    <span class="ok">✓</span> shell <span class="m">· confined ·</span> uptime <span class="m">· 2 lines</span></div>
+      <div class="ln"> </div>
+      <div class="ln m">  Assistant</div>
+      <div class="ln">    This machine has been up for 29 days, 9 hours and 59 minutes.</div>
+      <div class="ln"> </div>
+      <div class="ln m">  You · just now</div>
+      <div class="ln">    check disk usage</div>
+      <div class="ln">    <span class="w">▲</span> Not sent: the plan limit for this app is reached. The message is kept; send it again later.</div>
+      <div class="fill"></div>
+      <div class="ln"><div class="box off" style="flex:1">› Paused until the plan allows more requests</div></div>
+      <div class="ln"><span class="m">  Using ChatGPT plan · </span><span class="a">/usage Manage usage</span></div>
+      <div class="ln foot"> <b>Enter</b> Manage usage · <b>PgUp/PgDn</b> Scroll · <b>4</b> Config · <b>F1</b> Help</div>
+    </div></div>
+    <ul class="notes muted"><li>A broken saved connection uses the same layout with a red banner, for example "Couldn't connect to Anthropic. ANTHROPIC_API_KEY isn't set in this process." with "Fix connection".</li><li>The first time the plan is used, a confirmation follows sign-in: "Use the ChatGPT plan for chats in CvkeHarness?" with "Use ChatGPT plan" or "Cancel". It is the one modal in this flow; the design language allows modals for confirmations.</li></ul>
+  </section>
+
+  <!-- G -->
+  <section class="shot">
+    <h2>G · 80×24</h2>
+    <p class="muted">At 80 columns the descriptions move under each provider name instead of being cut off. The status bar drops the environment label first.</p>
+    <div class="scroll fit"><div class="t c80">
+      <div class="ln status"><span> Glebs-MacBook-Pro   <span class="ok">●</span> Sandbox on   <span class="m">Profile</span> Reasonable</span><span class="sp"></span><span><span class="m">○</span> Not connected </span></div>
+      <div class="ln tabs"><span> <span class="m">1 Chat</span>   <span class="m">2 Approvals</span>   <span class="m">3 Jobs</span>  <span class="on"> 4 Config </span></span></div>
+      <div class="ln m">  Config › Connection</div>
+      <div class="ln">  Connect a model</div>
+      <div class="ln"> </div>
+      <div class="ln sel">  <span class="a">▸</span> ChatGPT plan</div>
+      <div class="ln sel m">    Uses ChatGPT Plus or Pro plan usage. No API key.</div>
+      <div class="ln">    OpenAI API</div>
+      <div class="ln m">    API key, or any OpenAI-compatible gateway</div>
+      <div class="ln">    Anthropic API</div>
+      <div class="ln m">    API key from the Anthropic console</div>
+      <div class="ln">    OpenRouter</div>
+      <div class="ln m">    One API key for many providers</div>
+      <div class="ln"><span>    LM Studio</span><span class="sp"></span><span><span class="ok">●</span> Running on port 1234  </span></div>
+      <div class="ln m">    Local server on this machine. No key.</div>
+      <div class="ln"> </div>
+      <div class="ln">    <span class="btn"> Continue with ChatGPT </span></div>
+      <div class="ln m">    Opens chatgpt.com to sign in and allow plan usage. Requests count</div>
+      <div class="ln m">    toward the ChatGPT plan.</div>
+      <div class="fill"></div>
+      <div class="ln foot"> <b>↑↓</b> Choose · <b>Enter</b> Continue · <b>Esc</b> Back</div>
+    </div></div>
+  </section>
+
+  <!-- H -->
+  <section class="shot">
+    <h2>H · No colour (NO_COLOR or TERM=dumb), 80×24</h2>
+    <p class="muted">Everything colour said is said again in characters: <code>&gt;</code> marks the focused row, brackets mark the button, and every status has a word.</p>
+    <div class="scroll fit"><div class="t c80 plain">
+      <div class="ln"> Glebs-MacBook-Pro | Sandbox: on | Profile: Reasonable | Connected</div>
+      <div class="ln"> 1 Chat  2 Approvals  3 Jobs  [4 Config]</div>
+      <div class="ln">  Config &gt; Connection</div>
+      <div class="ln">  Connection</div>
+      <div class="ln"> </div>
+      <div class="ln">    Provider          ChatGPT plan</div>
+      <div class="ln">    Account           name@example.com, Pro           ok: signed in</div>
+      <div class="ln">    Plan usage        Counts toward the ChatGPT plan</div>
+      <div class="ln">  &gt; Primary model     gpt-6.2-sol                     ok: available</div>
+      <div class="ln">    Fast model        gpt-6.2-mini</div>
+      <div class="ln">    Security profile  Reasonable</div>
+      <div class="ln">                      Allows routine reads; asks before changing</div>
+      <div class="ln">                      files or the system.</div>
+      <div class="ln">    Sandbox           on (Seatbelt)</div>
+      <div class="ln"> </div>
+      <div class="ln">    [ Save changes ]  ok: saved. Chat is ready.</div>
+      <div class="fill"></div>
+      <div class="ln"> Up/Down Move | Enter Edit | u Manage usage | s Sign out | Esc Back</div>
+    </div></div>
+  </section>
+
+  <!-- I -->
+  <section class="shot">
+    <h2>I · Status bar, today and proposed</h2>
+    <p class="muted">Sentence case, one format at every width, a word next to every dot, and taint shown only when it applies.</p>
+    <div class="compare">
+      <div class="lbl">Today</div>
+      <div class="scroll"><div class="t">
+        <div class="ln status"> [Glebs-MacBook… · env unverified] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]</div>
+      </div></div>
+      <div class="lbl">Proposed, clean session on the ChatGPT plan</div>
+      <div class="scroll"><div class="t">
+        <div class="ln status"><span> Glebs-MacBook-Pro <span class="m">· environment not set</span>   <span class="ok">●</span> Sandbox on   <span class="m">Profile</span> Reasonable</span><span class="sp"></span><span><span class="ok">●</span> Connected </span></div>
+        <div class="ln tabs"><span> <span class="on"> 1 Chat </span>  <span class="m">2 Approvals</span> <span class="a">1</span>   <span class="m">3 Jobs</span>   <span class="m">4 Config</span></span><span class="sp"></span><span class="m">gpt-6.2-sol · ChatGPT plan </span></div>
+      </div></div>
+      <div class="lbl">Proposed, tainted session on a production target</div>
+      <div class="scroll"><div class="t">
+        <div class="ln status"><span> web-01 <span class="m">·</span> Production   <span class="ok">●</span> Sandbox on   <span class="m">Profile</span> Reasonable   <span class="chip-w"> <span class="w">▲</span> Tainted </span></span><span class="sp"></span><span><span class="ok">●</span> Connected </span></div>
+      </div></div>
+      <div class="lbl">Proposed, no sandbox</div>
+      <div class="scroll"><div class="t">
+        <div class="ln status"><span> build-box <span class="m">· staging</span>   <span class="w">●</span> Sandbox off <span class="m">· reads ask first</span>   <span class="m">Profile</span> Reasonable</span><span class="sp"></span><span><span class="ok">●</span> Connected </span></div>
+      </div></div>
+    </div>
+    <ul class="notes muted">
+      <li>Model names and the account email are placeholders.</li>
+      <li>Brand apricot appears only in the empty-state shape in frame A.</li>
+    </ul>
+  </section>
+</main>
+<script>
+(function () {
+  var root = document.documentElement;
+  var btns = document.querySelectorAll('.seg button');
+  function current() {
+    var t = root.getAttribute('data-theme');
+    if (t) return t;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  function sync() {
+    var c = current();
+    btns.forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.t === c ? 'true' : 'false'); });
+  }
+  try { var saved = localStorage.getItem('mock-theme'); if (saved) root.setAttribute('data-theme', saved); } catch (e) {}
+  btns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      root.setAttribute('data-theme', b.dataset.t);
+      try { localStorage.setItem('mock-theme', b.dataset.t); } catch (e) {}
+      sync();
+    });
+  });
+  sync();
+})();
+</script>
+</body>
+</html>
