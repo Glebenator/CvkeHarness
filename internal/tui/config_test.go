@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -175,6 +177,60 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 	}
 	if s.Status().Profile != sp.ProfileExtraStrict {
 		t.Fatalf("Shell status profile = %s, want extra_strict", s.Status().Profile)
+	}
+	backups, err := filepath.Glob(filepath.Join(cfgDir, "config.yaml.bak-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 1 {
+		t.Fatalf("backups = %v, want 1 backup file", backups)
+	}
+}
+
+func TestConfigProfileChangeDetectsExternalEdit(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
+	clk := newFakeClock()
+	th := plainTheme()
+	cv := tui.NewConfigView(tui.ConfigOptions{
+		Theme:     th,
+		ConfigDir: cfgDir,
+		HomeDir:   home,
+		RunDoctor: stubDoctorOK(home, cfgDir),
+	})
+	s := tui.New(tui.Options{
+		Status: defaultStatus(),
+		Views:  map[tui.ViewID]tui.View{tui.ViewConfig: cv},
+		Theme:  &th,
+		Now:    clk.Now,
+		Width:  100,
+		Height: 30,
+	})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+
+	external := writeSampleV2Config(t, cfgDir, sp.ProfileLessStrict, false)
+	wantBytes, err := os.ReadFile(config.PathIn(cfgDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sendKey(s, tea.KeyMsg{Type: tea.KeyUp})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	_ = s.View()
+	clk.Advance(tui.DefaultInputGuard)
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+
+	frame := s.View()
+	if !strings.Contains(frame, config.ErrConfigChanged.Error()) {
+		t.Fatalf("expected conflict error in frame:\n%s", frame)
+	}
+	gotBytes, err := os.ReadFile(config.PathIn(cfgDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotBytes) != string(wantBytes) {
+		t.Fatalf("config.yaml was overwritten on conflict (want profile %s)", external.Security.Profile)
 	}
 }
 

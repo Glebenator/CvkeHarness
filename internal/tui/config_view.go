@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -190,6 +191,11 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 			v.notice = "Error: the security profile cannot change now: " + reason + "."
 			return v, nil
 		}
+		expectHash, err := config.FileHash(v.configDir())
+		if err != nil {
+			v.notice = "Error: " + SafeLine(err.Error())
+			return v, nil
+		}
 		cur := sp.ProfileReasonable
 		if v.hasPolicy {
 			cur = v.policy.Profile
@@ -200,7 +206,14 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 				idx = i
 			}
 		}
-		picker := &profilePickerModal{current: cur, selected: idx, theme: v.theme, onPick: v.confirmProfileChangeCmd}
+		picker := &profilePickerModal{
+			current:  cur,
+			selected: idx,
+			theme:    v.theme,
+			onPick: func(chosen sp.Profile) tea.Cmd {
+				return v.confirmProfileChangeCmd(chosen, expectHash)
+			},
+		}
 		return v, func() tea.Msg { return OpenModalMsg{Modal: picker} }
 	case "up", "k":
 		v.scroll = max(0, v.scroll-1)
@@ -216,7 +229,7 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 	return v, nil
 }
 
-func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
+func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile, expectHash string) tea.Cmd {
 	if v.cfg == nil {
 		return nil
 	}
@@ -275,7 +288,7 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 			}
 		}
 		return func() tea.Msg {
-			if err := nextCfg.SaveToDir(dir); err != nil {
+			if _, err := config.SaveWithBackup(dir, nextCfg, expectHash, time.Now()); err != nil {
 				return configProfileSavedMsg{err: err}
 			}
 			return configProfileSavedMsg{nextCfg, newPol, nil}
