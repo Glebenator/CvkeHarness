@@ -421,3 +421,10 @@ func TestToolRowKeepsStatusWhenClipped(t *testing.T) {
 	}
 	t.Fatalf("no tool row in frame:\n%s", frame)
 }
+
+func TestSafeLineKeepsSecretReferenceErrors(t *testing.T) {
+	input := `build provider for connection "anthropic": api_key: env://ANTHROPIC_API_KEY: environment variable ANTHROPIC_API_KEY is not set; export ANTHROPIC_API_KEY or change this secret_ref to file://, exec://, or keychain://`
+	if got := tui.SafeLine(input); strings.Contains(got, "REDACTED") {
+		t.Errorf("SafeLine() = %q, want the secret reference error readable", got)
+	}
+}

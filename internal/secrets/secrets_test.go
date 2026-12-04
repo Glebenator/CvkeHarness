@@ -246,3 +246,42 @@ func TestMaxLiteralLen(t *testing.T) {
 		t.Fatalf("MaxLiteralLen() = %d, want at least %d", got, len(value))
 	}
 }
+
+const referenceError = `build provider for connection "anthropic": api_key: env://ANTHROPIC_API_KEY: environment variable ANTHROPIC_API_KEY is not set; export ANTHROPIC_API_KEY or change this secret_ref to file://, exec://, or keychain://`
+
+func TestMaskKeepsSecretReferenceValues(t *testing.T) {
+	for _, input := range []string{
+		referenceError,
+		"api_key: file:///home/u/.cvkeharness/keys/anthropic",
+		`api_key: "keychain://cvkeharness/anthropic"`,
+		"token=exec:///usr/local/bin/helper; status=ok",
+		"api_key:\n  env://ANTHROPIC_API_KEY\n",
+	} {
+		if got := Mask(input); got != input {
+			t.Errorf("Mask(%q) = %q, want unchanged", input, got)
+		}
+	}
+}
+
+func TestMaskStillMasksLiterals(t *testing.T) {
+	if !RegisterLiteral("ref-literal-0123456789") {
+		t.Fatal("registration failed")
+	}
+	for _, test := range []struct{ input, secret string }{
+		{"api_key: sk-ant-abc123def456", "sk-ant-abc123def456"},
+		{"token=env-but-not-a-ref", "env-but-not-a-ref"},
+		{"api_key: env://X sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"},
+		{"api_key: env://X ref-literal-0123456789", "ref-literal-0123456789"},
+		{"api_key: env://ref-literal-0123456789", "ref-literal-0123456789"},
+		{"api_key: exec:///bin/helper?arg=token=inline-value", "inline-value"},
+		{"api_key: env://X, password=hunter2", "hunter2"},
+		{`api_key: "env://X" password: hunter2`, "hunter2"},
+		{"api_key: ENV://X", "ENV://X"},
+		{"api_key:\n  plainsecretvalue\n", "plainsecretvalue"},
+	} {
+		got := Mask(test.input)
+		if !strings.Contains(got, "REDACTED") || strings.Contains(got, test.secret) {
+			t.Errorf("Mask(%q) = %q, want %q masked", test.input, got, test.secret)
+		}
+	}
+}

@@ -17,7 +17,9 @@ var (
 	blockHeader  = regexp.MustCompile(`^[|>](?:[+-][1-9]?|[1-9][+-]?)?([ \t]+#[^\r\n]*)?[ \t]*\r?\n`)
 )
 
-func maskAssignments(s string) string {
+var referenceSchemes = []string{"env://", "file://", "keychain://", "exec://"}
+
+func maskAssignments(s string, snapshot *literalSet) string {
 	var valueKeys map[int]bool
 	if strings.Contains(s, "\n") {
 		valueKeys = yamlValueKeys(s)
@@ -73,10 +75,13 @@ func maskAssignments(s string) string {
 
 		from, end := assignmentValue(s, start, equals, flow)
 		if from != end {
+			if _, ok := referenceToken(s[from:end], snapshot); ok {
+				continue
+			}
 			out.add(s, from, end, redacted)
 			offset = end
 		} else if !equals && !flow && strings.Trim(s[lineStart:key], " \t-+") == "" {
-			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok {
+			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok && !soleReference(s[child:end], snapshot) {
 				out.add(s, child, end, redacted)
 				offset = end
 			}
@@ -87,6 +92,28 @@ func maskAssignments(s string) string {
 		}
 	}
 	return out.finish(s)
+}
+
+func referenceToken(value string, snapshot *literalSet) (int, bool) {
+	end := strings.IndexAny(value, " \t\r\n\"'`;,")
+	if end < 0 {
+		end = len(value)
+	}
+	token := value[:end]
+	if snapshot != nil && snapshot.replacer.Replace(token) != token {
+		return 0, false
+	}
+	for _, scheme := range referenceSchemes {
+		if strings.HasPrefix(token, scheme) {
+			return end, true
+		}
+	}
+	return 0, false
+}
+
+func soleReference(value string, snapshot *literalSet) bool {
+	end, ok := referenceToken(value, snapshot)
+	return ok && strings.TrimSpace(value[end:]) == ""
 }
 
 func assignmentInPath(s string, key int) bool {
