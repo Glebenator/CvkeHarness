@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/tui"
+	"github.com/glebenator/cvkeharness/scheduler"
 	"github.com/glebenator/cvkeharness/state"
 )
 
@@ -113,6 +115,50 @@ func TestStartupForeignDBDoesNotExit(t *testing.T) {
 	shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
 	if frame := shell.View(); !strings.Contains(frame, "was not created by CvkeHarness v2") {
 		t.Fatalf("Jobs frame lacks the foreign database cause:\n%s", frame)
+	}
+}
+
+func TestStartupForeignDBInJobsOnlyOpenBlocksChat(t *testing.T) {
+	setupCmdHome(t)
+	foreign := &state.ForeignDatabaseError{Path: "/tmp/old-state.db"}
+	prevJobs := openTUIJobsStore
+	t.Cleanup(func() { openTUIJobsStore = prevJobs })
+	openTUIJobsStore = func(context.Context) (*state.Store, *scheduler.Store, error) { return nil, nil, foreign }
+	shell := captureStartupShell(t)
+	if b := shell.Chat().Block(); b.Kind != tui.ChatBroken || !strings.Contains(b.Cause, "was not created by CvkeHarness v2") {
+		t.Fatalf("startup block = %+v", b)
+	}
+	if frame := shell.View(); !strings.Contains(frame, "Can't connect:") || !strings.Contains(frame, "old-state.db") {
+		t.Fatalf("chat frame:\n%s", frame)
+	}
+	shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	if frame := shell.View(); !strings.Contains(frame, "was not created by CvkeHarness v2") {
+		t.Fatalf("Jobs frame lacks the foreign database cause:\n%s", frame)
+	}
+}
+
+func pumpShell(t *testing.T, shell *tui.Shell, cmd tea.Cmd) {
+	t.Helper()
+	pumpShellDepth(shell, cmd, 2)
+}
+
+func pumpShellDepth(shell *tui.Shell, cmd tea.Cmd, depth int) {
+	if cmd == nil || depth == 0 {
+		return
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	select {
+	case msg := <-done:
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				pumpShellDepth(shell, sub, depth)
+			}
+		} else if msg != nil {
+			_, next := shell.Update(msg)
+			pumpShellDepth(shell, next, depth-1)
+		}
+	case <-time.After(5 * time.Second):
 	}
 }
 
@@ -258,13 +304,15 @@ func TestTUIReportsSchedulerFailureAfterReload(t *testing.T) {
 			}
 		}
 		setVersion(originalVersion + 1)
-		shell.Update(tui.ConfigReloadedMsg{Config: cfg})
+		_, rebuild := shell.Update(tui.ConfigReloadedMsg{Config: cfg})
+		pumpShell(t, shell, rebuild)
 		shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
 		if frame := shell.View(); !strings.Contains(frame, "Scheduler unavailable") || !strings.Contains(frame, "newer than this binary") {
 			t.Fatalf("Jobs after failed scheduler reload:\n%s", frame)
 		}
 		setVersion(originalVersion)
-		shell.Update(tui.ConfigReloadedMsg{Config: cfg})
+		_, rebuild = shell.Update(tui.ConfigReloadedMsg{Config: cfg})
+		pumpShell(t, shell, rebuild)
 		if frame := shell.View(); strings.Contains(frame, "Scheduler unavailable") {
 			t.Fatalf("Jobs retained the previous scheduler error:\n%s", frame)
 		}

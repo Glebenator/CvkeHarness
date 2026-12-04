@@ -63,6 +63,24 @@ func writeInParent(parent *parentDir, base string, data []byte) error {
 	return parent.publish(file, temp, base)
 }
 
+func createInParent(parent *parentDir, name string, data []byte) error {
+	file, err := parent.create(name)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err != nil {
+		return errors.Join(err, parent.discard(file, name))
+	}
+	if err := file.Close(); err != nil {
+		return errors.Join(err, parent.remove(name))
+	}
+	return nil
+}
+
 func checkWin32Name(name string) error {
 	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
 		return errors.New("file name must not end in a dot or space")

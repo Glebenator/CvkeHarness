@@ -162,7 +162,7 @@ func TestSaveWithBackupWritesBackup(t *testing.T) {
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
 	now := time.Date(2026, 12, 2, 10, 4, 5, 0, time.FixedZone("EST", -5*3600))
-	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	backupPath, _, err := SaveWithBackup(dir, next, hash, now)
 	if err != nil {
 		t.Fatalf("SaveWithBackup() error = %v", err)
 	}
@@ -210,7 +210,7 @@ func TestSaveWithBackupDetectsConflict(t *testing.T) {
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
 	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
-	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	backupPath, _, err := SaveWithBackup(dir, next, hash, now)
 	if !errors.Is(err, ErrConfigChanged) {
 		t.Fatalf("SaveWithBackup() error = %v, want ErrConfigChanged", err)
 	}
@@ -239,7 +239,7 @@ func TestSaveWithBackupNoExistingFile(t *testing.T) {
 
 	cfg := validTestConfig(securitypolicy.ProfileReasonable)
 	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
-	backupPath, err := SaveWithBackup(dir, cfg, hash, now)
+	backupPath, _, err := SaveWithBackup(dir, cfg, hash, now)
 	if err != nil {
 		t.Fatalf("SaveWithBackup() error = %v", err)
 	}
@@ -271,7 +271,7 @@ func TestSaveWithBackupCollisionAddsSuffix(t *testing.T) {
 	}
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
-	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	backupPath, _, err := SaveWithBackup(dir, next, hash, now)
 	if err != nil {
 		t.Fatalf("SaveWithBackup() error = %v", err)
 	}
@@ -322,7 +322,7 @@ func TestSaveWithBackupCollisionBoundExhausted(t *testing.T) {
 	}
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
-	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	backupPath, _, err := SaveWithBackup(dir, next, hash, now)
 	if !errors.Is(err, os.ErrExist) {
 		t.Fatalf("SaveWithBackup() = (%q, %v), want os.ErrExist", backupPath, err)
 	}
@@ -363,7 +363,7 @@ func TestSaveWithBackupTightensLooseDir(t *testing.T) {
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
 	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
-	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	backupPath, _, err := SaveWithBackup(dir, next, hash, now)
 	if err != nil {
 		t.Fatalf("SaveWithBackup() error = %v", err)
 	}
@@ -410,7 +410,7 @@ func TestSaveWithBackupRefusesSymlinkDir(t *testing.T) {
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
 	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
-	backupPath, err := SaveWithBackup(link, next, hash, now)
+	backupPath, _, err := SaveWithBackup(link, next, hash, now)
 	if err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("SaveWithBackup(symlink) = (%q, %v), want symlink refusal", backupPath, err)
 	}
@@ -453,7 +453,7 @@ func TestSaveWithBackupRejectsInheritedACL(t *testing.T) {
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
 	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
-	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	backupPath, _, err := SaveWithBackup(dir, next, hash, now)
 	if err == nil {
 		t.Fatalf("SaveWithBackup() succeeded in a directory with an inherited read ACL (backupPath=%q)", backupPath)
 	}
@@ -492,12 +492,12 @@ func TestSaveWithBackupReturnsBackupOnSaveError(t *testing.T) {
 
 	wantErr := errors.New("simulated save failure")
 	origSave := saveConfigToDir
-	saveConfigToDir = func(*Config, string) error { return wantErr }
+	saveConfigToDir = func(*Config, string) ([]byte, error) { return nil, wantErr }
 	t.Cleanup(func() { saveConfigToDir = origSave })
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
 	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
-	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	backupPath, _, err := SaveWithBackup(dir, next, hash, now)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("SaveWithBackup() error = %v, want %v", err, wantErr)
 	}
@@ -611,7 +611,7 @@ func TestSaveWithBackupRefusesSwappedDirBetweenLstatAndOpen(t *testing.T) {
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
 	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
-	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	backupPath, _, err := SaveWithBackup(dir, next, hash, now)
 	if !swapped {
 		t.Fatal("beforeOpenDirHook did not fire")
 	}
@@ -635,5 +635,30 @@ func TestSaveWithBackupRefusesSwappedDirBetweenLstatAndOpen(t *testing.T) {
 		if len(backups) != 0 {
 			t.Fatalf("%s got unexpected backup files: %v", checkDir, backups)
 		}
+	}
+}
+
+func TestSaveWithBackupReturnsCommittedHash(t *testing.T) {
+	dir := writeSecureConfig(t, minimalValidYAML)
+	hash, err := FileHash(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := validTestConfig(securitypolicy.ProfileExtraStrict)
+	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
+	_, newHash, err := SaveWithBackup(dir, next, hash, now)
+	if err != nil {
+		t.Fatalf("SaveWithBackup() error = %v", err)
+	}
+	written, err := os.ReadFile(PathIn(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newHash == "" || newHash != hashBytes(written) {
+		t.Fatalf("SaveWithBackup() hash = %q, want the hash of the committed bytes %q", newHash, hashBytes(written))
+	}
+	writeMode(t, PathIn(dir), minimalValidYAML+"# edited elsewhere\n", 0o600)
+	if _, _, err := SaveWithBackup(dir, next, newHash, now.Add(time.Second)); !errors.Is(err, ErrConfigChanged) {
+		t.Fatalf("save after an external edit = %v, want ErrConfigChanged", err)
 	}
 }

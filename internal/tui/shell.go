@@ -36,8 +36,16 @@ type Options struct {
 	InputGuard      time.Duration
 	FormatError     func(error) string
 	OnTurnEnd       func() []string
-	OnConfigReady   func(*config.Config) (TurnRunner, StatusInfo, []string, error)
+	OnConfigReady   func(*config.Config) (SessionReady, error)
 	StartupBlock    ChatBlock
+}
+
+type SessionReady struct {
+	Runner  TurnRunner
+	Status  StatusInfo
+	Notices []string
+	Apply   func()
+	Release func()
 }
 
 type Shell struct {
@@ -58,6 +66,23 @@ type Shell struct {
 	width, height       int
 	running, cancelling bool
 	turnCancel          context.CancelFunc
+	saveHold            bool
+	rebuilding          bool
+	rebuildGen          uint64
+	pendingRebuild      *rebuildReq
+	rebuildSaved        *ConnectionSavedMsg
+}
+
+type rebuildReq struct {
+	gen uint64
+	cfg *config.Config
+	why string
+}
+
+type sessionRebuiltMsg struct {
+	req rebuildReq
+	res SessionReady
+	err error
 }
 
 func New(opts Options) *Shell {
@@ -106,6 +131,7 @@ func New(opts Options) *Shell {
 			ViewConfig:    NewPlaceholderView(ViewConfig, "Config", "Config & Doctor — settings and live diagnostics view arrives in a later build.", theme),
 		},
 	}
+	s.chat.configPath = defaultConfigPathDisplay()
 	for _, v := range opts.Views {
 		s.SetView(v)
 	}
@@ -132,7 +158,11 @@ func (s *Shell) SetView(v View) {
 		b.setBusyCheck(s.busyReason)
 	}
 	if cv, ok := v.(*ChatView); ok && v.ID() == ViewChat {
+		cv.configPath = fallback(cv.configPath, s.chat.configPath)
 		s.chat = cv
+	}
+	if cv, ok := v.(*ConfigView); ok {
+		s.chat.configPath = cv.configFileDisplay()
 	}
 }
 
@@ -150,9 +180,18 @@ func (s *Shell) PushModal(m Modal) {
 	}
 }
 
+func (s *Shell) holding() bool {
+	return s.saveHold || s.rebuilding || s.pendingRebuild != nil
+}
+
+func (s *Shell) syncHold() { s.chat.SetHold(s.holding()) }
+
 func (s *Shell) busyReason() string {
 	if s.running {
 		return "a turn is running; wait for it to finish or press Esc to cancel it"
+	}
+	if s.holding() {
+		return "a save is still being applied"
 	}
 	if s.broker != nil && len(s.broker.PendingApprovals()) > 0 {
 		return "an approval is pending; approve or reject it first"
@@ -178,38 +217,89 @@ func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
 		kept = append(kept, m)
 	}
 	s.modals = kept
-	prevConn := s.status.Conn
-	runner, st, notices, err := s.opts.OnConfigReady(cfg)
-	if err != nil {
+	s.rebuildGen++
+	req := rebuildReq{gen: s.rebuildGen, cfg: cfg, why: why}
+	if s.rebuilding {
+		s.pendingRebuild = &req
+		s.syncHold()
+		return nil
+	}
+	return s.startRebuild(req)
+}
+
+func (s *Shell) startRebuild(req rebuildReq) tea.Cmd {
+	s.rebuilding = true
+	s.syncHold()
+	build := s.opts.OnConfigReady
+	return func() tea.Msg {
+		res, err := build(req.cfg)
+		return sessionRebuiltMsg{req: req, res: res, err: err}
+	}
+}
+
+func releaseCmd(res SessionReady) tea.Cmd {
+	if res.Release == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		res.Release()
+		return nil
+	}
+}
+
+func (s *Shell) applyRebuilt(m sessionRebuiltMsg) tea.Cmd {
+	s.rebuilding = false
+	cmds := []tea.Cmd{releaseCmd(m.res)}
+	if m.req.gen != s.rebuildGen {
+		if next := s.pendingRebuild; next != nil {
+			s.pendingRebuild = nil
+			cmds = append(cmds, s.startRebuild(*next))
+		}
+		s.syncHold()
+		return tea.Batch(cmds...)
+	}
+	s.pendingRebuild = nil
+	if m.err != nil {
 		s.opts.Runner = nil
 		s.status.Profile, s.status.PolicyHash, s.status.Blocked = "", "", true
 		s.status.Conn = connection.Broken
-		s.chat.SetBlock(ChatBlock{Kind: ChatBroken, Cause: ConnectionCause(err)})
-		return nil
+		s.chat.SetBlock(ChatBlock{Kind: ChatBroken, Cause: ConnectionCause(m.err)})
+	} else {
+		prevConn := s.status.Conn
+		s.opts.Runner, s.status = m.res.Runner, m.res.Status
+		s.status.Conn = prevConn
+		if prevConn == connection.NotSetUp || prevConn == connection.Broken {
+			s.status.Conn = connection.SavedNotChecked
+		}
+		s.chat.SetBlock(ChatBlock{})
+		for _, n := range m.res.Notices {
+			s.chat.AppendNotice(n)
+		}
+		if m.req.why != "" {
+			s.chat.AppendNotice(fmt.Sprintf("%s: profile %s (policy %s) is now enforced.", m.req.why, SafeLine(string(m.res.Status.Profile)), fallback(shortID(m.res.Status.PolicyHash), "unknown")))
+		}
+		if m.res.Apply != nil {
+			m.res.Apply()
+		}
+		cmds = append(cmds, func() tea.Msg { return SessionChangedMsg{} })
 	}
-	s.opts.Runner, s.status = runner, st
-	s.status.Conn = prevConn
-	if prevConn == connection.NotSetUp || prevConn == connection.Broken {
-		s.status.Conn = connection.SavedNotChecked
+	if saved := s.rebuildSaved; saved != nil {
+		s.rebuildSaved = nil
+		cmds = append(cmds, s.finishSaved(*saved))
 	}
-	s.chat.SetBlock(ChatBlock{})
-	for _, n := range notices {
-		s.chat.AppendNotice(n)
-	}
-	if why != "" {
-		s.chat.AppendNotice(fmt.Sprintf("%s: profile %s (policy %s) is now enforced.", why, SafeLine(string(st.Profile)), fallback(shortID(st.PolicyHash), "unknown")))
-	}
-	return func() tea.Msg { return SessionChangedMsg{} }
+	s.syncHold()
+	return tea.Batch(cmds...)
 }
 
 type SessionChangedMsg struct{}
 
 func (s *Shell) applySavedConnection(m ConnectionSavedMsg) tea.Cmd {
-	var cmds []tea.Cmd
+	s.saveHold = false
 	switch {
 	case m.Config == nil:
 	case s.opts.OnConfigReady != nil:
-		cmds = append(cmds, s.rebuildSession(m.Config, ""))
+		s.rebuildSaved = &m
+		return s.rebuildSession(m.Config, "")
 	default:
 		if pol, err := m.Config.EffectiveSecurity(); err == nil {
 			s.status.Profile = pol.Profile
@@ -219,6 +309,12 @@ func (s *Shell) applySavedConnection(m ConnectionSavedMsg) tea.Cmd {
 		}
 		s.chat.SetBlock(ChatBlock{})
 	}
+	s.syncHold()
+	return s.finishSaved(m)
+}
+
+func (s *Shell) finishSaved(m ConnectionSavedMsg) tea.Cmd {
+	var cmds []tea.Cmd
 	cause := ""
 	if b := s.chat.Block(); b.Kind == ChatBroken {
 		cause = b.Cause
@@ -305,8 +401,18 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 		return s, tea.Batch(cmds...)
+	case ConnectionSaveStartedMsg:
+		s.saveHold = true
+		s.syncHold()
+		return s, m.run
+	case ConnectionSaveFinishedMsg:
+		s.saveHold = false
+		s.syncHold()
+		return s, nil
 	case ConnectionSavedMsg:
 		return s, s.applySavedConnection(m)
+	case sessionRebuiltMsg:
+		return s, s.applyRebuilt(m)
 	case ConnectionStateMsg:
 		if s.chat.Block().Kind != ChatBroken {
 			s.status.Conn = m.State
@@ -448,6 +554,10 @@ func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
 		return s, nil
 	}
 	if s.chat.Block().Kind != ChatReady {
+		return s, nil
+	}
+	if s.holding() {
+		s.chat.refuseWhileHeld(prompt)
 		return s, nil
 	}
 	s.chat.AppendUser(prompt)

@@ -1,4 +1,5 @@
-[prod-db-01 · PROD] [SBX: SEATBELT] [TAINTED (1): web_fetch:release…] [reasonable] Not set up
+[prod-db-01 · PROD] [reasonable] warning: Not set up
+[SBX: SEATBELT] [TAINTED (1): web_fetch:release-notes.example.org]
 [1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
    ╔════════════════════════════════════════════════════════════════════════════════════════════╗   
    ║ !! HIGH-RISK — Type the name to confirm (Tier 2) !!                               10m left ║   
@@ -7,7 +8,7 @@
    ║ Target: prod-db-01 · prod (VERIFIED) [PROD]                                                ║   
    ║ Reversibility: Irreversible (cannot be undone)                                             ║   
    ║ Why Tier 2: PROD target, tainted session, stateful change, irreversible action             ║   
-   ║ ────────────────────────────── lines 1-13/24 · ↑↓/PgUp/PgDn ────────────────────────────── ║   
+   ║ ────────────────────────────── lines 1-12/24 · ↑↓/PgUp/PgDn ────────────────────────────── ║   
    ║ Action: compose_manage — Recreate postgres container with updated image                    ║   
    ║ Reason: container.compose_manage touches stateful volume on PROD target                    ║   
    ║ Targets (2, highest risk first):                                                           ║   
@@ -20,7 +21,6 @@
    ║ Changes:                                                                                   ║   
    ║   1. [container] recreate postgres-primary (STATEFUL)                                      ║   
    ║      postgres:16.2 (volume pgdata) → postgres:16.4 (volume pgdata)                         ║   
-   ║   2. [file] modify /srv/db/compose.yml                                                     ║   
    ║ ────────────────────────────────────────────────────────────────────────────────────────── ║   
    ║ Action: compose_manage — Recreate postgres container with updated image                    ║   
    ║ Type to confirm: postgres-primary (+1 other target — scroll to review)                     ║   

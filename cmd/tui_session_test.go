@@ -150,7 +150,8 @@ func TestTUIProfileChangeIsEnforcedNextTurn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		shell.Update(tui.ConfigReloadedMsg{Config: next, Policy: pol})
+		_, rebuild := shell.Update(tui.ConfigReloadedMsg{Config: next, Policy: pol})
+		pumpShell(t, shell, rebuild)
 		if st := shell.Status(); st.Profile != sp.ProfileExtraStrict || st.PolicyHash != pol.Hash || st.Blocked {
 			t.Fatalf("status after reload = %+v, want extra_strict %s", st, pol.Hash)
 		}

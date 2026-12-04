@@ -1,9 +1,9 @@
-[localhost · unverified] [SBX: SEATBELT] [TAINT: CLEAN] [reasonable] Not set up
+[localhost · unverified] [reasonable] warning: Not set up
+[SBX: SEATBELT] [TAINT: CLEAN]
 [1 Chat] · 2 Approvals · 3 Jobs · 4 Config                         claude-sonnet
 
  Type a request and press Enter. Reads run immediately in the sandbox; anything
  that changes the system asks you first.
-
 
 
 

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,17 @@ type ConnectionSavedMsg struct {
 }
 
 type ConnectionStateMsg struct{ State connection.State }
+
+type (
+	ConnectionSaveStartedMsg  struct{ run tea.Cmd }
+	ConnectionSaveFinishedMsg struct{}
+)
+
+var (
+	storeNewKey    = connection.StoreNewKey
+	removeKey      = connection.RemoveKey
+	saveWithBackup = config.SaveWithBackup
+)
 
 type (
 	connSaveMsg struct {
@@ -64,6 +76,7 @@ type saveInput struct {
 	envVar                  string
 	cfg                     *config.Config
 	keyRef                  config.SecretRef
+	oldRefs                 []config.SecretRef
 	pasted                  []byte
 	skipCheck               bool
 	now                     time.Time
@@ -120,6 +133,8 @@ func waitsText(reason string) string {
 		return "Waits until the turn finishes. Changes are kept."
 	case strings.HasPrefix(reason, "an approval is pending"):
 		return "Waits until the pending approval is answered. Changes are kept."
+	case strings.HasPrefix(reason, "a save is"):
+		return "Waits until the save finishes. Changes are kept."
 	}
 	return "Waits until " + strings.TrimRight(SafeLine(reason), ".…") + ". Changes are kept."
 }
@@ -132,10 +147,54 @@ func (p *ConnectionPage) busyReason() string {
 }
 
 func (p *ConnectionPage) replacedConnID() string {
-	if len(p.problems) > 0 && p.connID != "" && p.draft.fastConn != p.connID {
+	if p.connID != "" && p.draft.fastConn != p.connID && p.connBroken() {
 		return p.connID
 	}
 	return ""
+}
+
+func (p *ConnectionPage) connBroken() bool {
+	if p.cfg == nil {
+		return false
+	}
+	if _, ok := connection.ProviderByID(p.cfg.Connections[p.connID].Provider); !ok {
+		return true
+	}
+	for _, raw := range p.rawProblems {
+		for _, m := range connPathRe.FindAllString(raw, -1) {
+			if problemConnID(m) == p.connID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func problemConnID(path string) string {
+	id := strings.TrimPrefix(trimPathEnd(path), "connections.")
+	for _, f := range connFields {
+		if cut, ok := strings.CutSuffix(id, "."+f); ok {
+			id = cut
+			break
+		}
+	}
+	if unq, err := strconv.Unquote(id); err == nil {
+		return unq
+	}
+	return id
+}
+
+func (p *ConnectionPage) previousKeyRefs() []config.SecretRef {
+	if p.cfg == nil {
+		return nil
+	}
+	var refs []config.SecretRef
+	for _, id := range []string{p.connID, p.replacedConnID()} {
+		if conn, ok := p.cfg.Connections[id]; ok && id != "" && !conn.APIKey.IsZero() && !slices.Contains(refs, conn.APIKey) {
+			refs = append(refs, conn.APIKey)
+		}
+	}
+	return refs
 }
 
 func (p *ConnectionPage) targetConnID() string {
@@ -210,7 +269,7 @@ func (p *ConnectionPage) save() tea.Cmd {
 	}
 	in := saveInput{
 		ctx: p.ctx, check: p.check, prov: p.provider(), dir: configDirOf(p.opts), home: operatorHome(p.opts.HomeDir),
-		target: target, hash: p.hash, envVar: p.draft.envVar, cfg: cfg, now: now(),
+		target: target, hash: p.hash, envVar: p.draft.envVar, cfg: cfg, now: now(), oldRefs: p.previousKeyRefs(),
 	}
 	switch p.draft.keyMode {
 	case keyPaste:
@@ -220,10 +279,13 @@ func (p *ConnectionPage) save() tea.Cmd {
 	case keyKeep:
 		in.skipCheck = true
 	}
-	p.saving, p.saveGen = true, connGen.Add(1)
+	p.saving, p.saveGen, p.checkGen = true, connGen.Add(1), connGen.Add(1)
 	in.gen = p.saveGen
-	return func() tea.Msg { return runSave(in) }
+	run := func() tea.Msg { return runSave(in) }
+	return func() tea.Msg { return ConnectionSaveStartedMsg{run: run} }
 }
+
+func saveFinished() tea.Msg { return ConnectionSaveFinishedMsg{} }
 
 func runSave(in saveInput) connSaveMsg {
 	defer clear(in.pasted)
@@ -259,6 +321,7 @@ func runSave(in saveInput) connSaveMsg {
 		out.err = cmpErr(err, config.ErrConfigChanged)
 		return out
 	}
+	stored := ""
 	if len(in.pasted) > 0 {
 		conn := in.cfg.Connections[in.target]
 		conn.APIKey = fileRefFor(connection.KeyPath(in.home, in.target))
@@ -267,23 +330,71 @@ func runSave(in saveInput) connSaveMsg {
 			out.err = err
 			return out
 		}
-		ref, err := connection.StoreKey(in.home, in.target, key)
+		ref, name, err := storeNewKey(in.home, in.target, key, in.now)
 		if err != nil {
 			out.err = err
 			return out
 		}
-		conn.APIKey, out.storedRef = ref, ref
+		conn.APIKey, stored = ref, name
 		in.cfg.Connections[in.target] = conn
 	}
-	backup, err := config.SaveWithBackup(in.dir, in.cfg, in.hash, in.now)
+	backup, hash, err := saveWithBackup(in.dir, in.cfg, in.hash, in.now)
 	out.backup = backup
 	if err != nil {
+		if stored != "" {
+			_ = removeKey(in.home, stored)
+		}
 		out.err = err
 		return out
 	}
-	out.cfg = in.cfg
-	out.hash, _ = config.FileHash(in.dir)
+	if stored != "" {
+		out.storedRef = in.cfg.Connections[in.target].APIKey
+	}
+	out.cfg, out.hash = in.cfg, hash
+	removeStaleKeys(in.home, in.oldRefs, in.cfg)
 	return out
+}
+
+func keyDirs(home string) []string {
+	dir := filepath.Clean(filepath.Join(home, config.DirName, "keys"))
+	dirs := []string{dir}
+	if real, err := evalSymlinks(dir); err == nil && real != dir {
+		dirs = append(dirs, real)
+	}
+	return dirs
+}
+
+func managedKeyName(dirs []string, ref config.SecretRef) (string, bool) {
+	if kind, err := ref.Kind(); err != nil || kind != config.SecretRefFile {
+		return "", false
+	}
+	path := filepath.Clean(refPath(ref))
+	if !slices.Contains(dirs, filepath.Dir(path)) {
+		return "", false
+	}
+	return filepath.Base(path), true
+}
+
+func removeStaleKeys(home string, old []config.SecretRef, cfg *config.Config) {
+	if len(old) == 0 {
+		return
+	}
+	dirs := keyDirs(home)
+	for _, ref := range old {
+		name, ok := managedKeyName(dirs, ref)
+		if !ok {
+			continue
+		}
+		used := false
+		for _, conn := range cfg.Connections {
+			if n, ok := managedKeyName(dirs, conn.APIKey); ok && n == name {
+				used = true
+			}
+		}
+		if !used {
+			_ = removeKey(home, name)
+		}
+	}
 }
 
 func cmpErr(err, def error) error {
@@ -320,11 +431,11 @@ func (p *ConnectionPage) applySave(m connSaveMsg) tea.Cmd {
 	default:
 		return tea.Batch(cmd, p.applySaved(m))
 	}
-	return cmd
+	return tea.Batch(cmd, saveFinished)
 }
 
 func (p *ConnectionPage) applySaved(m connSaveMsg) tea.Cmd {
-	p.cfg, p.hash, p.problems, p.loadErr = m.cfg, m.hash, nil, ""
+	p.cfg, p.hash, p.problems, p.rawProblems, p.loadErr = m.cfg, m.hash, nil, nil, ""
 	p.orig = p.draftFromConfig(m.cfg)
 	p.draft = p.orig
 	p.editing = false
@@ -358,7 +469,7 @@ func savedResult(c connection.CheckResult) saveResult {
 }
 
 func (p *ConnectionPage) pathDisplay(path string) string {
-	return SafeLine(shortenHomePath(p.opts.HomeDir, path))
+	return SafeLine(p.shorten(path))
 }
 
 func (p *ConnectionPage) setResult(r saveResult) {
@@ -389,7 +500,7 @@ func (p *ConnectionPage) recheck() tea.Cmd {
 	cfg, conn := p.cfg, p.cfg.Connections[p.connID]
 	prov := providerOf(conn.Provider)
 	p.checkGen = connGen.Add(1)
-	p.result = saveResult{saved: true, tone: connection.ToneMuted, text: "Checking the key…"}
+	p.result = saveResult{saved: true, tone: connection.ToneMuted, text: "Checking the key…", note: p.result.note}
 	p.focus = rowSave
 	gen, ctx, check := p.checkGen, p.ctx, p.check
 	return func() tea.Msg {

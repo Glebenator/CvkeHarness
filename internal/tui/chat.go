@@ -25,6 +25,7 @@ const (
 	notConnectedPlaceholder = "Connect a model first"
 	brokenPlaceholder       = "Fix the connection to send"
 	notConnectedText        = "Connect a model to start chatting. Setup checks the key before saving."
+	holdText                = "Waits until the save finishes."
 )
 
 type ChatBlockKind int
@@ -88,6 +89,8 @@ type ChatView struct {
 	approvalIdx                      map[string]int
 	cachedLines                      []string
 	block                            ChatBlock
+	configPath                       string
+	hold, holdNote, editNote         bool
 }
 
 func NewChatView(theme Theme) *ChatView {
@@ -125,7 +128,7 @@ func (c *ChatView) Title() string         { return "Chat" }
 func (c *ChatView) Badge() string         { return "" }
 func (c *ChatView) Usage() provider.Usage { return c.usage }
 func (c *ChatView) CapturesInput() bool {
-	return !c.running && !c.transcriptFocus && c.input.Value() != ""
+	return !c.transcriptFocus && c.input.Value() != ""
 }
 
 func (c *ChatView) Init() tea.Cmd {
@@ -154,6 +157,24 @@ func (c *ChatView) SetRunning(running, cancelling bool) tea.Cmd {
 }
 
 func (c *ChatView) Block() ChatBlock { return c.block }
+
+func (c *ChatView) SetHold(on bool) {
+	c.hold = on
+	if !on && c.holdNote {
+		c.holdNote, c.dirty = false, true
+	}
+}
+
+func (c *ChatView) refuseWhileHeld(prompt string) {
+	if c.input.Value() == "" {
+		c.input.SetValue(prompt)
+	}
+	c.holdNote, c.dirty = true, true
+}
+
+func (c *ChatView) editNoteText() string {
+	return "Edit " + SafeLine(fallback(c.configPath, "config.yaml")) + ", then press r on the Config tab."
+}
 
 func (c *ChatView) SetBlock(b ChatBlock) {
 	b.Cause = SafeLine(strings.TrimSpace(b.Cause))
@@ -318,7 +339,7 @@ func (c *ChatView) Hints() []KeyHint {
 	}
 	switch c.block.Kind {
 	case ChatNotConnected:
-		return []KeyHint{{Key: "Enter", Label: "Connect a model"}, {Key: "Tab", Label: "Next tab"}, {Key: "F1", Label: "Help"}}
+		return []KeyHint{{Key: "Enter", Label: "Connect a model"}, {Key: "e", Label: "Edit config.yaml"}, {Key: "Tab", Label: "Next tab"}, {Key: "F1", Label: "Help"}}
 	case ChatBroken:
 		return []KeyHint{{Key: "Enter", Label: "Fix connection"}, {Key: "PgUp/Dn", Label: "Scroll"}, {Key: "Tab", Label: "Next tab"}, {Key: "F1", Label: "Help"}}
 	}
@@ -368,6 +389,9 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 		c.toggleSelectedTool()
 		return c, nil
 	}
+	if c.running && !c.transcriptFocus && (c.input.Value() != "" || (k.Type == tea.KeyRunes && len(k.Runes) > 0 && k.Runes[0] == '/')) {
+		return c.typeWhileRunning(k, ks)
+	}
 	if c.running || c.transcriptFocus {
 		switch ks {
 		case "up", "k":
@@ -411,6 +435,10 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 			return c, nil
 		}
 	case "e":
+		if empty && c.block.Kind == ChatNotConnected {
+			c.editNote, c.dirty = true, true
+			return c, nil
+		}
 		if empty && len(c.toolIndices) > 0 {
 			c.toggleSelectedTool()
 			return c, nil
@@ -431,6 +459,10 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 		if blocked && raw != "/exit" && raw != "/quit" && raw != "/clear" {
 			return c, nil
 		}
+		if c.hold && raw != "/exit" && raw != "/quit" && raw != "/clear" {
+			c.holdNote, c.dirty = true, true
+			return c, nil
+		}
 		c.input.Reset()
 		if raw == "/exit" || raw == "/quit" {
 			return c, tea.Quit
@@ -446,6 +478,27 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 	var cmd tea.Cmd
 	c.input, cmd = c.input.Update(k)
 	return c, cmd
+}
+
+func (c *ChatView) typeWhileRunning(k tea.KeyMsg, ks string) (View, tea.Cmd) {
+	if ks == "enter" {
+		if strings.TrimSpace(c.input.Value()) == "/connect" {
+			c.input.Reset()
+			c.input.Blur()
+			return c, openConnectionCmd
+		}
+		return c, nil
+	}
+	var cmd tea.Cmd
+	if !c.input.Focused() {
+		cmd = c.input.Focus()
+	}
+	var next tea.Cmd
+	c.input, next = c.input.Update(k)
+	if c.input.Value() == "" {
+		c.input.Blur()
+	}
+	return c, tea.Batch(cmd, next)
 }
 
 func (c *ChatView) scrollBy(delta int) {
@@ -506,7 +559,7 @@ func (c *ChatView) viewportHeight() int {
 		compH = 3
 	}
 	h := c.height - compH - len(c.bannerLines(c.width))
-	if c.running || c.hasNewOutput || c.transcriptFocus {
+	if c.running || c.hasNewOutput || c.transcriptFocus || c.holdNote {
 		h--
 	}
 	return max(1, h)
@@ -608,6 +661,10 @@ func (c *ChatView) notConnectedLines() []string {
 		button = "[ Connect a model ]"
 	}
 	content = append(content, "", clampFrame("    "+button+"   "+c.theme.Accent.Render("Edit config.yaml instead"), c.width))
+	if c.editNote {
+		content = append(content, "")
+		content = append(content, wrapRows("    ", c.theme.Muted, c.editNoteText(), max(8, c.width-2))...)
+	}
 	pad := min(4, max(0, (c.viewportHeight()-len(content))/3))
 	return append(make([]string, pad), content...)
 }
@@ -785,7 +842,7 @@ func (c *ChatView) View(width, height int) string {
 		sections = append(sections, strings.Join(banner, "\n"))
 	}
 	sections = append(sections, strings.Join(visible, "\n"))
-	if c.running || c.hasNewOutput || c.transcriptFocus {
+	if c.running || c.hasNewOutput || c.transcriptFocus || c.holdNote {
 		sections = append(sections, c.renderStatusRow(width))
 	}
 	compH := 2
@@ -819,6 +876,9 @@ func (c *ChatView) renderStatusRow(width int) string {
 		parts = append(parts, c.spin.View()+" "+c.theme.Accent.Render(activity))
 	} else if c.transcriptFocus {
 		parts = append(parts, c.theme.Muted.Render("Transcript focus (i or Esc to return to input)"))
+	}
+	if c.holdNote {
+		parts = append(parts, c.theme.Muted.Render(holdText))
 	}
 	if c.hasNewOutput {
 		parts = append(parts, c.theme.Accent.Render("↓ New output below (End / G)"))

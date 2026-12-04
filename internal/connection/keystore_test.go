@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/config"
 )
@@ -695,5 +696,77 @@ func TestValidConnIDRejectsWindowsReservedDeviceNames(t *testing.T) {
 				t.Errorf("StoreKey(home, %q, ...) succeeded, want error", id)
 			}
 		}
+	}
+}
+
+func TestStoreNewKeyPicksFreshNamesAndNeverOverwrites(t *testing.T) {
+	home := privateTempHome(t)
+	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.FixedZone("EST", -5*3600))
+	const taken = "anthropic-20261202-200405"
+	if _, err := StoreKey(home, taken, "sk-ant-referenced-0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	ref, name, err := StoreNewKey(home, "anthropic", "sk-ant-fresh-0123456789", now)
+	if err != nil {
+		t.Fatalf("StoreNewKey() error = %v", err)
+	}
+	if name != taken+"-1" || !strings.HasSuffix(string(ref), "/keys/"+name) {
+		t.Fatalf("StoreNewKey() = %q, %q; want %s-1", ref, name, taken)
+	}
+	if got, _ := os.ReadFile(KeyPath(home, taken)); string(got) != "sk-ant-referenced-0123456789" {
+		t.Fatal("StoreNewKey() overwrote an existing key file")
+	}
+	if got, _ := os.ReadFile(KeyPath(home, name)); string(got) != "sk-ant-fresh-0123456789" {
+		t.Fatal("new key file does not hold the new key")
+	}
+	if _, second, err := StoreNewKey(home, "anthropic", "sk-ant-third-0123456789", now); err != nil || second != taken+"-2" {
+		t.Fatalf("second StoreNewKey() = %q, %v; want %s-2", second, err, taken)
+	}
+	long := strings.Repeat("a", 64)
+	if _, n, err := StoreNewKey(home, long, "sk-ant-long-0123456789", now); err != nil || !validConnID(n) || len(n) > 64 || !strings.HasSuffix(n, "-20261202-200405") {
+		t.Fatalf("StoreNewKey(long ID) = %q, %v", n, err)
+	}
+	if _, _, err := StoreNewKey(home, "Lab@Home", "sk-ant-bad-0123456789", now); err == nil || !strings.HasPrefix(err.Error(), "Can't save the key: connection ID is not valid.") {
+		t.Fatalf("StoreNewKey(invalid ID) error = %v", err)
+	}
+
+	if err := RemoveKey(home, name); err != nil {
+		t.Fatalf("RemoveKey() error = %v", err)
+	}
+	if _, err := os.Stat(KeyPath(home, name)); !os.IsNotExist(err) {
+		t.Fatalf("RemoveKey() left the file (stat err %v)", err)
+	}
+	if err := RemoveKey(home, name); err != nil {
+		t.Fatalf("RemoveKey() on a missing file = %v, want nil", err)
+	}
+	for _, bad := range []string{"../config.yaml", "", "Keys"} {
+		err := RemoveKey(home, bad)
+		if err == nil || !strings.HasPrefix(err.Error(), "Can't remove the key: ") || strings.Contains(err.Error(), home) {
+			t.Fatalf("RemoveKey(%q) error = %v", bad, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, config.DirName)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStoreNewKeyRefusesLooseKeysDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode bits are not checked on Windows")
+	}
+	home := privateTempHome(t)
+	keys := filepath.Join(home, config.DirName, "keys")
+	if err := os.MkdirAll(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keys, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := StoreNewKey(home, "openai", "sk-live-loose-0123456789", time.Now())
+	if err == nil || !strings.Contains(err.Error(), "chmod 700 ~/.cvkeharness/keys") {
+		t.Fatalf("StoreNewKey() with a 0755 keys dir = %v", err)
+	}
+	if entries, _ := os.ReadDir(keys); len(entries) != 0 {
+		t.Fatalf("StoreNewKey() wrote into a 0755 keys dir: %v", entries)
 	}
 }

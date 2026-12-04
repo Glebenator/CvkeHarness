@@ -249,23 +249,28 @@ func (c *Config) Save() error {
 }
 
 func (c *Config) SaveToDir(dir string) error {
+	_, err := c.saveToDir(dir)
+	return err
+}
+
+func (c *Config) saveToDir(dir string) ([]byte, error) {
 	if c == nil {
-		return errors.New("configuration is required")
+		return nil, errors.New("configuration is required")
 	}
 	c.Normalize()
 	if err := c.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	data, err := yaml.Marshal(c)
 	if err != nil {
-		return fmt.Errorf("marshal config: %w", err)
+		return nil, fmt.Errorf("marshal config: %w", err)
 	}
 	path, err := saveConfigFile(dir, data, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.sourcePath = path
-	return nil
+	return data, nil
 }
 
 func saveConfigFile(dir string, data []byte, createOnly bool) (string, error) {

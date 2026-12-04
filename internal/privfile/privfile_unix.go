@@ -78,6 +78,28 @@ func WriteFileIn(dir *safefs.Dir, name string, data []byte) error {
 	return cbErr
 }
 
+func CreateFileIn(dir *safefs.Dir, name string, data []byte) error {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: err}
+	}
+	var cbErr error
+	if err := dir.WithHandle(func(fd uintptr) error {
+		if err := validateParentFD(int(fd), dir.RealPath()); err != nil {
+			cbErr = err
+			return nil
+		}
+		cbErr = createInParent(&parentDir{fd: int(fd), path: dir.RealPath()}, name, data)
+		return nil
+	}); err != nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: err}
+	}
+	return cbErr
+}
+
 func MkdirIn(dir *safefs.Dir, name string) error {
 	path := entryPath(dir, name)
 	if dir == nil {
@@ -215,6 +237,10 @@ func (p *parentDir) publish(file *os.File, temp, base string) error {
 
 func (p *parentDir) discard(file *os.File, temp string) error {
 	return errors.Join(file.Close(), unlinkAt(p.fd, temp, filepath.Join(p.path, temp)))
+}
+
+func (p *parentDir) remove(name string) error {
+	return unlinkAt(p.fd, name, filepath.Join(p.path, name))
 }
 
 func (p *parentDir) close() error {

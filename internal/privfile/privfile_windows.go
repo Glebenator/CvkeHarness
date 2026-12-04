@@ -109,6 +109,28 @@ func WriteFileIn(dir *safefs.Dir, name string, data []byte) error {
 	return cbErr
 }
 
+func CreateFileIn(dir *safefs.Dir, name string, data []byte) error {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: err}
+	}
+	var cbErr error
+	if err := dir.WithHandle(func(handle uintptr) error {
+		if err := validateParentHandle(windows.Handle(handle), dir.RealPath()); err != nil {
+			cbErr = err
+			return nil
+		}
+		cbErr = createInParent(&parentDir{handle: windows.Handle(handle), path: dir.RealPath()}, name, data)
+		return nil
+	}); err != nil {
+		return &os.PathError{Op: "write private file", Path: path, Err: err}
+	}
+	return cbErr
+}
+
 func MkdirIn(dir *safefs.Dir, name string) error {
 	path := entryPath(dir, name)
 	if dir == nil {
@@ -388,6 +410,10 @@ func (p *parentDir) rename(file *os.File, from, to string) error {
 		return &os.LinkError{Op: "rename", Old: filepath.Join(p.path, from), New: filepath.Join(p.path, to), Err: err}
 	}
 	return nil
+}
+
+func (p *parentDir) remove(name string) error {
+	return removeAt(p.handle, name, filepath.Join(p.path, name))
 }
 
 func (p *parentDir) close() error {

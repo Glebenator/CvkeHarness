@@ -122,6 +122,7 @@ type (
 		envKeys  map[string]bool
 		sandbox  sandbox.Status
 		realDir  string
+		homes    []string
 	}
 	lmStudioProbeMsg struct {
 		gen uint64
@@ -162,10 +163,12 @@ type ConnectionPage struct {
 	cfg                        *config.Config
 	hash, connID, keepRef      string
 	loadErr, note, errNote     string
-	problems                   []string
+	problems, rawProblems      []string
 	envKeys                    map[string]bool
 	sandbox                    sandbox.Status
 	lmProbe                    *connection.CheckResult
+	homes                      []string
+	realDir                    string
 	orig, draft                draft
 	provSel, keySel, repairSel int
 	focus                      editRow
@@ -189,6 +192,7 @@ func newConnectionPage(opts ConfigOptions, theme Theme) *ConnectionPage {
 	p := &ConnectionPage{
 		opts: opts, theme: theme, ctx: opts.Context, lookupEnv: opts.LookupEnv,
 		check: opts.Check, sandboxFn: opts.SandboxStatus, loading: true, rewriteNoted: new(bool),
+		homes: []string{operatorHome(opts.HomeDir)},
 	}
 	if p.ctx == nil {
 		p.ctx = context.Background()
@@ -208,15 +212,15 @@ func newConnectionPage(opts ConfigOptions, theme Theme) *ConnectionPage {
 func (p *ConnectionPage) Load() tea.Cmd {
 	p.loadGen, p.saveGen, p.checkGen = connGen.Add(1), connGen.Add(1), connGen.Add(1)
 	p.loading, p.saving, p.rejectedPaste, p.result = true, false, false, saveResult{}
-	gen, dir, lookup, sbFn := p.loadGen, configDirOf(p.opts), p.lookupEnv, p.sandboxFn
+	gen, dir, lookup, sbFn, home := p.loadGen, configDirOf(p.opts), p.lookupEnv, p.sandboxFn, p.opts.HomeDir
 	return func() tea.Msg {
 		hash, herr := config.FileHash(dir)
 		cfg, problems, err := config.LoadForRepair(dir)
 		if err == nil && herr != nil {
 			cfg, problems, err = nil, nil, herr
 		}
-		realDir, _ := filepath.EvalSymlinks(dir)
-		return connectionLoadedMsg{gen: gen, cfg: cfg, problems: problems, err: err, hash: hash, envKeys: connection.DetectEnvKeys(lookup), sandbox: sbFn(), realDir: realDir}
+		realDir, _ := evalSymlinks(dir)
+		return connectionLoadedMsg{gen: gen, cfg: cfg, problems: problems, err: err, hash: hash, envKeys: connection.DetectEnvKeys(lookup), sandbox: sbFn(), realDir: realDir, homes: resolveHomes(home)}
 	}
 }
 
@@ -291,6 +295,9 @@ func (p *ConnectionPage) Update(msg tea.Msg) (*ConnectionPage, tea.Cmd) {
 			p.saving = false
 			return p, p.applySave(m)
 		}
+		if !p.saving {
+			return p, saveFinished
+		}
 	case connRecheckMsg:
 		if m.gen == p.checkGen {
 			return p, p.applyRecheck(m.res)
@@ -313,7 +320,10 @@ func (p *ConnectionPage) Update(msg tea.Msg) (*ConnectionPage, tea.Cmd) {
 func (p *ConnectionPage) applyLoaded(m connectionLoadedMsg) tea.Cmd {
 	p.zeroPasted()
 	p.loading, p.hash, p.envKeys, p.sandbox = false, m.hash, m.envKeys, m.sandbox
-	p.cfg, p.connID, p.keepRef, p.loadErr, p.problems = nil, "", "", "", nil
+	if len(m.homes) > 0 {
+		p.homes, p.realDir = m.homes, m.realDir
+	}
+	p.cfg, p.connID, p.keepRef, p.loadErr, p.problems, p.rawProblems = nil, "", "", "", nil, m.problems
 	p.note, p.errNote, p.editing = "", "", false
 	p.closeList()
 	if m.err != nil && !errors.Is(m.err, config.ErrNoConfig) {
@@ -434,7 +444,7 @@ func (p *ConnectionPage) keyFilePath() string {
 }
 
 func (p *ConnectionPage) bumpKey() {
-	p.keyGen = connGen.Add(1)
+	p.keyGen, p.checkGen = connGen.Add(1), connGen.Add(1)
 	p.models, p.modelsSt, p.modelsLine = nil, modelsIdle, ""
 }
 
@@ -683,7 +693,11 @@ func (p *ConnectionPage) keyRepair(ks string) tea.Cmd {
 }
 
 func (p *ConnectionPage) cfgPathDisplay() string {
-	return SafeLine(shortenHomePath(p.opts.HomeDir, config.PathIn(configDirOf(p.opts))))
+	return SafeLine(p.shorten(config.PathIn(configDirOf(p.opts))))
+}
+
+func (p *ConnectionPage) shorten(path string) string {
+	return shortenWith(p.homes, path)
 }
 
 func (p *ConnectionPage) providerEditable() bool {
@@ -1262,9 +1276,9 @@ func problemText(raw string) string {
 func (p *ConnectionPage) loadErrorText(err error, realDir string) string {
 	s := err.Error()
 	dir := configDirOf(p.opts)
-	dirDisp := shortenHomePath(p.opts.HomeDir, dir)
+	dirDisp := p.shorten(dir)
 	if realDir == "" {
-		realDir, _ = filepath.EvalSymlinks(dir)
+		realDir = p.realDir
 	}
 	for _, d := range []string{realDir, dir} {
 		if d == "" {
@@ -1537,7 +1551,7 @@ func (p *ConnectionPage) keyPathDisplay() string {
 	if path == "" {
 		path = filepath.Join(home, config.DirName, "keys")
 	}
-	return SafeLine(shortenHomePath(p.opts.HomeDir, path))
+	return SafeLine(p.shorten(path))
 }
 
 func keyModeLabel(m keyMode) string {
@@ -1771,7 +1785,7 @@ func (p *ConnectionPage) keyRow(focused bool, w int) []string {
 		case p.fileChecked:
 			right = p.status(connection.ToneDanger, "Can't use this file")
 		}
-		path := SafeLine(shortenHomePath(p.opts.HomeDir, p.keyFilePath()))
+		path := SafeLine(p.shorten(p.keyFilePath()))
 		rows := p.kvRows(focused, "API key", fallback(path, "Not set"), p.theme.Body, right, w)
 		if p.fileChecked && p.fileReason != "" {
 			rows = append(rows, wrapRows(strings.Repeat(" ", valueCol), p.theme.Err, p.fileReason, w)...)

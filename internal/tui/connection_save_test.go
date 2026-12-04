@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -68,9 +69,9 @@ func newSaveRig(t *testing.T, opts tui.ConfigOptions, shellOpts tui.Options, th 
 		shellOpts.Status = defaultStatus()
 	}
 	if shellOpts.OnConfigReady == nil {
-		shellOpts.OnConfigReady = func(c *config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
+		shellOpts.OnConfigReady = func(c *config.Config) (tui.SessionReady, error) {
 			r.got = append(r.got, c)
-			return countingRunner{n: new(atomic.Int32)}, defaultStatus(), nil, nil
+			return tui.SessionReady{Runner: countingRunner{n: new(atomic.Int32)}, Status: defaultStatus()}, nil
 		}
 	}
 	r.s = tui.New(shellOpts)
@@ -260,8 +261,12 @@ func TestConnectionSavePastedKeyGoesToKeyFile(t *testing.T) {
 	sendKey(r.s, runeKey(secret))
 	sendKey(r.s, keyEnter)
 	raw := readFile(t, config.PathIn(cfgDir))
-	keyPath := filepath.Join(home, config.DirName, "keys", "anthropic")
-	if strings.Contains(raw, secret) || !strings.Contains(raw, "file:///") || !strings.Contains(raw, "/"+config.DirName+"/keys/anthropic") {
+	names := keyFiles(t, home)
+	if len(names) != 1 || !regexp.MustCompile(`^anthropic-\d{8}-\d{6}$`).MatchString(names[0]) {
+		t.Fatalf("key files = %v, want one fresh anthropic-<UTC> file", names)
+	}
+	keyPath := filepath.Join(home, config.DirName, "keys", names[0])
+	if strings.Contains(raw, secret) || !strings.Contains(raw, "file:///") || !strings.Contains(raw, "/"+config.DirName+"/keys/"+names[0]) {
 		t.Fatalf("config.yaml after a pasted key:\n%s", raw)
 	}
 	if got := strings.TrimSpace(readFile(t, keyPath)); got != secret {
@@ -499,6 +504,409 @@ func TestChatStateGoldens(t *testing.T) {
 				}
 				assertGolden(t, name, frame)
 			})
+		}
+	}
+}
+
+func msgsOf(cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		var out []tea.Msg
+		for _, c := range batch {
+			out = append(out, msgsOf(c)...)
+		}
+		return out
+	}
+	if msg == nil {
+		return nil
+	}
+	return []tea.Msg{msg}
+}
+
+func keyFiles(t *testing.T, home string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(home, config.DirName, "keys"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func pasteKeyAndSave(s *tui.Shell, ups int, key string) {
+	focusTop(s)
+	sendKey(s, keyDown)
+	sendKey(s, keyEnter)
+	for range ups {
+		sendKey(s, keyUp)
+	}
+	sendKey(s, runeKey(key))
+	sendKey(s, keyEnter)
+}
+
+func resolveRef(t *testing.T, ref config.SecretRef) string {
+	t.Helper()
+	v, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("resolve %q: %v", ref, err)
+	}
+	return v
+}
+
+func TestConnectionSaveLateConflictKeepsActiveKey(t *testing.T) {
+	const oldKey, newKey = "sk-ant-api03-old-active-0123456789", "sk-ant-api03-new-pasted-0123456789"
+	home, cfgDir := privateTempHome(t)
+	oldRef, err := connection.StoreKey(home, "anthropic", oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAnthropicConfig(t, cfgDir, oldRef, "")
+	var external string
+	defer tui.WrapConnectionSave(func() {
+		writeAnthropicConfig(t, cfgDir, oldRef, "claude-haiku-4-5")
+		external = readFile(t, config.PathIn(cfgDir))
+	}, nil)()
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(nil)}, tui.Options{}, plainTheme(), 100, 30)
+	r.open()
+	pasteKeyAndSave(r.s, 2, newKey)
+	if frame := r.frame(); !strings.Contains(frame, "config.yaml changed on disk since this page loaded.") {
+		t.Fatalf("late conflict not reported:\n%s", frame)
+	}
+	if external == "" || readFile(t, config.PathIn(cfgDir)) != external {
+		t.Fatal("the external edit did not survive")
+	}
+	loaded, err := config.LoadFromDir(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref := loaded.Connections["anthropic"].APIKey; ref != oldRef || resolveRef(t, ref) != oldKey {
+		t.Fatalf("on-disk ref = %q, want the old key at %q", ref, oldRef)
+	}
+	if names := keyFiles(t, home); len(names) != 1 || names[0] != "anthropic" {
+		t.Fatalf("key files after a late conflict = %v, want only the old key", names)
+	}
+	if len(r.got) != 0 {
+		t.Fatal("a conflicting save rebuilt the session")
+	}
+}
+
+func TestConnectionSaveNextHashIsCommittedBytes(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-env-value-0123")
+	var external string
+	defer tui.WrapConnectionSave(nil, func() {
+		if external == "" {
+			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "claude-haiku-4-5")
+			external = readFile(t, config.PathIn(cfgDir))
+		}
+	})()
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{}, colorTheme(true), 100, 30)
+	r.open()
+	pickPrimary(r.s, 2, "claude-opus-4-5")
+	pressSave(r.s)
+	if !strings.Contains(r.frame(), "Saved. Chat is ready.") || external == "" {
+		t.Fatalf("first save did not finish:\n%s", r.frame())
+	}
+	pickPrimary(r.s, 2, "claude-sonnet-4-5")
+	pressSave(r.s)
+	if frame := r.frame(); !strings.Contains(frame, "config.yaml changed on disk since this page loaded.") {
+		t.Fatalf("the next save overwrote an external edit:\n%s", frame)
+	}
+	if readFile(t, config.PathIn(cfgDir)) != external {
+		t.Fatal("the external edit did not survive the next save")
+	}
+}
+
+func TestConnectionSaveRemovesReplacedKeyOnlyWhenUnreferenced(t *testing.T) {
+	const oldKey, newKey = "sk-ant-api03-old-active-0123456789", "sk-ant-api03-new-pasted-0123456789"
+	for _, c := range []struct {
+		name     string
+		shared   bool
+		outside  bool
+		wantKept bool
+	}{
+		{name: "unreferenced key is removed"},
+		{name: "key still used by another connection", shared: true, wantKept: true},
+		{name: "key outside the keys folder", outside: true, wantKept: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home, cfgDir := privateTempHome(t)
+			oldRef, err := connection.StoreKey(home, "anthropic", oldKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldPath := connection.KeyPath(home, "anthropic")
+			if c.outside {
+				oldPath = filepath.Join(home, "my-anthropic-key")
+				if err := os.WriteFile(oldPath, []byte(oldKey), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				oldRef = config.SecretRef("file://" + filepath.ToSlash(oldPath))
+			}
+			cfg := &config.Config{
+				Version:     config.SchemaVersion,
+				Connections: map[string]config.Connection{"anthropic": {Provider: "anthropic", APIKey: oldRef}},
+				Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "anthropic", Model: "claude-sonnet-4-20250514"}},
+				Security:    &sp.Selection{Version: sp.SchemaVersion, Profile: sp.ProfileReasonable},
+			}
+			if c.shared {
+				cfg.Connections["spare"] = config.Connection{Provider: "anthropic", APIKey: oldRef}
+			}
+			if err := cfg.SaveToDir(cfgDir); err != nil {
+				t.Fatal(err)
+			}
+			r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(nil)}, tui.Options{}, plainTheme(), 100, 30)
+			r.open()
+			pasteKeyAndSave(r.s, 2, newKey)
+			if !strings.Contains(r.frame(), "ok: Saved. Chat is ready.") {
+				t.Fatalf("save did not finish:\n%s", r.frame())
+			}
+			loaded, err := config.LoadFromDir(cfgDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newRef := loaded.Connections["anthropic"].APIKey
+			if !regexp.MustCompile(`/keys/anthropic-\d{8}-\d{6}$`).MatchString(string(newRef)) || resolveRef(t, newRef) != newKey {
+				t.Fatalf("new ref = %q", newRef)
+			}
+			_, statErr := os.Stat(oldPath)
+			if kept := statErr == nil; kept != c.wantKept {
+				t.Fatalf("old key kept = %v, want %v (stat err %v)", kept, c.wantKept, statErr)
+			}
+		})
+	}
+}
+
+func TestConnectionSaveRepairKeepsHealthyPrimary(t *testing.T) {
+	for _, c := range []struct {
+		name, yaml, oldID string
+		kept              bool
+	}{
+		{"healthy primary with an empty model", "version: 2\nconnections:\n  anthropic:\n    provider: anthropic\n    api_key: env://ANTHROPIC_API_KEY\nmodels:\n  primary:\n    connection: anthropic\n    model: \"\"\n", "anthropic", true},
+		{"unsupported provider", "version: 2\nconnections:\n  a:\n    provider: gemini\nmodels:\n  primary:\n    connection: a\n    model: gemini-pro\n", "a", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home, cfgDir := privateTempHome(t)
+			writeRawConfig(t, cfgDir, c.yaml)
+			r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{}, plainTheme(), 100, 30)
+			r.open()
+			focusTop(r.s)
+			sendKey(r.s, keyEnter)
+			for range 4 {
+				sendKey(r.s, keyDown)
+			}
+			sendKey(r.s, keyEnter)
+			if !strings.Contains(lineWith(r.frame(), "Provider          "), "LM Studio") {
+				t.Fatalf("provider not switched:\n%s", r.frame())
+			}
+			pickPrimary(r.s, 2, "qwen-coder")
+			pressSave(r.s)
+			loaded, err := config.LoadFromDir(cfgDir)
+			if err != nil {
+				t.Fatalf("save failed: %v\n%s", err, r.frame())
+			}
+			if _, ok := loaded.Connections[c.oldID]; ok != c.kept {
+				t.Fatalf("old connection kept = %v, want %v: %+v", ok, c.kept, loaded.Connections)
+			}
+			if p := loaded.Models.Primary; loaded.Connections[p.Connection].Provider != "lmstudio" || p.Model != "qwen-coder" {
+				t.Fatalf("primary = %+v", p)
+			}
+		})
+	}
+}
+
+func TestTurnsWaitForSaveAndRebuild(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-env-value-0123")
+	var ran atomic.Int32
+	run := countingRunner{n: &ran}
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{
+		Runner: run,
+		OnConfigReady: func(*config.Config) (tui.SessionReady, error) {
+			return tui.SessionReady{Runner: run, Status: defaultStatus()}, nil
+		},
+	}, plainTheme(), 100, 30)
+	r.open()
+	pickPrimary(r.s, 2, "claude-opus-4-5")
+	sendKey(r.s, keyDown)
+	sendKey(r.s, keyDown)
+	_, cmd := r.s.Update(keyEnter)
+	var started []tea.Msg
+	for _, m := range msgsOf(cmd) {
+		if _, ok := m.(tui.ConnectionSaveStartedMsg); ok {
+			started = append(started, m)
+		}
+	}
+	if len(started) != 1 {
+		t.Fatalf("save emitted %d start messages", len(started))
+	}
+	_, held := r.s.Update(started[0])
+	sendKey(r.s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}, Alt: true})
+	refused := func(stage string) {
+		t.Helper()
+		sendRunes(r.s, "hello")
+		sendKey(r.s, keyEnter)
+		r.s.Update(tui.SubmitPromptMsg{Prompt: "direct"})
+		frame := r.frame()
+		if r.s.Running() || ran.Load() != 0 || !strings.Contains(frame, "Waits until the save finishes") || !strings.Contains(lineWith(frame, "› "), "hello") {
+			t.Fatalf("%s: turn admitted (runs %d) or composer text lost:\n%s", stage, ran.Load(), frame)
+		}
+		for range len("hello") {
+			r.s.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+		}
+	}
+	refused("while saving")
+	var rebuild tea.Cmd
+	for _, m := range msgsOf(held) {
+		_, next := r.s.Update(m)
+		for _, n := range msgsOf(next) {
+			if saved, ok := n.(tui.ConnectionSavedMsg); ok {
+				_, rebuild = r.s.Update(saved)
+			} else {
+				r.s.Update(n)
+			}
+		}
+	}
+	if rebuild == nil {
+		t.Fatal("the save never asked for a rebuild")
+	}
+	refused("while rebuilding")
+	driveCmd(r.s, rebuild)
+	sendRunes(r.s, "hello")
+	_, submit := r.s.Update(keyEnter)
+	for _, m := range msgsOf(submit) {
+		r.s.Update(m)
+	}
+	if !r.s.Running() {
+		t.Fatalf("turn after the rebuild was not admitted:\n%s", r.frame())
+	}
+}
+
+func TestRebuildRunsInCommandAndKeepsLatest(t *testing.T) {
+	th := plainTheme()
+	var calls atomic.Int32
+	var applied, released []string
+	s := tui.New(tui.Options{
+		Runner: countingRunner{n: new(atomic.Int32)}, Status: defaultStatus(), Theme: &th, Width: 100, Height: 30,
+		OnConfigReady: func(c *config.Config) (tui.SessionReady, error) {
+			calls.Add(1)
+			model := c.Models.Primary.Model
+			st := defaultStatus()
+			st.Model = model
+			return tui.SessionReady{
+				Runner: countingRunner{n: new(atomic.Int32)}, Status: st,
+				Apply:   func() { applied = append(applied, model) },
+				Release: func() { released = append(released, model) },
+			}, nil
+		},
+	})
+	defer s.Close()
+	saved := func(model string) tui.ConnectionSavedMsg {
+		return tui.ConnectionSavedMsg{Config: &config.Config{Models: config.ModelsConfig{Primary: config.ModelBinding{Connection: "a", Model: model}}}, Check: connection.CheckResult{State: connection.KeyWorks}}
+	}
+	_, first := s.Update(saved("model-a"))
+	if calls.Load() != 0 {
+		t.Fatal("OnConfigReady ran inside Update")
+	}
+	_, second := s.Update(saved("model-b"))
+	if second != nil && len(msgsOf(second)) != 0 || calls.Load() != 0 {
+		t.Fatalf("a second rebuild started while one was in flight (calls %d)", calls.Load())
+	}
+	results := msgsOf(first)
+	if calls.Load() != 1 || len(applied) != 0 || len(released) != 0 {
+		t.Fatalf("after running the command: calls %d, applied %v, released %v", calls.Load(), applied, released)
+	}
+	var next []tea.Msg
+	for _, m := range results {
+		_, c := s.Update(m)
+		if len(applied) != 0 {
+			t.Fatalf("a superseded rebuild was applied: %v", applied)
+		}
+		next = append(next, msgsOf(c)...)
+	}
+	if len(released) != 1 || calls.Load() != 2 {
+		t.Fatalf("superseded rebuild: released %v, calls %d", released, calls.Load())
+	}
+	for _, m := range next {
+		_, c := s.Update(m)
+		if len(released) != 1 {
+			t.Fatalf("released during Update: %v", released)
+		}
+		msgsOf(c)
+	}
+	if strings.Join(applied, ",") != "model-b" || strings.Join(released, ",") != "model-a,model-b" || s.Status().Model != "model-b" {
+		t.Fatalf("applied %v, released %v, status model %q", applied, released, s.Status().Model)
+	}
+	if b := s.Chat().Block(); b.Kind != tui.ChatReady || s.Status().Conn != connection.KeyWorks {
+		t.Fatalf("after the rebuild: block %+v, conn %v", b, s.Status().Conn)
+	}
+}
+
+func TestSlashConnectDuringTurnOpensPage(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	run := heldRunner{release: make(chan struct{})}
+	defer close(run.release)
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{Runner: run}, colorTheme(true), 100, 30)
+	r.s.Update(tui.SubmitPromptMsg{Prompt: "long task"})
+	if !r.s.Running() {
+		t.Fatal("turn did not start")
+	}
+	sendRunes(r.s, "/connect")
+	sendKey(r.s, keyEnter)
+	if r.s.ActiveView() != tui.ViewConfig || !strings.Contains(r.frame(), "Config › Connection") {
+		t.Fatalf("/connect during a turn did not open the page (view %s):\n%s", r.s.ActiveView(), r.frame())
+	}
+	if !r.s.Running() {
+		t.Fatal("/connect stopped the running turn")
+	}
+}
+
+func TestEditConfigInsteadShowsNote(t *testing.T) {
+	for name, th := range map[string]tui.Theme{"color": colorTheme(true), "plain": plainTheme()} {
+		t.Run(name, func(t *testing.T) {
+			home, cfgDir := privateTempHome(t)
+			var ran atomic.Int32
+			r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{Runner: countingRunner{n: &ran}, StartupBlock: tui.ChatBlock{Kind: tui.ChatNotConnected}}, th, 80, 24)
+			if frame := r.frame(); !strings.Contains(lineWith(frame, "Enter Connect a model"), "e Edit config.yaml") {
+				t.Fatalf("footer lacks the e hint:\n%s", frame)
+			}
+			sendKey(r.s, runeKey("e"))
+			frame := r.frame()
+			assertFrameBounds(t, r.s.View(), 80, 24)
+			if !strings.Contains(flat(frame), "Edit ~/.cvkeharness/config.yaml, then press r on the Config tab.") {
+				t.Fatalf("no edit note:\n%s", frame)
+			}
+			if r.s.ActiveView() != tui.ViewChat || ran.Load() != 0 || r.s.HasModal() {
+				t.Fatalf("e launched something (view %s, runs %d)", r.s.ActiveView(), ran.Load())
+			}
+		})
+	}
+}
+
+func TestStatusBarPlainBadgeForEveryState(t *testing.T) {
+	st := defaultStatus()
+	for state, want := range map[connection.State]string{
+		connection.NotSetUp:        "warning: Not set up",
+		connection.SavedNotChecked: "warning: Saved, not checked",
+		connection.Checking:        "warning: Checking",
+		connection.KeyWorks:        "ok: Key works",
+		connection.Rejected:        "error: Rejected",
+		connection.Unreachable:     "warning: Not reachable",
+		connection.Working:         "ok: Working",
+		connection.Broken:          "error: Can't connect",
+	} {
+		st.Conn = state
+		bar := tui.RenderStatusBar(st, plainTheme(), 140)
+		if !strings.HasSuffix(bar, "] "+want) {
+			t.Errorf("plain status for %v = %q, want it to end with %q", state, bar, want)
 		}
 	}
 }

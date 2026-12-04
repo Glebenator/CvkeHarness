@@ -147,6 +147,9 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		recEng, recConf, recNote = openTUIRecovery(ctx, cfg, sess.store, sess.policy.Hash)
 	default:
 		jobsDB, sched, schedErr = openTUIJobsStore(ctx)
+		if errors.As(schedErr, &foreign) {
+			block = tui.ChatBlock{Kind: tui.ChatBroken, Cause: tui.ConnectionCause(schedErr)}
+		}
 	}
 
 	loadAuth := func(cctx context.Context) (authority.Authority, sp.EffectivePolicy, error) {
@@ -194,10 +197,13 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	cfgView := tui.NewConfigView(tui.ConfigOptions{
 		Theme: theme, Context: ctx,
 		PinnedJobsCount: func(cctx context.Context, oldHash string) int {
-			if sched == nil || oldHash == "" {
+			mu.Lock()
+			current := sched
+			mu.Unlock()
+			if current == nil || oldHash == "" {
 				return 0
 			}
-			jobs, err := sched.List(cctx)
+			jobs, err := current.List(cctx)
 			if err != nil {
 				return 0
 			}
@@ -242,35 +248,44 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 			return s.collectAuditFailures()
 		},
 		StartupBlock: block,
-		OnConfigReady: func(newCfg *config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
+		OnConfigReady: func(newCfg *config.Config) (tui.SessionReady, error) {
 			nextSess, nextStatus, err := openTUISessionForConfig(ctx, newCfg, o, bridge, broker)
 			if err != nil {
-				return nil, status, nil, err
+				return tui.SessionReady{}, err
+			}
+			var apply func()
+			if nextSess.store != nil {
+				nextSched, nextSchedErr := scheduler.New(ctx, nextSess.store, nil)
+				nextRec, nextConf, nextNote := openTUIRecovery(ctx, newCfg, nextSess.store, nextSess.policy.Hash)
+				backend := tui.NewStoreJobsBackend(tui.StoreJobsOptions{
+					DB: nextSess.store, Scheduler: nextSched, Recovery: nextRec, RecoveryConfigured: nextConf, RecoveryNote: nextNote,
+					LoadPolicyAuth: loadAuth, BreakerLimits: tuiBreakerLimits(newCfg),
+				})
+				mu.Lock()
+				sched, schedErr, recEng, recConf, recNote = nextSched, nextSchedErr, nextRec, nextConf, nextNote
+				mu.Unlock()
+				apply = func() {
+					jobsView.SetBackend(backend, nextStatus.Target)
+					jobsView.SetSchedulerError(nextSchedErr)
+				}
 			}
 			mu.Lock()
 			old := sess
 			sess = nextSess
-			if nextSess.store != nil {
-				sched, schedErr = scheduler.New(ctx, nextSess.store, nil)
-				recEng, recConf, recNote = openTUIRecovery(ctx, newCfg, nextSess.store, nextSess.policy.Hash)
-				jobsView.SetBackend(tui.NewStoreJobsBackend(tui.StoreJobsOptions{
-					DB: nextSess.store, Scheduler: sched, Recovery: recEng, RecoveryConfigured: recConf, RecoveryNote: recNote,
-					LoadPolicyAuth: loadAuth, BreakerLimits: tuiBreakerLimits(newCfg),
-				}), nextStatus.Target)
-				jobsView.SetSchedulerError(schedErr)
-			}
 			mu.Unlock()
-			if old != nil {
-				old.close()
+			release := func() {
+				if old != nil {
+					old.close()
+				}
 			}
-			return tuiTurns{nextSess}, nextStatus, nextSess.notices, nil
+			return tui.SessionReady{Runner: tuiTurns{nextSess}, Status: nextStatus, Notices: nextSess.notices, Apply: apply, Release: release}, nil
 		},
 	})
 	defer shell.Close()
 	return runTUIProgram(shell, in, out)
 }
 
-func openTUIJobsStore(ctx context.Context) (*state.Store, *scheduler.Store, error) {
+var openTUIJobsStore = func(ctx context.Context) (*state.Store, *scheduler.Store, error) {
 	dir, err := config.Dir()
 	if err != nil {
 		return nil, nil, err

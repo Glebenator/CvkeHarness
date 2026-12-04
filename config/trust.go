@@ -168,6 +168,18 @@ func (t *trustedDir) writeFileIn(name string, data []byte) error {
 	return privfile.WriteFileIn(t.dir, name, data)
 }
 
+func (t *trustedDir) createFileIn(name string, data []byte) error {
+	if t == nil {
+		return os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return os.ErrClosed
+	}
+	return privfile.CreateFileIn(t.dir, name, data)
+}
+
 func (t *trustedDir) createIn(name string) (*os.File, error) {
 	if t == nil {
 		return nil, os.ErrInvalid
@@ -260,33 +272,50 @@ func openCheckedTrustedDir(dir string) (*trustedDir, error) {
 	return td, nil
 }
 
-func WritePrivateFileIn(home string, subdirs []string, name string, data []byte) (SecretRef, error) {
+func openPrivateChain(home string, subdirs []string, create bool) (*trustedDir, func(), error) {
 	cur, err := openCheckedTrustedDir(home)
 	if err != nil {
-		return "", &PrivateWriteError{Depth: 0, Op: "open", Err: err}
+		return nil, nil, &PrivateWriteError{Depth: 0, Op: "open", Err: err}
 	}
 	opened := []*trustedDir{cur}
-	defer func() {
+	closeAll := func() {
 		for i := len(opened) - 1; i >= 0; i-- {
 			_ = opened[i].Close()
 		}
-	}()
-
+	}
 	for i, sub := range subdirs {
 		child, err := cur.openChildDir(sub)
-		if errors.Is(err, fs.ErrNotExist) {
+		if create && errors.Is(err, fs.ErrNotExist) {
 			if mkErr := cur.mkdirIn(sub); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
-				return "", &PrivateWriteError{Depth: i + 1, Op: "create", Err: mkErr}
+				closeAll()
+				return nil, nil, &PrivateWriteError{Depth: i + 1, Op: "create", Err: mkErr}
 			}
 			child, err = cur.openChildDir(sub)
 		}
 		if err != nil {
-			return "", &PrivateWriteError{Depth: i + 1, Op: "open", Err: err}
+			closeAll()
+			return nil, nil, &PrivateWriteError{Depth: i + 1, Op: "open", Err: err}
 		}
 		opened = append(opened, child)
 		cur = child
 	}
+	return cur, closeAll, nil
+}
 
+func WritePrivateFileIn(home string, subdirs []string, name string, data []byte) (SecretRef, error) {
+	return writePrivateFileIn(home, subdirs, name, data, false)
+}
+
+func CreatePrivateFileIn(home string, subdirs []string, name string, data []byte) (SecretRef, error) {
+	return writePrivateFileIn(home, subdirs, name, data, true)
+}
+
+func writePrivateFileIn(home string, subdirs []string, name string, data []byte, exclusive bool) (SecretRef, error) {
+	cur, closeAll, err := openPrivateChain(home, subdirs, true)
+	if err != nil {
+		return "", err
+	}
+	defer closeAll()
 	targetPath, err := cur.childPath(name)
 	if err != nil {
 		return "", &PrivateWriteError{Depth: len(subdirs), Op: "ref", Err: err}
@@ -295,11 +324,27 @@ func WritePrivateFileIn(home string, subdirs []string, name string, data []byte)
 	if err != nil {
 		return "", &PrivateWriteError{Depth: len(subdirs), Op: "ref", Err: err}
 	}
-	if err := cur.writeFileIn(name, data); err != nil {
+	write := cur.writeFileIn
+	if exclusive {
+		write = cur.createFileIn
+	}
+	if err := write(name, data); err != nil {
 		fi, _ := cur.statInfo()
 		return "", &PrivateWriteError{Depth: len(subdirs), Op: "write", DirInfo: fi, Err: err}
 	}
 	return ref, nil
+}
+
+func RemovePrivateFileIn(home string, subdirs []string, name string) error {
+	cur, closeAll, err := openPrivateChain(home, subdirs, false)
+	if err != nil {
+		return err
+	}
+	defer closeAll()
+	if err := cur.removeIn(name); err != nil {
+		return &PrivateWriteError{Depth: len(subdirs), Op: "remove", Err: err}
+	}
+	return nil
 }
 
 func coveredByTrustedRoot(p string) bool {

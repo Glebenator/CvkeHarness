@@ -1,4 +1,4 @@
-[prod-db-01 · PROD] [reasonable] Not set up
+[prod-db-01 · PROD] [reasonable] warning: Not set up
 [SBX: SEATBELT] [TAINTED (1): web_fetch:release-notes.example.org]
 [1 Chat] · 2 Approvals · 3 Jobs · 4 Config                         claude-sonnet
 ╔══════════════════════════════════════════════════════════════════════════════╗

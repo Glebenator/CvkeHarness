@@ -78,6 +78,7 @@ type (
 		cfg             *config.Config
 		cfgHash         string
 		cfgPath         string
+		homes           []string
 		cfgErr          error
 		policy          sp.EffectivePolicy
 		policyErr       error
@@ -87,6 +88,7 @@ type (
 	configProfileSavedMsg struct {
 		cfg    *config.Config
 		policy sp.EffectivePolicy
+		hash   string
 		err    error
 	}
 )
@@ -108,6 +110,7 @@ type ConfigView struct {
 	busy                             func() string
 	conn                             *ConnectionPage
 	rewriteNoted                     bool
+	homes                            []string
 }
 
 func (v *ConfigView) setBusyCheck(f func() string) { v.busy = f }
@@ -127,7 +130,11 @@ func NewConfigView(opts ConfigOptions) *ConfigView {
 	if now == nil {
 		now = time.Now
 	}
-	return &ConfigView{opts: opts, theme: opts.Theme, ctx: ctx, now: now, lastHeight: 16}
+	return &ConfigView{opts: opts, theme: opts.Theme, ctx: ctx, now: now, lastHeight: 16, homes: []string{operatorHome(opts.HomeDir)}}
+}
+
+func (v *ConfigView) configFileDisplay() string {
+	return SafeLine(shortenWith(v.homes, config.PathIn(v.configDir())))
 }
 
 func (v *ConfigView) ID() ViewID          { return ViewConfig }
@@ -165,6 +172,7 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 	seq := v.refreshSeq
 	dir, home, runDoc, ctx := v.configDir(), operatorHome(v.opts.HomeDir), v.opts.RunDoctor, v.ctx
 	return func() tea.Msg {
+		homes := resolveHomes(home)
 		cfgHash, hashErr := config.FileHash(dir)
 		cfg, cfgErr := config.LoadFromDir(dir)
 		if cfgErr == nil && hashErr != nil {
@@ -181,7 +189,7 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 		} else {
 			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, SkipHelpers: !verifyHelpers})
 		}
-		return configRefreshMsg{seq, cfg, cfgHash, config.PathIn(dir), cfgErr, pol, polErr, rep, verifyHelpers}
+		return configRefreshMsg{seq: seq, cfg: cfg, cfgHash: cfgHash, cfgPath: config.PathIn(dir), homes: homes, cfgErr: cfgErr, policy: pol, policyErr: polErr, report: rep, verifiedSecrets: verifyHelpers}
 	}
 }
 
@@ -218,6 +226,9 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 			return v, nil
 		}
 		v.loading, v.cfg, v.cfgHash, v.cfgPath, v.cfgErr = false, m.cfg, m.cfgHash, m.cfgPath, ""
+		if len(m.homes) > 0 {
+			v.homes = m.homes
+		}
 		if m.cfgErr != nil && !errors.Is(m.cfgErr, config.ErrNoConfig) {
 			v.cfgErr = SafeLine(m.cfgErr.Error())
 		}
@@ -229,7 +240,7 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 			v.notice = "Error: " + SafeLine(m.err.Error())
 			return v, nil
 		}
-		v.cfg, v.policy, v.hasPolicy = m.cfg, m.policy, true
+		v.cfg, v.cfgHash, v.policy, v.hasPolicy = m.cfg, m.hash, m.policy, true
 		v.notice = fmt.Sprintf("Saved security profile %s (hash %s).", SafeLine(string(m.policy.Profile)), shortID(m.policy.Hash))
 		return v, tea.Batch(func() tea.Msg { return ConfigReloadedMsg{m.cfg, m.policy} }, v.RefreshCmd(false))
 	case tea.KeyMsg:
@@ -357,10 +368,11 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 		}
 		v.saving = true
 		return func() tea.Msg {
-			if _, err := config.SaveWithBackup(dir, nextCfg, expectHash, nowFn()); err != nil {
+			_, hash, err := config.SaveWithBackup(dir, nextCfg, expectHash, nowFn())
+			if err != nil {
 				return configProfileSavedMsg{err: err}
 			}
-			return configProfileSavedMsg{nextCfg, newPol, nil}
+			return configProfileSavedMsg{cfg: nextCfg, policy: newPol, hash: hash}
 		}
 	})
 	return func() tea.Msg { return OpenModalMsg{Modal: modal} }
@@ -375,7 +387,7 @@ func (v *ConfigView) View(width, height int) string {
 	}
 	v.lastHeight = height
 	w := max(1, width-2)
-	pathDisp := SafeLine(shortenHomePath(v.opts.HomeDir, fallback(v.cfgPath, config.PathIn(v.configDir()))))
+	pathDisp := SafeLine(shortenWith(v.homes, fallback(v.cfgPath, config.PathIn(v.configDir()))))
 	rows := []string{
 		" " + v.theme.Accent.Render("Settings"),
 		"   " + v.theme.Muted.Render(clipDisplay("Config file: "+pathDisp+" (edit this file, then press r)", w-2)),
@@ -476,6 +488,8 @@ func (v *ConfigView) renderSettings(w int) []string {
 	return rows
 }
 
+var evalSymlinks = filepath.EvalSymlinks
+
 func operatorHome(home string) string {
 	if home == "" {
 		home, _ = osroot.Home()
@@ -486,12 +500,24 @@ func operatorHome(home string) string {
 	return home
 }
 
-func shortenHomePath(home, p string) string {
+func resolveHomes(home string) []string {
 	home = operatorHome(home)
 	homes := []string{home}
-	if real, err := filepath.EvalSymlinks(home); err == nil && real != home {
+	if real, err := evalSymlinks(home); err == nil && real != home {
 		homes = append(homes, real)
 	}
+	return homes
+}
+
+func defaultConfigPathDisplay() string {
+	dir, err := config.Dir()
+	if err != nil {
+		return "~/" + config.DirName + "/" + config.FileName
+	}
+	return SafeLine(shortenWith([]string{operatorHome("")}, config.PathIn(dir)))
+}
+
+func shortenWith(homes []string, p string) string {
 	for _, h := range homes {
 		h = strings.TrimRight(h, `/\`)
 		if h != "" && strings.HasPrefix(p, h) && (len(p) == len(h) || p[len(h)] == '/' || p[len(h)] == '\\') {

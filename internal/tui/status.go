@@ -72,8 +72,7 @@ func RenderStatusBar(info StatusInfo, theme Theme, width int) string {
 func connBadge(st connection.State, theme Theme) styledBadge {
 	label := st.Label()
 	if theme.Plain {
-		prefix := map[connection.Tone]string{connection.ToneOK: "ok: ", connection.ToneWarn: "warning: ", connection.ToneDanger: "error: "}[st.Tone()]
-		return styledBadge{text: prefix + label, style: theme.Body}
+		return styledBadge{text: plainTonePrefix(st.Tone()) + label, style: theme.Body}
 	}
 	switch st.Tone() {
 	case connection.ToneOK:

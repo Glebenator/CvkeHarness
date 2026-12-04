@@ -529,9 +529,9 @@ func TestConfigProfileChangeRefusedWhileBusy(t *testing.T) {
 	cv := tui.NewConfigView(tui.ConfigOptions{Theme: th, ConfigDir: cfgDir, HomeDir: home, RunDoctor: stubConfigDoctorOK(home, cfgDir)})
 	s := tui.New(tui.Options{
 		Runner: run, Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Width: 100, Height: 30,
-		OnConfigReady: func(*config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
+		OnConfigReady: func(*config.Config) (tui.SessionReady, error) {
 			rebuilds.Add(1)
-			return run, defaultStatus(), nil, nil
+			return tui.SessionReady{Runner: run, Status: defaultStatus()}, nil
 		},
 	})
 	defer s.Close()
@@ -557,12 +557,13 @@ func TestConfigReloadRebuildFailureBlocksChat(t *testing.T) {
 	old := countingRunner{n: &ran}
 	s := tui.New(tui.Options{
 		Runner: old, Status: defaultStatus(), Theme: &th, Width: 100, Height: 30,
-		OnConfigReady: func(*config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
-			return nil, tui.StatusInfo{}, nil, errors.New("authority: database is locked")
+		OnConfigReady: func(*config.Config) (tui.SessionReady, error) {
+			return tui.SessionReady{}, errors.New("authority: database is locked")
 		},
 	})
 	defer s.Close()
-	s.Update(tui.ConfigReloadedMsg{Config: &config.Config{}, Policy: sp.EffectivePolicy{Profile: sp.ProfileExtraStrict}})
+	_, rebuild := s.Update(tui.ConfigReloadedMsg{Config: &config.Config{}, Policy: sp.EffectivePolicy{Profile: sp.ProfileExtraStrict}})
+	driveCmd(s, rebuild)
 	frame := s.View()
 	if !strings.Contains(frame, "[SESSION BLOCKED]") || !strings.Contains(frame, "error: Can't connect") || strings.Contains(frame, "extra_strict") {
 		t.Fatalf("status after a failed rebuild:\n%s", frame)

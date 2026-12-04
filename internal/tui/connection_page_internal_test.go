@@ -4,11 +4,13 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/connection"
+	"github.com/glebenator/cvkeharness/internal/doctor"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 )
 
@@ -309,8 +312,14 @@ func TestSecondSaveIgnoredAndStaleSaveDropped(t *testing.T) {
 	}
 	p.Load()
 	p, cmd := p.Update(connSaveMsg{gen: gen, cfg: saved, check: connection.CheckResult{State: connection.KeyWorks}})
-	if cmd != nil || p.result.saved {
+	if p.result.saved {
 		t.Fatal("a stale save result was applied after a reload")
+	}
+	if cmd == nil {
+		t.Fatal("a dropped save result did not release the save hold")
+	}
+	if _, ok := cmd().(ConnectionSaveFinishedMsg); !ok {
+		t.Fatal("a dropped save result did not emit ConnectionSaveFinishedMsg")
 	}
 }
 
@@ -320,11 +329,21 @@ func TestPastedKeyZeroedAfterStoring(t *testing.T) {
 	if cmd := p.save(); cmd == nil {
 		t.Fatalf("save did not start (err %q)", p.errNote)
 	}
-	ref := config.SecretRef("file://" + filepath.Join(t.TempDir(), "anthropic"))
-	p.Update(connSaveMsg{gen: p.saveGen, storedRef: ref, err: config.ErrConfigChanged})
+	ref := config.SecretRef("file://" + filepath.Join(t.TempDir(), "anthropic-20261202-150405"))
+	saved := savedTestConfig("claude-sonnet-4-20250514")
+	saved.Connections["anthropic"] = config.Connection{Provider: "anthropic", APIKey: ref}
+	p.Update(connSaveMsg{gen: p.saveGen, storedRef: ref, cfg: saved, check: connection.CheckResult{State: connection.KeyWorks}})
 	assertZeroed(t, p, buf)
 	if p.draft.keyMode != keyFile || p.draft.filePath == "" {
 		t.Fatalf("draft after storing: mode %v path %q", p.draft.keyMode, p.draft.filePath)
+	}
+
+	failed := loadedTestPage(t)
+	pasteInto(t, failed)
+	failed.save()
+	failed.Update(connSaveMsg{gen: failed.saveGen, err: config.ErrConfigChanged})
+	if failed.draft.keyMode != keyPaste || string(failed.draft.pasted) != "sk-ant-secret123" {
+		t.Fatalf("a failed save dropped the pasted draft (mode %v, %d bytes)", failed.draft.keyMode, len(failed.draft.pasted))
 	}
 }
 
@@ -559,5 +578,94 @@ func TestPlainStatusLinesHavePrefixes(t *testing.T) {
 		if got := plainTonePrefix(tone); got != want {
 			t.Errorf("plainTonePrefix(%v) = %q, want %q", tone, got, want)
 		}
+	}
+}
+
+func savedTestConfig(model string) *config.Config {
+	return &config.Config{
+		Version:     config.SchemaVersion,
+		Connections: map[string]config.Connection{"anthropic": {Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"}},
+		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "anthropic", Model: model}},
+	}
+}
+
+func TestOldRecheckDroppedAfterNewerSaveAndBackupNoteKept(t *testing.T) {
+	p := loadedTestPage(t)
+	p.draft.primary = "claude-opus-4-5"
+	p.save()
+	p.Update(connSaveMsg{gen: p.saveGen, cfg: savedTestConfig("claude-opus-4-5"), backup: filepath.Join(p.opts.HomeDir, "config.yaml.bak-1"), check: connection.CheckResult{State: connection.Unreachable, Detail: "api.anthropic.com (timed out after 10s)"}})
+	if p.result.action != "Check again" || p.focus != rowAction {
+		t.Fatalf("unreachable save result = %+v", p.result)
+	}
+	p, cmd := p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("Check again started no recheck")
+	}
+	if frame := p.View(100, 30); !strings.Contains(frame, "Checking the key…") || !strings.Contains(frame, "Backup: ~/config.yaml.bak-1") {
+		t.Fatalf("checking state lost the backup note:\n%s", frame)
+	}
+	old := connRecheckMsg{gen: p.checkGen, res: connection.CheckResult{State: connection.Rejected, Detail: "401 invalid x-api-key"}}
+	p.draft.primary = "claude-haiku-4-5"
+	p.save()
+	p.Update(connSaveMsg{gen: p.saveGen, cfg: savedTestConfig("claude-haiku-4-5"), check: connection.CheckResult{State: connection.KeyWorks}})
+	if p.result.text != "Saved. Chat is ready." {
+		t.Fatalf("newer save result = %+v", p.result)
+	}
+	if _, cmd := p.Update(old); cmd != nil || p.result.text != "Saved. Chat is ready." {
+		t.Fatalf("an old recheck replaced a newer save: %+v", p.result)
+	}
+
+	p.Update(connSaveMsg{gen: p.saveGen})
+	p.result = saveResult{saved: true, tone: connection.ToneWarn, text: "Saved, not checked.", action: "Check again", note: "Backup: ~/config.yaml.bak-2"}
+	p.mode, p.focus = modeEdit, rowAction
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	stale := connRecheckMsg{gen: p.checkGen, res: connection.CheckResult{State: connection.Rejected}}
+	p.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	p.focus = rowKey
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	p.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if _, cmd := p.Update(stale); cmd != nil {
+		t.Fatal("a recheck for the old credential was applied after a key change")
+	}
+	p.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	p.result = saveResult{saved: true, tone: connection.ToneWarn, text: "Saved, not checked.", action: "Check again", note: "Backup: ~/config.yaml.bak-2"}
+	p.mode, p.focus = modeEdit, rowAction
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	p.Update(connRecheckMsg{gen: p.checkGen, res: connection.CheckResult{State: connection.KeyWorks, Models: []string{"a", "b"}}})
+	if p.result.text != "Key works · 2 models available" || p.result.note != "Backup: ~/config.yaml.bak-2" {
+		t.Fatalf("recheck result = %+v", p.result)
+	}
+}
+
+func TestViewsResolvePathsOnlyWhileLoading(t *testing.T) {
+	var calls atomic.Int32
+	prev := evalSymlinks
+	evalSymlinks = func(p string) (string, error) {
+		calls.Add(1)
+		return prev(p)
+	}
+	t.Cleanup(func() { evalSymlinks = prev })
+	p := loadedTestPage(t)
+	key := filepath.Join(p.opts.HomeDir, "key")
+	p.draft.keyMode, p.draft.filePath = keyFile, key
+	p.View(100, 30)
+	p.focus = rowKey
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	p.View(100, 30)
+	p.applyLoaded(connectionLoadedMsg{gen: p.loadGen, err: errors.New("config file " + config.PathIn(configDirOf(p.opts)) + ": line 2: invalid YAML syntax")})
+	p.View(100, 30)
+	p.Update(tea.KeyMsg{Type: tea.KeyRight})
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cvOpts := p.opts
+	cvOpts.RunDoctor = func(context.Context, bool) doctor.Report { return doctor.Report{} }
+	cv := NewConfigView(cvOpts)
+	cv.View(100, 30)
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("rendering resolved symlinks %d times", n)
+	}
+	p.Load()()
+	cv.RefreshCmd(false)()
+	if calls.Load() == 0 {
+		t.Fatal("loading never resolved the home path")
 	}
 }

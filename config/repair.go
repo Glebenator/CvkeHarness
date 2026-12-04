@@ -19,8 +19,8 @@ import (
 
 var ErrConfigChanged = errors.New("config.yaml changed on disk since this page loaded")
 
-var saveConfigToDir = func(cfg *Config, dir string) error {
-	return cfg.SaveToDir(dir)
+var saveConfigToDir = func(cfg *Config, dir string) ([]byte, error) {
+	return cfg.saveToDir(dir)
 }
 
 func LoadForRepair(dir string) (cfg *Config, problems []string, err error) {
@@ -84,13 +84,13 @@ func FileHash(dir string) (string, error) {
 	return hashBytes(data), nil
 }
 
-func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (backupPath string, err error) {
+func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (backupPath, newHash string, err error) {
 	if cfg == nil {
-		return "", errors.New("configuration is required")
+		return "", "", errors.New("configuration is required")
 	}
 	td, raw, exists, err := openExistingConfig(dir)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer func() {
 		if td != nil {
@@ -102,21 +102,21 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 		gotHash = hashBytes(raw)
 	}
 	if gotHash != expectHash {
-		return "", ErrConfigChanged
+		return "", "", ErrConfigChanged
 	}
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if exists {
 		if ownershipChecks && td.info.Mode().Perm() != 0o700 {
 			if err := td.chmod(0o700); err != nil {
-				return "", fmt.Errorf("secure config directory %s: %w", td.path, err)
+				return "", "", fmt.Errorf("secure config directory %s: %w", td.path, err)
 			}
 		}
 		backupName, err := writeBackupExclusive(td, FileName+".bak-"+now.UTC().Format("20060102-150405"), raw)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		backupPath = filepath.Join(td.path, backupName)
 	}
@@ -124,10 +124,11 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 		_ = td.Close()
 		td = nil
 	}
-	if err := saveConfigToDir(cfg, dir); err != nil {
-		return backupPath, err
+	data, err := saveConfigToDir(cfg, dir)
+	if err != nil {
+		return backupPath, "", err
 	}
-	return backupPath, nil
+	return backupPath, hashBytes(data), nil
 }
 
 func openExistingConfig(dir string) (td *trustedDir, data []byte, exists bool, err error) {

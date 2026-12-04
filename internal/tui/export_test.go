@@ -2,7 +2,11 @@
 
 package tui
 
-import "time"
+import (
+	"time"
+
+	"github.com/glebenator/cvkeharness/config"
+)
 
 func (s *Shell) ActiveView() ViewID { return s.activeView }
 func (s *Shell) HasModal() bool     { return len(s.modals) > 0 }
@@ -26,4 +30,25 @@ func (b *EventBridge) Stats() (queuedEvents, bufferedTextBytes, droppedEvents, d
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return len(b.queue), b.bufferedText, b.droppedEvents, b.droppedB
+}
+
+func (s *Shell) Running() bool { return s.running }
+
+func WrapConnectionSave(afterStore, afterSave func()) (restore func()) {
+	prevStore, prevSave := storeNewKey, saveWithBackup
+	storeNewKey = func(home, id, key string, now time.Time) (config.SecretRef, string, error) {
+		ref, name, err := prevStore(home, id, key, now)
+		if err == nil && afterStore != nil {
+			afterStore()
+		}
+		return ref, name, err
+	}
+	saveWithBackup = func(dir string, cfg *config.Config, hash string, now time.Time) (string, string, error) {
+		backup, next, err := prevSave(dir, cfg, hash, now)
+		if err == nil && afterSave != nil {
+			afterSave()
+		}
+		return backup, next, err
+	}
+	return func() { storeNewKey, saveWithBackup = prevStore, prevSave }
 }
