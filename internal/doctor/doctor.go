@@ -72,6 +72,7 @@ type Options struct {
 	Resolver      *config.Resolver
 	TCPProbe      func(addr string) bool
 	NoResolve     bool
+	SkipHelpers   bool
 	LookupEnv     func(string) (string, bool)
 	Now           func() time.Time
 }
@@ -136,6 +137,8 @@ func Run(ctx context.Context, opts Options) Report {
 	}
 	if opts.NoResolve {
 		report.Notes = []string{"secret_refs are not resolved (--no-resolve)"}
+	} else if opts.SkipHelpers {
+		report.Notes = []string{"env:// and file:// secret_refs are resolved; exec:// and keychain:// helpers are skipped"}
 	} else {
 		report.Notes = []string{"doctor runs configured exec:// and keychain:// helpers to verify them (--no-resolve skips this)"}
 	}
@@ -184,7 +187,7 @@ func Run(ctx context.Context, opts Options) Report {
 			ID:      "config.privacy",
 			Name:    "Config privacy",
 			Status:  StatusWarning,
-			Message: "Config privacy relies on the Windows profile ACL. Use env:// for secrets. Windows refuses file:// secret references.",
+			Message: "Config privacy relies on the Windows profile ACL. Store keys as env:// or file:// references.",
 		})
 	}
 	checkEnvPassthrough(add, cfg)
@@ -196,7 +199,7 @@ func Run(ctx context.Context, opts Options) Report {
 
 	checkSecurityPolicy(add, cfg, skipped)
 
-	checkSecrets(ctx, add, cfg, resolver, skipped, opts.NoResolve)
+	checkSecrets(ctx, add, cfg, resolver, skipped, opts.NoResolve, opts.SkipHelpers)
 	lookupEnv, now := opts.LookupEnv, time.Now()
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
@@ -649,7 +652,7 @@ func collectSecretRefs(cfg *config.Config) []namedSecretRef {
 	return refs
 }
 
-func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, resolver *config.Resolver, skipped string, noResolve bool) {
+func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, resolver *config.Resolver, skipped string, noResolve, skipHelpers bool) {
 	const group = "Secrets"
 	if cfg == nil {
 		add(Check{
@@ -684,6 +687,18 @@ func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, reso
 				Message: display + " not checked (--no-resolve)",
 			})
 			continue
+		}
+		if skipHelpers {
+			if kind, err := item.ref.Kind(); err == nil && (kind == config.SecretRefExec || kind == config.SecretRefKeychain) {
+				add(Check{
+					Group:   group,
+					ID:      "secrets." + item.field,
+					Name:    item.field,
+					Status:  StatusWarning,
+					Message: display + " not checked; press v to check",
+				})
+				continue
+			}
 		}
 		_, err := resolver.Resolve(ctx, item.ref)
 		if err != nil {

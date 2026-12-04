@@ -54,7 +54,7 @@ type ConfigOptions struct {
 	ConfigDir       string
 	HomeDir         string
 	Context         context.Context
-	RunDoctor       func(ctx context.Context, noResolve bool) doctor.Report
+	RunDoctor       func(ctx context.Context, verifyHelpers bool) doctor.Report
 	PinnedJobsCount func(ctx context.Context, oldHash string) int
 }
 
@@ -123,7 +123,7 @@ func (v *ConfigView) configDir() string {
 	return dir
 }
 
-func (v *ConfigView) RefreshCmd(noResolve bool) tea.Cmd {
+func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 	v.loading = true
 	dir, home, runDoc, ctx := v.configDir(), operatorHome(v.opts.HomeDir), v.opts.RunDoctor, v.ctx
 	return func() tea.Msg {
@@ -135,11 +135,11 @@ func (v *ConfigView) RefreshCmd(noResolve bool) tea.Cmd {
 		}
 		var rep doctor.Report
 		if runDoc != nil {
-			rep = runDoc(ctx, noResolve)
+			rep = runDoc(ctx, verifyHelpers)
 		} else {
-			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, NoResolve: noResolve})
+			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, SkipHelpers: !verifyHelpers})
 		}
-		return configRefreshMsg{cfg, config.PathIn(dir), cfgErr, pol, polErr, rep, !noResolve}
+		return configRefreshMsg{cfg, config.PathIn(dir), cfgErr, pol, polErr, rep, verifyHelpers}
 	}
 }
 
@@ -147,10 +147,10 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 	switch m := msg.(type) {
 	case ViewFocusedMsg:
 		if m.ID == ViewConfig {
-			return v, v.RefreshCmd(true)
+			return v, v.RefreshCmd(false)
 		}
 	case ConfigReloadedMsg:
-		return v, v.RefreshCmd(true)
+		return v, v.RefreshCmd(false)
 	case configRefreshMsg:
 		v.loading, v.cfg, v.cfgPath, v.cfgErr = false, m.cfg, m.cfgPath, ""
 		if m.cfgErr != nil && !errors.Is(m.cfgErr, config.ErrNoConfig) {
@@ -165,7 +165,7 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 		}
 		v.cfg, v.policy, v.hasPolicy = m.cfg, m.policy, true
 		v.notice = fmt.Sprintf("Saved security profile %s (hash %s).", SafeLine(string(m.policy.Profile)), shortID(m.policy.Hash))
-		return v, tea.Batch(func() tea.Msg { return ConfigReloadedMsg{m.cfg, m.policy} }, v.RefreshCmd(true))
+		return v, tea.Batch(func() tea.Msg { return ConfigReloadedMsg{m.cfg, m.policy} }, v.RefreshCmd(false))
 	case tea.KeyMsg:
 		return v.handleKey(m.String())
 	}
@@ -176,10 +176,10 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 	switch ks {
 	case "r":
 		v.notice = ""
-		return v, v.RefreshCmd(true)
+		return v, v.RefreshCmd(false)
 	case "v":
 		v.notice = "Verifying secret references (running configured exec:// and keychain:// helpers)…"
-		return v, v.RefreshCmd(false)
+		return v, v.RefreshCmd(true)
 	case "w":
 		return v, func() tea.Msg { return OpenOnboardingMsg{} }
 	case "p":
@@ -334,9 +334,9 @@ func (v *ConfigView) View(width, height int) string {
 			headSt = v.theme.WarnBold
 		}
 		rows = append(rows, " "+headSt.Render(clipDisplay(fmt.Sprintf("Doctor (%s) — %d ok, %d warning(s), %d problem(s)", SafeLine(v.report.Platform), s.OK, s.Warnings, s.Problems), w)))
-		note := "Secret helpers skipped (--no-resolve). Press v to also verify exec:// and keychain:// helpers."
+		note := "Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers."
 		if v.verifiedSecrets {
-			note = "Secret helpers checked (configured exec:// and keychain:// helpers were run)."
+			note = "Ran secret helpers too."
 		}
 		rows = append(rows, "   "+v.theme.Muted.Render(clipDisplay(note, w-2)))
 		curGroup := ""

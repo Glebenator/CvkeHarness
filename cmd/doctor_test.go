@@ -849,8 +849,9 @@ func TestDoctorWindowsReportsProfileACL(t *testing.T) {
 	opts.OS = "windows"
 	report := RunDoctor(context.Background(), opts)
 	got := findDoctorCheck(t, report, "config.privacy")
-	if got.Status != DoctorWarning || !strings.Contains(got.Message, "profile ACL") || !strings.Contains(got.Message, "file://") {
-		t.Fatalf("config.privacy = %+v", got)
+	wantMsg := "Config privacy relies on the Windows profile ACL. Store keys as env:// or file:// references."
+	if got.Status != DoctorWarning || got.Message != wantMsg {
+		t.Fatalf("config.privacy = %+v, want warning %q", got, wantMsg)
 	}
 }
 

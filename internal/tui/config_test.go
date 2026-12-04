@@ -19,6 +19,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/doctor"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/tui"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -48,6 +49,26 @@ func writeSampleV2Config(t *testing.T, cfgDir string, profile sp.Profile, withFa
 	return cfg
 }
 
+func stubConfigDoctorOK(home, cfgDir string) func(context.Context, bool) doctor.Report {
+	return func(ctx context.Context, verifyHelpers bool) doctor.Report {
+		return doctor.Run(ctx, doctor.Options{
+			ConfigDir:   cfgDir,
+			HomeDir:     home,
+			OS:          "darwin",
+			Arch:        "arm64",
+			SkipHelpers: !verifyHelpers,
+			SandboxStatus: func() sandbox.Status {
+				return sandbox.Status{Available: true, Mechanism: "seatbelt", Version: "darwin 25.5.0"}
+			},
+			Privileges:  func() doctor.HostPrivileges { return doctor.HostPrivileges{EUID: 501} },
+			SocketProbe: func(string) bool { return false },
+			TCPProbe:    func(string) bool { return false },
+			LookPath:    func(name string) (string, error) { return "/usr/bin/" + name, nil },
+			TrustedPath: func() []string { return []string{"/usr/bin", "/bin"} },
+		})
+	}
+}
+
 func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
@@ -61,11 +82,11 @@ func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 		Theme:     th,
 		ConfigDir: cfgDir,
 		HomeDir:   home,
-		RunDoctor: func(ctx context.Context, noResolve bool) doctor.Report {
-			if !noResolve {
+		RunDoctor: func(ctx context.Context, verifyHelpers bool) doctor.Report {
+			if verifyHelpers {
 				resolveCalls.Add(1)
 			}
-			rep := stubDoctorOK(home, cfgDir)(ctx, noResolve)
+			rep := stubConfigDoctorOK(home, cfgDir)(ctx, verifyHelpers)
 			rep.Checks = append([]doctor.Check{{
 				Group: "Sandbox", ID: "sandbox.extra", Name: "Test problem",
 				Status: doctor.StatusProblem, Message: "example check failed", NextStep: "Fix example setting.",
@@ -96,7 +117,7 @@ func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 		"1 problem(s)",
 		"[FAIL]",
 		"Next: Fix example setting.",
-		"--no-resolve",
+		"Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers.",
 	} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("Config/Doctor view missing %q:\n%s", want, frame)
@@ -116,7 +137,7 @@ func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 		t.Fatalf("pressing 'v' did not run secret helper verification (calls=%d)", resolveCalls.Load())
 	}
 	vFrame := s.View()
-	if !strings.Contains(vFrame, "Secret helpers checked") || strings.Contains(vFrame, rawSecret) {
+	if !strings.Contains(vFrame, "Ran secret helpers too.") || strings.Contains(vFrame, rawSecret) {
 		t.Fatalf("after 'v', unexpected frame:\n%s", vFrame)
 	}
 }
@@ -130,7 +151,7 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 		Theme:           th,
 		ConfigDir:       cfgDir,
 		HomeDir:         home,
-		RunDoctor:       stubDoctorOK(home, cfgDir),
+		RunDoctor:       stubConfigDoctorOK(home, cfgDir),
 		PinnedJobsCount: func(context.Context, string) int { return 2 },
 	})
 	s := tui.New(tui.Options{
@@ -196,7 +217,7 @@ func TestConfigProfileChangeDetectsExternalEdit(t *testing.T) {
 		Theme:     th,
 		ConfigDir: cfgDir,
 		HomeDir:   home,
-		RunDoctor: stubDoctorOK(home, cfgDir),
+		RunDoctor: stubConfigDoctorOK(home, cfgDir),
 	})
 	s := tui.New(tui.Options{
 		Status: defaultStatus(),
@@ -270,6 +291,7 @@ func TestConfigDoctorHostileStringsSanitized(t *testing.T) {
 
 func TestConfigDoctorGoldenSnapshots(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-v1-config-golden-secret-0123456789")
 	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
 	db, err := state.Open(cfgDir + "/state.db")
 	if err != nil {
@@ -283,7 +305,7 @@ func TestConfigDoctorGoldenSnapshots(t *testing.T) {
 		w, h := sz[0], sz[1]
 		cv := tui.NewConfigView(tui.ConfigOptions{
 			Theme: th, ConfigDir: cfgDir, HomeDir: home,
-			RunDoctor: stubDoctorOK(home, cfgDir),
+			RunDoctor: stubConfigDoctorOK(home, cfgDir),
 		})
 		s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Width: w, Height: h})
 		sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
@@ -317,7 +339,7 @@ func TestConfigProfileChangeClearsOverrides(t *testing.T) {
 	}
 	clk := newFakeClock()
 	th := plainTheme()
-	cv := tui.NewConfigView(tui.ConfigOptions{Theme: th, ConfigDir: cfgDir, HomeDir: home, RunDoctor: stubDoctorOK(home, cfgDir)})
+	cv := tui.NewConfigView(tui.ConfigOptions{Theme: th, ConfigDir: cfgDir, HomeDir: home, RunDoctor: stubConfigDoctorOK(home, cfgDir)})
 	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Now: clk.Now, Width: 100, Height: 40})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
 	frame := openProfileConfirm(t, s)
@@ -365,7 +387,7 @@ func TestConfigProfileChangeRefusedWhileBusy(t *testing.T) {
 	run := heldRunner{release: make(chan struct{})}
 	defer close(run.release)
 	var rebuilds atomic.Int32
-	cv := tui.NewConfigView(tui.ConfigOptions{Theme: th, ConfigDir: cfgDir, HomeDir: home, RunDoctor: stubDoctorOK(home, cfgDir)})
+	cv := tui.NewConfigView(tui.ConfigOptions{Theme: th, ConfigDir: cfgDir, HomeDir: home, RunDoctor: stubConfigDoctorOK(home, cfgDir)})
 	s := tui.New(tui.Options{
 		Runner: run, Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Width: 100, Height: 30,
 		OnConfigReady: func(*config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
@@ -546,5 +568,83 @@ func TestCancelNoticeMentionsCtrlCOnlyAfterCtrlC(t *testing.T) {
 		}
 		close(run.release)
 		s.Close()
+	}
+}
+
+func TestConfigViewDefaultRefreshResolvesEnv(t *testing.T) {
+	t.Setenv("CVKE_TEST_UNSET", "")
+	if err := os.Unsetenv("CVKE_TEST_UNSET"); err != nil {
+		t.Fatal(err)
+	}
+	home, cfgDir := privateTempHome(t)
+	cfg := &config.Config{
+		Version: config.SchemaVersion,
+		Connections: map[string]config.Connection{
+			"openrouter": {Name: "OpenRouter", Provider: "openrouter", APIKey: "env://CVKE_TEST_UNSET"},
+		},
+		Models: config.ModelsConfig{
+			Primary: config.ModelBinding{Connection: "openrouter", Model: "anthropic/claude-sonnet-4.6"},
+		},
+		Security: &sp.Selection{Version: sp.SchemaVersion, Profile: sp.ProfileReasonable},
+		Sandbox:  config.SandboxPreferred,
+	}
+	if err := cfg.SaveToDir(cfgDir); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls int
+	var gotVerify []bool
+	th := plainTheme()
+	cv := tui.NewConfigView(tui.ConfigOptions{
+		Theme:     th,
+		ConfigDir: cfgDir,
+		HomeDir:   home,
+		RunDoctor: func(ctx context.Context, verifyHelpers bool) doctor.Report {
+			calls++
+			gotVerify = append(gotVerify, verifyHelpers)
+			return doctor.Run(ctx, doctor.Options{
+				ConfigDir:   cfgDir,
+				HomeDir:     home,
+				OS:          "darwin",
+				Arch:        "arm64",
+				SkipHelpers: !verifyHelpers,
+				SandboxStatus: func() sandbox.Status {
+					return sandbox.Status{Available: true, Mechanism: "seatbelt", Version: "darwin 25.5.0"}
+				},
+				Privileges:  func() doctor.HostPrivileges { return doctor.HostPrivileges{EUID: 501} },
+				SocketProbe: func(string) bool { return false },
+				TCPProbe:    func(string) bool { return false },
+				LookPath:    func(name string) (string, error) { return "/usr/bin/" + name, nil },
+				TrustedPath: func() []string { return []string{"/usr/bin", "/bin"} },
+			})
+		},
+	})
+
+	cmd := cv.RefreshCmd(false)
+	if cmd == nil {
+		t.Fatal("RefreshCmd(false) returned nil")
+	}
+	cv.Update(cmd())
+	if calls != 1 || gotVerify[0] {
+		t.Fatalf("RefreshCmd(false) passed verifyHelpers=%v (calls=%d), want [false]", gotVerify, calls)
+	}
+	frame := cv.View(100, 40)
+	for _, want := range []string{
+		"Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers.",
+		"1 problem(s)",
+		"not set",
+	} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("ConfigView frame missing %q:\n%s", want, frame)
+		}
+	}
+
+	_, focusCmd := cv.Update(tui.ViewFocusedMsg{ID: tui.ViewConfig})
+	if focusCmd == nil {
+		t.Fatal("ViewFocusedMsg returned nil cmd")
+	}
+	cv.Update(focusCmd())
+	if calls != 2 || gotVerify[1] {
+		t.Fatalf("ViewFocusedMsg passed verifyHelpers=%v, want false", gotVerify)
 	}
 }

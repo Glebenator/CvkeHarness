@@ -282,7 +282,7 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 		if cv, ok := s.views[ViewConfig].(*ConfigView); ok {
-			cmds = append(cmds, cv.RefreshCmd(true))
+			cmds = append(cmds, cv.RefreshCmd(false))
 		}
 		return s, tea.Batch(cmds...)
 	case OnboardingCancelledMsg:

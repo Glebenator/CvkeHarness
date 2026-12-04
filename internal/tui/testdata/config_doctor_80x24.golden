@@ -9,7 +9,7 @@
    Target: web-01 (staging)
 
  Doctor (darwin/arm64) — 12 ok, 0 warning(s), 0 problem(s)
-   Secret helpers skipped (--no-resolve). Press v to also verify exec:// and k…
+   Checked env:// and file:// references. Press v to also run exec:// and keyc…
    Sandbox
      [OK]   Mechanism: seatbelt (darwin 25.5.0) — Tier A confinement active
      [OK]   Sandbox mode: interactive: preferred (config), unattended:
