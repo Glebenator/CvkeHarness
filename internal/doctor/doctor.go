@@ -199,7 +199,7 @@ func Run(ctx context.Context, opts Options) Report {
 
 	checkSecurityPolicy(add, cfg, skipped)
 
-	checkSecrets(ctx, add, cfg, resolver, skipped, opts.NoResolve, opts.SkipHelpers)
+	checkSecrets(ctx, add, cfg, resolver, skipped, opts.NoResolve, opts.SkipHelpers, goos)
 	lookupEnv, now := opts.LookupEnv, time.Now()
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
@@ -643,6 +643,12 @@ func collectSecretRefs(cfg *config.Config) []namedSecretRef {
 			})
 		}
 	}
+	if w := cfg.Notifications.Webhook; w != nil && !w.SecretRef.IsZero() {
+		refs = append(refs, namedSecretRef{
+			field: "notifications.webhook.secret_ref",
+			ref:   w.SecretRef,
+		})
+	}
 	if !cfg.Tools.TavilyAPIKey.IsZero() {
 		refs = append(refs, namedSecretRef{
 			field: "tools.tavily_api_key",
@@ -652,7 +658,7 @@ func collectSecretRefs(cfg *config.Config) []namedSecretRef {
 	return refs
 }
 
-func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, resolver *config.Resolver, skipped string, noResolve, skipHelpers bool) {
+func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, resolver *config.Resolver, skipped string, noResolve, skipHelpers bool, goos string) {
 	const group = "Secrets"
 	if cfg == nil {
 		add(Check{
@@ -712,7 +718,7 @@ func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, reso
 				Name:     item.field,
 				Status:   StatusProblem,
 				Message:  fmt.Sprintf("%s failed to resolve: %s", display, detail),
-				NextStep: secretNextStep(item.ref),
+				NextStep: secretNextStep(item.ref, goos),
 			})
 			continue
 		}
@@ -726,13 +732,17 @@ func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, reso
 	}
 }
 
-func secretNextStep(ref config.SecretRef) string {
+func secretNextStep(ref config.SecretRef, goos string) string {
 	kind, err := ref.Kind()
-	if runtime.GOOS == "windows" {
-		if kind == config.SecretRefEnv {
+	if goos == "windows" {
+		switch kind {
+		case config.SecretRefEnv:
 			return "Set the referenced environment variable to a non-empty value."
+		case config.SecretRefFile:
+			return "Ensure the secret file exists, is not empty, and is readable only by the current user."
+		default:
+			return "Switch the secret reference to env:// or file://."
 		}
-		return "Switch the secret reference to env://."
 	}
 	if err != nil {
 		return "Replace it with a valid secret_ref (env://, file://, exec://, or keychain://)."

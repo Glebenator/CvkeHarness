@@ -702,3 +702,36 @@ func TestConfigViewDefaultRefreshResolvesEnv(t *testing.T) {
 		t.Fatalf("ViewFocusedMsg passed verifyHelpers=%v, want false", gotVerify)
 	}
 }
+
+func TestConfigViewNoteWrapsAt80Cols(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-v1-config-wrap-secret-0123456789")
+	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
+	th := plainTheme()
+	cv := tui.NewConfigView(tui.ConfigOptions{
+		Theme:     th,
+		ConfigDir: cfgDir,
+		HomeDir:   home,
+		RunDoctor: stubConfigDoctorOK(home, cfgDir),
+	})
+	s := tui.New(tui.Options{
+		Status: defaultStatus(),
+		Views:  map[tui.ViewID]tui.View{tui.ViewConfig: cv},
+		Theme:  &th,
+		Width:  80,
+		Height: 24,
+	})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	frame := s.View()
+	assertFrameBounds(t, frame, 80, 24)
+	for _, want := range []string{"exec://", "keychain://"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("80x24 Config frame clipped %q:\n%s", want, frame)
+		}
+	}
+	flat := strings.Join(strings.Fields(frame), " ")
+	wantNote := "Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers."
+	if !strings.Contains(flat, wantNote) {
+		t.Fatalf("80x24 Config frame missing full note %q:\n%s", wantNote, frame)
+	}
+}

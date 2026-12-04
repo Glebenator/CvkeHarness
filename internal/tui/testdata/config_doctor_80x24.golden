@@ -9,7 +9,8 @@
    Target: web-01 (staging)
 
  Doctor (darwin/arm64) — 12 ok, 0 warning(s), 0 problem(s)
-   Checked env:// and file:// references. Press v to also run exec:// and keyc…
+   Checked env:// and file:// references. Press v to also run exec:// and
+   keychain:// helpers.
    Sandbox
      [OK]   Mechanism: seatbelt (darwin 25.5.0) — Tier A confinement active
      [OK]   Sandbox mode: interactive: preferred (config), unattended:
@@ -20,5 +21,4 @@
             binaries and other processes' task information are blocked); run
             them as approved Tier B commands
      [OK]   Scheduled service checks: launchctl cannot run under the macOS
-            sandbox, so service_inspect is refused in scheduled jobs
 r refresh · v verify secret helpers · p profile · w setup wizard · ↑↓ scroll

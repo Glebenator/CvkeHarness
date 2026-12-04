@@ -340,7 +340,7 @@ func (v *ConfigView) View(width, height int) string {
 		if v.verifiedSecrets {
 			note = "Ran secret helpers too."
 		}
-		rows = append(rows, "   "+v.theme.Muted.Render(clipDisplay(note, w-2)))
+		rows = append(rows, wrapRows("   ", v.theme.Muted, note, w)...)
 		curGroup := ""
 		for _, c := range v.report.Checks {
 			if grp := SafeLine(c.Group); grp != curGroup {

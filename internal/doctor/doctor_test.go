@@ -83,6 +83,26 @@ func TestRunNoResolveNote(t *testing.T) {
 	}
 }
 
+func privateTempHome(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	if !chainIsPrivate(base) {
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			t.Skipf("no private temp home: %v", err)
+		}
+		base, err = os.MkdirTemp(userHome, ".cvkeharness-doctortest-")
+		if err != nil {
+			t.Skipf("no private temp home: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(base) })
+		if !chainIsPrivate(base) {
+			t.Skipf("neither temp nor home has a private ancestor chain")
+		}
+	}
+	return base
+}
+
 func writeTestConfig(t *testing.T, home, body string) string {
 	t.Helper()
 	cfgDir := filepath.Join(home, config.DirName)
@@ -126,7 +146,7 @@ func TestDoctorSkipHelpersResolvesEnv(t *testing.T) {
 	if err := os.Unsetenv("CVKE_TEST_UNSET"); err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
+	home := privateTempHome(t)
 	keyPath := filepath.Join(home, config.DirName, "keys", "fileconn")
 	const fileSecret = "file-secret-value-0123456789"
 	if err := privfile.WriteFile(keyPath, []byte(fileSecret+"\n")); err != nil {
@@ -172,7 +192,7 @@ models:
 }
 
 func TestDoctorSkipHelpersLeavesKeychain(t *testing.T) {
-	home := t.TempDir()
+	home := privateTempHome(t)
 	execLine := ""
 	marker := filepath.Join(home, "ran")
 	if runtime.GOOS != "windows" {
@@ -211,5 +231,140 @@ connections:
 		if ec.Status != StatusWarning || !strings.Contains(ec.Message, "press v to check") {
 			t.Fatalf("exec check = %+v, want StatusWarning containing 'press v to check'", ec)
 		}
+	}
+}
+
+func TestDoctorWebhookSecrets(t *testing.T) {
+	t.Run("unset env", func(t *testing.T) {
+		t.Setenv("CVKE_TEST_WEBHOOK_UNSET", "")
+		if err := os.Unsetenv("CVKE_TEST_WEBHOOK_UNSET"); err != nil {
+			t.Fatal(err)
+		}
+		home := privateTempHome(t)
+		cfgDir := writeTestConfig(t, home, `version: 2
+connections:
+  local:
+    name: Local
+    provider: lmstudio
+models:
+  primary:
+    connection: local
+    model: local-model
+notifications:
+  webhook:
+    url: https://hooks.example.com/cvke
+    secret_ref: env://CVKE_TEST_WEBHOOK_UNSET
+`)
+		opts := stubOptions(home, cfgDir)
+		opts.SkipHelpers = true
+		report := Run(context.Background(), opts)
+		c := findCheck(t, report, "secrets.notifications.webhook.secret_ref")
+		if c.Status != StatusProblem || !strings.Contains(c.Message, "not set") {
+			t.Fatalf("webhook env check = %+v, want StatusProblem containing 'not set'", c)
+		}
+
+		opts.NoResolve = true
+		noRes := Run(context.Background(), opts)
+		nc := findCheck(t, noRes, "secrets.notifications.webhook.secret_ref")
+		if nc.Status != StatusOK || !strings.Contains(nc.Message, "--no-resolve") {
+			t.Fatalf("webhook no-resolve check = %+v, want StatusOK with --no-resolve", nc)
+		}
+	})
+
+	t.Run("keychain skipped", func(t *testing.T) {
+		home := privateTempHome(t)
+		cfgDir := writeTestConfig(t, home, `version: 2
+connections:
+  local:
+    name: Local
+    provider: lmstudio
+models:
+  primary:
+    connection: local
+    model: local-model
+notifications:
+  webhook:
+    url: https://hooks.example.com/cvke
+    secret_ref: keychain://cvke/webhook
+`)
+		opts := stubOptions(home, cfgDir)
+		opts.SkipHelpers = true
+		report := Run(context.Background(), opts)
+		kc := findCheck(t, report, "secrets.notifications.webhook.secret_ref")
+		if kc.Status != StatusWarning || !strings.Contains(kc.Message, "press v to check") {
+			t.Fatalf("webhook keychain check = %+v, want StatusWarning containing 'press v to check'", kc)
+		}
+		if kc.Message != "keychain://cvke/webhook not checked; press v to check" {
+			t.Fatalf("webhook keychain message = %q", kc.Message)
+		}
+	})
+
+	t.Run("file resolves", func(t *testing.T) {
+		home := privateTempHome(t)
+		keyPath := filepath.Join(home, config.DirName, "keys", "webhook")
+		const secretVal = "webhook-file-secret-0123456789"
+		if err := privfile.WriteFile(keyPath, []byte(secretVal+"\n")); err != nil {
+			t.Fatal(err)
+		}
+		fileSlash := filepath.ToSlash(keyPath)
+		if !strings.HasPrefix(fileSlash, "/") {
+			fileSlash = "/" + fileSlash
+		}
+		cfgDir := writeTestConfig(t, home, `version: 2
+connections:
+  local:
+    name: Local
+    provider: lmstudio
+models:
+  primary:
+    connection: local
+    model: local-model
+notifications:
+  webhook:
+    url: https://hooks.example.com/cvke
+    secret_ref: file://`+fileSlash+`
+`)
+		opts := stubOptions(home, cfgDir)
+		opts.SkipHelpers = true
+		report := Run(context.Background(), opts)
+		fc := findCheck(t, report, "secrets.notifications.webhook.secret_ref")
+		if fc.Status != StatusOK || !strings.Contains(fc.Message, "resolves") || strings.Contains(fc.Message, secretVal) {
+			t.Fatalf("webhook file check = %+v, want StatusOK resolving without secret value", fc)
+		}
+	})
+}
+
+func TestDoctorWindowsFileSecretNextStep(t *testing.T) {
+	home := privateTempHome(t)
+	missingPath := filepath.Join(home, config.DirName, "keys", "missing")
+	fileSlash := filepath.ToSlash(missingPath)
+	if !strings.HasPrefix(fileSlash, "/") {
+		fileSlash = "/" + fileSlash
+	}
+	cfgDir := writeTestConfig(t, home, `version: 2
+connections:
+  fileconn:
+    name: FileConn
+    provider: openai
+    api_key: file://`+fileSlash+`
+models:
+  primary:
+    connection: fileconn
+    model: gpt-5
+`)
+	opts := stubOptions(home, cfgDir)
+	opts.OS = "windows"
+	opts.SkipHelpers = true
+	report := Run(context.Background(), opts)
+	c := findCheck(t, report, "secrets.connections.fileconn.api_key")
+	if c.Status != StatusProblem {
+		t.Fatalf("file secret check = %+v, want StatusProblem", c)
+	}
+	want := "Ensure the secret file exists, is not empty, and is readable only by the current user."
+	if c.NextStep != want {
+		t.Fatalf("Windows file:// NextStep = %q, want %q", c.NextStep, want)
+	}
+	if strings.Contains(strings.ToLower(c.NextStep), "your") || strings.Contains(c.NextStep, "!") {
+		t.Fatalf("NextStep violates copy rules: %q", c.NextStep)
 	}
 }
