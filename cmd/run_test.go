@@ -451,7 +451,7 @@ func TestProviderFactoryKinds(t *testing.T) {
 	if _, ok := p.(*provider.Anthropic); !ok {
 		t.Fatalf("anthropic connection built %T", p)
 	}
-	t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), ".codex"))
+	t.Setenv("CODEX_HOME", filepath.Join(privateTempBase(t), ".codex"))
 	p, err = factory(t.Context(), "c", config.Connection{Provider: "codex"})
 	if err != nil {
 		t.Fatal(err)

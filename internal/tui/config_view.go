@@ -460,8 +460,16 @@ func (v *ConfigView) renderSettings(w int) []string {
 		return map[bool]string{true: "required (blocks unconfined reads)", false: "preferred (asks before unconfined reads)"}[m == config.SandboxRequired]
 	}
 	kv("Sandbox", fmt.Sprintf("interactive: %s, unattended: %s (always)", sbMode(c.EffectiveSandboxMode(false)), sbMode(c.EffectiveSandboxMode(true))))
+	memory := "off · Enroll a target to turn it on (cvkeharness memory targets add)"
 	if c.Target != nil {
-		kv("Target", fmt.Sprintf("%s (%s)", c.Target.ID, c.Target.Environment))
+		memory = fmt.Sprintf("on · %s (%s)", c.Target.ID, c.Target.Environment)
+	}
+	for i, l := range wrapPlain(SafeLine(memory), max(8, w-len("Memory")-5)) {
+		if i == 0 {
+			rows = append(rows, "   "+v.theme.Bold.Render("Memory: ")+v.theme.Body.Render(l))
+		} else {
+			rows = append(rows, "           "+v.theme.Body.Render(l))
+		}
 	}
 	return rows
 }

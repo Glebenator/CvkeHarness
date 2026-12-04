@@ -217,9 +217,7 @@ func (s *session) buildRegistry(ctx context.Context, db *state.Store, cfg *confi
 	}
 	var env string
 	var reference func(context.Context) (string, error)
-	if cfg.Target == nil {
-		s.notices = append(s.notices, "operational memory is disabled. Enroll a target with cvkeharness memory targets add and set target.id and target.environment in config.yaml")
-	} else {
+	if cfg.Target != nil {
 		env = cfg.Target.Environment
 		target := memory.TargetRef{ID: cfg.Target.ID, Environment: env}
 		mem, err := memory.New(ctx, db, auth, memory.Options{})

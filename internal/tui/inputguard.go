@@ -14,10 +14,7 @@ import (
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
-var (
-	envNameRe      = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
-	keychainPartRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
-)
+var envNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
 
 type inputField int
 
@@ -25,7 +22,6 @@ const (
 	fieldURL inputField = iota
 	fieldEnv
 	fieldFile
-	fieldKeychain
 	fieldModel
 )
 
@@ -37,8 +33,6 @@ func (f inputField) want() string {
 		return "the environment variable name"
 	case fieldFile:
 		return "the path to a 0600 file holding the key"
-	case fieldKeychain:
-		return "service/account"
 	default:
 		return "a model ID"
 	}

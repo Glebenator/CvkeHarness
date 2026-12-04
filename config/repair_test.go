@@ -4,6 +4,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -255,7 +256,7 @@ func TestSaveWithBackupNoExistingFile(t *testing.T) {
 	}
 }
 
-func TestSaveWithBackupCollisionFails(t *testing.T) {
+func TestSaveWithBackupCollisionAddsSuffix(t *testing.T) {
 	dir := writeSecureConfig(t, minimalValidYAML)
 	hash, err := FileHash(dir)
 	if err != nil || hash == "" {
@@ -271,13 +272,19 @@ func TestSaveWithBackupCollisionFails(t *testing.T) {
 
 	next := validTestConfig(securitypolicy.ProfileExtraStrict)
 	backupPath, err := SaveWithBackup(dir, next, hash, now)
-	if err == nil {
-		t.Fatalf("SaveWithBackup() error = nil, want error on backup collision (backupPath=%q)", backupPath)
+	if err != nil {
+		t.Fatalf("SaveWithBackup() error = %v", err)
 	}
-	if !errors.Is(err, os.ErrExist) {
-		t.Fatalf("SaveWithBackup() error = %v, want os.ErrExist", err)
+	if got, want := filepath.Base(backupPath), "config.yaml.bak-20261202-150405-1"; got != want {
+		t.Fatalf("backup filename = %q, want %q", got, want)
 	}
-
+	bakBytes, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(bakBytes) != minimalValidYAML {
+		t.Fatalf("suffixed backup content = %q, want the old config", bakBytes)
+	}
 	gotBak, err := os.ReadFile(existingBak)
 	if err != nil {
 		t.Fatal(err)
@@ -285,12 +292,61 @@ func TestSaveWithBackupCollisionFails(t *testing.T) {
 	if string(gotBak) != sentinel {
 		t.Fatalf("existing backup was overwritten: got %q, want %q", gotBak, sentinel)
 	}
+	loaded, err := LoadFromDir(dir)
+	if err != nil {
+		t.Fatalf("LoadFromDir() after save error = %v", err)
+	}
+	if loaded.Security == nil || loaded.Security.Profile != securitypolicy.ProfileExtraStrict {
+		t.Fatalf("loaded profile = %+v, want %q", loaded.Security, securitypolicy.ProfileExtraStrict)
+	}
+}
+
+func TestSaveWithBackupCollisionBoundExhausted(t *testing.T) {
+	dir := writeSecureConfig(t, minimalValidYAML)
+	hash, err := FileHash(dir)
+	if err != nil || hash == "" {
+		t.Fatalf("FileHash() = (%q, %v), want non-empty hash", hash, err)
+	}
+
+	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
+	base := filepath.Join(dir, "config.yaml.bak-20261202-150405")
+	const sentinel = "do-not-overwrite\n"
+	names := []string{base}
+	for i := 1; i <= 99; i++ {
+		names = append(names, fmt.Sprintf("%s-%d", base, i))
+	}
+	for _, name := range names {
+		if err := os.WriteFile(name, []byte(sentinel), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	next := validTestConfig(securitypolicy.ProfileExtraStrict)
+	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("SaveWithBackup() = (%q, %v), want os.ErrExist", backupPath, err)
+	}
+	if backupPath != "" {
+		t.Fatalf("backupPath = %q, want empty", backupPath)
+	}
+	for _, name := range names {
+		got, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != sentinel {
+			t.Fatalf("%s was overwritten: %q", filepath.Base(name), got)
+		}
+	}
+	if _, err := os.Stat(base + "-100"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a backup past the bound was created (stat err = %v)", err)
+	}
 	gotCfg, err := os.ReadFile(PathIn(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(gotCfg) != minimalValidYAML {
-		t.Fatalf("config.yaml changed after backup collision:\ngot:\n%s", gotCfg)
+		t.Fatalf("config.yaml changed after exhausting backup names:\ngot:\n%s", gotCfg)
 	}
 }
 

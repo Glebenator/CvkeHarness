@@ -253,3 +253,26 @@ func TestSessionTargetVerifiedOnlyWhenEnrolled(t *testing.T) {
 		t.Fatal("enrolled, MAC-verified target reported unverified")
 	}
 }
+
+func TestSessionHasNoMemoryNotice(t *testing.T) {
+	srv := httptest.NewServer(&fakeChat{})
+	defer srv.Close()
+	_, work := setupRunHome(t, srv, "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Target != nil {
+		t.Fatalf("fixture has a target: %+v", cfg.Target)
+	}
+	s, err := openAgentSession(t.Context(), cfg, sessionOptions{workDir: work, maxSteps: 1, broker: approval.NewDeferredBroker()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	for _, n := range s.notices {
+		if strings.Contains(strings.ToLower(n), "memory") {
+			t.Fatalf("session notice mentions memory: %q", n)
+		}
+	}
+}

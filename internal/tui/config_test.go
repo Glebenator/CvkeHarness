@@ -823,3 +823,46 @@ func TestConfigViewNoteWrapsAt80Cols(t *testing.T) {
 		t.Fatalf("80x24 Config frame missing full note %q:\n%s", wantNote, frame)
 	}
 }
+
+func configFrameAt(t *testing.T, target *config.TargetConfig, th tui.Theme, w, h int) string {
+	t.Helper()
+	home, cfgDir := privateTempHome(t)
+	cfg := writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
+	cfg.Target = target
+	if err := cfg.SaveToDir(cfgDir); err != nil {
+		t.Fatal(err)
+	}
+	cv := tui.NewConfigView(tui.ConfigOptions{Theme: th, ConfigDir: cfgDir, HomeDir: home, RunDoctor: stubConfigDoctorOK(home, cfgDir)})
+	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Width: w, Height: h})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	frame := s.View()
+	assertFrameBounds(t, frame, w, h)
+	return ansi.Strip(frame)
+}
+
+func TestConfigShowsMemoryOff(t *testing.T) {
+	const want = "Memory: off · Enroll a target to turn it on (cvkeharness memory targets add)"
+	for name, th := range map[string]tui.Theme{"plain": plainTheme(), "color": colorTheme(true)} {
+		for _, sz := range [][2]int{{80, 24}, {100, 30}} {
+			t.Run(fmt.Sprintf("%s_%dx%d", name, sz[0], sz[1]), func(t *testing.T) {
+				frame := configFrameAt(t, nil, th, sz[0], sz[1])
+				if !strings.Contains(flat(frame), want) {
+					t.Fatalf("Config lacks %q:\n%s", want, frame)
+				}
+				if strings.Contains(frame, "Target:") || strings.Contains(frame, "operational memory") {
+					t.Fatalf("Config still shows the old target row or notice:\n%s", frame)
+				}
+			})
+		}
+	}
+}
+
+func TestConfigShowsMemoryOn(t *testing.T) {
+	frame := configFrameAt(t, &config.TargetConfig{ID: "web-01", Environment: "staging"}, plainTheme(), 80, 24)
+	if l := lineWith(frame, "Memory:"); strings.TrimSpace(l) != "Memory: on · web-01 (staging)" {
+		t.Fatalf("Memory row = %q:\n%s", l, frame)
+	}
+	if strings.Contains(frame, "Enroll a target") {
+		t.Fatalf("enrolled target still shows the enroll hint:\n%s", frame)
+	}
+}

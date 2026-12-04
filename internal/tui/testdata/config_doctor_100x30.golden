@@ -6,7 +6,7 @@
    Connections: openrouter (openrouter · env://OPENROUTER_API_KEY)
    Security: reasonable · hash c8a54ba392b2 — Allows routine reads; asks before changing files or…
    Sandbox: interactive: preferred (asks before unconfined reads), unattended: required (blocks u…
-   Target: web-01 (staging)
+   Memory: on · web-01 (staging)
 
  Doctor (darwin/arm64) — 12 ok, 0 warning(s), 0 problem(s)
    Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers.

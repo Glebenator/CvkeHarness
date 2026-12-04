@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -113,11 +114,11 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 				return "", fmt.Errorf("secure config directory %s: %w", td.path, err)
 			}
 		}
-		backupName := FileName + ".bak-" + now.UTC().Format("20060102-150405")
-		backupPath = filepath.Join(td.path, backupName)
-		if err := writeBackupExclusive(td, backupName, raw); err != nil {
+		backupName, err := writeBackupExclusive(td, FileName+".bak-"+now.UTC().Format("20060102-150405"), raw)
+		if err != nil {
 			return "", err
 		}
+		backupPath = filepath.Join(td.path, backupName)
 	}
 	if td != nil {
 		_ = td.Close()
@@ -172,16 +173,23 @@ func hashBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func writeBackupExclusive(td *trustedDir, name string, data []byte) error {
-	path := filepath.Join(td.path, name)
+const maxBackupSuffix = 99
+
+func writeBackupExclusive(td *trustedDir, base string, data []byte) (string, error) {
+	name := base
 	f, err := td.createIn(name)
+	for i := 1; errors.Is(err, os.ErrExist) && i <= maxBackupSuffix; i++ {
+		name = fmt.Sprintf("%s-%d", base, i)
+		f, err = td.createIn(name)
+	}
+	path := filepath.Join(td.path, name)
 	if err != nil {
-		return fmt.Errorf("create config backup %s: %w", path, err)
+		return "", fmt.Errorf("create config backup %s: %w", path, err)
 	}
 	_, werr := f.Write(data)
 	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
 		_ = td.removeIn(name)
-		return fmt.Errorf("write config backup %s: %w", path, err)
+		return "", fmt.Errorf("write config backup %s: %w", path, err)
 	}
-	return nil
+	return name, nil
 }
