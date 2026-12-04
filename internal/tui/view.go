@@ -51,8 +51,6 @@ type SwitchViewMsg struct{ ID ViewID }
 
 type ViewFocusedMsg struct{ ID ViewID }
 
-type OpenOnboardingMsg struct{}
-
 type modalGuard struct {
 	now     func() time.Time
 	guard   time.Duration
@@ -223,7 +221,7 @@ func (h *HelpModal) View(maxWidth, maxHeight int) string {
 		{"1–4 / Alt+1–4", "Jump to Chat, Approvals, Jobs, Config"},
 		{"←/→ or s", "Switch section in Jobs view"},
 		{"p / x / i / R", "Jobs: pause, run now, inspect, recover"},
-		{"r / v / p / w", "Config: refresh, verify secrets, profile, wizard"},
+		{"c / r / v / p", "Config: connection, refresh, verify secrets, profile"},
 		{"PgUp / PgDn", "Scroll transcript (pauses follow)"},
 		{"End / Ctrl+G", "Jump to bottom and resume follow"},
 		{"[ / ] or Ctrl+P/N", "Select previous / next tool call"},

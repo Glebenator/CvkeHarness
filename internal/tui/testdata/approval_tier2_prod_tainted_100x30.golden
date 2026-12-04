@@ -1,4 +1,4 @@
-[prod-db-01 · PROD] [SANDBOX: SEATBELT] [TAINT: TAINTED (1) · web_fetch…] [PROFILE: reasonable]
+[prod-db-01 · PROD] [SBX: SEATBELT] [TAINTED (1): web_fetch:release…] [reasonable] Not set up
 [1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
    ╔════════════════════════════════════════════════════════════════════════════════════════════╗   
    ║ !! HIGH-RISK — Type the name to confirm (Tier 2) !!                               10m left ║   

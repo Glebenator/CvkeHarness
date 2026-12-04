@@ -755,7 +755,7 @@ func TestRecoverAuditRecordsTierAndChannel(t *testing.T) {
 	}
 }
 
-func TestJobsPollsAfterOnboardingAttachesBackend(t *testing.T) {
+func TestJobsPollsAfterConnectionSavedAttachesBackend(t *testing.T) {
 	th := plainTheme()
 	jv := tui.NewJobsView(tui.JobsOptions{Theme: th, PollInterval: -1})
 	b := &fakeJobsBackend{snap: tui.JobsSnapshot{DaemonRunning: true, ActiveLeases: 3}}
@@ -767,7 +767,7 @@ func TestJobsPollsAfterOnboardingAttachesBackend(t *testing.T) {
 		},
 	})
 	driveCmd(s, s.Init())
-	_, cmd := s.Update(tui.OnboardingCompletedMsg{Config: &config.Config{}})
+	_, cmd := s.Update(tui.ConnectionSavedMsg{Config: &config.Config{}})
 	driveCmd(s, cmd)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
 	if frame := s.View(); !strings.Contains(frame, "3 lease(s)") {

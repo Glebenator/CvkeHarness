@@ -98,9 +98,8 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		recNote  string
 		status   tui.StatusInfo
 		notices  []string
-		onboard  bool
-
-		startupIssue string
+		block    tui.ChatBlock
+		foreign  *state.ForeignDatabaseError
 	)
 	defer func() {
 		mu.Lock()
@@ -115,48 +114,39 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	}()
 
 	cfg, cfgErr := config.Load()
-	if cfgErr != nil || cfg.CheckReady() != nil {
-		onboard = true
+	if cfgErr == nil {
+		cfgErr = cfg.CheckReady()
+	}
+	if cfgErr == nil {
+		var err error
+		sess, status, err = openTUISessionForConfig(ctx, cfg, o, bridge, broker)
+		if err != nil {
+			errors.As(err, &foreign)
+			sess, block = nil, tui.ChatBlock{Kind: tui.ChatBroken, Cause: tui.ConnectionCause(err)}
+		} else {
+			notices = sess.notices
+		}
+	} else if errors.Is(cfgErr, config.ErrNoConfig) {
+		block = tui.ChatBlock{Kind: tui.ChatNotConnected}
+	} else {
+		block = tui.ChatBlock{Kind: tui.ChatBroken, Cause: tui.ConnectionCause(cfgErr)}
+	}
+	if sess == nil {
 		status = tui.StatusInfo{
 			Target:  approval.Target{Host: localHostName()},
 			Sandbox: newSandboxRunner().Status(),
 			Profile: sp.ProfileReasonable,
 		}
-	} else {
-		var err error
-		sess, status, err = openTUISessionForConfig(ctx, cfg, o, bridge, broker)
-		var foreign *state.ForeignDatabaseError
-		switch {
-		case errors.As(err, &foreign):
-			return err
-		case err != nil:
-			sess, onboard = nil, true
-			status = tui.StatusInfo{
-				Target:  approval.Target{Host: localHostName()},
-				Sandbox: newSandboxRunner().Status(),
-				Profile: sp.ProfileReasonable,
-			}
-			startupIssue = err.Error()
-		default:
-			notices = sess.notices
-		}
 	}
 
-	if sess != nil && sess.store != nil {
+	switch {
+	case foreign != nil:
+		schedErr = foreign
+	case sess != nil && sess.store != nil:
 		sched, schedErr = scheduler.New(ctx, sess.store, nil)
 		recEng, recConf, recNote = openTUIRecovery(ctx, cfg, sess.store, sess.policy.Hash)
-	} else if dir, err := config.Dir(); err == nil {
-		dbPath := filepath.Join(dir, "state.db")
-		if _, statErr := os.Stat(dbPath); statErr == nil {
-			jobsDB, schedErr = state.Open(dbPath)
-			if schedErr == nil {
-				sched, schedErr = scheduler.New(ctx, jobsDB, nil)
-			}
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			schedErr = statErr
-		}
-	} else {
-		schedErr = err
+	default:
+		jobsDB, sched, schedErr = openTUIJobsStore(ctx)
 	}
 
 	loadAuth := func(cctx context.Context) (authority.Authority, sp.EffectivePolicy, error) {
@@ -220,19 +210,9 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 			return n
 		},
 	})
-	newOnboard := func(th tui.Theme) *tui.OnboardingView {
-		return tui.NewOnboardingView(tui.OnboardingOptions{
-			Theme: th, Context: ctx, StartupIssue: startupIssue,
-			SandboxStatus: func() sandbox.Status { return newSandboxRunner().Status() },
-		})
-	}
-
 	views := map[tui.ViewID]tui.View{
 		tui.ViewJobs:   jobsView,
 		tui.ViewConfig: cfgView,
-	}
-	if onboard {
-		views[tui.ViewChat] = newOnboard(theme)
 	}
 
 	var runner tui.TurnRunner
@@ -261,7 +241,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 			}
 			return s.collectAuditFailures()
 		},
-		NewOnboarding: newOnboard,
+		StartupBlock: block,
 		OnConfigReady: func(newCfg *config.Config) (tui.TurnRunner, tui.StatusInfo, []string, error) {
 			nextSess, nextStatus, err := openTUISessionForConfig(ctx, newCfg, o, bridge, broker)
 			if err != nil {
@@ -290,6 +270,26 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	return runTUIProgram(shell, in, out)
 }
 
+func openTUIJobsStore(ctx context.Context) (*state.Store, *scheduler.Store, error) {
+	dir, err := config.Dir()
+	if err != nil {
+		return nil, nil, err
+	}
+	dbPath := filepath.Join(dir, "state.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	db, err := state.Open(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	sched, err := scheduler.New(ctx, db, nil)
+	return db, sched, err
+}
+
 func tuiBreakerLimits(cfg *config.Config) scheduler.BreakerLimits {
 	if cfg == nil {
 		cfg = &config.Config{}
@@ -311,7 +311,7 @@ func openTUIRecovery(ctx context.Context, cfg *config.Config, db *state.Store, p
 	return eng, true, ""
 }
 
-func openTUISessionForConfig(ctx context.Context, cfg *config.Config, o tuiOptions, obs agent.Observer, broker approval.Broker) (*session, tui.StatusInfo, error) {
+var openTUISessionForConfig = func(ctx context.Context, cfg *config.Config, o tuiOptions, obs agent.Observer, broker approval.Broker) (*session, tui.StatusInfo, error) {
 	s, err := openAgentSession(ctx, cfg, sessionOptions{
 		workDir: o.workDir, promptDump: o.promptDump, maxSteps: o.maxSteps,
 		observer: obs, broker: broker,

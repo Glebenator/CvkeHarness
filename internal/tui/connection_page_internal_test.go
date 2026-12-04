@@ -258,3 +258,79 @@ func TestStaleModelResultsDropped(t *testing.T) {
 		t.Fatal("stale LM Studio probe applied")
 	}
 }
+
+func TestSaveWaitsWhileBusyAndKeepsDraft(t *testing.T) {
+	p := loadedTestPage(t)
+	buf := pasteInto(t, p)
+	p.busy = func() string { return "a turn is running…" }
+	if cmd := p.save(); cmd != nil || p.saving {
+		t.Fatal("busy save started")
+	}
+	if !strings.Contains(p.note, "Waits until") || string(buf) != "sk-ant-secret123" || len(p.draft.pasted) == 0 {
+		t.Fatalf("busy save note %q, draft kept %v", p.note, len(p.draft.pasted) > 0)
+	}
+}
+
+func TestSecondSaveIgnoredAndStaleSaveDropped(t *testing.T) {
+	p := loadedTestPage(t)
+	p.draft.primary = "claude-opus-4-5"
+	if cmd := p.save(); cmd == nil || !p.saving {
+		t.Fatalf("save did not start (note %q, err %q)", p.note, p.errNote)
+	}
+	if p.save() != nil {
+		t.Fatal("a second save while one is in flight was not ignored")
+	}
+	gen := p.saveGen
+	saved := &config.Config{
+		Version:     config.SchemaVersion,
+		Connections: map[string]config.Connection{"anthropic": {Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"}},
+		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "anthropic", Model: "claude-opus-4-5"}},
+	}
+	p.Load()
+	p, cmd := p.Update(connSaveMsg{gen: gen, cfg: saved, check: connection.CheckResult{State: connection.KeyWorks}})
+	if cmd != nil || p.result.saved {
+		t.Fatal("a stale save result was applied after a reload")
+	}
+}
+
+func TestPastedKeyZeroedAfterStoring(t *testing.T) {
+	p := loadedTestPage(t)
+	buf := pasteInto(t, p)
+	if cmd := p.save(); cmd == nil {
+		t.Fatalf("save did not start (err %q)", p.errNote)
+	}
+	ref := config.SecretRef("file://" + filepath.Join(t.TempDir(), "anthropic"))
+	p.Update(connSaveMsg{gen: p.saveGen, storedRef: ref, err: config.ErrConfigChanged})
+	assertZeroed(t, p, buf)
+	if p.draft.keyMode != keyFile || p.draft.filePath == "" {
+		t.Fatalf("draft after storing: mode %v path %q", p.draft.keyMode, p.draft.filePath)
+	}
+}
+
+func TestRejectedKeyKeptUntilPastedAgain(t *testing.T) {
+	p := loadedTestPage(t)
+	buf := pasteInto(t, p)
+	p.save()
+	p.Update(connSaveMsg{gen: p.saveGen, rejected: true, check: connection.CheckResult{State: connection.Rejected, Detail: "401 invalid x-api-key"}})
+	if !strings.Contains(p.View(100, 30), "Anthropic API rejected the key (401 invalid x-api-key). Not saved.") {
+		t.Fatalf("rejection not shown:\n%s", p.View(100, 30))
+	}
+	p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("sk-ant-fresh-key")})
+	for i, b := range buf {
+		if b != 0 && i >= len("sk-ant-fresh-key") {
+			t.Fatalf("byte %d of the rejected key survived a new paste", i)
+		}
+	}
+	if string(p.draft.pasted) != "sk-ant-fresh-key" {
+		t.Fatalf("new paste appended to the rejected key (%d bytes)", len(p.draft.pasted))
+	}
+}
+
+func TestChooseConnIDSuffixes(t *testing.T) {
+	conns := map[string]config.Connection{"openai": {}, "openai-2": {}, "anthropic": {}}
+	for want, id := range map[string]string{"openai-3": "openai", "lmstudio": "lmstudio"} {
+		if got := chooseConnID(conns, id); got != want {
+			t.Errorf("chooseConnID(%q) = %q, want %q", id, got, want)
+		}
+	}
+}

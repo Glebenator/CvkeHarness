@@ -1,4 +1,5 @@
-[prod-db-01 · PROD] [SBX: SEATBELT] [TAINTED (1): web_fetch:…] [reasonable]
+[prod-db-01 · PROD] [reasonable] Not set up
+[SBX: SEATBELT] [TAINTED (1): web_fetch:release-notes.example.org]
 [1 Chat] · 2 Approvals · 3 Jobs · 4 Config                         claude-sonnet
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║ !! HIGH-RISK — Type the name to confirm (Tier 2) !!                 10m left ║
@@ -8,13 +9,12 @@
 ║ Reversibility: Irreversible (cannot be undone)                               ║
 ║ Why Tier 2: PROD target, tainted session, stateful change, irreversible      ║
 ║   │ action                                                                   ║
-║ ─────────────────────── lines 1-6/24 · ↑↓/PgUp/PgDn ──────────────────────── ║
+║ ─────────────────────── lines 1-5/24 · ↑↓/PgUp/PgDn ──────────────────────── ║
 ║ Action: compose_manage — Recreate postgres container with updated image      ║
 ║ Reason: container.compose_manage touches stateful volume on PROD target      ║
 ║ Targets (2, highest risk first):                                             ║
 ║   1. postgres-primary (re-type)                                              ║
 ║   2. /srv/db/compose.yml                                                     ║
-║ Tainted by (1):                                                              ║
 ║ ──────────────────────────────────────────────────────────────────────────── ║
 ║ Action: compose_manage — Recreate postgres container with updated image      ║
 ║ Type to confirm: postgres-primary (+1 other target — scroll to review)       ║

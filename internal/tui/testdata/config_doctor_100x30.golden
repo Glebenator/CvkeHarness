@@ -1,4 +1,4 @@
-[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable] ok: Working
 1 Chat · 2 Approvals · 3 Jobs · [4 Config]                                             claude-sonnet
  Settings
    Config file: ~/.cvkeharness/config.yaml (edit this file, then press r)
@@ -27,4 +27,4 @@
    Security Policy
      [OK]   Effective policy: reasonable (policy_hash:
             c8a54ba392b2fc0169c8db4b75df9056827a89fcdec319535dd7e61e6d57d361)
-r refresh · v verify secret helpers · p profile · w setup wizard · ↑↓ scroll · F1 help
+c connection · r refresh · v verify secret helpers · p profile · ↑↓ scroll · F1 help

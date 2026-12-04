@@ -1,0 +1,529 @@
+// Saves the Connection page draft: checks the key, stores a pasted key, and writes config.yaml with a backup.
+
+package tui
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/connection"
+)
+
+type ConnectionSavedMsg struct {
+	Config     *config.Config
+	BackupPath string
+	Check      connection.CheckResult
+}
+
+type ConnectionStateMsg struct{ State connection.State }
+
+type (
+	connSaveMsg struct {
+		gen       uint64
+		check     connection.CheckResult
+		rejected  bool
+		storedRef config.SecretRef
+		cfg       *config.Config
+		hash      string
+		backup    string
+		err       error
+	}
+	connRecheckMsg struct {
+		gen uint64
+		res connection.CheckResult
+	}
+)
+
+type saveResult struct {
+	tone         connection.Tone
+	text, action string
+	note         string
+	goChat       bool
+	saved        bool
+}
+
+type saveInput struct {
+	gen                     uint64
+	ctx                     context.Context
+	check                   func(context.Context, connection.Provider, string, string) connection.CheckResult
+	prov                    connection.Provider
+	dir, home, target, hash string
+	envVar                  string
+	cfg                     *config.Config
+	keyRef                  config.SecretRef
+	pasted                  []byte
+	skipCheck               bool
+	now                     time.Time
+}
+
+var cfgPathPrefixRe = regexp.MustCompile(`^(?:[A-Za-z]:)?[/\\]\S*` + regexp.QuoteMeta(config.FileName) + `: `)
+
+func ConnectionCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := cfgPathPrefixRe.ReplaceAllString(strings.TrimSpace(err.Error()), "")
+	if home := strings.TrimRight(operatorHome(""), `/\`); home != "" {
+		s = strings.ReplaceAll(s, home+string(filepath.Separator), "~"+string(filepath.Separator))
+	}
+	label, sep, text := splitFieldPath(s)
+	return SafeLine(label + sep + text)
+}
+
+func chooseConnID(conns map[string]config.Connection, base string, exclude ...string) string {
+	taken := func(id string) bool {
+		_, ok := conns[id]
+		return ok && !slices.Contains(exclude, id)
+	}
+	if !taken(base) {
+		return base
+	}
+	for n := 2; ; n++ {
+		if id := fmt.Sprintf("%s-%d", base, n); !taken(id) {
+			return id
+		}
+	}
+}
+
+func fileRefFor(path string) config.SecretRef {
+	slash := filepath.ToSlash(filepath.Clean(path))
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	return config.SecretRef("file://" + slash)
+}
+
+func refPath(ref config.SecretRef) string {
+	rest := strings.TrimPrefix(strings.TrimSpace(string(ref)), "file://")
+	if runtime.GOOS == "windows" && len(rest) >= 3 && rest[0] == '/' && rest[2] == ':' {
+		return filepath.FromSlash(rest[1:])
+	}
+	return rest
+}
+
+func waitsText(reason string) string {
+	switch {
+	case strings.HasPrefix(reason, "a turn is running"):
+		return "Waits until the turn finishes. Changes are kept."
+	case strings.HasPrefix(reason, "an approval is pending"):
+		return "Waits until the pending approval is answered. Changes are kept."
+	}
+	return "Waits until " + strings.TrimRight(SafeLine(reason), ".…") + ". Changes are kept."
+}
+
+func (p *ConnectionPage) busyReason() string {
+	if p.busy == nil {
+		return ""
+	}
+	return p.busy()
+}
+
+func (p *ConnectionPage) replacedConnID() string {
+	if len(p.problems) > 0 && p.connID != "" && p.draft.fastConn != p.connID {
+		return p.connID
+	}
+	return ""
+}
+
+func (p *ConnectionPage) targetConnID() string {
+	if p.connID != "" && p.draft.providerID == p.orig.providerID {
+		return p.connID
+	}
+	var conns map[string]config.Connection
+	if p.cfg != nil {
+		conns = p.cfg.Connections
+	}
+	return chooseConnID(conns, p.draft.providerID, p.replacedConnID())
+}
+
+func (p *ConnectionPage) buildConfig() (*config.Config, string) {
+	cfg := config.DefaultConfig()
+	if p.cfg != nil {
+		cfg = p.cfg.Clone()
+	}
+	if cfg.Connections == nil {
+		cfg.Connections = map[string]config.Connection{}
+	}
+	d, prov, target := p.draft, p.provider(), p.targetConnID()
+	var conn config.Connection
+	if old, ok := cfg.Connections[target]; ok && target == p.connID && d.providerID == p.orig.providerID {
+		conn = old
+	}
+	if gone := p.replacedConnID(); gone != "" && gone != target {
+		delete(cfg.Connections, gone)
+	}
+	conn.Provider = d.providerID
+	if prov.EditableBaseURL {
+		conn.BaseURL = strings.TrimSpace(d.baseURL)
+	}
+	switch d.keyMode {
+	case keyNone, keyPaste:
+		conn.APIKey = ""
+	case keyEnv:
+		conn.APIKey = config.SecretRef("env://" + d.envVar)
+	case keyFile:
+		conn.APIKey = fileRefFor(p.keyFilePath())
+	case keyKeep:
+		if p.cfg != nil {
+			conn.APIKey = p.cfg.Connections[p.connID].APIKey
+		}
+	}
+	cfg.Connections[target] = conn
+	cfg.Models.Primary = config.ModelBinding{Connection: target, Model: strings.TrimSpace(d.primary)}
+	cfg.Models.Fast = config.ModelBinding{}
+	if f := strings.TrimSpace(d.fast); f != "" {
+		cfg.Models.Fast = config.ModelBinding{Connection: fallback(d.fastConn, target), Model: f}
+	}
+	return cfg, target
+}
+
+func (p *ConnectionPage) save() tea.Cmd {
+	if p.saving {
+		return nil
+	}
+	p.note, p.errNote, p.result = "", "", saveResult{}
+	if reason := p.busyReason(); reason != "" {
+		p.note = waitsText(reason)
+		return nil
+	}
+	if msg := p.draftProblem(); msg != "" {
+		p.errNote = msg
+		return nil
+	}
+	cfg, target := p.buildConfig()
+	now := time.Now
+	if p.opts.Now != nil {
+		now = p.opts.Now
+	}
+	in := saveInput{
+		ctx: p.ctx, check: p.check, prov: p.provider(), dir: configDirOf(p.opts), home: operatorHome(p.opts.HomeDir),
+		target: target, hash: p.hash, envVar: p.draft.envVar, cfg: cfg, now: now(),
+	}
+	switch p.draft.keyMode {
+	case keyPaste:
+		in.pasted = bytes.Clone(p.draft.pasted)
+	case keyEnv, keyFile:
+		in.keyRef = cfg.Connections[target].APIKey
+	case keyKeep:
+		in.skipCheck = true
+	}
+	p.saving, p.saveGen = true, connGen.Add(1)
+	in.gen = p.saveGen
+	return func() tea.Msg { return runSave(in) }
+}
+
+func runSave(in saveInput) connSaveMsg {
+	defer clear(in.pasted)
+	out := connSaveMsg{gen: in.gen}
+	check, key := connection.CheckResult{State: connection.SavedNotChecked}, ""
+	switch {
+	case in.skipCheck:
+	case len(in.pasted) > 0:
+		key = string(in.pasted)
+	case in.keyRef != "":
+		v, err := in.cfg.SecretResolver().Resolve(in.ctx, in.keyRef)
+		switch {
+		case err == nil:
+			key = v
+		case strings.HasPrefix(string(in.keyRef), "env://"):
+			check.Detail = SafeLine(in.envVar) + " isn't set in this process"
+		default:
+			check.Detail = "couldn't read the key file"
+		}
+	}
+	if !in.skipCheck && check.Detail == "" {
+		check = in.check(in.ctx, in.prov, in.cfg.Connections[in.target].BaseURL, key)
+	}
+	switch check.State {
+	case connection.Rejected:
+		out.check, out.rejected = check, true
+		return out
+	case connection.NotSetUp, connection.Checking:
+		check.State = connection.SavedNotChecked
+	}
+	out.check = check
+	if h, err := config.FileHash(in.dir); err != nil || h != in.hash {
+		out.err = cmpErr(err, config.ErrConfigChanged)
+		return out
+	}
+	if len(in.pasted) > 0 {
+		conn := in.cfg.Connections[in.target]
+		conn.APIKey = fileRefFor(connection.KeyPath(in.home, in.target))
+		in.cfg.Connections[in.target] = conn
+		if err := in.cfg.Validate(); err != nil {
+			out.err = err
+			return out
+		}
+		ref, err := connection.StoreKey(in.home, in.target, key)
+		if err != nil {
+			out.err = err
+			return out
+		}
+		conn.APIKey, out.storedRef = ref, ref
+		in.cfg.Connections[in.target] = conn
+	}
+	backup, err := config.SaveWithBackup(in.dir, in.cfg, in.hash, in.now)
+	out.backup = backup
+	if err != nil {
+		out.err = err
+		return out
+	}
+	out.cfg = in.cfg
+	out.hash, _ = config.FileHash(in.dir)
+	return out
+}
+
+func cmpErr(err, def error) error {
+	if err != nil {
+		return err
+	}
+	return def
+}
+
+func (p *ConnectionPage) applySave(m connSaveMsg) tea.Cmd {
+	prov := p.provider()
+	var cmd tea.Cmd
+	if m.storedRef != "" {
+		p.zeroPasted()
+		p.draft.keyMode, p.draft.filePath = keyFile, refPath(m.storedRef)
+		cmd = p.checkFileCmd()
+	}
+	switch {
+	case m.rejected:
+		p.rejectedPaste = p.draft.keyMode == keyPaste
+		text := prov.Label + " rejected the key"
+		if d := SafeLine(m.check.Detail); d != "" {
+			text += " (" + d + ")"
+		}
+		p.setResult(saveResult{tone: connection.ToneDanger, text: text + ". Not saved.", action: "Paste again"})
+	case errors.Is(m.err, config.ErrConfigChanged):
+		p.setResult(saveResult{tone: connection.ToneDanger, text: "config.yaml changed on disk since this page loaded.", action: "Reload"})
+	case m.err != nil:
+		res := saveResult{tone: connection.ToneDanger, text: "config.yaml wasn't saved: " + strings.TrimRight(p.loadErrorText(m.err, ""), ".") + "."}
+		if m.backup != "" {
+			res.note = "Backup: " + p.pathDisplay(m.backup)
+		}
+		p.setResult(res)
+	default:
+		return tea.Batch(cmd, p.applySaved(m))
+	}
+	return cmd
+}
+
+func (p *ConnectionPage) applySaved(m connSaveMsg) tea.Cmd {
+	p.cfg, p.hash, p.problems, p.loadErr = m.cfg, m.hash, nil, ""
+	p.orig = p.draftFromConfig(m.cfg)
+	p.draft = p.orig
+	p.editing = false
+	p.closeList()
+	p.bumpKey()
+	res := savedResult(m.check)
+	if m.backup != "" {
+		res.note = "Backup: " + p.pathDisplay(m.backup)
+		if !*p.rewriteNoted {
+			res.note, *p.rewriteNoted = "Rewrites config.yaml; comments aren't kept. "+res.note, true
+		}
+	}
+	p.setResult(res)
+	saved := ConnectionSavedMsg{Config: m.cfg, BackupPath: m.backup, Check: m.check}
+	return tea.Batch(p.checkFileCmd(), func() tea.Msg { return saved })
+}
+
+func savedResult(c connection.CheckResult) saveResult {
+	detail := SafeLine(c.Detail)
+	switch c.State {
+	case connection.KeyWorks, connection.Working:
+		return saveResult{saved: true, tone: connection.ToneOK, text: "Saved. Chat is ready.", goChat: true}
+	case connection.Unreachable:
+		return saveResult{saved: true, tone: connection.ToneWarn, text: "Saved, not checked. Couldn't reach " + strings.TrimRight(detail, ".") + ".", action: "Check again"}
+	}
+	text := "Saved, not checked."
+	if detail != "" {
+		text = "Saved, not checked (" + detail + ")."
+	}
+	return saveResult{saved: true, tone: connection.ToneWarn, text: text, goChat: true}
+}
+
+func (p *ConnectionPage) pathDisplay(path string) string {
+	return SafeLine(shortenHomePath(p.opts.HomeDir, path))
+}
+
+func (p *ConnectionPage) setResult(r saveResult) {
+	p.result = r
+	if r.action != "Paste again" || p.mode != modeKey {
+		p.mode = modeEdit
+		p.focus = rowSave
+		if r.action != "" {
+			p.focus = rowAction
+		}
+	}
+}
+
+func (p *ConnectionPage) applied(cause string) {
+	if !p.result.saved || cause == "" {
+		return
+	}
+	p.result = saveResult{saved: true, tone: connection.ToneDanger, text: "Saved, but Chat can't connect: " + strings.TrimRight(cause, ".") + ".", note: p.result.note}
+	if p.focus == rowAction {
+		p.focus = rowSave
+	}
+}
+
+func (p *ConnectionPage) recheck() tea.Cmd {
+	if p.cfg == nil {
+		return nil
+	}
+	cfg, conn := p.cfg, p.cfg.Connections[p.connID]
+	prov := providerOf(conn.Provider)
+	p.checkGen = connGen.Add(1)
+	p.result = saveResult{saved: true, tone: connection.ToneMuted, text: "Checking the key…"}
+	p.focus = rowSave
+	gen, ctx, check := p.checkGen, p.ctx, p.check
+	return func() tea.Msg {
+		key := ""
+		if !conn.APIKey.IsZero() {
+			v, err := cfg.SecretResolver().Resolve(ctx, conn.APIKey)
+			if err != nil {
+				return connRecheckMsg{gen, connection.CheckResult{State: connection.SavedNotChecked, Detail: "couldn't read the key"}}
+			}
+			key = v
+		}
+		return connRecheckMsg{gen, check(ctx, prov, conn.BaseURL, key)}
+	}
+}
+
+func (p *ConnectionPage) applyRecheck(res connection.CheckResult) tea.Cmd {
+	note := p.result.note
+	switch res.State {
+	case connection.KeyWorks:
+		text := "Key works"
+		if n := len(res.Models); n > 0 {
+			text = fmt.Sprintf("Key works · %d models available", n)
+		}
+		p.setResult(saveResult{saved: true, tone: connection.ToneOK, text: text, goChat: true})
+	case connection.Rejected:
+		text := p.provider().Label + " rejected the key"
+		if d := SafeLine(res.Detail); d != "" {
+			text += " (" + d + ")"
+		}
+		p.setResult(saveResult{tone: connection.ToneDanger, text: text + ".", action: "Paste again"})
+	default:
+		p.setResult(savedResult(res))
+	}
+	p.result.note = note
+	return func() tea.Msg { return ConnectionStateMsg{State: res.State} }
+}
+
+func (p *ConnectionPage) activateAction() tea.Cmd {
+	switch p.result.action {
+	case "Paste again":
+		p.result, p.rejectedPaste = saveResult{}, false
+		p.zeroPasted()
+		if !p.hasKeyRow() {
+			return nil
+		}
+		p.mode = modeKey
+		p.keySel = max(0, slices.Index(p.keyOptions(), keyPaste))
+		if p.draft.keyMode != keyPaste {
+			return p.setKeyMode(keyPaste)
+		}
+		p.bumpKey()
+	case "Check again":
+		return p.recheck()
+	case "Reload":
+		return p.Load()
+	}
+	return nil
+}
+
+func (p *ConnectionPage) resultMark(tone connection.Tone) string {
+	if p.theme.Plain {
+		return map[connection.Tone]string{connection.ToneOK: "ok: ", connection.ToneWarn: "warning: ", connection.ToneDanger: "error: "}[tone]
+	}
+	switch tone {
+	case connection.ToneOK:
+		return p.theme.OK.Render("✓") + " "
+	case connection.ToneWarn:
+		return p.theme.Warn.Render("▲") + " "
+	case connection.ToneDanger:
+		return p.theme.Err.Render("✗") + " "
+	}
+	return ""
+}
+
+func (p *ConnectionPage) resultLines() (mark, text, action string) {
+	if p.saving {
+		return "", p.theme.Muted.Render("Checking the key and saving…"), ""
+	}
+	r := p.result
+	if r.text == "" {
+		return "", "", ""
+	}
+	switch {
+	case r.goChat:
+		action = p.theme.Accent.Render("1") + " " + p.theme.Body.Render("Go to chat")
+	case r.action != "":
+		action = p.markInline(p.mode == modeEdit && p.focus == rowAction) + p.theme.Accent.Render(r.action)
+	}
+	return p.resultMark(r.tone), p.resultStyle().Render(r.text), action
+}
+
+func (p *ConnectionPage) buttonRows(line, right string, w int) []string {
+	mark, text, action := p.resultLines()
+	if text == "" {
+		return withRight(line, right, "    ", w)
+	}
+	inline := line + "   " + mark + text
+	if action != "" {
+		inline += "   " + action
+	}
+	var rows []string
+	if right == "" && ansi.StringWidth(inline)+2 <= w {
+		rows = []string{inline}
+	} else {
+		rows = withRight(line, right, "    ", w)
+		markW := ansi.StringWidth(mark)
+		cont := "    " + strings.Repeat(" ", markW)
+		for i, l := range wrapPlain(ansi.Strip(text), max(8, w-2-len(cont))) {
+			if i == 0 {
+				rows = append(rows, "    "+mark+p.resultStyle().Render(l))
+			} else {
+				rows = append(rows, cont+p.resultStyle().Render(l))
+			}
+		}
+		if action != "" {
+			if last := rows[len(rows)-1]; ansi.StringWidth(last)+3+ansi.StringWidth(action)+2 <= w {
+				rows[len(rows)-1] = last + "   " + action
+			} else {
+				rows = append(rows, cont+action)
+			}
+		}
+	}
+	if p.result.note != "" && !p.saving {
+		rows = append(rows, wrapRows("    ", p.theme.Muted, p.result.note, w-2)...)
+	}
+	return rows
+}
+
+func (p *ConnectionPage) resultStyle() lipgloss.Style {
+	switch {
+	case p.saving || p.result.tone == connection.ToneMuted:
+		return p.theme.Muted
+	case p.result.tone == connection.ToneDanger:
+		return p.theme.Err
+	}
+	return p.theme.Body
+}

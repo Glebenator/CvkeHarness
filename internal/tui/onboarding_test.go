@@ -187,9 +187,6 @@ func TestOnboardingHappyPathEndToEnd(t *testing.T) {
 	if err := loaded.CheckReady(); err != nil {
 		t.Fatalf("CheckReady failed: %v", err)
 	}
-	if s.ActiveView() != tui.ViewChat || strings.Contains(s.View(), "Setup · Step") || strings.Contains(s.View(), "doctor found") {
-		t.Fatalf("expected to land in Chat view after clean doctor; got:\n%s", s.View())
-	}
 }
 
 func TestOnboardingDoctorReportsUnsetEnvKey(t *testing.T) {

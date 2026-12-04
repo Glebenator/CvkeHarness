@@ -1,4 +1,4 @@
-[localhost · env unverified] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+[localhost · env unverified] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable] Not set up
 [1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
 
  Type a request and press Enter. Reads run immediately in the sandbox; anything that changes the

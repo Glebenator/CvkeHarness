@@ -1,8 +1,9 @@
-// Tests TUI startup, onboarding, session rendering, and scheduler error reporting.
+// Tests TUI startup states, session rendering, and scheduler error reporting.
 
 package cmd
 
 import (
+	"context"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/tui"
 	"github.com/glebenator/cvkeharness/state"
@@ -27,38 +30,89 @@ func TestTUIRefusesNonTerminal(t *testing.T) {
 	}
 }
 
-func TestTUINoConfigStartsOnboarding(t *testing.T) {
-	_, cfgDir := setupCmdHome(t)
+func captureStartupShell(t *testing.T) *tui.Shell {
+	t.Helper()
 	t.Setenv("NO_COLOR", "1")
-	prevTTY := tuiIsTerminal
-	prevRun := runTUIProgram
+	prevTTY, prevRun := tuiIsTerminal, runTUIProgram
+	t.Cleanup(func() { tuiIsTerminal, runTUIProgram = prevTTY, prevRun })
 	tuiIsTerminal = func(any) bool { return true }
-	var capturedFrame string
+	var shell *tui.Shell
 	runTUIProgram = func(m tea.Model, _ io.Reader, _ io.Writer) error {
-		shell, ok := m.(*tui.Shell)
+		s, ok := m.(*tui.Shell)
 		if !ok {
 			t.Fatalf("model type = %T, want *tui.Shell", m)
 		}
-		shell.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-		capturedFrame = shell.View()
+		s.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		shell = s
 		return nil
 	}
-	t.Cleanup(func() {
-		tuiIsTerminal = prevTTY
-		runTUIProgram = prevRun
-	})
-
 	code, _, stderr := runWithStdin(t, "", "tui")
 	if code != 0 {
-		t.Fatalf("tui without config exited %d, stderr: %s", code, stderr)
+		t.Fatalf("tui exited %d, stderr: %s", code, stderr)
 	}
-	for _, want := range []string{"Setup · Step 1 of 5", "Choose your model provider"} {
-		if !strings.Contains(capturedFrame, want) {
-			t.Fatalf("expected onboarding frame containing %q:\n%s", want, capturedFrame)
+	if shell == nil {
+		t.Fatal("the TUI program never started")
+	}
+	return shell
+}
+
+func TestTUINoConfigOpensNotConnectedChat(t *testing.T) {
+	_, cfgDir := setupCmdHome(t)
+	shell := captureStartupShell(t)
+	frame := shell.View()
+	for _, want := range []string{"Not connected", "Connect a model to start chatting.", "Connect a model first", "Not set up"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("startup frame lacks %q:\n%s", want, frame)
 		}
 	}
+	if strings.Contains(frame, "wizard") || shell.Chat().Block().Kind != tui.ChatNotConnected {
+		t.Fatalf("startup block = %+v:\n%s", shell.Chat().Block(), frame)
+	}
 	if _, err := os.Stat(cfgDir); !os.IsNotExist(err) {
-		t.Fatalf("onboarding wrote to %s before confirmation (stat err = %v)", cfgDir, err)
+		t.Fatalf("startup wrote to %s (stat err = %v)", cfgDir, err)
+	}
+}
+
+func TestTUIBrokenConfigOpensChat(t *testing.T) {
+	_, cfgDir := setupCmdHome(t)
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, config.FileName), []byte("version: 2\nconnections:\n  a:\n    provider: anthropic\nmodels:\n  primary:\n    connection: a\n    model: m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shell := captureStartupShell(t)
+	frame := shell.View()
+	if b := shell.Chat().Block(); b.Kind != tui.ChatBroken || !strings.Contains(b.Cause, "API key") || strings.Contains(b.Cause, "connections.") {
+		t.Fatalf("startup block = %+v", b)
+	}
+	for _, want := range []string{"Can't connect: API key", "Fix connection", "Fix the connection to send", "error: Can't connect"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("startup frame lacks %q:\n%s", want, frame)
+		}
+	}
+}
+
+func TestStartupForeignDBDoesNotExit(t *testing.T) {
+	srv := httptest.NewServer(&fakeChat{})
+	t.Cleanup(srv.Close)
+	setupRunHome(t, srv, "")
+	foreign := &state.ForeignDatabaseError{Path: "/tmp/old-state.db"}
+	prevOpen := openTUISessionForConfig
+	t.Cleanup(func() { openTUISessionForConfig = prevOpen })
+	openTUISessionForConfig = func(context.Context, *config.Config, tuiOptions, agent.Observer, approval.Broker) (*session, tui.StatusInfo, error) {
+		return nil, tui.StatusInfo{}, foreign
+	}
+	shell := captureStartupShell(t)
+	if b := shell.Chat().Block(); b.Kind != tui.ChatBroken || !strings.Contains(b.Cause, "was not created by CvkeHarness v2") {
+		t.Fatalf("startup block = %+v", b)
+	}
+	if frame := shell.View(); !strings.Contains(frame, "Can't connect:") || !strings.Contains(frame, "old-state.db") {
+		t.Fatalf("chat frame:\n%s", frame)
+	}
+	shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	if frame := shell.View(); !strings.Contains(frame, "was not created by CvkeHarness v2") {
+		t.Fatalf("Jobs frame lacks the foreign database cause:\n%s", frame)
 	}
 }
 
@@ -91,7 +145,7 @@ func TestTUISessionWiringAndRender(t *testing.T) {
 		if !ok {
 			t.Fatalf("model type = %T, want *tui.Shell", m)
 		}
-		shell.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		shell.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 		capturedFrame, capturedStatus = shell.View(), shell.Status()
 		return nil
 	}
@@ -123,13 +177,13 @@ func TestTUISessionWiringAndRender(t *testing.T) {
 
 func TestTUIReportsSchedulerStartupFailure(t *testing.T) {
 	for _, configured := range []bool{false, true} {
-		name := "onboarding"
+		name := "not_connected"
 		if configured {
 			name = "configured"
 		}
 		t.Run(name, func(t *testing.T) {
 			var dir string
-			wantChat := "Choose your model provider"
+			wantChat := "Not connected"
 			if configured {
 				srv := httptest.NewServer(&fakeChat{})
 				t.Cleanup(srv.Close)

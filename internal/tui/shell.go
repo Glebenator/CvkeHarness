@@ -16,6 +16,7 @@ import (
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/connection"
 	"github.com/glebenator/cvkeharness/provider"
 )
 
@@ -35,8 +36,8 @@ type Options struct {
 	InputGuard      time.Duration
 	FormatError     func(error) string
 	OnTurnEnd       func() []string
-	NewOnboarding   func(Theme) *OnboardingView
 	OnConfigReady   func(*config.Config) (TurnRunner, StatusInfo, []string, error)
+	StartupBlock    ChatBlock
 }
 
 type Shell struct {
@@ -53,12 +54,10 @@ type Shell struct {
 	viewOrder           []ViewID
 	activeView          ViewID
 	chat                *ChatView
-	onboardingReturn    ViewID
 	modals              []Modal
 	width, height       int
 	running, cancelling bool
 	turnCancel          context.CancelFunc
-	sessionBlocked      string
 }
 
 func New(opts Options) *Shell {
@@ -109,6 +108,17 @@ func New(opts Options) *Shell {
 	}
 	for _, v := range opts.Views {
 		s.SetView(v)
+	}
+	s.chat.SetBlock(opts.StartupBlock)
+	switch opts.StartupBlock.Kind {
+	case ChatNotConnected:
+		s.status.Conn = connection.NotSetUp
+	case ChatBroken:
+		s.status.Conn = connection.Broken
+	default:
+		if s.status.Conn == connection.NotSetUp && opts.Runner != nil {
+			s.status.Conn = connection.SavedNotChecked
+		}
 	}
 	return s
 }
@@ -168,15 +178,21 @@ func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
 		kept = append(kept, m)
 	}
 	s.modals = kept
+	prevConn := s.status.Conn
 	runner, st, notices, err := s.opts.OnConfigReady(cfg)
 	if err != nil {
 		s.opts.Runner = nil
-		s.sessionBlocked = SafeLine(err.Error())
 		s.status.Profile, s.status.PolicyHash, s.status.Blocked = "", "", true
-		s.chat.AppendError("Chat is blocked: " + s.sessionBlocked + ". " + sessionBlockedFix)
+		s.status.Conn = connection.Broken
+		s.chat.SetBlock(ChatBlock{Kind: ChatBroken, Cause: ConnectionCause(err)})
 		return nil
 	}
-	s.opts.Runner, s.status, s.sessionBlocked = runner, st, ""
+	s.opts.Runner, s.status = runner, st
+	s.status.Conn = prevConn
+	if prevConn == connection.NotSetUp || prevConn == connection.Broken {
+		s.status.Conn = connection.SavedNotChecked
+	}
+	s.chat.SetBlock(ChatBlock{})
 	for _, n := range notices {
 		s.chat.AppendNotice(n)
 	}
@@ -186,9 +202,38 @@ func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
 	return func() tea.Msg { return SessionChangedMsg{} }
 }
 
-const sessionBlockedFix = "After fixing it, run the setup wizard (Config, w) or restart cvkeharness tui."
-
 type SessionChangedMsg struct{}
+
+func (s *Shell) applySavedConnection(m ConnectionSavedMsg) tea.Cmd {
+	var cmds []tea.Cmd
+	switch {
+	case m.Config == nil:
+	case s.opts.OnConfigReady != nil:
+		cmds = append(cmds, s.rebuildSession(m.Config, ""))
+	default:
+		if pol, err := m.Config.EffectiveSecurity(); err == nil {
+			s.status.Profile = pol.Profile
+		}
+		if !m.Config.Models.Primary.IsZero() {
+			s.status.Model = m.Config.Models.Primary.Model
+		}
+		s.chat.SetBlock(ChatBlock{})
+	}
+	cause := ""
+	if b := s.chat.Block(); b.Kind == ChatBroken {
+		cause = b.Cause
+	} else {
+		s.status.Conn = m.Check.State
+		if m.Check.State == connection.NotSetUp {
+			s.status.Conn = connection.SavedNotChecked
+		}
+	}
+	if cv, ok := s.views[ViewConfig].(*ConfigView); ok {
+		cv.connectionApplied(cause)
+		cmds = append(cmds, cv.RefreshCmd(false))
+	}
+	return tea.Batch(cmds...)
+}
 
 func (s *Shell) PopModal() {
 	if len(s.modals) > 0 {
@@ -247,53 +292,21 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return s, nil
 	case SwitchViewMsg:
 		return s, s.switchView(m.ID)
-	case OpenOnboardingMsg:
-		if reason := s.busyReason(); reason != "" {
-			s.chat.AppendNotice("The setup wizard cannot open now: " + reason + ".")
-			return s, nil
-		}
-		var ov *OnboardingView
-		if s.opts.NewOnboarding != nil {
-			ov = s.opts.NewOnboarding(s.theme)
-		} else {
-			ov = NewOnboardingView(OnboardingOptions{Theme: s.theme, Context: s.opts.TurnContext, Now: s.nowFn})
-		}
-		s.onboardingReturn = s.activeView
-		s.views[ViewChat] = ov
-		return s, s.switchView(ViewChat)
-	case OnboardingCompletedMsg:
-		s.views[ViewChat] = s.chat
-		s.onboardingReturn = ""
-		if m.BackupPath != "" {
-			s.chat.AppendNotice("Backed up previous config to " + SafeLine(m.BackupPath))
-		}
-		var cmds []tea.Cmd
-		if s.opts.OnConfigReady != nil && m.Config != nil {
-			cmds = append(cmds, s.rebuildSession(m.Config, ""))
-		} else if m.Config != nil {
-			if pol, err := m.Config.EffectiveSecurity(); err == nil {
-				s.status.Profile = pol.Profile
-			}
-			if !m.Config.Models.Primary.IsZero() {
-				s.status.Model = m.Config.Models.Primary.Model
-			}
-		}
-		if cmd := s.switchView(ViewChat); cmd != nil {
+	case OpenConnectionMsg:
+		cmds := []tea.Cmd{s.switchView(ViewConfig)}
+		if v := s.views[ViewConfig]; v != nil {
+			nv, cmd := v.Update(m)
+			s.SetView(nv)
 			cmds = append(cmds, cmd)
 		}
-		if cv, ok := s.views[ViewConfig].(*ConfigView); ok {
-			cmds = append(cmds, cv.RefreshCmd(false))
-		}
 		return s, tea.Batch(cmds...)
-	case OnboardingCancelledMsg:
-		s.views[ViewChat] = s.chat
-		dest := s.onboardingReturn
-		s.onboardingReturn = ""
-		if dest == "" || dest == ViewChat {
-			s.chat.AppendNotice("Setup cancelled — press 4 for Config or run `cvkeharness config init`.")
-			dest = ViewChat
+	case ConnectionSavedMsg:
+		return s, s.applySavedConnection(m)
+	case ConnectionStateMsg:
+		if s.chat.Block().Kind != ChatBroken {
+			s.status.Conn = m.State
 		}
-		return s, s.switchView(dest)
+		return s, nil
 	case ConfigReloadedMsg:
 		var cmds []tea.Cmd
 		if s.opts.OnConfigReady != nil && m.Config != nil {
@@ -409,6 +422,10 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 	switch ks {
 	case "1", "2", "3", "4":
 		return true, s.switchView(s.viewOrder[int(ks[0]-'1')])
+	case "c":
+		if cv, ok := active.(*ConfigView); s.activeView != ViewChat && !(ok && cv.conn != nil) {
+			return true, openConnectionCmd
+		}
 	case "?":
 		s.PushModal(NewHelpModal(s.theme))
 		return true, nil
@@ -425,11 +442,10 @@ func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
 	if s.running {
 		return s, nil
 	}
-	s.chat.AppendUser(prompt)
-	if s.sessionBlocked != "" {
-		s.chat.AppendError("Chat is blocked (see above). " + sessionBlockedFix)
+	if s.chat.Block().Kind != ChatReady {
 		return s, nil
 	}
+	s.chat.AppendUser(prompt)
 	if s.opts.Runner == nil {
 		s.chat.AppendNotice("No agent session connected.")
 		return s, nil
@@ -585,6 +601,9 @@ func (s *Shell) handleTurnFinished(m TurnFinishedMsg) (tea.Model, tea.Cmd) {
 		s.status.Taint = s.opts.Runner.Taint()
 	}
 	focusCmd := s.chat.SetRunning(false, false)
+	if m.Err == nil && s.chat.Block().Kind == ChatReady {
+		s.status.Conn = connection.Working
+	}
 	if m.Err != nil {
 		switch {
 		case errors.Is(m.Err, context.Canceled):

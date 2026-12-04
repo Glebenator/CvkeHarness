@@ -1,4 +1,4 @@
-[prod-db-01 · PROD] [extra_strict]
+[prod-db-01 · PROD] [extra_strict] Not set up
 [SANDBOX: UNCONFINED] [TAINTED (2): web_fetch:status.examp…]
 [1 Chat] · 2 Approvals · 3 Jobs · 4 Config             gpt-5
  ! Sandbox unavailable (UNCONFINED): Landlock unavailable;

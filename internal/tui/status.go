@@ -11,6 +11,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/connection"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
@@ -24,6 +25,7 @@ type StatusInfo struct {
 	PolicyHash  string
 	Blocked     bool
 	Model       string
+	Conn        connection.State
 }
 
 type styledBadge struct {
@@ -38,12 +40,14 @@ func RenderStatusBar(info StatusInfo, theme Theme, width int) string {
 	if width <= 0 {
 		return ""
 	}
+	conn := connBadge(info.Conn, theme)
 	for _, compact := range []bool{false, true} {
 		badges := []styledBadge{
 			targetBadge(info.Target, theme, compact, max(16, width/3)),
 			sandboxBadge(info.Sandbox, theme, compact),
 			taintBadge(info.Taint, theme, compact, max(18, width/3)),
 			profileBadge(info, theme, compact),
+			conn,
 		}
 		total := max(0, len(badges)-1)
 		for _, b := range badges {
@@ -57,10 +61,29 @@ func RenderStatusBar(info StatusInfo, theme Theme, width int) string {
 			return clampFrame(strings.Join(parts, " "), width)
 		}
 	}
-	line1 := ansi.Truncate(targetBadge(info.Target, theme, true, max(12, width-18)).render()+" "+profileBadge(info, theme, true).render(), width, "")
+	prof := profileBadge(info, theme, true)
+	target := targetBadge(info.Target, theme, true, max(12, width-prof.width()-conn.width()-2))
+	line1 := ansi.Truncate(target.render()+" "+prof.render()+" "+conn.render(), width, "")
 	sbx := sandboxBadge(info.Sandbox, theme, true)
 	line2 := ansi.Truncate(sbx.render()+" "+taintBadge(info.Taint, theme, true, max(14, width-sbx.width()-1)).render(), width, "")
 	return clampFrame(line1+"\n"+line2, width)
+}
+
+func connBadge(st connection.State, theme Theme) styledBadge {
+	label := st.Label()
+	if theme.Plain {
+		prefix := map[connection.Tone]string{connection.ToneOK: "ok: ", connection.ToneWarn: "warning: ", connection.ToneDanger: "error: "}[st.Tone()]
+		return styledBadge{text: prefix + label, style: theme.Body}
+	}
+	switch st.Tone() {
+	case connection.ToneOK:
+		return styledBadge{text: "● " + label, style: theme.OK}
+	case connection.ToneWarn:
+		return styledBadge{text: "● " + label, style: theme.Warn}
+	case connection.ToneDanger:
+		return styledBadge{text: "● " + label, style: theme.Err}
+	}
+	return styledBadge{text: "○ " + label, style: theme.Muted}
 }
 
 func targetBadge(t approval.Target, theme Theme, compact bool, maxWidth int) styledBadge {

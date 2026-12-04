@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
@@ -18,6 +19,26 @@ import (
 )
 
 const emptyStatePrompt = "Type a request and press Enter. Reads run immediately in the sandbox; anything that changes the system asks you first."
+
+const (
+	readyPlaceholder        = "Ask something… (Enter to send, Ctrl+J for newline)"
+	notConnectedPlaceholder = "Connect a model first"
+	brokenPlaceholder       = "Fix the connection to send"
+	notConnectedText        = "Connect a model to start chatting. Setup checks the key before saving."
+)
+
+type ChatBlockKind int
+
+const (
+	ChatReady ChatBlockKind = iota
+	ChatNotConnected
+	ChatBroken
+)
+
+type ChatBlock struct {
+	Kind  ChatBlockKind
+	Cause string
+}
 
 type itemKind int
 
@@ -66,6 +87,7 @@ type ChatView struct {
 	toolLineRange                    map[int][2]int
 	approvalIdx                      map[string]int
 	cachedLines                      []string
+	block                            ChatBlock
 }
 
 func NewChatView(theme Theme) *ChatView {
@@ -77,7 +99,7 @@ func NewChatView(theme Theme) *ChatView {
 		}
 		return "  "
 	})
-	ta.Placeholder = "Ask something… (Enter to send, Ctrl+J for newline)"
+	ta.Placeholder = readyPlaceholder
 	ta.SetHeight(2)
 	base := theme.Renderer.NewStyle()
 	if theme.Plain {
@@ -124,12 +146,34 @@ func (c *ChatView) SetRunning(running, cancelling bool) tea.Cmd {
 		return c.spin.Tick
 	}
 	c.activeToolIdx = -1
-	c.input.Placeholder = "Ask something… (Enter to send, Ctrl+J for newline)"
+	c.input.Placeholder = c.idlePlaceholder()
 	if !c.transcriptFocus {
 		return c.input.Focus()
 	}
 	return nil
 }
+
+func (c *ChatView) Block() ChatBlock { return c.block }
+
+func (c *ChatView) SetBlock(b ChatBlock) {
+	b.Cause = SafeLine(strings.TrimSpace(b.Cause))
+	c.block, c.dirty = b, true
+	if !c.running {
+		c.input.Placeholder = c.idlePlaceholder()
+	}
+}
+
+func (c *ChatView) idlePlaceholder() string {
+	switch c.block.Kind {
+	case ChatNotConnected:
+		return notConnectedPlaceholder
+	case ChatBroken:
+		return brokenPlaceholder
+	}
+	return readyPlaceholder
+}
+
+func openConnectionCmd() tea.Msg { return OpenConnectionMsg{} }
 
 func (c *ChatView) AppendUser(text string)   { c.push(itemUser, SafeText(text)) }
 func (c *ChatView) AppendNotice(text string) { c.pushTrimmed(itemNotice, text) }
@@ -272,6 +316,12 @@ func (c *ChatView) Hints() []KeyHint {
 	if c.transcriptFocus {
 		return []KeyHint{{Key: "j/k", Label: "scroll"}, {Key: "[/]", Label: "tools"}, {Key: "Enter/e", Label: "expand"}, {Key: "G", Label: "bottom"}, {Key: "i/Esc", Label: "type"}}
 	}
+	switch c.block.Kind {
+	case ChatNotConnected:
+		return []KeyHint{{Key: "Enter", Label: "Connect a model"}, {Key: "Tab", Label: "Next tab"}, {Key: "F1", Label: "Help"}}
+	case ChatBroken:
+		return []KeyHint{{Key: "Enter", Label: "Fix connection"}, {Key: "PgUp/Dn", Label: "Scroll"}, {Key: "Tab", Label: "Next tab"}, {Key: "F1", Label: "Help"}}
+	}
 	return []KeyHint{{Key: "Enter", Label: "send"}, {Key: "Ctrl+J", Label: "newline"}, {Key: "PgUp/Dn", Label: "scroll"}, {Key: "Ctrl+P/N", Label: "tools"}, {Key: "Ctrl+E", Label: "expand"}, {Key: "F1", Label: "help"}}
 }
 
@@ -370,7 +420,15 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 		return c, nil
 	case "enter":
 		raw := strings.TrimSpace(c.input.Value())
+		blocked := c.block.Kind != ChatReady
+		if raw == "/connect" || (raw == "" && blocked) {
+			c.input.Reset()
+			return c, openConnectionCmd
+		}
 		if raw == "" {
+			return c, nil
+		}
+		if blocked && raw != "/exit" && raw != "/quit" && raw != "/clear" {
 			return c, nil
 		}
 		c.input.Reset()
@@ -447,7 +505,7 @@ func (c *ChatView) viewportHeight() int {
 	if c.height < 12 {
 		compH = 3
 	}
-	h := c.height - compH
+	h := c.height - compH - len(c.bannerLines(c.width))
 	if c.running || c.hasNewOutput || c.transcriptFocus {
 		h--
 	}
@@ -461,6 +519,14 @@ func (c *ChatView) ensureLines() {
 		return
 	}
 	c.toolLineRange = make(map[int][2]int)
+	if c.block.Kind == ChatNotConnected {
+		c.cachedLines, c.dirty, c.scrollOffset = c.notConnectedLines(), false, 0
+		return
+	}
+	if len(c.items) == 0 && c.block.Kind == ChatBroken {
+		c.cachedLines, c.dirty, c.scrollOffset = []string{""}, false, 0
+		return
+	}
 	if len(c.items) == 0 {
 		lines := []string{""}
 		for _, l := range wrapPlain(emptyStatePrompt, max(1, c.width-2)) {
@@ -528,6 +594,50 @@ func (c *ChatView) ensureLines() {
 	} else if c.scrollOffset > c.maxOffset() {
 		c.scrollOffset = c.maxOffset()
 	}
+}
+
+func (c *ChatView) notConnectedLines() []string {
+	var content []string
+	if !c.theme.Plain {
+		content = append(content, "    "+c.theme.Apricot.Render("◖ ◗"), "")
+	}
+	content = append(content, "    "+c.theme.Bold.Render("Not connected"))
+	content = append(content, wrapRows("    ", c.theme.Muted, notConnectedText, max(8, c.width-2))...)
+	button := c.theme.Accent.Reverse(true).Render(" Connect a model ")
+	if c.theme.Plain {
+		button = "[ Connect a model ]"
+	}
+	content = append(content, "", clampFrame("    "+button+"   "+c.theme.Accent.Render("Edit config.yaml instead"), c.width))
+	pad := min(4, max(0, (c.viewportHeight()-len(content))/3))
+	return append(make([]string, pad), content...)
+}
+
+func (c *ChatView) bannerLines(width int) []string {
+	if c.block.Kind != ChatBroken || width <= 0 {
+		return nil
+	}
+	mark, action := c.theme.ErrBold.Render("✗")+" ", c.theme.Accent.Render("Fix connection")
+	if c.theme.Plain {
+		mark = "error: "
+	}
+	markW, actionW := ansi.StringWidth(mark), ansi.StringWidth(action)
+	text := "Can't connect: " + fallback(c.block.Cause, "the saved connection doesn't work")
+	lines := wrapPlain(text, max(8, width-2-markW))
+	out := make([]string, 0, len(lines)+2)
+	for i, l := range lines {
+		prefix := strings.Repeat(" ", markW)
+		if i == 0 {
+			prefix = mark
+		}
+		out = append(out, " "+prefix+c.theme.Err.Render(l))
+	}
+	last := out[len(out)-1]
+	if ansi.StringWidth(last)+3+actionW <= width {
+		out[len(out)-1] = last + "   " + action
+	} else {
+		out = append(out, " "+strings.Repeat(" ", markW)+action)
+	}
+	return append(out, "")
 }
 
 func (c *ChatView) renderToolLines(t *toolRecord, selected bool, width int) []string {
@@ -670,7 +780,11 @@ func (c *ChatView) View(width, height int) string {
 	for len(visible) < vh {
 		visible = append(visible, "")
 	}
-	sections := []string{strings.Join(visible, "\n")}
+	var sections []string
+	if banner := c.bannerLines(width); len(banner) > 0 {
+		sections = append(sections, strings.Join(banner, "\n"))
+	}
+	sections = append(sections, strings.Join(visible, "\n"))
 	if c.running || c.hasNewOutput || c.transcriptFocus {
 		sections = append(sections, c.renderStatusRow(width))
 	}
@@ -682,7 +796,7 @@ func (c *ChatView) View(width, height int) string {
 	c.input.SetWidth(innerW)
 	c.input.SetHeight(compH)
 	border := c.theme.InputBorder
-	if !c.running && !c.transcriptFocus {
+	if !c.running && !c.transcriptFocus && c.block.Kind == ChatReady {
 		border = c.theme.InputBorderActive
 	}
 	sections = append(sections, border.Width(innerW).Render(c.input.View()))

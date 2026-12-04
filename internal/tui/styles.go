@@ -16,7 +16,7 @@ type Theme struct {
 	Renderer *lipgloss.Renderer
 
 	Body, Bold, Muted, Subtle, Accent, AccentUL, OK, Warn, WarnBold, Err, ErrBold   lipgloss.Style
-	BadgeAlert, BadgeTainted, Selected                                              lipgloss.Style
+	BadgeAlert, BadgeTainted, Selected, Apricot                                     lipgloss.Style
 	InputBorder, InputBorderActive, ModalBorder, Tier1ModalBorder, Tier2ModalBorder lipgloss.Style
 }
 
@@ -43,7 +43,7 @@ func NewTheme(plain bool, r *lipgloss.Renderer) Theme {
 		return Theme{
 			Plain: true, Renderer: r,
 			Body: p, Bold: p, Muted: p, Subtle: p, Accent: p, AccentUL: p, OK: p, Warn: p, WarnBold: p, Err: p, ErrBold: p,
-			BadgeAlert: p, BadgeTainted: p, Selected: p,
+			BadgeAlert: p, BadgeTainted: p, Selected: p, Apricot: p,
 			InputBorder: b, InputBorderActive: b, ModalBorder: b.Padding(1, 2),
 			Tier1ModalBorder: b.Padding(0, 1),
 			Tier2ModalBorder: r.NewStyle().Border(lipgloss.DoubleBorder()).Padding(0, 1),
@@ -63,6 +63,7 @@ func NewTheme(plain bool, r *lipgloss.Renderer) Theme {
 	alertFg := lipgloss.AdaptiveColor{Light: "#ffffff", Dark: "#ffffff"}
 	taintBg := lipgloss.AdaptiveColor{Light: "#9a6700", Dark: "#d29922"}
 	taintFg := lipgloss.AdaptiveColor{Light: "#ffffff", Dark: "#161b22"}
+	apricot := lipgloss.AdaptiveColor{Light: "#d9661f", Dark: "#f5a578"}
 
 	return Theme{
 		Plain: false, Renderer: r,
@@ -80,6 +81,7 @@ func NewTheme(plain bool, r *lipgloss.Renderer) Theme {
 		BadgeAlert:        s().Foreground(alertFg).Background(alertBg).Bold(true),
 		BadgeTainted:      s().Foreground(taintFg).Background(taintBg).Bold(true),
 		Selected:          s().Background(selBg).Foreground(fg).Bold(true),
+		Apricot:           s().Foreground(apricot),
 		InputBorder:       s().Border(lipgloss.RoundedBorder()).BorderForeground(subtle),
 		InputBorderActive: s().Border(lipgloss.RoundedBorder()).BorderForeground(accent),
 		ModalBorder:       s().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2),

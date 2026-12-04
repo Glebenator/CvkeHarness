@@ -61,6 +61,7 @@ const (
 	rowFast
 	rowSave
 	rowDiscard
+	rowAction
 )
 
 type modelsState int
@@ -139,6 +140,12 @@ type ConnectionPage struct {
 	lookupEnv func(string) (string, bool)
 	check     func(context.Context, connection.Provider, string, string) connection.CheckResult
 	sandboxFn func() sandbox.Status
+	busy      func() string
+
+	rewriteNoted          *bool
+	saving, rejectedPaste bool
+	saveGen, checkGen     uint64
+	result                saveResult
 
 	mode                       connMode
 	loading, wantClose         bool
@@ -170,7 +177,7 @@ type ConnectionPage struct {
 func newConnectionPage(opts ConfigOptions, theme Theme) *ConnectionPage {
 	p := &ConnectionPage{
 		opts: opts, theme: theme, ctx: opts.Context, lookupEnv: opts.LookupEnv,
-		check: opts.Check, sandboxFn: opts.SandboxStatus, loading: true,
+		check: opts.Check, sandboxFn: opts.SandboxStatus, loading: true, rewriteNoted: new(bool),
 	}
 	if p.ctx == nil {
 		p.ctx = context.Background()
@@ -188,8 +195,8 @@ func newConnectionPage(opts ConfigOptions, theme Theme) *ConnectionPage {
 }
 
 func (p *ConnectionPage) Load() tea.Cmd {
-	p.loadGen = connGen.Add(1)
-	p.loading = true
+	p.loadGen, p.saveGen, p.checkGen = connGen.Add(1), connGen.Add(1), connGen.Add(1)
+	p.loading, p.saving, p.rejectedPaste, p.result = true, false, false, saveResult{}
 	gen, dir, lookup, sbFn := p.loadGen, configDirOf(p.opts), p.lookupEnv, p.sandboxFn
 	return func() tea.Msg {
 		hash, herr := config.FileHash(dir)
@@ -237,8 +244,14 @@ func (p *ConnectionPage) Hints() []KeyHint {
 		label = "Save changes"
 	case rowDiscard:
 		label = "Discard changes"
+	case rowAction:
+		label = p.result.action
 	}
-	return []KeyHint{{"↑↓", "Move"}, {"Enter", label}, {"Esc", "Back"}}
+	hints := []KeyHint{{"↑↓", "Move"}, {"Enter", label}}
+	if p.result.goChat {
+		hints = append(hints, KeyHint{"1", "Go to chat"})
+	}
+	return append(hints, KeyHint{"Esc", "Back"})
 }
 
 func (p *ConnectionPage) Update(msg tea.Msg) (*ConnectionPage, tea.Cmd) {
@@ -260,7 +273,19 @@ func (p *ConnectionPage) Update(msg tea.Msg) (*ConnectionPage, tea.Cmd) {
 		if m.gen == p.fileGen {
 			p.fileReason, p.fileChecked = m.reason, true
 		}
+	case connSaveMsg:
+		if m.gen == p.saveGen && p.saving {
+			p.saving = false
+			return p, p.applySave(m)
+		}
+	case connRecheckMsg:
+		if m.gen == p.checkGen {
+			return p, p.applyRecheck(m.res)
+		}
 	case tea.KeyMsg:
+		if p.saving {
+			return p, nil
+		}
 		if p.loading {
 			if m.Type == tea.KeyEsc {
 				p.wantClose = true
@@ -342,7 +367,7 @@ func (p *ConnectionPage) draftFromConfig(cfg *config.Config) draft {
 	case kind == config.SecretRefEnv:
 		d.keyMode, d.envVar = keyEnv, strings.TrimPrefix(ref, "env://")
 	case kind == config.SecretRefFile:
-		d.keyMode, d.filePath = keyFile, strings.TrimPrefix(ref, "file://")
+		d.keyMode, d.filePath = keyFile, refPath(conn.APIKey)
 	default:
 		d.keyMode, p.keepRef = keyKeep, SafeLine(conn.APIKey.SafeDisplay())
 	}
@@ -380,13 +405,6 @@ func (p *ConnectionPage) keyReady() bool {
 	return true
 }
 
-func (p *ConnectionPage) targetConnID() string {
-	if p.connID != "" && p.draft.providerID == p.orig.providerID {
-		return p.connID
-	}
-	return p.draft.providerID
-}
-
 func (p *ConnectionPage) keyFilePath() string {
 	return expandHome(operatorHome(p.opts.HomeDir), p.draft.filePath)
 }
@@ -403,6 +421,7 @@ func (p *ConnectionPage) zeroPasted() {
 
 func (p *ConnectionPage) discard() tea.Cmd {
 	p.zeroPasted()
+	p.result, p.rejectedPaste = saveResult{}, false
 	p.draft = p.orig
 	p.editing, p.note, p.errNote = false, "", ""
 	p.closeList()
@@ -645,13 +664,16 @@ func (p *ConnectionPage) focusables() []editRow {
 	if p.Dirty() {
 		rows = append(rows, rowDiscard)
 	}
+	if p.result.action != "" {
+		rows = append(rows, rowAction)
+	}
 	return rows
 }
 
 func (p *ConnectionPage) normFocus() editRow {
 	rows := p.focusables()
 	if !slices.Contains(rows, p.focus) {
-		if p.focus == rowDiscard {
+		if p.focus == rowDiscard || p.focus == rowAction {
 			p.focus = rowSave
 		} else {
 			p.focus = rowPrimary
@@ -676,6 +698,12 @@ func (p *ConnectionPage) keyEdit(ks string) tea.Cmd {
 
 func (p *ConnectionPage) activate(row editRow) tea.Cmd {
 	p.note, p.errNote = "", ""
+	if row == rowAction {
+		return p.activateAction()
+	}
+	if row != rowSave {
+		p.result = saveResult{}
+	}
 	switch row {
 	case rowProvider:
 		p.mode = modeProviders
@@ -692,11 +720,6 @@ func (p *ConnectionPage) activate(row editRow) tea.Cmd {
 	case rowDiscard:
 		return p.discard()
 	}
-	return nil
-}
-
-func (p *ConnectionPage) save() tea.Cmd {
-	p.errNote = p.draftProblem()
 	return nil
 }
 
@@ -924,10 +947,12 @@ func (p *ConnectionPage) keyKeyPage(k tea.KeyMsg, ks string) tea.Cmd {
 		p.editPasted(k)
 	case keyEnv:
 		if p.guarded(&p.draft.envVar, k, 64, fieldEnv) {
+			p.result = saveResult{}
 			p.bumpKey()
 		}
 	case keyFile:
 		if p.guarded(&p.draft.filePath, k, 1024, fieldFile) {
+			p.result = saveResult{}
 			p.bumpKey()
 			return p.checkFileCmd()
 		}
@@ -940,7 +965,7 @@ func (p *ConnectionPage) setKeyMode(m keyMode) tea.Cmd {
 		return nil
 	}
 	p.zeroPasted()
-	p.draft.keyMode, p.errNote = m, ""
+	p.draft.keyMode, p.errNote, p.result, p.rejectedPaste = m, "", saveResult{}, false
 	p.bumpKey()
 	return p.checkFileCmd()
 }
@@ -955,6 +980,10 @@ func (p *ConnectionPage) editPasted(k tea.KeyMsg) {
 	case tea.KeyCtrlU:
 		p.zeroPasted()
 	case tea.KeyRunes:
+		if p.rejectedPaste {
+			p.zeroPasted()
+			p.rejectedPaste = false
+		}
 		if p.draft.pasted == nil {
 			p.draft.pasted = make([]byte, 0, maxPastedKey)
 		}
@@ -970,7 +999,7 @@ func (p *ConnectionPage) editPasted(k tea.KeyMsg) {
 	default:
 		return
 	}
-	p.errNote = ""
+	p.errNote, p.result = "", saveResult{}
 	p.bumpKey()
 }
 
@@ -1057,6 +1086,9 @@ func (p *ConnectionPage) loadErrorText(err error, realDir string) string {
 	s := err.Error()
 	dir := configDirOf(p.opts)
 	dirDisp := shortenHomePath(p.opts.HomeDir, dir)
+	if realDir == "" {
+		realDir, _ = filepath.EvalSymlinks(dir)
+	}
 	for _, d := range []string{realDir, dir} {
 		if d == "" {
 			continue
@@ -1407,7 +1439,8 @@ func (p *ConnectionPage) viewKey(rows []string, w int) ([]string, int) {
 		rows = append(rows, withRight(left, right, indent, w)...)
 		rows = append(rows, below...)
 	}
-	rows = append(rows, "", "    "+p.btn(p.keyEnterLabel()))
+	rows = append(rows, "")
+	rows = append(rows, p.buttonRows("    "+p.btn(p.keyEnterLabel()), "", w)...)
 	rows = append(rows, p.noteRows(w)...)
 	return rows, focusLine
 }
@@ -1516,7 +1549,7 @@ func (p *ConnectionPage) viewEdit(rows []string, w, h int) ([]string, int) {
 	rows = append(rows, p.sandboxRows(w)...)
 
 	rows = append(rows, "")
-	if focus == rowSave || focus == rowDiscard {
+	if focus == rowSave || focus == rowDiscard || focus == rowAction {
 		focusLine = len(rows)
 	}
 	line := "  " + p.markInline(focus == rowSave) + p.btn("Save changes")
@@ -1525,11 +1558,11 @@ func (p *ConnectionPage) viewEdit(rows []string, w, h int) ([]string, int) {
 		line += "  " + p.markInline(focus == rowDiscard) + p.theme.Accent.Render("Discard changes")
 		right = p.status(connection.ToneWarn, "Unsaved changes")
 	}
-	rows = append(rows, withRight(line, right, "    ", w)...)
+	rows = append(rows, p.buttonRows(line, right, w)...)
 	if !p.listOpen {
 		rows = append(rows, p.noteRows(w)...)
 	}
-	if focus == rowSave || focus == rowDiscard {
+	if focus == rowSave || focus == rowDiscard || focus == rowAction {
 		focusLine = len(rows) - 1
 	}
 	return rows, focusLine

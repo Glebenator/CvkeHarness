@@ -1,4 +1,4 @@
-[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable]
+[web-01 · STAGING] [SBX: SEATBELT] [TAINT: CLEAN] [reasonable] ok: Working
 [1 Chat] · 2 Approvals · 3 Jobs · 4 Config                         claude-sonnet
  You
    Inspect service and clean root

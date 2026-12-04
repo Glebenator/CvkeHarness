@@ -107,6 +107,7 @@ type ConfigView struct {
 	scroll, lastHeight               int
 	busy                             func() string
 	conn                             *ConnectionPage
+	rewriteNoted                     bool
 }
 
 func (v *ConfigView) setBusyCheck(f func() string) { v.busy = f }
@@ -138,7 +139,7 @@ func (v *ConfigView) Hints() []KeyHint {
 	if v.conn != nil {
 		return v.conn.Hints()
 	}
-	return []KeyHint{{"r", "refresh"}, {"v", "verify secret helpers"}, {"p", "profile"}, {"w", "setup wizard"}, {"↑↓", "scroll"}, {"F1", "help"}}
+	return []KeyHint{{"c", "connection"}, {"r", "refresh"}, {"v", "verify secret helpers"}, {"p", "profile"}, {"↑↓", "scroll"}, {"F1", "help"}}
 }
 
 func (v *ConfigView) configDir() string { return configDirOf(v.opts) }
@@ -147,6 +148,12 @@ func (v *ConfigView) closeConnection() {
 	if v.conn != nil {
 		v.conn.zeroPasted()
 		v.conn = nil
+	}
+}
+
+func (v *ConfigView) connectionApplied(cause string) {
+	if v.conn != nil {
+		v.conn.applied(cause)
 	}
 }
 
@@ -191,11 +198,12 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 	}
 	switch m := msg.(type) {
 	case OpenConnectionMsg:
-		if v.conn != nil && v.conn.Dirty() {
+		if v.conn != nil && (v.conn.Dirty() || v.conn.saving) {
 			return v, nil
 		}
 		v.closeConnection()
 		v.conn = newConnectionPage(v.opts, v.theme)
+		v.conn.busy, v.conn.rewriteNoted = v.busyReason, &v.rewriteNoted
 		return v, v.conn.Load()
 	case ViewFocusedMsg:
 		if m.ID == ViewConfig {
@@ -236,8 +244,6 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 	case "v":
 		v.notice = "Verifying secret references (running configured exec:// and keychain:// helpers)…"
 		return v, v.RefreshCmd(true)
-	case "w":
-		return v, func() tea.Msg { return OpenOnboardingMsg{} }
 	case "c":
 		return v, func() tea.Msg { return OpenConnectionMsg{} }
 	case "p":
@@ -245,7 +251,7 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 			return v, nil
 		}
 		if v.cfg == nil {
-			v.notice = "No v2 config loaded yet — press w to run the setup wizard."
+			v.notice = "No config loaded yet. Press c to connect a model first."
 			return v, nil
 		}
 		if reason := v.busyReason(); reason != "" {
@@ -381,9 +387,9 @@ func (v *ConfigView) View(width, height int) string {
 	}
 	switch {
 	case v.cfgErr != "":
-		rows = append(rows, "   "+v.theme.Err.Render(clipDisplay("Config error: "+v.cfgErr+" — press w to run setup wizard", w-2)))
+		rows = append(rows, wrapRows("   ", v.theme.Err, "Config error: "+strings.TrimRight(v.cfgErr, ".")+". Press c to fix the connection.", w)...)
 	case v.cfg == nil:
-		rows = append(rows, "   "+v.theme.Warn.Render(clipDisplay("No configuration loaded yet. Press w to run the setup wizard.", w-2)))
+		rows = append(rows, "   "+v.theme.Warn.Render(clipDisplay("No config loaded yet. Press c to connect a model.", w-2)))
 	default:
 		rows = append(rows, v.renderSettings(w)...)
 	}
@@ -472,9 +478,15 @@ func operatorHome(home string) string {
 
 func shortenHomePath(home, p string) string {
 	home = operatorHome(home)
-	home = strings.TrimRight(home, `/\`)
-	if home != "" && strings.HasPrefix(p, home) && (len(p) == len(home) || p[len(home)] == '/' || p[len(home)] == '\\') {
-		return "~" + p[len(home):]
+	homes := []string{home}
+	if real, err := filepath.EvalSymlinks(home); err == nil && real != home {
+		homes = append(homes, real)
+	}
+	for _, h := range homes {
+		h = strings.TrimRight(h, `/\`)
+		if h != "" && strings.HasPrefix(p, h) && (len(p) == len(h) || p[len(h)] == '/' || p[len(h)] == '\\') {
+			return "~" + p[len(h):]
+		}
 	}
 	return p
 }

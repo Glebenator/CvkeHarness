@@ -533,7 +533,8 @@ func TestEndToEndAgentTurnInShell(t *testing.T) {
 	assertFrameBounds(t, frame, 100, 30)
 	for _, want := range []string{
 		"[lab-01 · LAB]",
-		"[TAINT: TAINTED (1)",
+		"TAINTED (1)",
+		"ok: Working",
 		"read_logs",
 		"restart_svc",
 		"rejected",

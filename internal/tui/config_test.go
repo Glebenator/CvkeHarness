@@ -545,9 +545,9 @@ func TestConfigProfileChangeRefusedWhileBusy(t *testing.T) {
 	if s.HasModal() || !strings.Contains(frame, "cannot change now: a turn is running") {
 		t.Fatalf("profile change was not refused while a turn runs:\n%s", frame)
 	}
-	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
-	if s.ActiveView() != tui.ViewConfig || rebuilds.Load() != 0 {
-		t.Fatalf("wizard opened or session rebuilt during a turn (view %s, rebuilds %d)", s.ActiveView(), rebuilds.Load())
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	if s.ActiveView() != tui.ViewConfig || rebuilds.Load() != 0 || !strings.Contains(s.View(), "Config > Connection") {
+		t.Fatalf("Connection page did not open, or the session rebuilt during a turn (view %s, rebuilds %d):\n%s", s.ActiveView(), rebuilds.Load(), s.View())
 	}
 }
 
@@ -564,16 +564,19 @@ func TestConfigReloadRebuildFailureBlocksChat(t *testing.T) {
 	defer s.Close()
 	s.Update(tui.ConfigReloadedMsg{Config: &config.Config{}, Policy: sp.EffectivePolicy{Profile: sp.ProfileExtraStrict}})
 	frame := s.View()
-	if !strings.Contains(frame, "[SESSION BLOCKED]") || strings.Contains(frame, "extra_strict") {
+	if !strings.Contains(frame, "[SESSION BLOCKED]") || !strings.Contains(frame, "error: Can't connect") || strings.Contains(frame, "extra_strict") {
 		t.Fatalf("status after a failed rebuild:\n%s", frame)
+	}
+	if b := s.Chat().Block(); b.Kind != tui.ChatBroken || b.Cause != "authority: database is locked" {
+		t.Fatalf("chat block after a failed rebuild = %+v", b)
 	}
 	s.Update(tui.SubmitPromptMsg{Prompt: "delete things"})
 	frame = s.View()
-	if ran.Load() != 0 || !strings.Contains(frame, "Chat is blocked") {
+	if ran.Load() != 0 || !strings.Contains(frame, "Can't connect: authority: database is locked") || !strings.Contains(frame, "Fix the connection to send") {
 		t.Fatalf("turn ran on the old session after a failed rebuild (runs %d):\n%s", ran.Load(), frame)
 	}
 	s.Update(tui.SubmitPromptMsg{Prompt: "again"})
-	if frame := s.View(); strings.Count(frame, "database is locked") != 1 || strings.Count(frame, "Chat is blocked (see above).") != 2 {
+	if frame := s.View(); strings.Count(frame, "database is locked") != 1 || ran.Load() != 0 {
 		t.Fatalf("blocked chat repeated its cause:\n%s", frame)
 	}
 }

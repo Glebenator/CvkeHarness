@@ -19,6 +19,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/internal/connection"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/tui"
@@ -47,6 +48,7 @@ func defaultStatus() tui.StatusInfo {
 		Sandbox: sandbox.Status{Available: true, Mechanism: "seatbelt"},
 		Profile: sp.ProfileReasonable,
 		Model:   "claude-sonnet",
+		Conn:    connection.Working,
 	}
 }
 

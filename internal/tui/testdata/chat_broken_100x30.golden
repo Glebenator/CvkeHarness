@@ -1,0 +1,30 @@
+[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable] ● Can't connect
+1 Chat · 2 Approvals · 3 Jobs · 4 Config
+ ✗ Can't connect: API key: ANTHROPIC_API_KEY isn't set in this process   Fix connection
+
+ You
+   what is the uptime of this machine?
+
+ Assistant
+   This machine has been up for 29 days.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│› Fix the connection to send                                                                      │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter Fix connection · PgUp/Dn Scroll · Tab Next tab · F1 Help
