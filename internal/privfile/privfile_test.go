@@ -173,7 +173,7 @@ func TestCheckWin32Name(t *testing.T) {
 			t.Errorf("checkWin32Name(%q) = %v, want nil", name, err)
 		}
 	}
-	for _, name := range []string{"key.", "key ", "a:b", "a*", "a?", "a\"b", "a<b", "a>b", "a|b", "a\x01b", "CON", "nul", "Aux.txt", "com1", "LPT9.key", "prn"} {
+	for _, name := range []string{"key.", "key ", "a:b", "a*", "a?", "a\"b", "a<b", "a>b", "a|b", "a\x01b", "a/b", "a\\b"} {
 		if err := checkWin32Name(name); err == nil {
 			t.Errorf("checkWin32Name(%q) = nil, want error", name)
 		}

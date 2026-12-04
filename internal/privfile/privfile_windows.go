@@ -47,6 +47,16 @@ func Open(path string, flags int) (*os.File, error) {
 	return validateHandle(handle, owner, path, disposition == windows.CREATE_NEW)
 }
 
+func checkFileName(name string) error {
+	if err := checkWin32Name(name); err != nil {
+		return err
+	}
+	if !filepath.IsLocal(name) {
+		return errors.New("file name must not be a reserved Windows device name")
+	}
+	return nil
+}
+
 func currentOwner() (*windows.SID, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {

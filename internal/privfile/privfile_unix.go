@@ -16,6 +16,8 @@ func Open(path string, flags int) (*os.File, error) {
 	return openAt(unix.AT_FDCWD, path, path, flags)
 }
 
+func checkFileName(string) error { return nil }
+
 func openAt(dirfd int, name, path string, flags int) (*os.File, error) {
 	fd, err := unix.Openat(dirfd, name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
 	if err != nil {

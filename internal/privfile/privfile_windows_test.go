@@ -1,6 +1,6 @@
 //go:build windows
 
-// Tests rejection of a private file with a world-readable Windows access control list.
+// Tests Windows access control, junction parent and file name checks for private files.
 
 package privfile
 
@@ -56,10 +56,44 @@ func TestWriteFileRefusesJunctionParent(t *testing.T) {
 
 func TestWriteFileRejectsWin32AliasNames(t *testing.T) {
 	dir := privateDir(t)
-	for _, name := range []string{"key.", "key ", "key:stream", "NUL"} {
+	for _, name := range []string{"key.", "key ", "key:stream", "NUL", "COM\u00b9", "LPT\u00b2", "CONIN$", "CONOUT$"} {
 		if err := WriteFile(dir+string(filepath.Separator)+name, []byte("k1234567")); err == nil {
 			t.Errorf("WriteFile(%q) succeeded", name)
 		}
 	}
 	assertOnlyEntries(t, dir)
+}
+
+func TestCheckFileNameRejectsDeviceNames(t *testing.T) {
+	for _, name := range []string{"openrouter", "key.txt", "console", "conin", "CONOUT", "com0", "COM10", "LPT\u00b9x"} {
+		if err := checkFileName(name); err != nil {
+			t.Errorf("checkFileName(%q) = %v, want nil", name, err)
+		}
+	}
+	for _, name := range []string{"CON", "nul", "prn", "Aux", "COM1", "lpt9", "COM\u00b9", "com\u00b2", "LPT\u00b3", "CONIN$", "conout$", "key.", "a:b"} {
+		if err := checkFileName(name); err == nil {
+			t.Errorf("checkFileName(%q) = nil, want error", name)
+		}
+	}
+}
+
+func TestWriteFileFollowsWindowsForDeviceNamesWithExtension(t *testing.T) {
+	dir := privateDir(t)
+	var written []string
+	for _, name := range []string{"COM1.key", "CON.txt", "CONIN$.key", "nul.key"} {
+		path := dir + string(filepath.Separator) + name
+		err := WriteFile(path, []byte("k1234567"))
+		if reserved := !filepath.IsLocal(name); reserved != (err != nil) {
+			t.Errorf("WriteFile(%q) = %v, want rejection %v", name, err, reserved)
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		written = append(written, name)
+		if data, err := ReadFile(path, 64); err != nil || string(data) != "k1234567" {
+			t.Errorf("ReadFile(%q) = (%q, %v)", name, data, err)
+		}
+	}
+	assertOnlyEntries(t, dir, written...)
 }
