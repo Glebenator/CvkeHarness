@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
 func TestWriteFileCreatesOwnerOnly(t *testing.T) {
@@ -183,10 +185,7 @@ func TestCheckWin32Name(t *testing.T) {
 
 func TestCreateInCreatesOwnerOnlyAndRejectsCollision(t *testing.T) {
 	dir := privateDir(t)
-	d, err := os.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openSafeDir(t, dir)
 	defer d.Close()
 
 	f, err := CreateIn(d, "backup")
@@ -238,14 +237,21 @@ func TestCreateInCreatesOwnerOnlyAndRejectsCollision(t *testing.T) {
 		}
 	}
 	assertOnlyEntries(t, dir, "backup")
+
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := CreateIn(d, "after-close"); !errors.Is(err, os.ErrClosed) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("CreateIn(closed) error = %v, want os.ErrClosed", err)
+	}
 }
 
 func TestRemoveInRemovesFile(t *testing.T) {
 	dir := privateDir(t)
-	d, err := os.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openSafeDir(t, dir)
 	defer d.Close()
 
 	f, err := CreateIn(d, "backup")
@@ -273,6 +279,26 @@ func TestRemoveInRemovesFile(t *testing.T) {
 			t.Errorf("RemoveIn(dir, %q) succeeded", bad)
 		}
 	}
+
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveIn(d, "after-close"); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("RemoveIn(closed) error = %v, want os.ErrClosed", err)
+	}
+}
+
+func openSafeDir(t *testing.T, dir string) *safefs.Dir {
+	t.Helper()
+	fsys, err := safefs.New(safefs.Options{Unguarded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := fsys.OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 func privateDir(t *testing.T) string {

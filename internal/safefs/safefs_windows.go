@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -41,23 +42,19 @@ func statID(p string) (fileID, bool) {
 
 type winDir struct {
 	handles []windows.Handle
-	file    *os.File
 	list    *os.File
 }
 
 type dirSys struct{ *winDir }
 
 func (s dirSys) close() error {
+	if s.winDir == nil {
+		return nil
+	}
 	var err error
 	if s.list != nil {
 		err = s.list.Close()
 		s.list = nil
-	}
-	if s.file != nil {
-		if ferr := s.file.Close(); err == nil {
-			err = ferr
-		}
-		s.file = nil
 	}
 	for _, h := range s.handles {
 		windows.CloseHandle(h)
@@ -66,11 +63,45 @@ func (s dirSys) close() error {
 	return err
 }
 
-func (d *Dir) File() *os.File {
-	if d.sys.winDir == nil {
-		return nil
+func (s dirSys) leafHandle() (windows.Handle, error) {
+	if s.winDir == nil {
+		return windows.InvalidHandle, os.ErrInvalid
 	}
-	return d.sys.file
+	if len(s.handles) == 0 {
+		return windows.InvalidHandle, os.ErrClosed
+	}
+	return s.handles[len(s.handles)-1], nil
+}
+
+func (d *Dir) Stat() (fs.FileInfo, error) {
+	if d == nil {
+		return nil, os.ErrInvalid
+	}
+	h, err := d.sys.leafHandle()
+	if err != nil {
+		return nil, err
+	}
+	cur := windows.CurrentProcess()
+	var dup windows.Handle
+	if err := windows.DuplicateHandle(cur, h, cur, &dup, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
+		return nil, &fs.PathError{Op: "stat", Path: d.real, Err: err}
+	}
+	defer runtime.KeepAlive(d)
+	f := os.NewFile(uintptr(dup), d.real)
+	defer f.Close()
+	return f.Stat()
+}
+
+func (d *Dir) WithHandle(fn func(uintptr) error) error {
+	if d == nil || fn == nil {
+		return os.ErrInvalid
+	}
+	h, err := d.sys.leafHandle()
+	if err != nil {
+		return err
+	}
+	defer runtime.KeepAlive(d)
+	return fn(uintptr(h))
 }
 
 func (s dirSys) readDir(real string, n int) ([]fs.DirEntry, error) {
@@ -291,7 +322,7 @@ func openDirPinned(fsys *FS, g *guard, real string, held []windows.Handle) (*Dir
 	if err != nil {
 		return nil, err
 	}
-	return &Dir{real: real, guard: g, fsys: fsys, sys: dirSys{&winDir{handles: held, file: os.NewFile(uintptr(e.h), real)}}}, nil
+	return &Dir{real: real, guard: g, fsys: fsys, sys: dirSys{&winDir{handles: append(held, e.h)}}}, nil
 }
 
 func lstatPinned(g *guard, real string) (fs.FileInfo, error) {
@@ -302,14 +333,15 @@ func lstatPinned(g *guard, real string) (fs.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer windows.CloseHandle(e.h)
+	f := os.NewFile(uintptr(e.h), real)
+	defer f.Close()
 	if err := g.checkID(idOf(&e.info), real); err != nil {
 		return nil, err
 	}
 	if err := checkFinal(g, e.h, real); err != nil {
 		return nil, err
 	}
-	return os.Lstat(real)
+	return f.Stat()
 }
 
 func (fsys *FS) openFile(g *guard, p string) (*File, error) {

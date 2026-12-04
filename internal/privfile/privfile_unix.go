@@ -8,16 +8,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
 func Open(path string, flags int) (*os.File, error) {
 	return openAt(unix.AT_FDCWD, path, path, flags)
 }
 
-func CreateIn(dir *os.File, name string) (*os.File, error) {
+func CreateIn(dir *safefs.Dir, name string) (*os.File, error) {
 	path := entryPath(dir, name)
 	if dir == nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
@@ -25,15 +26,18 @@ func CreateIn(dir *os.File, name string) (*os.File, error) {
 	if err := checkEntryName(name); err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	fd := dir.Fd()
-	if fd == ^uintptr(0) {
-		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrClosed}
+	var file *os.File
+	var cbErr error
+	if err := dir.WithHandle(func(fd uintptr) error {
+		file, cbErr = openAt(int(fd), name, path, CreateNew)
+		return nil
+	}); err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	defer runtime.KeepAlive(dir)
-	return openAt(int(fd), name, path, CreateNew)
+	return file, cbErr
 }
 
-func RemoveIn(dir *os.File, name string) error {
+func RemoveIn(dir *safefs.Dir, name string) error {
 	path := entryPath(dir, name)
 	if dir == nil {
 		return &os.PathError{Op: "remove", Path: path, Err: os.ErrInvalid}
@@ -41,12 +45,14 @@ func RemoveIn(dir *os.File, name string) error {
 	if err := checkEntryName(name); err != nil {
 		return &os.PathError{Op: "remove", Path: path, Err: err}
 	}
-	fd := dir.Fd()
-	if fd == ^uintptr(0) {
-		return &os.PathError{Op: "remove", Path: path, Err: os.ErrClosed}
+	var cbErr error
+	if err := dir.WithHandle(func(fd uintptr) error {
+		cbErr = unlinkAt(int(fd), name, path)
+		return nil
+	}); err != nil {
+		return &os.PathError{Op: "remove", Path: path, Err: err}
 	}
-	defer runtime.KeepAlive(dir)
-	return unlinkAt(int(fd), name, path)
+	return cbErr
 }
 
 func checkFileName(string) error { return nil }

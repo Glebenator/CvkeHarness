@@ -8,10 +8,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
 func Open(path string, flags int) (*os.File, error) {
@@ -48,7 +49,7 @@ func Open(path string, flags int) (*os.File, error) {
 	return validateHandle(handle, owner, path, disposition == windows.CREATE_NEW)
 }
 
-func CreateIn(dir *os.File, name string) (*os.File, error) {
+func CreateIn(dir *safefs.Dir, name string) (*os.File, error) {
 	path := entryPath(dir, name)
 	if dir == nil {
 		return nil, &os.PathError{Op: "open private file", Path: path, Err: os.ErrInvalid}
@@ -56,15 +57,18 @@ func CreateIn(dir *os.File, name string) (*os.File, error) {
 	if err := checkEntryName(name); err != nil {
 		return nil, &os.PathError{Op: "open private file", Path: path, Err: err}
 	}
-	handle := windows.Handle(dir.Fd())
-	if handle == windows.InvalidHandle {
-		return nil, &os.PathError{Op: "open private file", Path: path, Err: os.ErrClosed}
+	var file *os.File
+	var cbErr error
+	if err := dir.WithHandle(func(handle uintptr) error {
+		file, cbErr = createAt(windows.Handle(handle), name, path)
+		return nil
+	}); err != nil {
+		return nil, &os.PathError{Op: "open private file", Path: path, Err: err}
 	}
-	defer runtime.KeepAlive(dir)
-	return createAt(handle, name, path)
+	return file, cbErr
 }
 
-func RemoveIn(dir *os.File, name string) error {
+func RemoveIn(dir *safefs.Dir, name string) error {
 	path := entryPath(dir, name)
 	if dir == nil {
 		return &os.PathError{Op: "remove", Path: path, Err: os.ErrInvalid}
@@ -72,12 +76,14 @@ func RemoveIn(dir *os.File, name string) error {
 	if err := checkEntryName(name); err != nil {
 		return &os.PathError{Op: "remove", Path: path, Err: err}
 	}
-	handle := windows.Handle(dir.Fd())
-	if handle == windows.InvalidHandle {
-		return &os.PathError{Op: "remove", Path: path, Err: os.ErrClosed}
+	var cbErr error
+	if err := dir.WithHandle(func(handle uintptr) error {
+		cbErr = removeAt(windows.Handle(handle), name, path)
+		return nil
+	}); err != nil {
+		return &os.PathError{Op: "remove", Path: path, Err: err}
 	}
-	defer runtime.KeepAlive(dir)
-	return removeAt(handle, name, path)
+	return cbErr
 }
 
 func ntError(err error) error {

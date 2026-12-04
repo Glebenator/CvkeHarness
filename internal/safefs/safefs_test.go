@@ -169,3 +169,73 @@ func TestGlobCharactersInHomeStayLiteral(t *testing.T) {
 		t.Errorf("guard lost the literal entry's identity: %v", err)
 	}
 }
+
+func TestDirStatAndWithHandle(t *testing.T) {
+	f := newFixture(t)
+	d, err := f.fsys.OpenDir(f.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gotInfo, err := d.Stat()
+	if err != nil {
+		d.Close()
+		t.Fatalf("d.Stat() error = %v", err)
+	}
+	wantInfo, err := os.Stat(f.work)
+	if err != nil {
+		d.Close()
+		t.Fatal(err)
+	}
+	if !os.SameFile(gotInfo, wantInfo) {
+		d.Close()
+		t.Fatalf("d.Stat() did not match os.Stat(%s)", f.work)
+	}
+
+	called := false
+	if err := d.WithHandle(func(h uintptr) error {
+		called = true
+		if h == ^uintptr(0) {
+			t.Errorf("WithHandle passed invalid handle")
+		}
+		return nil
+	}); err != nil {
+		d.Close()
+		t.Fatalf("d.WithHandle() error = %v", err)
+	}
+	if !called {
+		d.Close()
+		t.Fatal("d.WithHandle() did not invoke callback")
+	}
+
+	sentinel := errors.New("callback failure")
+	if err := d.WithHandle(func(uintptr) error { return sentinel }); !errors.Is(err, sentinel) {
+		d.Close()
+		t.Fatalf("d.WithHandle(err) = %v, want %v", err, sentinel)
+	}
+
+	if err := d.WithHandle(nil); !errors.Is(err, os.ErrInvalid) {
+		d.Close()
+		t.Fatalf("d.WithHandle(nil) = %v, want os.ErrInvalid", err)
+	}
+
+	var nilDir *Dir
+	if _, err := nilDir.Stat(); !errors.Is(err, os.ErrInvalid) {
+		d.Close()
+		t.Fatalf("nil.Stat() = %v, want os.ErrInvalid", err)
+	}
+	if err := nilDir.WithHandle(func(uintptr) error { return nil }); !errors.Is(err, os.ErrInvalid) {
+		d.Close()
+		t.Fatalf("nil.WithHandle() = %v, want os.ErrInvalid", err)
+	}
+
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("closed d.Stat() = %v, want os.ErrClosed", err)
+	}
+	if err := d.WithHandle(func(uintptr) error { return nil }); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("closed d.WithHandle() = %v, want os.ErrClosed", err)
+	}
+}

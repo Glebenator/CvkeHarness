@@ -75,10 +75,7 @@ func TestCreateInAndRemoveInFollowRenamedDirHandle(t *testing.T) {
 	if err := os.Mkdir(orig, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	d, err := os.Open(orig)
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openSafeDir(t, orig)
 	defer d.Close()
 
 	moved := filepath.Join(base, "moved")
@@ -125,10 +122,7 @@ func TestCreateInAndRemoveInFollowRenamedDirHandle(t *testing.T) {
 
 func TestCreateInRemovesRejectedFile(t *testing.T) {
 	dir := privateDir(t)
-	d, err := os.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openSafeDir(t, dir)
 	defer d.Close()
 
 	withUmask(t, 0o277)

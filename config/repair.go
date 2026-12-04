@@ -111,7 +111,7 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 	}
 	if exists {
 		if ownershipChecks && td.info.Mode().Perm() != 0o700 {
-			if err := chmodOpenFile(td.File(), 0o700); err != nil {
+			if err := chmodOpenDir(td.Dir, 0o700); err != nil {
 				return "", fmt.Errorf("secure config directory %s: %w", td.path, err)
 			}
 		}
@@ -176,13 +176,13 @@ func hashBytes(data []byte) string {
 
 func writeBackupExclusive(td *trustedDir, name string, data []byte) error {
 	path := filepath.Join(td.path, name)
-	f, err := privfile.CreateIn(td.File(), name)
+	f, err := privfile.CreateIn(td.Dir, name)
 	if err != nil {
 		return fmt.Errorf("create config backup %s: %w", path, err)
 	}
 	_, werr := f.Write(data)
 	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
-		_ = privfile.RemoveIn(td.File(), name)
+		_ = privfile.RemoveIn(td.Dir, name)
 		return fmt.Errorf("write config backup %s: %w", path, err)
 	}
 	return nil

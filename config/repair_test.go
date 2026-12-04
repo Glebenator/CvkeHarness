@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -469,5 +470,114 @@ func TestSaveWithBackupReturnsBackupOnSaveError(t *testing.T) {
 	}
 	if string(gotCfg) != minimalValidYAML {
 		t.Fatalf("config.yaml changed after SaveToDir failure:\ngot:\n%s", gotCfg)
+	}
+}
+
+func TestVerifyDirIdentity(t *testing.T) {
+	base := privateDir(t)
+	dirA := filepath.Join(base, "a")
+	dirB := filepath.Join(base, "b")
+	mkdirMode(t, dirA, 0o700)
+	mkdirMode(t, dirB, 0o700)
+
+	parent, err := safefsUnguarded(false).OpenDir(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+
+	lstatA, err := parent.Lstat("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	openA, err := parent.OpenDir("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer openA.Close()
+	statA, err := openA.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyDirIdentity(dirA, lstatA, statA); err != nil {
+		t.Fatalf("verifyDirIdentity(same dir) = %v, want nil", err)
+	}
+
+	openB, err := parent.OpenDir("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer openB.Close()
+	statB, err := openB.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyDirIdentity(dirA, lstatA, statB); !errors.Is(err, safefs.ErrChanged) {
+		t.Fatalf("verifyDirIdentity(different dir) = %v, want safefs.ErrChanged", err)
+	}
+	if err := verifyDirIdentity(dirA, lstatA, nil); !errors.Is(err, safefs.ErrChanged) {
+		t.Fatalf("verifyDirIdentity(nil) = %v, want safefs.ErrChanged", err)
+	}
+}
+
+func TestSaveWithBackupRefusesSwappedDirBetweenLstatAndOpen(t *testing.T) {
+	skipOnWindows(t)
+	base := privateDir(t)
+	dir := filepath.Join(base, DirName)
+	decoy := filepath.Join(base, "decoy")
+	moved := filepath.Join(base, "moved")
+	mkdirMode(t, dir, 0o755)
+	mkdirMode(t, decoy, 0o755)
+	writeMode(t, PathIn(dir), minimalValidYAML, 0o600)
+	writeMode(t, PathIn(decoy), minimalValidYAML, 0o600)
+
+	hash, err := FileHash(dir)
+	if err != nil || hash == "" {
+		t.Fatalf("FileHash() = (%q, %v), want non-empty hash", hash, err)
+	}
+
+	swapped := false
+	origHook := beforeOpenDirHook
+	beforeOpenDirHook = func(path string, leaf bool) {
+		if !leaf || swapped {
+			return
+		}
+		swapped = true
+		if err := os.Rename(dir, moved); err != nil {
+			t.Errorf("rename orig dir: %v", err)
+			return
+		}
+		if err := os.Rename(decoy, dir); err != nil {
+			t.Errorf("rename decoy dir: %v", err)
+		}
+	}
+	t.Cleanup(func() { beforeOpenDirHook = origHook })
+
+	next := validTestConfig(securitypolicy.ProfileExtraStrict)
+	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
+	backupPath, err := SaveWithBackup(dir, next, hash, now)
+	if !swapped {
+		t.Fatal("beforeOpenDirHook did not fire")
+	}
+	if err == nil || !errors.Is(err, safefs.ErrChanged) || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("SaveWithBackup(swapped dir) = (%q, %v), want safefs.ErrChanged", backupPath, err)
+	}
+	if backupPath != "" {
+		t.Fatalf("SaveWithBackup(swapped dir) backupPath = %q, want empty", backupPath)
+	}
+	if got := modeOf(t, dir).Perm(); got != 0o755 {
+		t.Fatalf("swapped decoy dir mode changed to %04o, want 0755", got)
+	}
+	if got := modeOf(t, moved).Perm(); got != 0o755 {
+		t.Fatalf("original dir mode changed to %04o, want 0755", got)
+	}
+	for _, checkDir := range []string{dir, moved} {
+		backups, err := filepath.Glob(filepath.Join(checkDir, "config.yaml.bak-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(backups) != 0 {
+			t.Fatalf("%s got unexpected backup files: %v", checkDir, backups)
+		}
 	}
 }

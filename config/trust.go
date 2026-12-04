@@ -15,6 +15,15 @@ import (
 
 var trustedRoots []string
 
+var beforeOpenDirHook func(path string, leaf bool)
+
+func verifyDirIdentity(path string, want, got fs.FileInfo) error {
+	if !sameFileInfo(want, got) {
+		return fmt.Errorf("%s changed while it was being verified: %w", path, safefs.ErrChanged)
+	}
+	return nil
+}
+
 type trustedDir struct {
 	*safefs.Dir
 	path  string
@@ -113,14 +122,26 @@ func openTrustedDir(dir string) (*trustedDir, error) {
 				return fail(err)
 			}
 		}
+		if beforeOpenDirHook != nil {
+			beforeOpenDirHook(next, leaf)
+		}
 		child, err := cur.OpenDir(name)
 		if err != nil {
+			return fail(err)
+		}
+		childInfo, err := child.Stat()
+		if err != nil {
+			_ = child.Close()
+			return fail(err)
+		}
+		if err := verifyDirIdentity(next, fi, childInfo); err != nil {
+			_ = child.Close()
 			return fail(err)
 		}
 		td.chain = append(td.chain, cur)
 		cur, curPath = child, next
 		if leaf {
-			td.info = fi
+			td.info = childInfo
 		}
 	}
 	td.Dir, td.path = cur, curPath

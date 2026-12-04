@@ -11,6 +11,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
 const ownershipChecks = true
@@ -35,6 +37,18 @@ func statIdentity(fi fs.FileInfo) (dev, ino uint64, ok bool) {
 		return uint64(st.Dev), uint64(st.Ino), true
 	}
 	return 0, 0, false
+}
+
+func sameFileInfo(a, b fs.FileInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if os.SameFile(a, b) {
+		return true
+	}
+	ad, ai, ok1 := statIdentity(a)
+	bd, bi, ok2 := statIdentity(b)
+	return ok1 && ok2 && ad == bd && ai == bi
 }
 
 func checkAncestorDir(path string, fi fs.FileInfo) error {
@@ -158,4 +172,8 @@ func chmodVerifiedDir(path string, want fs.FileInfo, mode fs.FileMode) error {
 	return f.Chmod(mode)
 }
 
-func chmodOpenFile(f *os.File, mode fs.FileMode) error { return f.Chmod(mode) }
+func chmodOpenDir(d *safefs.Dir, mode fs.FileMode) error {
+	return d.WithHandle(func(fd uintptr) error {
+		return unix.Fchmod(int(fd), uint32(mode.Perm()))
+	})
+}

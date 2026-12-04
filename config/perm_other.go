@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+
+	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
 const ownershipChecks = false
@@ -38,6 +40,10 @@ func checkHelperFile(path string, _ fs.FileInfo) error {
 	return fmt.Errorf("%s cannot be verified on this platform (no owner/ACL check is implemented); use env:// instead of exec://", path)
 }
 
+func sameFileInfo(a, b fs.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b)
+}
+
 func chmodVerifiedDir(string, fs.FileInfo, fs.FileMode) error { return nil }
 
-func chmodOpenFile(*os.File, fs.FileMode) error { return nil }
+func chmodOpenDir(*safefs.Dir, fs.FileMode) error { return nil }

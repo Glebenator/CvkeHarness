@@ -39,6 +39,36 @@ func (s dirSys) close() error { return s.file.Close() }
 
 func (d *Dir) File() *os.File { return d.sys.file }
 
+func (d *Dir) Stat() (fs.FileInfo, error) {
+	if d == nil || d.sys.file == nil {
+		return nil, os.ErrInvalid
+	}
+	return d.sys.file.Stat()
+}
+
+func (d *Dir) WithHandle(fn func(uintptr) error) error {
+	if d == nil || d.sys.file == nil || fn == nil {
+		return os.ErrInvalid
+	}
+	if d.sys.file.Fd() == ^uintptr(0) {
+		return os.ErrClosed
+	}
+	raw, err := d.sys.file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var cbErr error
+	if err := raw.Control(func(fd uintptr) {
+		cbErr = fn(fd)
+	}); err != nil {
+		if d.sys.file.Fd() == ^uintptr(0) {
+			return os.ErrClosed
+		}
+		return err
+	}
+	return cbErr
+}
+
 func (s dirSys) readDir(_ string, n int) ([]fs.DirEntry, error) { return s.file.ReadDir(n) }
 
 type walker struct {

@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
 const (
@@ -70,11 +72,11 @@ func checkEntryName(name string) error {
 	return checkFileName(name)
 }
 
-func entryPath(dir *os.File, name string) string {
-	if dir == nil || dir.Name() == "" {
+func entryPath(dir *safefs.Dir, name string) string {
+	if dir == nil || dir.RealPath() == "" {
 		return name
 	}
-	return filepath.Join(dir.Name(), name)
+	return filepath.Join(dir.RealPath(), name)
 }
 
 func ReadFile(path string, limit int) ([]byte, error) {
