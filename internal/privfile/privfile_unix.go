@@ -1,8 +1,8 @@
 //go:build unix
 
-// Opens private signing key files and checks Unix ownership and permissions.
+// Opens owner-only files and checks Unix ownership and permissions.
 
-package authority
+package privfile
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openPrivate(path string, flags int) (*os.File, error) {
+func Open(path string, flags int) (*os.File, error) {
 	file, err := os.OpenFile(path, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/privfile"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
@@ -204,8 +205,8 @@ func TestResolveFileRef(t *testing.T) {
 	r := (&Config{}).SecretResolver()
 	got, err := r.Resolve(context.Background(), ref)
 	if runtime.GOOS == "windows" {
-		if got != "" || err == nil || !strings.Contains(err.Error(), "file:// secrets are unavailable on Windows") {
-			t.Fatal("expected Windows file secret refusal")
+		if got != "" || err == nil || !strings.Contains(err.Error(), "expected an owner-only file DACL") {
+			t.Fatalf("Resolve(inherited DACL) = (%q, %v), want owner-only DACL error", got, err)
 		}
 		return
 	}
@@ -259,6 +260,38 @@ func TestResolveFileRef(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "chmod 600") {
 			t.Fatalf("0644 secret file error = %v, want chmod 600 guidance", err)
 		}
+	}
+}
+
+func TestResolveFileWindowsOwnerOnly(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows file DACL check")
+	}
+	dir := t.TempDir()
+	const secretVal = "windows-owner-only-secret-abc123"
+	path := filepath.Join(dir, "keys", "a")
+	if err := privfile.WriteFile(path, []byte(secretVal+"\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := formatFileRef(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := (&Config{}).SecretResolver()
+	if got, err := r.Resolve(context.Background(), ref); err != nil || got != secretVal {
+		t.Fatalf("Resolve(owner-only file) = (%q, %v), want (%q, nil)", got, err, secretVal)
+	}
+
+	inherited := filepath.Join(dir, "inherited.key")
+	if err := os.WriteFile(inherited, []byte(secretVal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inheritedRef, err := formatFileRef(inherited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Resolve(context.Background(), inheritedRef); err == nil || !strings.Contains(err.Error(), "expected an owner-only file DACL") {
+		t.Fatalf("Resolve(inherited DACL) error = %v, want owner-only DACL error", err)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/privfile"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
@@ -269,7 +270,11 @@ func (r *Resolver) resolveEnv(varName string) (string, error) {
 
 func (r *Resolver) resolveFile(path string) (string, error) {
 	if runtime.GOOS == "windows" {
-		return "", errors.New("file:// secrets are unavailable on Windows because file ACLs are not verified; use env://")
+		data, err := privfile.ReadFile(path, MaxSecretFileBytes)
+		if err != nil {
+			return "", fmt.Errorf("file://%s: %w", filepath.ToSlash(path), err)
+		}
+		return fileSecretValue(path, data)
 	}
 	f, td, err := openTrustedFile(path, "secret file")
 	if err != nil {
@@ -288,6 +293,10 @@ func (r *Resolver) resolveFile(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("file://%s: %w (secrets larger than %d KiB are not supported)", filepath.ToSlash(path), err, MaxSecretFileBytes>>10)
 	}
+	return fileSecretValue(path, data)
+}
+
+func fileSecretValue(path string, data []byte) (string, error) {
 	val := strings.TrimRight(string(data), "\r\n")
 	if val == "" {
 		return "", fmt.Errorf("file://%s: secret file is empty; write the secret value to %s", filepath.ToSlash(path), path)

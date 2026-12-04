@@ -11,16 +11,13 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/glebenator/cvkeharness/internal/privfile"
 )
 
 const keyFile = "authority.key"
 
 const staleKeyTempAge = time.Minute
-
-const (
-	createKey   = os.O_WRONLY | os.O_CREATE | os.O_EXCL
-	appendAudit = os.O_WRONLY | os.O_CREATE | os.O_APPEND
-)
 
 func loadOrCreateKey(path string) ([32]byte, error) {
 	key, err := loadKey(path)
@@ -55,7 +52,7 @@ func removeStaleKeyTemps(path string) {
 
 func loadKey(path string) ([32]byte, error) {
 	var key [32]byte
-	file, err := openPrivate(path, os.O_RDONLY)
+	file, err := privfile.Open(path, os.O_RDONLY)
 	if err != nil {
 		return key, err
 	}
@@ -77,7 +74,7 @@ func publishKey(path string) error {
 	var suffix [16]byte
 	rand.Read(suffix[:])
 	temp := path + "." + hex.EncodeToString(suffix[:])
-	file, err := openPrivate(temp, createKey)
+	file, err := privfile.Open(temp, privfile.CreateNew)
 	if err != nil {
 		return err
 	}

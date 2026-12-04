@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/glebenator/cvkeharness/internal/privfile"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/termui"
 )
@@ -130,7 +131,7 @@ func appendJSONL(path string, event AuditEvent) error {
 	if err != nil {
 		return err
 	}
-	file, err := openPrivate(path, appendAudit)
+	file, err := privfile.Open(path, privfile.Append)
 	if err != nil {
 		return err
 	}

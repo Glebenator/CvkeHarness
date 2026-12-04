@@ -1,8 +1,8 @@
 //go:build windows
 
-// Tests rejection of a signing key with a world-readable Windows access control list.
+// Tests rejection of a private file with a world-readable Windows access control list.
 
-package authority
+package privfile
 
 import (
 	"os"
@@ -12,9 +12,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestKeyRejectsWorldReadableDACL(t *testing.T) {
-	path := filepath.Join(t.TempDir(), keyFile)
-	if _, err := loadOrCreateKey(path); err != nil {
+func TestOpenRejectsWorldReadableDACL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a")
+	if err := WriteFile(path, []byte("k1234567")); err != nil {
 		t.Fatal(err)
 	}
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;OW)(A;;FR;;;WD)")
@@ -29,12 +29,13 @@ func TestKeyRejectsWorldReadableDACL(t *testing.T) {
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(path)
+	fixture, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open Windows fixture: %v", err)
 	}
-	file.Close()
-	if _, err := loadOrCreateKey(path); err == nil {
-		t.Fatal("accepted a key with an everyone-read ACE")
+	fixture.Close()
+	if file, err := Open(path, os.O_RDONLY); err == nil {
+		file.Close()
+		t.Fatal("accepted a file with an everyone-read ACE")
 	}
 }

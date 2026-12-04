@@ -1,8 +1,8 @@
 //go:build windows
 
-// Opens private signing key files and checks Windows access permissions.
+// Opens owner-only files and checks Windows access permissions.
 
-package authority
+package privfile
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func openPrivate(path string, flags int) (*os.File, error) {
+func Open(path string, flags int) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -32,7 +32,7 @@ func openPrivate(path string, flags int) (*os.File, error) {
 		}
 		attrs = &windows.SecurityAttributes{SecurityDescriptor: sd}
 		attrs.Length = uint32(unsafe.Sizeof(*attrs))
-		if flags == createKey {
+		if flags == CreateNew {
 			access, disposition = windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES, windows.CREATE_NEW
 		} else {
 			access = windows.FILE_APPEND_DATA | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE
