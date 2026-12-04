@@ -156,3 +156,13 @@ func profileBadge(info StatusInfo, theme Theme, compact bool) styledBadge {
 	}
 	return styledBadge{text: "[PROFILE: " + name + "]", style: theme.Muted}
 }
+
+func plainTonePrefix(t connection.Tone) string {
+	switch t {
+	case connection.ToneOK:
+		return "ok: "
+	case connection.ToneDanger:
+		return "error: "
+	}
+	return "warning: "
+}

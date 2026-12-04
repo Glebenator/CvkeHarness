@@ -451,7 +451,7 @@ func (p *ConnectionPage) activateAction() tea.Cmd {
 
 func (p *ConnectionPage) resultMark(tone connection.Tone) string {
 	if p.theme.Plain {
-		return map[connection.Tone]string{connection.ToneOK: "ok: ", connection.ToneWarn: "warning: ", connection.ToneDanger: "error: "}[tone]
+		return plainTonePrefix(tone)
 	}
 	switch tone {
 	case connection.ToneOK:
@@ -466,7 +466,7 @@ func (p *ConnectionPage) resultMark(tone connection.Tone) string {
 
 func (p *ConnectionPage) resultLines() (mark, text, action string) {
 	if p.saving {
-		return "", p.theme.Muted.Render("Checking the key and saving…"), ""
+		return p.resultMark(connection.ToneMuted), p.theme.Muted.Render("Checking the key and saving…"), ""
 	}
 	r := p.result
 	if r.text == "" {

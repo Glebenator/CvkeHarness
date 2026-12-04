@@ -175,7 +175,7 @@ func TestKeyRowEnvNotSet(t *testing.T) {
 	sendKey(s, keyDown)
 	sendKey(s, keyEnter)
 	frame := frameOf(s)
-	for _, want := range []string{"Config › Connection › Anthropic API", "Paste key", "Environment variable", "Not set in this process", "Variables exported after the TUI started aren't visible to it.", "Absolute path to a 0600 file, ~ allowed"} {
+	for _, want := range []string{"Config › Connection › Anthropic API", "Paste key", "Environment variable", "Not set in this process", "Variables exported after the TUI started aren't visible to it.", "Absolute path, ~ allowed", "Must be readable only by the owner (chmod 600)."} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("key page lacks %q:\n%s", want, frame)
 		}
@@ -303,20 +303,113 @@ func TestCodexConnectionReadOnly(t *testing.T) {
 		t.Fatalf("codex connection shows a key or base URL row:\n%s", frame)
 	}
 	focusTop(s)
-	sendKey(s, keyDown)
+	frame = frameOf(s)
+	if l := lineWith(frame, "Primary model"); !strings.Contains(l, "▸") {
+		t.Fatalf("focus did not stop on Primary model: %q\n%s", l, frame)
+	}
+	if l := lineWith(frame, "Provider"); strings.Contains(l, "▸") {
+		t.Fatalf("the read-only Provider row took focus: %q", l)
+	}
+	if strings.Contains(flat(frame), "Change provider") {
+		t.Fatalf("hints offer Change provider:\n%s", frame)
+	}
 	sendKey(s, keyEnter)
 	frame = frameOf(s)
-	if calls != 0 || strings.Contains(frame, "Loading models") {
-		t.Fatalf("codex model row fetched models (calls=%d):\n%s", calls, frame)
+	if calls != 0 || strings.Contains(frame, "Loading models") || strings.Contains(frame, "Connect a model") {
+		t.Fatalf("codex model row fetched models or opened the provider list (calls=%d):\n%s", calls, frame)
 	}
 	if !strings.Contains(frame, "Type the full model ID and press Enter.") {
 		t.Fatalf("codex model row is not type-only:\n%s", frame)
 	}
-	sendKey(s, keyEsc)
-	focusTop(s)
+	sendKey(s, runeKey("gpt-6.2-sol-typed"))
 	sendKey(s, keyEnter)
-	if f := frameOf(s); !strings.Contains(f, "Connect a model") || strings.Contains(f, "ChatGPT") {
-		t.Fatalf("provider list offers ChatGPT:\n%s", f)
+	if l := lineWith(frameOf(s), "Primary model"); !strings.Contains(l, "gpt-6.2-sol-typed") {
+		t.Fatalf("typed codex model not applied: %q", l)
+	}
+	for range 8 {
+		sendKey(s, keyUp)
+		sendKey(s, keyEnter)
+		sendKey(s, keyEsc)
+	}
+	if f := frameOf(s); strings.Contains(f, "Connect a model") || !strings.Contains(f, "ChatGPT via Codex CLI login") {
+		t.Fatalf("the codex Provider row opened the provider list:\n%s", f)
+	}
+}
+
+func TestEnterCommitsTypedModelUnlessMovedOrExact(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	env := lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"})
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: env, Check: stubCheck(false, []string{"demo-1-preview", "demo-2", "other-model"})}, plainTheme(), 100, 30)
+	pick := func(keys ...tea.KeyMsg) string {
+		t.Helper()
+		focusTop(s)
+		sendKey(s, keyDown)
+		sendKey(s, keyDown)
+		sendKey(s, keyEnter)
+		for _, k := range keys {
+			sendKey(s, k)
+		}
+		sendKey(s, keyEnter)
+		return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lineWith(frameOf(s), "Primary model")), "> "))
+	}
+	for _, c := range []struct {
+		name string
+		keys []tea.KeyMsg
+		want string
+	}{
+		{"prefix of a listed ID", []tea.KeyMsg{runeKey("demo-1")}, "Primary model     demo-1"},
+		{"moved down", []tea.KeyMsg{runeKey("demo"), keyDown}, "Primary model     demo-2"},
+		{"exact ID", []tea.KeyMsg{runeKey("demo-1-preview")}, "Primary model     demo-1-preview"},
+		{"moved down and back up", []tea.KeyMsg{runeKey("demo"), keyDown, keyUp}, "Primary model     demo-1-preview"},
+		{"typed after moving", []tea.KeyMsg{keyDown, runeKey("demo-")}, "Primary model     demo-"},
+		{"moved with an empty filter", []tea.KeyMsg{keyDown}, "Primary model     demo-2"},
+		{"no movement and no text", nil, "Primary model     demo-2"},
+	} {
+		if got := pick(c.keys...); got != c.want {
+			t.Fatalf("%s: Primary row = %q, want %q\n%s", c.name, got, c.want, frameOf(s))
+		}
+	}
+}
+
+func writeRawConfig(t *testing.T, cfgDir, yaml string) {
+	t.Helper()
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.PathIn(cfgDir), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRepairBannerMapsRealValidatorMessages(t *testing.T) {
+	const base = "version: 2\nconnections:\n  anthropic:\n    provider: anthropic\n    api_key: env://ANTHROPIC_API_KEY\nmodels:\n  primary:\n    connection: anthropic\n    model: claude-sonnet-4-5\n"
+	for _, c := range []struct {
+		name, yaml, want string
+	}{
+		{"lab@home without a key", "version: 2\nconnections:\n  lab@home:\n    provider: anthropic\nmodels:\n  primary:\n    connection: lab@home\n    model: claude-sonnet-4-5\n", "API key: set a secret_ref for this connection"},
+		{"dotted ID with a bad base URL", "version: 2\nconnections:\n  lab.home:\n    provider: openai\n    base_url: ftp://x\n    api_key: env://OPENAI_API_KEY\nmodels:\n  primary:\n    connection: lab.home\n    model: gpt-4o\n", "Base URL: must be an http or https URL with a host and no embedded credentials"},
+		{"unknown leading path", base + "taint:\n  untrusted_roots:\n    - relative/dir\n", "Config file: must contain absolute filesystem paths"},
+		{"unknown embedded path", base + "security:\n  version: 2\n  profile: reasonable\n  overrides:\n    filesystem.delete: maybe\n", "Security profile: security setting Config file: must be allow, ask, or deny"},
+	} {
+		for name, th := range map[string]tui.Theme{"color": colorTheme(true), "plain": plainTheme()} {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				home, cfgDir := privateTempHome(t)
+				writeRawConfig(t, cfgDir, c.yaml)
+				if _, problems, err := config.LoadForRepair(cfgDir); err != nil || len(problems) == 0 {
+					t.Fatalf("LoadForRepair() = %v, %v; want validator problems", problems, err)
+				}
+				frame := flat(frameOf(openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, th, 100, 30)))
+				if !strings.Contains(frame, c.want) {
+					t.Fatalf("banner lacks %q:\n%s", c.want, frame)
+				}
+				for _, bad := range []string{"connections.", "Connection@", "@home", "lab.home", "api_key", "base_url", "taint.", "filesystem.delete", "REDACTED"} {
+					if strings.Contains(frame, bad) {
+						t.Fatalf("banner shows %q:\n%s", bad, frame)
+					}
+				}
+			})
+		}
 	}
 }
 

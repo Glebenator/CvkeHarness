@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/connection"
@@ -19,7 +21,15 @@ import (
 
 func loadedTestPage(t *testing.T) *ConnectionPage {
 	t.Helper()
-	th := NewTheme(true, nil)
+	return loadedTestPageWith(t, NewTheme(true, nil), &config.Config{
+		Version:     config.SchemaVersion,
+		Connections: map[string]config.Connection{"anthropic": {Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"}},
+		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "anthropic", Model: "claude-sonnet-4-20250514"}},
+	})
+}
+
+func loadedTestPageWith(t *testing.T, th Theme, cfg *config.Config) *ConnectionPage {
+	t.Helper()
 	p := newConnectionPage(ConfigOptions{
 		Theme:         th,
 		ConfigDir:     t.TempDir(),
@@ -31,11 +41,6 @@ func loadedTestPage(t *testing.T) *ConnectionPage {
 		},
 	}, th)
 	p.Load()
-	cfg := &config.Config{
-		Version:     config.SchemaVersion,
-		Connections: map[string]config.Connection{"anthropic": {Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"}},
-		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "anthropic", Model: "claude-sonnet-4-20250514"}},
-	}
 	p, _ = p.Update(connectionLoadedMsg{gen: p.loadGen, cfg: cfg})
 	if p.mode != modeEdit {
 		t.Fatalf("mode = %v, want edit", p.mode)
@@ -147,13 +152,19 @@ func TestProblemTextNeverShowsFieldPaths(t *testing.T) {
 		"connections.\"bad id\": connection ID must be non-empty and contain no spaces, slashes, or colons": "connection ID must be non-empty",
 		"target.id must be a non-secret identifier of up to 64 characters":                                  "must be a non-secret identifier",
 		"widgets.frobnicate.level: out of range":                                                            "out of range",
+		"connections.lab@home.api_key: set a secret_ref for this connection":                                "API key: set a secret_ref for this connection",
+		"connections.a.b.base_url: must be an http or https URL with a host and no embedded credentials":    "Base URL: must be an http or https URL",
+		"connections.lab@home.name: too long":                                                               "Connection: too long",
+		"taint.untrusted_roots must contain absolute filesystem paths":                                      "Config file: must contain absolute filesystem paths",
+		"security: security setting filesystem.delete: must be allow, ask, or deny":                         "Security profile: security setting Config file",
+		"set widgets.frobnicate.level before saving":                                                        "Config file: set Config file before saving",
 	}
 	for raw, want := range cases {
 		got := problemText(raw)
 		if !strings.Contains(got, want) {
 			t.Errorf("problemText(%q) = %q, want it to contain %q", raw, got, want)
 		}
-		for _, bad := range []string{"connections.", "models.", "tools.", "target.", "widgets.", "api_key", "REDACTED"} {
+		for _, bad := range []string{"connections.", "models.", "tools.", "target.", "widgets.", "taint.", "filesystem.", "@home", "api_key", "REDACTED"} {
 			if strings.Contains(got, bad) {
 				t.Errorf("problemText(%q) = %q shows %q", raw, got, bad)
 			}
@@ -173,22 +184,32 @@ func TestKeyFileProblemExpandsHomeAndChecksMode(t *testing.T) {
 		}
 	}
 	write("key", 0o600)
-	write("ro", 0o400)
-	write("loose", 0o644)
 	cases := []struct{ raw, goos, want string }{
 		{"~/key", "linux", ""},
-		{"file://~/ro", "darwin", ""},
 		{filepath.Join(home, "key"), "linux", ""},
 		{"key", "linux", "Use an absolute path"},
 		{"~/missing", "linux", "No file at this path"},
 		{"~", "linux", "This is a folder"},
-		{"~/loose", "linux", "mode is 0644"},
-		{"~/loose", "windows", ""},
+		{"~/key", "windows", ""},
+	}
+	if runtime.GOOS != "windows" {
+		write("ro", 0o400)
+		write("loose", 0o644)
+		write("exec", 0o700)
+		cases = append(cases, []struct{ raw, goos, want string }{
+			{"file://~/ro", runtime.GOOS, ""},
+			{"~/loose", runtime.GOOS, "The file's mode is 0644, so other users can open it. Make it readable only by the owner (chmod 600), then try again."},
+			{"~/exec", runtime.GOOS, "The file's mode is 0700, which isn't allowed for a key file. Make it readable only by the owner (chmod 600), then try again."},
+			{"~/loose", "windows", ""},
+		}...)
 	}
 	for _, c := range cases {
 		got := keyFileProblem(home, c.raw, c.goos)
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 			t.Errorf("keyFileProblem(%q, %s) = %q, want %q", c.raw, c.goos, got, c.want)
+		}
+		if strings.Contains(got, "may read") {
+			t.Errorf("keyFileProblem(%q) = %q still says other users may read it", c.raw, got)
 		}
 	}
 }
@@ -331,6 +352,212 @@ func TestChooseConnIDSuffixes(t *testing.T) {
 	for want, id := range map[string]string{"openai-3": "openai", "lmstudio": "lmstudio"} {
 		if got := chooseConnID(conns, id); got != want {
 			t.Errorf("chooseConnID(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestFastListOffersEveryConfiguredConnection(t *testing.T) {
+	p := loadedTestPageWith(t, NewTheme(true, nil), &config.Config{
+		Version: config.SchemaVersion,
+		Connections: map[string]config.Connection{
+			"anthropic":  {Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"},
+			"lmstudio":   {Provider: "lmstudio", BaseURL: "http://localhost:1234/v1"},
+			"openrouter": {Provider: "openrouter", APIKey: "env://OPENROUTER_API_KEY"},
+		},
+		Models: config.ModelsConfig{
+			Primary: config.ModelBinding{Connection: "anthropic", Model: "claude-sonnet-4-20250514"},
+			Fast:    config.ModelBinding{Connection: "lmstudio", Model: "local-model"},
+		},
+	})
+	labels := func() []string {
+		var out []string
+		for _, e := range p.filtered() {
+			out = append(out, e.label)
+		}
+		return out
+	}
+	p.focus = rowFast
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !p.listOpen || p.listRow != rowFast {
+		t.Fatal("Fast list did not open")
+	}
+	if got := strings.Join(labels(), "|"); !strings.Contains(got, "LM Studio · local-model") {
+		t.Fatalf("Fast list = %q, want the LM Studio binding", got)
+	}
+	p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("qwen-coder")})
+	got := strings.Join(labels(), "|")
+	for _, want := range []string{"LM Studio · qwen-coder", "OpenRouter · qwen-coder"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("Fast list for a typed ID = %q, want %q", got, want)
+		}
+	}
+	p.Update(tea.KeyMsg{Type: tea.KeyDown})
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if p.draft.fast != "qwen-coder" || p.draft.fastConn != "openrouter" {
+		t.Fatalf("picked fast = %q on %q, want qwen-coder on openrouter", p.draft.fast, p.draft.fastConn)
+	}
+	p.focus = rowFast
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("gpt-typed")})
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if p.draft.fast != "gpt-typed" || p.draft.fastConn != "" {
+		t.Fatalf("typed fast = %q on %q, want gpt-typed on the Primary connection", p.draft.fast, p.draft.fastConn)
+	}
+}
+
+func TestKeyFileReadyOnlyAfterCurrentCheck(t *testing.T) {
+	p := loadedTestPage(t)
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("sk-not-read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.focus = rowKey
+	p, _ = p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	p, _ = p.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if p.draft.keyMode != keyFile {
+		t.Fatalf("key mode = %v, want file", p.draft.keyMode)
+	}
+	p, first := p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key), Paste: true})
+	if first == nil {
+		t.Fatal("no file check was scheduled")
+	}
+	stale := first()
+	p, _ = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
+	p, second := p.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	if second == nil {
+		t.Fatal("no file check was scheduled after the edit")
+	}
+	for _, pending := range []tea.Msg{nil, stale} {
+		if pending != nil {
+			p, _ = p.Update(pending)
+		}
+		if p.keyReady() {
+			t.Fatal("file key counts as ready before its check finished")
+		}
+		if msg := p.draftProblem(); !strings.Contains(msg, "being checked") {
+			t.Fatalf("draft problem while pending = %q", msg)
+		}
+		if frame := p.View(100, 30); !strings.Contains(frame, "Checking…") {
+			t.Fatalf("key page shows no pending check:\n%s", frame)
+		}
+	}
+	p, _ = p.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if frame := p.View(100, 30); p.mode != modeEdit || !strings.Contains(frame, "warning: Checking…") {
+		t.Fatalf("API key row shows no pending check:\n%s", frame)
+	}
+	p, _ = p.Update(second())
+	if !p.keyReady() || p.draftProblem() != "" {
+		t.Fatalf("file key after its check: ready %v, problem %q", p.keyReady(), p.draftProblem())
+	}
+}
+
+func lineWith(frame, substr string) string {
+	for _, l := range strings.Split(frame, "\n") {
+		if strings.Contains(l, substr) {
+			return l
+		}
+	}
+	return ""
+}
+
+func TestCodexProviderRowInert(t *testing.T) {
+	p := loadedTestPageWith(t, NewTheme(true, nil), &config.Config{
+		Version:     config.SchemaVersion,
+		Connections: map[string]config.Connection{"codex": {Provider: config.ProviderCodex}},
+		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "codex", Model: "gpt-6.2-sol"}},
+	})
+	if slices.Contains(p.focusables(), rowProvider) {
+		t.Fatal("the codex Provider row is focusable")
+	}
+	p.activate(rowProvider)
+	if p.mode != modeEdit {
+		t.Fatalf("activating the codex Provider row changed the mode to %v", p.mode)
+	}
+	for _, h := range p.Hints() {
+		if h.Label == "Change provider" {
+			t.Fatal("hints offer Change provider for codex")
+		}
+	}
+}
+
+func TestShellCloseZeroesPastedKey(t *testing.T) {
+	p := loadedTestPage(t)
+	buf := pasteInto(t, p)
+	cv := NewConfigView(p.opts)
+	cv.conn = p
+	s := New(Options{Views: map[ViewID]View{ViewConfig: cv}, Theme: &p.theme})
+	s.Close()
+	if cv.conn != nil {
+		t.Fatal("Shell.Close left the Connection page open")
+	}
+	assertZeroed(t, p, buf)
+}
+
+func TestModelFilterMasksDraftAndPendingKeys(t *testing.T) {
+	const first, second = "mylab-gateway-key-77", "otherlab-gate-key-88"
+	for name, th := range map[string]Theme{"color": NewTheme(false, nil), "plain": NewTheme(true, nil)} {
+		t.Run(name, func(t *testing.T) {
+			p := loadedTestPageWith(t, th, &config.Config{
+				Version:     config.SchemaVersion,
+				Connections: map[string]config.Connection{"openai": {Provider: "openai", APIKey: "env://OPENAI_API_KEY"}},
+				Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "openai", Model: "gpt-4o"}},
+			})
+			typeKey := func(k string) {
+				p.mode, p.focus = modeEdit, rowKey
+				p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				p.keySel = 0
+				p.setKeyMode(keyPaste)
+				p.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+				p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+				p.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			}
+			filterFrame := func(text string) string {
+				p.focus = rowPrimary
+				p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
+				return ansi.Strip(p.View(100, 30))
+			}
+			typeKey(first)
+			frame := filterFrame(first)
+			if strings.Contains(frame, first) || !strings.Contains(lineWith(frame, "Primary model"), "••••") {
+				t.Fatalf("filter shows the draft key:\n%s", frame)
+			}
+			p.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			if p.modelsSt != modelsLoading {
+				t.Fatalf("model fetch not pending (state %v)", p.modelsSt)
+			}
+			typeKey(second)
+			frame = filterFrame(first)
+			if strings.Contains(frame, first) || strings.Contains(frame, second) {
+				t.Fatalf("filter shows a pending key:\n%s", frame)
+			}
+			p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if p.draft.primary == first {
+				t.Fatal("a pending key was committed as the model ID")
+			}
+		})
+	}
+}
+
+func TestPlainStatusLinesHavePrefixes(t *testing.T) {
+	p := loadedTestPageWith(t, NewTheme(true, nil), &config.Config{
+		Version:     config.SchemaVersion,
+		Connections: map[string]config.Connection{"lmstudio": {Provider: "lmstudio"}},
+		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "lmstudio", Model: "local-model"}},
+	})
+	p.lmProbe = &connection.CheckResult{State: connection.Unreachable}
+	if l := lineWith(p.View(100, 30), "Provider"); !strings.Contains(l, "warning: Not reachable at localhost:1234") {
+		t.Fatalf("LM Studio row = %q", l)
+	}
+	pasted := loadedTestPage(t)
+	pasteInto(t, pasted)
+	pasted.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if l := lineWith(pasted.View(100, 30), "API key"); !strings.Contains(l, "warning: Checked when saved") {
+		t.Fatalf("API key row = %q", l)
+	}
+	for tone, want := range map[connection.Tone]string{connection.ToneOK: "ok: ", connection.ToneWarn: "warning: ", connection.ToneDanger: "error: ", connection.ToneMuted: "warning: "} {
+		if got := plainTonePrefix(tone); got != want {
+			t.Errorf("plainTonePrefix(%v) = %q, want %q", tone, got, want)
 		}
 	}
 }

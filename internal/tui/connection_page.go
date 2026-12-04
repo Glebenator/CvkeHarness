@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -75,6 +76,11 @@ const (
 )
 
 const (
+	fileHint = "Absolute path, ~ allowed"
+	fileRule = "Must be readable only by the owner (chmod 600)."
+)
+
+const (
 	maxPastedKey   = 4096
 	lmProbeTimeout = 2 * time.Second
 	labelWidth     = 16
@@ -131,7 +137,10 @@ type (
 	}
 )
 
-type listEntry struct{ label, model, conn string }
+type listEntry struct {
+	label, model, conn string
+	typed              bool
+}
 
 type ConnectionPage struct {
 	opts      ConfigOptions
@@ -164,9 +173,11 @@ type ConnectionPage struct {
 	editing     bool
 	editBuf     string
 	listOpen    bool
+	listMoved   bool
 	listRow     editRow
 	filter      string
 	listSel     int
+	pendingKeys map[uint64]string
 	models      []string
 	modelsSt    modelsState
 	modelsLine  string
@@ -237,9 +248,10 @@ func (p *ConnectionPage) Hints() []KeyHint {
 		return []KeyHint{{"Enter", "Use URL"}, {"Esc", "Cancel"}}
 	}
 	label := "Edit"
-	switch p.normFocus() {
-	case rowProvider:
+	if p.providerEditable() && p.normFocus() == rowProvider {
 		label = "Change provider"
+	}
+	switch p.normFocus() {
 	case rowSave:
 		label = "Save changes"
 	case rowDiscard:
@@ -266,6 +278,7 @@ func (p *ConnectionPage) Update(msg tea.Msg) (*ConnectionPage, tea.Cmd) {
 			p.lmProbe = &res
 		}
 	case connModelsMsg:
+		delete(p.pendingKeys, m.gen)
 		if m.gen == p.keyGen && p.modelsSt == modelsLoading {
 			p.applyModels(m.res)
 		}
@@ -329,7 +342,7 @@ func (p *ConnectionPage) enterDraftMode() {
 		return
 	}
 	p.mode, p.focus = modeEdit, rowPrimary
-	if p.hasKeyRow() && !p.keyReady() {
+	if p.hasKeyRow() && p.keyMissing() {
 		p.focus = rowKey
 	}
 }
@@ -400,9 +413,20 @@ func (p *ConnectionPage) keyReady() bool {
 		v, ok := p.lookupEnv(p.draft.envVar)
 		return envNameRe.MatchString(p.draft.envVar) && ok && strings.TrimSpace(v) != ""
 	case keyFile:
-		return strings.TrimSpace(p.draft.filePath) != "" && p.fileReason == ""
+		return strings.TrimSpace(p.draft.filePath) != "" && p.fileChecked && p.fileReason == ""
 	}
 	return true
+}
+
+func (p *ConnectionPage) keyMissing() bool {
+	if p.draft.keyMode == keyFile {
+		return strings.TrimSpace(p.draft.filePath) == "" || (p.fileChecked && p.fileReason != "")
+	}
+	return !p.keyReady()
+}
+
+func (p *ConnectionPage) fileChecking() bool {
+	return p.draft.keyMode == keyFile && strings.TrimSpace(p.draft.filePath) != "" && !p.fileChecked
 }
 
 func (p *ConnectionPage) keyFilePath() string {
@@ -480,10 +504,14 @@ func keyFileProblem(home, raw, goos string) string {
 	case !fi.Mode().IsRegular():
 		return "This isn't a regular file. Point to a plain file that holds only the key."
 	}
-	if perm := fi.Mode().Perm(); goos != "windows" && perm != 0o600 && perm != 0o400 {
-		return fmt.Sprintf("The file's mode is %04o, so other users may read it. Run chmod 600 on it, then try again.", perm)
+	perm := fi.Mode().Perm()
+	switch {
+	case goos == "windows", perm == 0o600, perm == 0o400:
+		return ""
+	case perm&0o077 != 0:
+		return fmt.Sprintf("The file's mode is %04o, so other users can open it. Make it readable only by the owner (chmod 600), then try again.", perm)
 	}
-	return ""
+	return fmt.Sprintf("The file's mode is %04o, which isn't allowed for a key file. Make it readable only by the owner (chmod 600), then try again.", perm)
 }
 
 func (p *ConnectionPage) fetchModels() tea.Cmd {
@@ -502,6 +530,12 @@ func (p *ConnectionPage) fetchModels() tea.Cmd {
 	}
 	p.modelsSt = modelsLoading
 	gen, ctx, check, base := p.keyGen, p.ctx, p.check, p.draft.baseURL
+	if key != "" && p.draft.keyMode == keyPaste {
+		if p.pendingKeys == nil {
+			p.pendingKeys = map[uint64]string{}
+		}
+		p.pendingKeys[gen] = key
+	}
 	return func() tea.Msg { return connModelsMsg{gen, check(ctx, prov, base, key)} }
 }
 
@@ -652,8 +686,15 @@ func (p *ConnectionPage) cfgPathDisplay() string {
 	return SafeLine(shortenHomePath(p.opts.HomeDir, config.PathIn(configDirOf(p.opts))))
 }
 
+func (p *ConnectionPage) providerEditable() bool {
+	return p.draft.providerID != config.ProviderCodex
+}
+
 func (p *ConnectionPage) focusables() []editRow {
-	rows := []editRow{rowProvider}
+	var rows []editRow
+	if p.providerEditable() {
+		rows = append(rows, rowProvider)
+	}
 	if p.hasKeyRow() {
 		rows = append(rows, rowKey)
 	}
@@ -706,6 +747,9 @@ func (p *ConnectionPage) activate(row editRow) tea.Cmd {
 	}
 	switch row {
 	case rowProvider:
+		if !p.providerEditable() {
+			return nil
+		}
 		p.mode = modeProviders
 		p.provSel = max(0, slices.IndexFunc(connection.Providers(), func(pr connection.Provider) bool { return pr.ID == p.draft.providerID }))
 	case rowKey:
@@ -736,6 +780,8 @@ func (p *ConnectionPage) draftProblem() string {
 		return "API key: the variable name isn't valid. Use capitals, digits and _, for example " + prov.EnvVar + "."
 	case p.hasKeyRow() && d.keyMode == keyFile && strings.TrimSpace(d.filePath) == "":
 		return "API key: enter the path to the key file."
+	case p.hasKeyRow() && d.keyMode == keyFile && p.fileChecking():
+		return "API key: the key file is still being checked. Save again in a moment."
 	case p.hasKeyRow() && d.keyMode == keyFile && p.fileReason != "":
 		return "API key: " + p.fileReason
 	case strings.TrimSpace(d.primary) == "":
@@ -793,7 +839,7 @@ func (p *ConnectionPage) keyBaseURL(k tea.KeyMsg, ks string) {
 }
 
 func (p *ConnectionPage) openList(row editRow) tea.Cmd {
-	p.listOpen, p.listRow, p.filter, p.errNote = true, row, "", ""
+	p.listOpen, p.listRow, p.filter, p.errNote, p.listMoved = true, row, "", "", false
 	cmd := p.fetchModels()
 	p.selectCurrent()
 	return cmd
@@ -813,13 +859,10 @@ func (p *ConnectionPage) selectCurrent() {
 }
 
 func (p *ConnectionPage) closeList() {
-	p.listOpen, p.filter, p.listSel = false, "", 0
+	p.listOpen, p.filter, p.listSel, p.listMoved = false, "", 0, false
 }
 
-func (p *ConnectionPage) connLabel(id string) string {
-	if p.cfg == nil {
-		return SafeLine(id)
-	}
+func (p *ConnectionPage) baseConnLabel(id string) string {
 	conn := p.cfg.Connections[id]
 	if pr, ok := connection.ProviderByID(conn.Provider); ok {
 		return pr.Label
@@ -827,22 +870,54 @@ func (p *ConnectionPage) connLabel(id string) string {
 	return SafeLine(fallback(strings.TrimSpace(conn.Name), id))
 }
 
+func (p *ConnectionPage) connLabel(id string) string {
+	if p.cfg == nil {
+		return SafeLine(id)
+	}
+	label := p.baseConnLabel(id)
+	for other := range p.cfg.Connections {
+		if other != id && p.baseConnLabel(other) == label {
+			return label + " (" + SafeLine(id) + ")"
+		}
+	}
+	return label
+}
+
+func (p *ConnectionPage) otherConnIDs() []string {
+	if p.cfg == nil {
+		return nil
+	}
+	target, gone := p.targetConnID(), p.replacedConnID()
+	var ids []string
+	for id := range p.cfg.Connections {
+		if id != target && id != gone {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 func (p *ConnectionPage) otherEntries() []listEntry {
 	if p.cfg == nil {
 		return nil
 	}
+	typed := strings.TrimSpace(p.filter)
 	var out []listEntry
-	target := p.targetConnID()
-	bindings := []config.ModelBinding{p.cfg.Models.Primary, p.cfg.Models.Fast}
-	sort.SliceStable(bindings, func(i, j int) bool { return bindings[i].Connection < bindings[j].Connection })
-	for _, b := range bindings {
-		model := strings.TrimSpace(b.Model)
-		if _, ok := p.cfg.Connections[b.Connection]; !ok || b.Connection == target || model == "" {
-			continue
+	for _, id := range p.otherConnIDs() {
+		label := p.connLabel(id)
+		var known []string
+		for _, b := range []config.ModelBinding{p.cfg.Models.Primary, p.cfg.Models.Fast} {
+			if m := strings.TrimSpace(b.Model); b.Connection == id && m != "" && !slices.Contains(known, m) {
+				known = append(known, m)
+			}
 		}
-		e := listEntry{label: p.connLabel(b.Connection) + " · " + SafeLine(model), model: model, conn: b.Connection}
-		if !slices.Contains(out, e) {
-			out = append(out, e)
+		sort.Strings(known)
+		for _, m := range known {
+			out = append(out, listEntry{label: label + " · " + SafeLine(m), model: m, conn: id})
+		}
+		if typed != "" && !slices.Contains(known, typed) && !p.secretModel(typed) {
+			out = append(out, listEntry{label: label + " · " + p.maskKeys(typed), model: typed, conn: id, typed: true})
 		}
 	}
 	return out
@@ -878,30 +953,42 @@ func (p *ConnectionPage) keyList(k tea.KeyMsg, ks string) {
 	entries := p.filtered()
 	switch ks {
 	case "up":
-		p.listSel = clampIdx(p.listSel-1, len(entries))
+		p.listSel, p.listMoved = clampIdx(p.listSel-1, len(entries)), true
 	case "down":
-		p.listSel = clampIdx(p.listSel+1, len(entries))
+		p.listSel, p.listMoved = clampIdx(p.listSel+1, len(entries)), true
 	case "enter":
 		p.pick(entries)
 	default:
 		if p.guarded(&p.filter, k, 128, fieldModel) {
-			p.listSel = 0
+			p.listSel, p.listMoved = 0, false
 		}
 	}
+}
+
+func exactEntry(entries []listEntry, typed string) int {
+	if i := slices.IndexFunc(entries, func(e listEntry) bool { return e.model == typed && e.conn == "" && !e.typed }); i >= 0 {
+		return i
+	}
+	return slices.IndexFunc(entries, func(e listEntry) bool { return e.model == typed && !e.typed })
 }
 
 func (p *ConnectionPage) pick(entries []listEntry) {
 	typed := strings.TrimSpace(p.filter)
 	var e listEntry
-	switch exact := slices.IndexFunc(entries, func(e listEntry) bool { return e.model == typed && e.conn == "" }); {
+	switch exact := exactEntry(entries, typed); {
+	case (p.listMoved || typed == "") && len(entries) > 0:
+		e = entries[clampIdx(p.listSel, len(entries))]
 	case typed != "" && exact >= 0:
 		e = entries[exact]
-	case len(entries) > 0:
-		e = entries[clampIdx(p.listSel, len(entries))]
 	case typed != "":
 		e = listEntry{model: typed}
 	default:
 		p.closeList()
+		return
+	}
+	if p.secretModel(e.model) {
+		p.filter, p.listSel, p.listMoved = "", 0, false
+		p.errNote = refusalText(refusedSecret, fieldModel)
 		return
 	}
 	if p.listRow == rowPrimary {
@@ -912,6 +999,39 @@ func (p *ConnectionPage) pick(entries []listEntry) {
 		p.draft.fast, p.draft.fastConn = e.model, e.conn
 	}
 	p.closeList()
+}
+
+func (p *ConnectionPage) secretModel(m string) bool {
+	if m == "" {
+		return false
+	}
+	if n := len(p.draft.pasted); n > 0 && bytes.Equal([]byte(m), p.draft.pasted) {
+		return true
+	}
+	for _, k := range p.pendingKeys {
+		if k != "" && m == k {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *ConnectionPage) maskKeys(s string) string {
+	if key := p.draft.pasted; len(key) > 0 {
+		var out []byte
+		rest := []byte(s)
+		for i := bytes.Index(rest, key); i >= 0; i = bytes.Index(rest, key) {
+			out = append(append(out, rest[:i]...), strings.Repeat("•", utf8.RuneCount(key))...)
+			rest = rest[i+len(key):]
+		}
+		s = string(append(out, rest...))
+	}
+	for _, k := range p.pendingKeys {
+		if k != "" {
+			s = strings.ReplaceAll(s, k, strings.Repeat("•", utf8.RuneCountInString(k)))
+		}
+	}
+	return SafeLine(s)
 }
 
 func (p *ConnectionPage) keyOptions() []keyMode {
@@ -1003,24 +1123,27 @@ func (p *ConnectionPage) editPasted(k tea.KeyMsg) {
 	p.bumpKey()
 }
 
+const genericFieldLabel = "Config file"
+
 var (
 	pathSeg       = `(?:"[^"]*"|[A-Za-z0-9_-]+)`
 	configRoots   = `(?:connections|models|security|sandbox|target|tools|notifications|scheduler|taint|recovery|version|env_passthrough)`
-	leadingPathRe = regexp.MustCompile(`^(?:([a-z_]+(?:\.` + pathSeg + `)+)(:\s*|\s+)|(` + configRoots + `)(:\s*))`)
-	inlinePathRe  = regexp.MustCompile(`\b` + configRoots + `(?:\.` + pathSeg + `)+`)
+	leadingPathRe = regexp.MustCompile(`^(?:([a-z_]+(?:\.` + pathSeg + `)+)(:\s*|\s+|$)|(` + configRoots + `)(:\s*))`)
+	connPathRe    = regexp.MustCompile(`\bconnections\.(?:"(?:[^"\\]|\\.)*"(?:\.[a-z_]+)?|[^\s:"]+)`)
+	pathTokenRe   = regexp.MustCompile(`[A-Za-z0-9_.~/@\\-]+`)
+	dottedPathRe  = regexp.MustCompile(`^[a-z][a-z0-9_]+(?:\.[a-z][a-z0-9_]+)+$`)
+	connFields    = []string{"api_key", "base_url", "provider", "name"}
+	notPathEnds   = []string{"yaml", "yml", "json", "db", "toml", "txt", "pem", "lock", "log", "bak", "sock", "md", "com", "org", "net", "io", "ai", "dev", "app", "local", "internal"}
 )
 
 func fieldLabel(path string) string {
 	root, rest, _ := strings.Cut(path, ".")
 	switch root {
 	case "connections":
-		switch path[strings.LastIndex(path, ".")+1:] {
-		case "api_key":
-			return "API key"
-		case "base_url":
-			return "Base URL"
-		case "provider":
-			return "Provider"
+		for _, f := range connFields {
+			if strings.HasSuffix(rest, "."+f) {
+				return map[string]string{"api_key": "API key", "base_url": "Base URL", "provider": "Provider", "name": "Connection"}[f]
+			}
 		}
 		return "Connection"
 	case "models":
@@ -1041,37 +1164,91 @@ func fieldLabel(path string) string {
 	case "scheduler":
 		return "Scheduler"
 	}
-	return "Config file"
+	return genericFieldLabel
+}
+
+func trimPathEnd(tok string) string { return strings.TrimRight(tok, ".,;)") }
+
+func pathLike(tok string) bool {
+	if !dottedPathRe.MatchString(tok) {
+		return false
+	}
+	return !slices.Contains(notPathEnds, tok[strings.LastIndexByte(tok, '.')+1:])
+}
+
+func leadingField(text string) (label, sep, rest string, ok bool) {
+	tok := ""
+	if loc := connPathRe.FindStringIndex(text); loc != nil && loc[0] == 0 {
+		tok = trimPathEnd(text[:loc[1]])
+	} else if m := leadingPathRe.FindStringSubmatch(text); m != nil {
+		tok = m[1]
+		if tok == "" {
+			tok = m[3]
+		}
+	} else if t := trimPathEnd(pathTokenRe.FindString(text)); strings.HasPrefix(text, t) && pathLike(t) {
+		tok = t
+	}
+	if tok == "" {
+		return "", "", text, false
+	}
+	after := text[len(tok):]
+	trimmed := strings.TrimLeft(after, " \t")
+	switch {
+	case strings.HasPrefix(trimmed, ":"):
+		sep, rest = ": ", strings.TrimSpace(trimmed[1:])
+	case after == "":
+		sep = ""
+	case trimmed != after:
+		sep, rest = " ", trimmed
+	default:
+		return "", "", text, false
+	}
+	label = fieldLabel(tok)
+	if label == genericFieldLabel && rest != "" {
+		sep = ": "
+	}
+	return label, sep, rest, true
+}
+
+func replaceInlinePaths(s string) string {
+	s = connPathRe.ReplaceAllStringFunc(s, func(m string) string {
+		tok := trimPathEnd(m)
+		return fieldLabel(tok) + m[len(tok):]
+	})
+	s = pathTokenRe.ReplaceAllStringFunc(s, func(m string) string {
+		tok := trimPathEnd(m)
+		if !pathLike(tok) {
+			return m
+		}
+		return fieldLabel(tok) + m[len(tok):]
+	})
+	for _, l := range []string{"Primary model", "Fast model", "API key", "Base URL", "Provider", "Connection", genericFieldLabel} {
+		s = strings.ReplaceAll(s, l+" and "+l, l)
+	}
+	return s
+}
+
+func firstInlineLabel(s string) string {
+	if m := connPathRe.FindString(s); m != "" {
+		return fieldLabel(trimPathEnd(m))
+	}
+	for _, m := range pathTokenRe.FindAllString(s, -1) {
+		if tok := trimPathEnd(m); pathLike(tok) {
+			return fieldLabel(tok)
+		}
+	}
+	return ""
 }
 
 func splitFieldPath(raw string) (label, sep, text string) {
 	text = strings.TrimSpace(raw)
-	if m := leadingPathRe.FindStringSubmatch(text); m != nil {
-		path, sep := m[1], m[2]
-		if path == "" {
-			path, sep = m[3], m[4]
-		}
-		label, text = fieldLabel(path), text[len(m[0]):]
-		if strings.HasPrefix(sep, ":") {
-			sep = ": "
-		} else {
-			sep = " "
-		}
-		return label, sep, replaceInlinePaths(text)
+	if label, sep, rest, ok := leadingField(text); ok {
+		return label, sep, replaceInlinePaths(rest)
 	}
-	if loc := inlinePathRe.FindStringIndex(text); loc != nil {
-		label = fieldLabel(text[loc[0]:loc[1]])
+	if label := firstInlineLabel(text); label != "" {
 		return label, ": ", replaceInlinePaths(text)
 	}
 	return "", "", text
-}
-
-func replaceInlinePaths(s string) string {
-	s = inlinePathRe.ReplaceAllStringFunc(s, fieldLabel)
-	for _, l := range []string{"Primary model", "Fast model", "API key", "Base URL", "Provider", "Connection"} {
-		s = strings.ReplaceAll(s, l+" and "+l, l)
-	}
-	return s
 }
 
 func problemText(raw string) string {
@@ -1135,7 +1312,7 @@ func (p *ConnectionPage) radio(on bool) string {
 
 func (p *ConnectionPage) status(tone connection.Tone, text string) string {
 	if p.theme.Plain {
-		return map[connection.Tone]string{connection.ToneOK: "ok: ", connection.ToneWarn: "warning: ", connection.ToneDanger: "error: "}[tone] + text
+		return plainTonePrefix(tone) + text
 	}
 	switch tone {
 	case connection.ToneOK:
@@ -1417,12 +1594,15 @@ func (p *ConnectionPage) viewKey(rows []string, w int) ([]string, int) {
 			case on:
 				left += p.field(SafeLine(path), fw)
 			case path == "":
-				left += p.theme.Muted.Render("Absolute path to a 0600 file, ~ allowed")
+				left += p.theme.Muted.Render(fileHint)
 			default:
 				left += p.theme.Body.Render(SafeLine(path))
 			}
-			if on && path == "" {
-				below = wrapRows(indent, p.theme.Muted, "Absolute path to a 0600 file, ~ allowed", w)
+			if path == "" {
+				below = wrapRows(indent, p.theme.Muted, fileRule, w)
+			}
+			if on && p.fileChecking() {
+				right = p.status(connection.ToneMuted, "Checking…")
 			}
 			if on && path != "" && p.fileChecked {
 				if p.fileReason == "" {
@@ -1573,7 +1753,9 @@ func (p *ConnectionPage) keyRow(focused bool, w int) []string {
 	switch p.draft.keyMode {
 	case keyPaste:
 		if n := len(p.draft.pasted); n > 0 {
-			return p.kvRows(focused, "API key", strings.Repeat("•", min(n, 32, avail)), p.theme.Body, p.status(connection.ToneMuted, "Checked when saved"), w)
+			right := p.status(connection.ToneMuted, "Checked when saved")
+			room := max(8, w-valueCol-4-ansi.StringWidth(right))
+			return p.kvRows(focused, "API key", strings.Repeat("•", min(n, 32, avail, room)), p.theme.Body, right, w)
 		}
 		return p.kvRows(focused, "API key", "Not set", p.theme.Muted, p.status(connection.ToneWarn, "Needs a key"), w)
 	case keyEnv:
@@ -1581,9 +1763,12 @@ func (p *ConnectionPage) keyRow(focused bool, w int) []string {
 		return p.kvRows(focused, "API key", SafeLine(p.draft.envVar), p.theme.Body, p.status(tone, text), w)
 	case keyFile:
 		right := ""
-		if p.fileChecked && p.fileReason == "" {
+		switch {
+		case p.fileChecking():
+			right = p.status(connection.ToneMuted, "Checking…")
+		case p.fileChecked && p.fileReason == "":
 			right = p.status(connection.ToneOK, "File found")
-		} else if p.fileChecked {
+		case p.fileChecked:
 			right = p.status(connection.ToneDanger, "Can't use this file")
 		}
 		path := SafeLine(shortenHomePath(p.opts.HomeDir, p.keyFilePath()))
@@ -1608,7 +1793,7 @@ func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, 
 		}
 		right = p.theme.Muted.Render(fmt.Sprintf("%d of %d models", n, len(p.models)))
 	}
-	first := p.mark(focused) + p.theme.Muted.Render(padTo(label, labelWidth)) + "  " + p.field(SafeLine(p.filter), min(32, max(8, w-valueCol-6)))
+	first := p.mark(focused) + p.theme.Muted.Render(padTo(label, labelWidth)) + "  " + p.field(p.maskKeys(p.filter), min(32, max(8, w-valueCol-6)))
 	rows = append(rows, withRight(first, right, indent, w)...)
 	switch p.modelsSt {
 	case modelsLoading:

@@ -4,7 +4,7 @@
   Connection
 
     Provider          Anthropic API
-  > API key           ••••••••••••••••••••••••••••••••      Checked when saved
+  > API key           •••••••••••••••••••••••••••  warning: Checked when saved
     Primary model     claude-sonnet-4-20250514
     Fast model        claude-haiku-4-5
     Security profile  Reasonable                              Change in Config

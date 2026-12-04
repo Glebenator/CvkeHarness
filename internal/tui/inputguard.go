@@ -32,7 +32,7 @@ func (f inputField) want() string {
 	case fieldEnv:
 		return "the environment variable name"
 	case fieldFile:
-		return "the path to a 0600 file holding the key"
+		return "the path to a key file readable only by the owner (chmod 600)"
 	default:
 		return "a model ID"
 	}

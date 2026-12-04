@@ -245,6 +245,11 @@ func (s *Shell) Close() {
 	if s.turnCancel != nil {
 		s.turnCancel()
 	}
+	for _, v := range s.views {
+		if c, ok := v.(interface{ shutdown() }); ok {
+			c.shutdown()
+		}
+	}
 	if s.broker != nil {
 		s.broker.Close()
 	}

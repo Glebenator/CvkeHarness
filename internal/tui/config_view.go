@@ -151,6 +151,8 @@ func (v *ConfigView) closeConnection() {
 	}
 }
 
+func (v *ConfigView) shutdown() { v.closeConnection() }
+
 func (v *ConfigView) connectionApplied(cause string) {
 	if v.conn != nil {
 		v.conn.applied(cause)

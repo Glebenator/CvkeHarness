@@ -8,10 +8,10 @@
                             Kept in ~/.cvkeharness/keys/anthropic, never in config.yaml.
     ○ Environment variable  ANTHROPIC_API_KEY                            ● Not set in this process
                             Variables exported after the TUI started aren't visible to it.
-    ○ File                  Absolute path to a 0600 file, ~ allowed
+    ○ File                  Absolute path, ~ allowed
+                            Must be readable only by the owner (chmod 600).
 
      Save changes 
-
 
 
 
