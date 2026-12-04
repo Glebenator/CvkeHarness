@@ -256,10 +256,7 @@ func TestMaskKeepsSecretReferenceValues(t *testing.T) {
 		"api_key: file:///home/u/.cvkeharness/keys/anthropic\n",
 		`api_key: "keychain://cvkeharness/anthropic"`,
 		`api_key: 'env://ANTHROPIC_API_KEY'`,
-		"{api_key: env://X, model: m}",
-		"{api_key: env://X,\n  model: m}",
-		`{api_key: "env://X" , model: m}`,
-		"[x, api_key: env://X]",
+		`api_key: "env://X"`,
 		"api_key:\n  env://ANTHROPIC_API_KEY\n",
 		"api_key:\n  \"env://ANTHROPIC_API_KEY\"\n",
 		"api_key:\n  'env://ANTHROPIC_API_KEY'\n",
@@ -342,14 +339,67 @@ func TestMaskReferenceBeforeLaterLinesMatchesBaseline(t *testing.T) {
 		{"nested assignment", "api_key: exec:///bin/helper?arg=token=hunter2\nnext: ok", "api_key: REDACTED\nnext: ok"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := Mask(test.input)
-			if got != test.baseline {
-				t.Errorf("Mask(%q) = %q, want baseline %q", test.input, got, test.baseline)
-			}
-			if strings.Contains(got, "hunter2") {
+			assertBaseline(t, test.input, test.baseline)
+			if got := Mask(test.input); strings.Contains(got, "hunter2") {
 				t.Errorf("Mask(%q) = %q shows hunter2", test.input, got)
 			}
 		})
+	}
+}
+
+func TestMaskIneligibleReferenceMatchesBaseline(t *testing.T) {
+	for _, test := range []struct{ name, input, baseline string }{
+		{"nested assignment after a double-quoted reference", `{api_key: "exec://x?token=", password: "hunter2"}`, `{api_key: "REDACTED", password: "REDACTED"}`},
+		{"nested assignment after a single-quoted reference", `{api_key: 'exec://x?token=', password: 'hunter2'}`, `{api_key: 'REDACTED', password: 'REDACTED'}`},
+		{"quoted bracket key", `"[": token=env://hunter2, done`, `"[": token=REDACTED, done`},
+		{"unterminated double quote", `api_key: "env://hunter2`, `api_key: "REDACTED`},
+		{"unterminated single quote", `api_key: 'env://hunter2`, `api_key: 'REDACTED`},
+		{"flow mapping", "{api_key: env://X, model: m}", "{api_key: REDACTED, model: m}"},
+		{"flow mapping across lines", "{api_key: env://X,\n  model: m}", "{api_key: REDACTED,\n  model: m}"},
+		{"quoted flow value", `{api_key: "env://X" , model: m}`, `{api_key: "REDACTED" , model: m}`},
+		{"flow sequence", "[x, api_key: env://X]", "[x, api_key: REDACTED]"},
+		{"closed flow mapping", "{api_key: env://X}", "{api_key: REDACTED}"},
+		{"flow mapping before a secret", "{api_key: env://X, password: hunter2}", "{api_key: REDACTED, password: REDACTED}"},
+		{"clip block", "api_key: |\n  env://X\n", "api_key: REDACTED\n"},
+		{"keep block", "api_key: >+\n  env://X\n", "api_key: REDACTED\n"},
+		{"indentation indicator", "api_key: |2-\n  env://X\n", "api_key: REDACTED\n"},
+		{"block header comment", "api_key: |- # note\n  env://X\n", "api_key: REDACTED # note\n"},
+		{"blank line before the block body", "api_key: |-\n\n  env://X\n", "api_key: REDACTED\n"},
+		{"comment before a child value", "api_key: # note\n  env://X\n", "api_key: # note\n  REDACTED\n"},
+		{"sequence entry child", "api_key:\n- env://X\n", "api_key:\n- REDACTED\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assertBaseline(t, test.input, test.baseline)
+			if got := Mask(test.input); strings.Contains(got, "hunter2") {
+				t.Errorf("Mask(%q) = %q shows hunter2", test.input, got)
+			}
+		})
+	}
+}
+
+func TestMaskBoundsAssignmentsInsideKeptReference(t *testing.T) {
+	for _, test := range []struct{ input, want string }{
+		{`api_key: "env://x?token:hunter2"`, `api_key: "env://x?token:REDACTED"`},
+		{`api_key: 'env://x?token:hunter2'`, `api_key: 'env://x?token:REDACTED'`},
+		{"api_key: \"exec://x?token=\"\n", "api_key: \"exec://x?token=\"\n"},
+		{"api_key: 'exec://x?token='\n", "api_key: 'exec://x?token='\n"},
+		{"api_key:\n  \"env://x?token:hunter2\"\n", "api_key:\n  \"env://x?token:REDACTED\"\n"},
+		{"api_key: |-\n  env://x?token:hunter2\n", "api_key: |-\n  env://x?token:REDACTED\n"},
+		{"token=exec://x?token=env://hunter2", "token=exec://x?token=REDACTED"},
+	} {
+		if got := Mask(test.input); got != test.want {
+			t.Errorf("Mask(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
+func assertBaseline(t *testing.T, input, baseline string) {
+	t.Helper()
+	if got := baselineMaskText(input, nil); got != baseline {
+		t.Fatalf("eebd7a1 masker gives %q for %q, not %q", got, input, baseline)
+	}
+	if got := Mask(input); got != baseline {
+		t.Errorf("Mask(%q) = %q, want baseline %q", input, got, baseline)
 	}
 }
 
@@ -376,9 +426,7 @@ func TestMaskReferenceBeforeContinuationMatchesBaselineWithPredatingPlainScalarL
 		{"text after a child scalar", "api_key:\n  env://X\nhunter2 }", "api_key:\n  REDACTED\nhunter2 }"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := Mask(test.input); got != test.baseline {
-				t.Errorf("Mask(%q) = %q, want baseline %q", test.input, got, test.baseline)
-			}
+			assertBaseline(t, test.input, test.baseline)
 		})
 	}
 }
@@ -394,6 +442,21 @@ func TestMaskNestedReferencesInLinearTime(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("masking nested references exceeded 10 seconds")
+	}
+}
+
+func TestMaskManyBlockAndChildValuesInLinearTime(t *testing.T) {
+	tail := strings.Repeat("R", 4<<20)
+	input := strings.Repeat("password: |-\n  env://X\napi_key:\n  env://X\n", 5000) + tail
+	done := make(chan string, 1)
+	go func() { done <- Mask(input) }()
+	select {
+	case got := <-done:
+		if want := strings.Repeat("password: REDACTED\napi_key:\n  REDACTED\n", 5000) + tail; got != want {
+			t.Error("Mask() did not mask every block and child value")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("masking block and child values exceeded 10 seconds")
 	}
 }
 

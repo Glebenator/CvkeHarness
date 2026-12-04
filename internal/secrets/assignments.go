@@ -20,15 +20,15 @@ var (
 
 var referenceSchemes = []string{"env://", "file://", "keychain://", "exec://"}
 
-func maskAssignments(s string) string {
+func maskAssignments(s string, keepReferences bool) string {
 	var valueKeys map[int]bool
 	if strings.Contains(s, "\n") {
 		valueKeys = yamlValueKeys(s)
 	}
+	size := len(strings.TrimRight(s, " \t\r\n"))
 	var out replacements
 	flow := false
 	lineStart := 0
-	kept := 0
 	for offset := 0; offset < len(s); {
 		match := textField.FindStringSubmatchIndex(s[offset:])
 		if match == nil {
@@ -66,11 +66,11 @@ func maskAssignments(s string) string {
 					comment = s[start+header[2] : start+header[3]]
 				}
 				end := yamlBlockEnd(s, key-lineStart, start+header[1]-1, false)
-				if body := start + header[1]; key >= kept && end > body && secretReference(strings.TrimSpace(s[body:end])) && referenceEnds(s, end, false) {
-					kept = end
-					continue
+				if from, ok := blockReference(s, start, start+header[1], end, size); keepReferences && ok {
+					out.add(s, from, size, maskAssignments(s[from:size], false))
+				} else {
+					out.add(s, start, end, redacted+comment)
 				}
-				out.add(s, start, end, redacted+comment)
 				offset = end
 				if last := strings.LastIndexByte(s[start:end], '\n'); last >= 0 {
 					lineStart = start + last + 1
@@ -82,22 +82,22 @@ func maskAssignments(s string) string {
 		from, end := assignmentValue(s, start, equals, flow)
 		if from != end {
 			after := end
-			if from != start && end < len(s) {
+			if from != start {
 				after++
 			}
-			if key >= kept && secretReference(s[from:end]) && referenceEnds(s, after, flow) {
-				kept = end
-				continue
+			if keepReferences && after == size && secretReference(s[from:end]) {
+				out.add(s, from, end, maskAssignments(s[from:end], false))
+			} else {
+				out.add(s, from, end, redacted)
 			}
-			out.add(s, from, end, redacted)
 			offset = end
 		} else if !equals && !flow && strings.Trim(s[lineStart:key], " \t-+") == "" {
 			if child, end, ok := yamlChildBlock(s, start, key-lineStart); ok {
-				if key >= kept && secretReference(unquoteScalar(strings.TrimSpace(s[child:end]))) && referenceEnds(s, end, false) {
-					kept = end
-					continue
+				if from, to, ok := childReference(s, start, child, size); keepReferences && ok {
+					out.add(s, from, to, maskAssignments(s[from:to], false))
+				} else {
+					out.add(s, child, end, redacted)
 				}
-				out.add(s, child, end, redacted)
 				offset = end
 			}
 		}
@@ -109,28 +109,23 @@ func maskAssignments(s string) string {
 	return out.finish(s)
 }
 
-func unquoteScalar(value string) string {
-	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
-		return value[1 : len(value)-1]
-	}
-	return value
+func blockReference(s string, start, body, end, size int) (int, bool) {
+	from := body + len(s[body:]) - len(strings.TrimLeft(s[body:], " \t"))
+	return from, s[start+1] == '-' && strings.TrimRight(s[start+2:body], " \t\r\n") == "" && end > body && from < size && secretReference(s[from:size])
 }
 
-func referenceEnds(s string, after int, flow bool) bool {
-	i := after
-	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
-		i++
+func childReference(s string, start, child, size int) (int, int, bool) {
+	from, to := child, size
+	if to-from >= 2 && (s[from] == '"' || s[from] == '\'') && s[to-1] == s[from] {
+		from, to = from+1, to-1
 	}
-	if flow && i < len(s) && strings.IndexByte(",}]", s[i]) >= 0 {
-		return true
-	}
-	return strings.TrimLeft(s[i:], " \t\r\n") == ""
+	return from, to, strings.TrimLeft(s[start:child], " \t\r\n") == "" && secretReference(s[from:to])
 }
 
 func secretReference(value string) bool {
-	if strings.Contains(value, redacted) || strings.ContainsFunc(value, func(r rune) bool {
+	if strings.ContainsFunc(value, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("\"'`;,\\", r)
-	}) {
+	}) || strings.Contains(value, redacted) {
 		return false
 	}
 	for _, scheme := range referenceSchemes {
