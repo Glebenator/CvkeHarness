@@ -63,6 +63,20 @@ func checkWin32Name(name string) error {
 	return nil
 }
 
+func checkEntryName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) || !filepath.IsLocal(name) {
+		return errors.New("file name must be a single path element")
+	}
+	return checkFileName(name)
+}
+
+func entryPath(dir *os.File, name string) string {
+	if dir == nil || dir.Name() == "" {
+		return name
+	}
+	return filepath.Join(dir.Name(), name)
+}
+
 func ReadFile(path string, limit int) ([]byte, error) {
 	file, err := Open(path, os.O_RDONLY)
 	if err != nil {

@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -112,12 +111,13 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 	}
 	if exists {
 		if ownershipChecks && td.info.Mode().Perm() != 0o700 {
-			if err := chmodVerifiedDir(td.path, td.info, 0o700); err != nil {
+			if err := chmodOpenFile(td.File(), 0o700); err != nil {
 				return "", fmt.Errorf("secure config directory %s: %w", td.path, err)
 			}
 		}
-		backupPath = filepath.Join(td.path, FileName+".bak-"+now.UTC().Format("20060102-150405"))
-		if err := writeBackupExclusive(backupPath, raw); err != nil {
+		backupName := FileName + ".bak-" + now.UTC().Format("20060102-150405")
+		backupPath = filepath.Join(td.path, backupName)
+		if err := writeBackupExclusive(td, backupName, raw); err != nil {
 			return "", err
 		}
 	}
@@ -174,14 +174,15 @@ func hashBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func writeBackupExclusive(path string, data []byte) error {
-	f, err := privfile.Open(path, privfile.CreateNew)
+func writeBackupExclusive(td *trustedDir, name string, data []byte) error {
+	path := filepath.Join(td.path, name)
+	f, err := privfile.CreateIn(td.File(), name)
 	if err != nil {
 		return fmt.Errorf("create config backup %s: %w", path, err)
 	}
 	_, werr := f.Write(data)
 	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
-		_ = os.Remove(path)
+		_ = privfile.RemoveIn(td.File(), name)
 		return fmt.Errorf("write config backup %s: %w", path, err)
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -45,6 +46,107 @@ func Open(path string, flags int) (*os.File, error) {
 		return nil, &os.PathError{Op: "open private file", Path: path, Err: err}
 	}
 	return validateHandle(handle, owner, path, disposition == windows.CREATE_NEW)
+}
+
+func CreateIn(dir *os.File, name string) (*os.File, error) {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return nil, &os.PathError{Op: "open private file", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return nil, &os.PathError{Op: "open private file", Path: path, Err: err}
+	}
+	handle := windows.Handle(dir.Fd())
+	if handle == windows.InvalidHandle {
+		return nil, &os.PathError{Op: "open private file", Path: path, Err: os.ErrClosed}
+	}
+	defer runtime.KeepAlive(dir)
+	return createAt(handle, name, path)
+}
+
+func RemoveIn(dir *os.File, name string) error {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return &os.PathError{Op: "remove", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return &os.PathError{Op: "remove", Path: path, Err: err}
+	}
+	handle := windows.Handle(dir.Fd())
+	if handle == windows.InvalidHandle {
+		return &os.PathError{Op: "remove", Path: path, Err: os.ErrClosed}
+	}
+	defer runtime.KeepAlive(dir)
+	return removeAt(handle, name, path)
+}
+
+func ntError(err error) error {
+	if status, ok := err.(windows.NTStatus); ok {
+		if status == windows.STATUS_OBJECT_NAME_COLLISION {
+			return windows.ERROR_FILE_EXISTS
+		}
+		return status.Errno()
+	}
+	return err
+}
+
+func createAt(dir windows.Handle, name, path string) (*os.File, error) {
+	owner, err := currentOwner()
+	if err != nil {
+		return nil, err
+	}
+	sd, err := ownerOnlyDescriptor(owner)
+	if err != nil {
+		return nil, err
+	}
+	objectName, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return nil, err
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{
+		RootDirectory:      dir,
+		ObjectName:         objectName,
+		Attributes:         windows.OBJ_CASE_INSENSITIVE,
+		SecurityDescriptor: sd,
+	}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var handle windows.Handle
+	var iosb windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&handle,
+		windows.FILE_GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.DELETE,
+		&attrs, &iosb, nil, windows.FILE_ATTRIBUTE_NORMAL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_CREATE,
+		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open private file", Path: path, Err: ntError(err)}
+	}
+	return validateHandle(handle, owner, path, true)
+}
+
+func removeAt(dir windows.Handle, name, path string) error {
+	objectName, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return &os.PathError{Op: "remove", Path: path, Err: err}
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{
+		RootDirectory: dir,
+		ObjectName:    objectName,
+		Attributes:    windows.OBJ_CASE_INSENSITIVE,
+	}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var handle windows.Handle
+	var iosb windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&handle, windows.DELETE, &attrs, &iosb, nil, 0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN,
+		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT, 0, 0)
+	if err != nil {
+		return &os.PathError{Op: "remove", Path: path, Err: ntError(err)}
+	}
+	err = deleteHandle(handle, path)
+	if cerr := windows.CloseHandle(handle); err == nil && cerr != nil {
+		err = &os.PathError{Op: "remove", Path: path, Err: cerr}
+	}
+	return err
 }
 
 func checkFileName(name string) error {
@@ -164,37 +266,7 @@ func openParent(dir string) (*parentDir, error) {
 }
 
 func (p *parentDir) create(name string) (*os.File, error) {
-	path := filepath.Join(p.path, name)
-	owner, err := currentOwner()
-	if err != nil {
-		return nil, err
-	}
-	sd, err := ownerOnlyDescriptor(owner)
-	if err != nil {
-		return nil, err
-	}
-	objectName, err := windows.NewNTUnicodeString(name)
-	if err != nil {
-		return nil, err
-	}
-	attrs := windows.OBJECT_ATTRIBUTES{
-		RootDirectory:      p.handle,
-		ObjectName:         objectName,
-		Attributes:         windows.OBJ_CASE_INSENSITIVE,
-		SecurityDescriptor: sd,
-	}
-	attrs.Length = uint32(unsafe.Sizeof(attrs))
-	var handle windows.Handle
-	var iosb windows.IO_STATUS_BLOCK
-	err = windows.NtCreateFile(&handle,
-		windows.FILE_GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.DELETE,
-		&attrs, &iosb, nil, windows.FILE_ATTRIBUTE_NORMAL,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_CREATE,
-		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open private file", Path: path, Err: err}
-	}
-	return validateHandle(handle, owner, path, true)
+	return createAt(p.handle, name, filepath.Join(p.path, name))
 }
 
 func (p *parentDir) publish(file *os.File, temp, base string) error {

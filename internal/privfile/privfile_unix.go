@@ -8,12 +8,45 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 )
 
 func Open(path string, flags int) (*os.File, error) {
 	return openAt(unix.AT_FDCWD, path, path, flags)
+}
+
+func CreateIn(dir *os.File, name string) (*os.File, error) {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	fd := dir.Fd()
+	if fd == ^uintptr(0) {
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrClosed}
+	}
+	defer runtime.KeepAlive(dir)
+	return openAt(int(fd), name, path, CreateNew)
+}
+
+func RemoveIn(dir *os.File, name string) error {
+	path := entryPath(dir, name)
+	if dir == nil {
+		return &os.PathError{Op: "remove", Path: path, Err: os.ErrInvalid}
+	}
+	if err := checkEntryName(name); err != nil {
+		return &os.PathError{Op: "remove", Path: path, Err: err}
+	}
+	fd := dir.Fd()
+	if fd == ^uintptr(0) {
+		return &os.PathError{Op: "remove", Path: path, Err: os.ErrClosed}
+	}
+	defer runtime.KeepAlive(dir)
+	return unlinkAt(int(fd), name, path)
 }
 
 func checkFileName(string) error { return nil }

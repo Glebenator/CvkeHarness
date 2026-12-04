@@ -54,12 +54,14 @@ type ConfigOptions struct {
 	ConfigDir       string
 	HomeDir         string
 	Context         context.Context
+	Now             func() time.Time
 	RunDoctor       func(ctx context.Context, verifyHelpers bool) doctor.Report
 	PinnedJobsCount func(ctx context.Context, oldHash string) int
 }
 
 type (
 	configRefreshMsg struct {
+		seq             uint64
 		cfg             *config.Config
 		cfgHash         string
 		cfgPath         string
@@ -77,18 +79,20 @@ type (
 )
 
 type ConfigView struct {
-	opts                     ConfigOptions
-	theme                    Theme
-	ctx                      context.Context
-	cfg                      *config.Config
-	cfgHash                  string
-	cfgPath, cfgErr, notice  string
-	policy                   sp.EffectivePolicy
-	hasPolicy, hasReport     bool
-	verifiedSecrets, loading bool
-	report                   doctor.Report
-	scroll, lastHeight       int
-	busy                     func() string
+	opts                             ConfigOptions
+	theme                            Theme
+	ctx                              context.Context
+	now                              func() time.Time
+	cfg                              *config.Config
+	cfgHash                          string
+	cfgPath, cfgErr, notice          string
+	policy                           sp.EffectivePolicy
+	hasPolicy, hasReport             bool
+	verifiedSecrets, loading, saving bool
+	refreshSeq                       uint64
+	report                           doctor.Report
+	scroll, lastHeight               int
+	busy                             func() string
 }
 
 func (v *ConfigView) setBusyCheck(f func() string) { v.busy = f }
@@ -101,11 +105,14 @@ func (v *ConfigView) busyReason() string {
 }
 
 func NewConfigView(opts ConfigOptions) *ConfigView {
-	ctx := opts.Context
+	ctx, now := opts.Context, opts.Now
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return &ConfigView{opts: opts, theme: opts.Theme, ctx: ctx, lastHeight: 16}
+	if now == nil {
+		now = time.Now
+	}
+	return &ConfigView{opts: opts, theme: opts.Theme, ctx: ctx, now: now, lastHeight: 16}
 }
 
 func (v *ConfigView) ID() ViewID          { return ViewConfig }
@@ -127,6 +134,8 @@ func (v *ConfigView) configDir() string {
 
 func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 	v.loading = true
+	v.refreshSeq++
+	seq := v.refreshSeq
 	dir, home, runDoc, ctx := v.configDir(), operatorHome(v.opts.HomeDir), v.opts.RunDoctor, v.ctx
 	return func() tea.Msg {
 		cfgHash, hashErr := config.FileHash(dir)
@@ -145,7 +154,7 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 		} else {
 			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, SkipHelpers: !verifyHelpers})
 		}
-		return configRefreshMsg{cfg, cfgHash, config.PathIn(dir), cfgErr, pol, polErr, rep, verifyHelpers}
+		return configRefreshMsg{seq, cfg, cfgHash, config.PathIn(dir), cfgErr, pol, polErr, rep, verifyHelpers}
 	}
 }
 
@@ -158,6 +167,9 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 	case ConfigReloadedMsg:
 		return v, v.RefreshCmd(false)
 	case configRefreshMsg:
+		if m.seq != v.refreshSeq {
+			return v, nil
+		}
 		v.loading, v.cfg, v.cfgHash, v.cfgPath, v.cfgErr = false, m.cfg, m.cfgHash, m.cfgPath, ""
 		if m.cfgErr != nil && !errors.Is(m.cfgErr, config.ErrNoConfig) {
 			v.cfgErr = SafeLine(m.cfgErr.Error())
@@ -165,6 +177,7 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 		v.policy, v.hasPolicy = m.policy, (m.cfg != nil && m.policyErr == nil)
 		v.report, v.hasReport, v.verifiedSecrets = m.report, true, m.verifiedSecrets
 	case configProfileSavedMsg:
+		v.saving = false
 		if m.err != nil {
 			v.notice = "Error: " + SafeLine(m.err.Error())
 			return v, nil
@@ -189,6 +202,9 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 	case "w":
 		return v, func() tea.Msg { return OpenOnboardingMsg{} }
 	case "p":
+		if v.loading || v.saving {
+			return v, nil
+		}
 		if v.cfg == nil {
 			v.notice = "No v2 config loaded yet — press w to run the setup wizard."
 			return v, nil
@@ -282,15 +298,19 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 		"A running scheduler daemon stops until you run \"cvkeharness policy ack\".",
 		"This session is rebuilt so the new policy applies from the next turn.",
 	)
-	dir := v.configDir()
+	dir, nowFn := v.configDir(), v.now
 	modal := NewConfirmModal("Change security profile?", lines, "save profile", v.theme, func() tea.Cmd {
+		if v.loading || v.saving {
+			return nil
+		}
 		if reason := v.busyReason(); reason != "" {
 			return func() tea.Msg {
 				return configProfileSavedMsg{err: errors.New("the security profile cannot change now: " + reason)}
 			}
 		}
+		v.saving = true
 		return func() tea.Msg {
-			if _, err := config.SaveWithBackup(dir, nextCfg, expectHash, time.Now()); err != nil {
+			if _, err := config.SaveWithBackup(dir, nextCfg, expectHash, nowFn()); err != nil {
 				return configProfileSavedMsg{err: err}
 			}
 			return configProfileSavedMsg{nextCfg, newPol, nil}

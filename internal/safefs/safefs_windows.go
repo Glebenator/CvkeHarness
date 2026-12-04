@@ -41,6 +41,7 @@ func statID(p string) (fileID, bool) {
 
 type winDir struct {
 	handles []windows.Handle
+	file    *os.File
 	list    *os.File
 }
 
@@ -50,12 +51,26 @@ func (s dirSys) close() error {
 	var err error
 	if s.list != nil {
 		err = s.list.Close()
+		s.list = nil
+	}
+	if s.file != nil {
+		if ferr := s.file.Close(); err == nil {
+			err = ferr
+		}
+		s.file = nil
 	}
 	for _, h := range s.handles {
 		windows.CloseHandle(h)
 	}
 	s.handles = nil
 	return err
+}
+
+func (d *Dir) File() *os.File {
+	if d.sys.winDir == nil {
+		return nil
+	}
+	return d.sys.file
 }
 
 func (s dirSys) readDir(real string, n int) ([]fs.DirEntry, error) {
@@ -276,7 +291,7 @@ func openDirPinned(fsys *FS, g *guard, real string, held []windows.Handle) (*Dir
 	if err != nil {
 		return nil, err
 	}
-	return &Dir{real: real, guard: g, fsys: fsys, sys: dirSys{&winDir{handles: append(held, e.h)}}}, nil
+	return &Dir{real: real, guard: g, fsys: fsys, sys: dirSys{&winDir{handles: held, file: os.NewFile(uintptr(e.h), real)}}}, nil
 }
 
 func lstatPinned(g *guard, real string) (fs.FileInfo, error) {

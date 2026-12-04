@@ -3,6 +3,7 @@
 package privfile
 
 import (
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -176,6 +177,100 @@ func TestCheckWin32Name(t *testing.T) {
 	for _, name := range []string{"key.", "key ", "a:b", "a*", "a?", "a\"b", "a<b", "a>b", "a|b", "a\x01b", "a/b", "a\\b"} {
 		if err := checkWin32Name(name); err == nil {
 			t.Errorf("checkWin32Name(%q) = nil, want error", name)
+		}
+	}
+}
+
+func TestCreateInCreatesOwnerOnlyAndRejectsCollision(t *testing.T) {
+	dir := privateDir(t)
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	f, err := CreateIn(d, "backup")
+	if err != nil {
+		t.Fatalf("CreateIn() error = %v", err)
+	}
+	if _, err := f.Write([]byte("old-config")); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, "backup")
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("file mode = %04o, want 0600", got)
+		}
+	}
+	data, err := ReadFile(path, 64)
+	if err != nil || string(data) != "old-config" {
+		t.Fatalf("ReadFile() = (%q, %v), want (%q, nil)", data, err, "old-config")
+	}
+
+	if dup, err := CreateIn(d, "backup"); !errors.Is(err, os.ErrExist) {
+		if dup != nil {
+			dup.Close()
+		}
+		t.Fatalf("CreateIn(collision) error = %v, want os.ErrExist", err)
+	}
+	data, err = ReadFile(path, 64)
+	if err != nil || string(data) != "old-config" {
+		t.Fatalf("backup changed after collision: (%q, %v)", data, err)
+	}
+
+	if f, err := CreateIn(nil, "a"); err == nil {
+		f.Close()
+		t.Fatal("CreateIn(nil, ...) succeeded")
+	}
+	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "../a", "/a", "a\x00b"} {
+		if f, err := CreateIn(d, bad); err == nil {
+			f.Close()
+			t.Errorf("CreateIn(dir, %q) succeeded", bad)
+		}
+	}
+	assertOnlyEntries(t, dir, "backup")
+}
+
+func TestRemoveInRemovesFile(t *testing.T) {
+	dir := privateDir(t)
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	f, err := CreateIn(d, "backup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RemoveIn(d, "backup"); err != nil {
+		t.Fatalf("RemoveIn() error = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "backup")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Lstat after RemoveIn error = %v, want os.ErrNotExist", err)
+	}
+	if err := RemoveIn(d, "backup"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("second RemoveIn() error = %v, want os.ErrNotExist", err)
+	}
+	if err := RemoveIn(nil, "a"); err == nil {
+		t.Fatal("RemoveIn(nil, ...) succeeded")
+	}
+	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "../a", "/a", "a\x00b"} {
+		if err := RemoveIn(d, bad); err == nil {
+			t.Errorf("RemoveIn(dir, %q) succeeded", bad)
 		}
 	}
 }

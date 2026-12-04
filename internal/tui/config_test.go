@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -306,6 +307,90 @@ func TestConfigProfileChangeDetectsExternalEditBeforePickerOpens(t *testing.T) {
 	}
 	if len(backups) != 0 {
 		t.Fatalf("backup file created on conflict: %v", backups)
+	}
+}
+
+func TestConfigProfileChangeBlocksUntilRefreshThenSavesSecondChange(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
+	clk := newFakeClock()
+	th := plainTheme()
+	cv := tui.NewConfigView(tui.ConfigOptions{
+		Theme:     th,
+		ConfigDir: cfgDir,
+		HomeDir:   home,
+		Now:       clk.Now,
+		RunDoctor: stubConfigDoctorOK(home, cfgDir),
+	})
+	s := tui.New(tui.Options{
+		Status: defaultStatus(),
+		Views:  map[tui.ViewID]tui.View{tui.ViewConfig: cv},
+		Theme:  &th,
+		Now:    clk.Now,
+		Width:  100,
+		Height: 30,
+	})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyUp})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	_ = s.View()
+	clk.Advance(tui.DefaultInputGuard)
+
+	_, saveCmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if saveCmd == nil {
+		t.Fatal("confirming profile change returned nil save cmd")
+	}
+	saveMsg := saveCmd()
+	_, postSaveCmd := s.Update(saveMsg)
+	if postSaveCmd == nil {
+		t.Fatal("profile save completion returned nil refresh cmd")
+	}
+	if !strings.Contains(s.View(), "Saved security profile extra_strict") {
+		t.Fatalf("expected save notice before refresh:\n%s", s.View())
+	}
+
+	_, pCmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	driveCmd(s, pCmd)
+	if s.HasModal() {
+		t.Fatalf("pressing p before refresh opened modal:\n%s", s.View())
+	}
+
+	driveCmd(s, postSaveCmd)
+	clk.Advance(time.Second)
+
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	if !s.HasModal() || !strings.Contains(s.View(), "Select Security Profile") {
+		t.Fatalf("expected profile picker after refresh:\n%s", s.View())
+	}
+	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	_ = s.View()
+	clk.Advance(tui.DefaultInputGuard)
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+
+	frame := s.View()
+	if strings.Contains(frame, config.ErrConfigChanged.Error()) || strings.Contains(frame, "Error:") {
+		t.Fatalf("unexpected error on second profile change:\n%s", frame)
+	}
+	if !strings.Contains(frame, "Saved security profile llm_advisor") {
+		t.Fatalf("expected second save notice:\n%s", frame)
+	}
+	loaded, err := config.LoadFromDir(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Security == nil || loaded.Security.Profile != sp.ProfileLLMAdvisor {
+		t.Fatalf("loaded profile = %+v, want llm_advisor", loaded.Security)
+	}
+	backups, err := filepath.Glob(filepath.Join(cfgDir, "config.yaml.bak-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 2 {
+		t.Fatalf("backups = %v, want 2 backup files", backups)
 	}
 }
 

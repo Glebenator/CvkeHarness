@@ -4,7 +4,10 @@
 
 package safefs
 
-import "io/fs"
+import (
+	"io/fs"
+	"os"
+)
 
 type fileID struct{}
 
@@ -18,6 +21,7 @@ func (dirSys) readDir(string, int) ([]fs.DirEntry, error) { return nil, ErrUnsup
 func (*FS) openFile(*guard, string) (*File, error)            { return nil, ErrUnsupported }
 func (*FS) openDir(*guard, string) (*Dir, error)              { return nil, ErrUnsupported }
 func (*FS) lstat(*guard, string) (fs.FileInfo, string, error) { return nil, "", ErrUnsupported }
+func (*Dir) File() *os.File                                   { return nil }
 func (*Dir) openFile(string) (*File, error)                   { return nil, ErrUnsupported }
 func (*Dir) openDir(string) (*Dir, error)                     { return nil, ErrUnsupported }
 func (*Dir) lstat(string) (fs.FileInfo, error)                { return nil, ErrUnsupported }
