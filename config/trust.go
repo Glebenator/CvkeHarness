@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
+	"github.com/glebenator/cvkeharness/internal/privfile"
 	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
@@ -27,6 +29,27 @@ type taggedError struct {
 func (e taggedError) Error() string { return e.msg }
 func (e taggedError) Unwrap() error { return e.sentinel }
 
+type PrivateWriteError struct {
+	Depth   int
+	Op      string
+	DirInfo fs.FileInfo
+	Err     error
+}
+
+func (e *PrivateWriteError) Error() string {
+	if e == nil || e.Err == nil {
+		return ""
+	}
+	return e.Err.Error()
+}
+
+func (e *PrivateWriteError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 var trustedRoots []string
 
 var beforeOpenDirHook func(path string, leaf bool)
@@ -38,54 +61,160 @@ func verifyDirIdentity(path string, want, got fs.FileInfo) error {
 	return nil
 }
 
-type TrustedDir struct {
-	*safefs.Dir
-	path  string
-	info  fs.FileInfo
-	chain []*safefs.Dir
+type trustedDir struct {
+	mu     sync.RWMutex
+	dir    *safefs.Dir
+	path   string
+	info   fs.FileInfo
+	chain  []*safefs.Dir
+	closed bool
 }
 
-func (t *TrustedDir) Info() fs.FileInfo {
+func (t *trustedDir) Close() error {
 	if t == nil {
 		return nil
 	}
-	return t.info
-}
-
-func (t *TrustedDir) Close() error {
-	if t == nil {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
 		return nil
 	}
+	t.closed = true
+	d := t.dir
+	chain := t.chain
+	t.dir = nil
+	t.chain = nil
+	t.mu.Unlock()
+
 	var err error
-	if t.Dir != nil {
-		err = t.Dir.Close()
+	if d != nil {
+		err = d.Close()
 	}
-	for i := len(t.chain) - 1; i >= 0; i-- {
-		err = errors.Join(err, t.chain[i].Close())
+	for i := len(chain) - 1; i >= 0; i-- {
+		err = errors.Join(err, chain[i].Close())
 	}
 	return err
 }
 
-func OpenTrustedDir(dir string) (*TrustedDir, error) {
-	td, err := openTrustedDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	if ownershipChecks && !coveredByTrustedRoot(td.path) {
-		if err := checkAncestorDir(td.path, td.info); err != nil {
-			_ = td.Close()
-			return nil, err
-		}
-	}
-	return td, nil
-}
-
-func (t *TrustedDir) OpenChildDir(name string) (*TrustedDir, error) {
-	if t == nil || t.Dir == nil {
+func (t *trustedDir) statInfo() (fs.FileInfo, error) {
+	if t == nil {
 		return nil, os.ErrInvalid
 	}
-	next := t.ChildPath(name)
-	fi, err := t.Lstat(name)
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return nil, os.ErrClosed
+	}
+	return t.info, nil
+}
+
+func (t *trustedDir) childPath(name string) (string, error) {
+	if t == nil {
+		return "", os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return "", os.ErrClosed
+	}
+	return t.dir.ChildPath(name), nil
+}
+
+func (t *trustedDir) openFile(name string) (*safefs.File, error) {
+	if t == nil {
+		return nil, os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return nil, os.ErrClosed
+	}
+	return t.dir.OpenFile(name)
+}
+
+func (t *trustedDir) lstat(name string) (fs.FileInfo, error) {
+	if t == nil {
+		return nil, os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return nil, os.ErrClosed
+	}
+	return t.dir.Lstat(name)
+}
+
+func (t *trustedDir) mkdirIn(name string) error {
+	if t == nil {
+		return os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return os.ErrClosed
+	}
+	return privfile.MkdirIn(t.dir, name)
+}
+
+func (t *trustedDir) writeFileIn(name string, data []byte) error {
+	if t == nil {
+		return os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return os.ErrClosed
+	}
+	return privfile.WriteFileIn(t.dir, name, data)
+}
+
+func (t *trustedDir) createIn(name string) (*os.File, error) {
+	if t == nil {
+		return nil, os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return nil, os.ErrClosed
+	}
+	return privfile.CreateIn(t.dir, name)
+}
+
+func (t *trustedDir) removeIn(name string) error {
+	if t == nil {
+		return os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return os.ErrClosed
+	}
+	return privfile.RemoveIn(t.dir, name)
+}
+
+func (t *trustedDir) chmod(mode fs.FileMode) error {
+	if t == nil {
+		return os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return os.ErrClosed
+	}
+	return chmodOpenDir(t.dir, mode)
+}
+
+func (t *trustedDir) openChildDir(name string) (*trustedDir, error) {
+	if t == nil {
+		return nil, os.ErrInvalid
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed || t.dir == nil {
+		return nil, os.ErrClosed
+	}
+	next := t.dir.ChildPath(name)
+	fi, err := t.dir.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +224,7 @@ func (t *TrustedDir) OpenChildDir(name string) (*TrustedDir, error) {
 	if !fi.IsDir() {
 		return nil, taggedError{sentinel: ErrNotDirectory, msg: fmt.Sprintf("%s is not a directory", next)}
 	}
-	child, err := t.OpenDir(name)
+	child, err := t.dir.OpenDir(name)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +243,63 @@ func (t *TrustedDir) OpenChildDir(name string) (*TrustedDir, error) {
 			return nil, err
 		}
 	}
-	return &TrustedDir{Dir: child, path: next, info: childInfo}, nil
+	return &trustedDir{dir: child, path: next, info: childInfo}, nil
+}
+
+func openCheckedTrustedDir(dir string) (*trustedDir, error) {
+	td, err := openTrustedDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	if ownershipChecks && !coveredByTrustedRoot(td.path) {
+		if err := checkAncestorDir(td.path, td.info); err != nil {
+			_ = td.Close()
+			return nil, err
+		}
+	}
+	return td, nil
+}
+
+func WritePrivateFileIn(home string, subdirs []string, name string, data []byte) (SecretRef, error) {
+	cur, err := openCheckedTrustedDir(home)
+	if err != nil {
+		return "", &PrivateWriteError{Depth: 0, Op: "open", Err: err}
+	}
+	opened := []*trustedDir{cur}
+	defer func() {
+		for i := len(opened) - 1; i >= 0; i-- {
+			_ = opened[i].Close()
+		}
+	}()
+
+	for i, sub := range subdirs {
+		child, err := cur.openChildDir(sub)
+		if errors.Is(err, fs.ErrNotExist) {
+			if mkErr := cur.mkdirIn(sub); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+				return "", &PrivateWriteError{Depth: i + 1, Op: "create", Err: mkErr}
+			}
+			child, err = cur.openChildDir(sub)
+		}
+		if err != nil {
+			return "", &PrivateWriteError{Depth: i + 1, Op: "open", Err: err}
+		}
+		opened = append(opened, child)
+		cur = child
+	}
+
+	targetPath, err := cur.childPath(name)
+	if err != nil {
+		return "", &PrivateWriteError{Depth: len(subdirs), Op: "ref", Err: err}
+	}
+	ref, err := formatFileRef(targetPath)
+	if err != nil {
+		return "", &PrivateWriteError{Depth: len(subdirs), Op: "ref", Err: err}
+	}
+	if err := cur.writeFileIn(name, data); err != nil {
+		fi, _ := cur.statInfo()
+		return "", &PrivateWriteError{Depth: len(subdirs), Op: "write", DirInfo: fi, Err: err}
+	}
+	return ref, nil
 }
 
 func coveredByTrustedRoot(p string) bool {
@@ -126,7 +311,7 @@ func coveredByTrustedRoot(p string) bool {
 	return false
 }
 
-func openTrustedDir(dir string) (*TrustedDir, error) {
+func openTrustedDir(dir string) (*trustedDir, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, fmt.Errorf("%s must be an absolute path", dir)
 	}
@@ -158,8 +343,8 @@ func openTrustedDir(dir string) (*TrustedDir, error) {
 	if err != nil {
 		return nil, err
 	}
-	td := &TrustedDir{}
-	fail := func(err error) (*TrustedDir, error) {
+	td := &trustedDir{}
+	fail := func(err error) (*trustedDir, error) {
 		_ = cur.Close()
 		_ = td.Close()
 		return nil, err
@@ -216,13 +401,13 @@ func openTrustedDir(dir string) (*TrustedDir, error) {
 			td.info = childInfo
 		}
 	}
-	td.Dir, td.path = cur, curPath
+	td.dir, td.path = cur, curPath
 	return td, nil
 }
 
 const untrustedAncestorHint = "every directory above the CvkeHarness config, its secrets and exec:// helpers must be owned by you or root and not writable by group or others (shared or sticky directories such as /tmp are not allowed)"
 
-func openTrustedFile(path, what string) (*safefs.File, *TrustedDir, error) {
+func openTrustedFile(path, what string) (*safefs.File, *trustedDir, error) {
 	td, err := openTrustedDir(filepath.Dir(path))
 	if err != nil {
 		return nil, nil, describeOpenError(what, path, err)
@@ -233,7 +418,7 @@ func openTrustedFile(path, what string) (*safefs.File, *TrustedDir, error) {
 			return nil, nil, fmt.Errorf("%s %s: %w", what, path, err)
 		}
 	}
-	f, err := td.OpenFile(filepath.Base(path))
+	f, err := td.openFile(filepath.Base(path))
 	if err != nil {
 		_ = td.Close()
 		return nil, nil, describeOpenError(what, path, err)

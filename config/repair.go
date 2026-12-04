@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
-
-	"github.com/glebenator/cvkeharness/internal/privfile"
 )
 
 var ErrConfigChanged = errors.New("config.yaml changed on disk since this page loaded")
@@ -111,7 +109,7 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 	}
 	if exists {
 		if ownershipChecks && td.info.Mode().Perm() != 0o700 {
-			if err := chmodOpenDir(td.Dir, 0o700); err != nil {
+			if err := td.chmod(0o700); err != nil {
 				return "", fmt.Errorf("secure config directory %s: %w", td.path, err)
 			}
 		}
@@ -131,7 +129,7 @@ func SaveWithBackup(dir string, cfg *Config, expectHash string, now time.Time) (
 	return backupPath, nil
 }
 
-func openExistingConfig(dir string) (td *TrustedDir, data []byte, exists bool, err error) {
+func openExistingConfig(dir string) (td *trustedDir, data []byte, exists bool, err error) {
 	td, err = openConfigDir(dir)
 	if err != nil {
 		if errors.Is(err, ErrNoConfig) {
@@ -174,15 +172,15 @@ func hashBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func writeBackupExclusive(td *TrustedDir, name string, data []byte) error {
+func writeBackupExclusive(td *trustedDir, name string, data []byte) error {
 	path := filepath.Join(td.path, name)
-	f, err := privfile.CreateIn(td.Dir, name)
+	f, err := td.createIn(name)
 	if err != nil {
 		return fmt.Errorf("create config backup %s: %w", path, err)
 	}
 	_, werr := f.Write(data)
 	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
-		_ = privfile.RemoveIn(td.Dir, name)
+		_ = td.removeIn(name)
 		return fmt.Errorf("write config backup %s: %w", path, err)
 	}
 	return nil

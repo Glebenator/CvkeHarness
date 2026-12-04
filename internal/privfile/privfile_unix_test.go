@@ -210,3 +210,39 @@ func TestMkdirInFollowsRenamedDirHandle(t *testing.T) {
 	assertOnlyEntries(t, orig)
 	assertOnlyEntries(t, moved, "keys")
 }
+
+func TestMkdirInEnforcesModeUnderRestrictiveUmask(t *testing.T) {
+	dir := privateDir(t)
+	d := openSafeDir(t, dir)
+	defer d.Close()
+
+	old := syscall.Umask(0o277)
+	defer syscall.Umask(old)
+
+	if err := MkdirIn(d, "keys"); err != nil {
+		t.Fatalf("MkdirIn(umask 0277) error = %v", err)
+	}
+	info, err := os.Lstat(filepath.Join(dir, "keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatal("MkdirIn did not create a directory")
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("MkdirIn(umask 0277) mode = %04o, want 0700", perm)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("unexpected Stat_t type %T", info.Sys())
+	}
+	if st.Uid != uint32(os.Geteuid()) {
+		t.Fatalf("MkdirIn owner uid = %d, want %d", st.Uid, os.Geteuid())
+	}
+
+	syscall.Umask(0o777)
+	if err := MkdirIn(d, "blocked"); err == nil {
+		t.Fatal("MkdirIn(umask 0777) succeeded with unreadable directory, want error")
+	}
+	assertOnlyEntries(t, dir, "keys")
+}

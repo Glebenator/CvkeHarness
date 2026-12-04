@@ -167,7 +167,7 @@ func (missingConfigError) Error() string {
 
 func (missingConfigError) Unwrap() error { return fs.ErrNotExist }
 
-func openConfigDir(dir string) (*TrustedDir, error) {
+func openConfigDir(dir string) (*trustedDir, error) {
 	td, err := openTrustedDir(dir)
 	if err == nil {
 		return td, nil
@@ -182,9 +182,9 @@ func openConfigDir(dir string) (*TrustedDir, error) {
 	}
 }
 
-func openConfigFile(td *TrustedDir) (*safefs.File, fs.FileInfo, error) {
+func openConfigFile(td *trustedDir) (*safefs.File, fs.FileInfo, error) {
 	path := filepath.Join(td.path, FileName)
-	f, err := td.OpenFile(FileName)
+	f, err := td.openFile(FileName)
 	if err != nil {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -284,7 +284,7 @@ func saveConfigFile(dir string, data []byte, createOnly bool) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(td.path, FileName)
-	switch fi, err := td.Lstat(FileName); {
+	switch fi, err := td.lstat(FileName); {
 	case err == nil && createOnly:
 		return "", fmt.Errorf("config file %s already exists", path)
 	case err == nil && fi.Mode()&fs.ModeSymlink != 0:
@@ -323,7 +323,10 @@ func createPrivateDir(dir string) error {
 			return err
 		}
 	}
-	target := parent.ChildPath(filepath.Base(dir))
+	target, err := parent.childPath(filepath.Base(dir))
+	if err != nil {
+		return err
+	}
 	if err := os.Mkdir(target, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("create directory %s: %w", target, err)
 	}

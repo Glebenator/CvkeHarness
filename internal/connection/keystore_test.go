@@ -142,12 +142,15 @@ func TestStoreKeyRefusesLooseKeysDir(t *testing.T) {
 	if strings.Contains(msg, secret) {
 		t.Fatalf("StoreKey() error leaked the key: %q", msg)
 	}
-	if !strings.Contains(msg, "chmod 700") {
-		t.Fatalf("StoreKey() error = %q, want chmod 700 fix", msg)
+	if !strings.Contains(msg, "chmod 700 ~/.cvkeharness/keys") {
+		t.Fatalf("StoreKey() error = %q, want chmod 700 ~/.cvkeharness/keys fix", msg)
 	}
-	wantDir := shortenHome(keysDir)
-	if !strings.Contains(msg, wantDir) {
-		t.Fatalf("StoreKey() error = %q, want directory %q", msg, wantDir)
+	wantExact := "Can't save the key: ~/.cvkeharness/keys is readable by other users. Run chmod 700 ~/.cvkeharness/keys and try again."
+	if msg != wantExact {
+		t.Fatalf("StoreKey() error = %q, want %q", msg, wantExact)
+	}
+	if strings.Contains(msg, home) {
+		t.Fatal("StoreKey() error included caller home path")
 	}
 	if strings.Contains(strings.ToLower(msg), "your") || strings.Contains(msg, "!") {
 		t.Fatalf("StoreKey() error violates copy rules: %q", msg)
@@ -159,16 +162,6 @@ func TestStoreKeyRefusesLooseKeysDir(t *testing.T) {
 	}
 	if perm := fi.Mode().Perm(); perm != 0o755 {
 		t.Fatalf("StoreKey() silently changed keys dir mode to %04o, want 0755", perm)
-	}
-
-	t.Setenv("HOME", home)
-	_, err = StoreKey(home, "openai", secret)
-	if err == nil {
-		t.Fatal("StoreKey() succeeded with a 0755 keys directory under HOME, want error")
-	}
-	wantExact := "Can't save the key: ~/.cvkeharness/keys is readable by other users. Run chmod 700 ~/.cvkeharness/keys and try again."
-	if err.Error() != wantExact {
-		t.Fatalf("StoreKey() error = %q, want %q", err.Error(), wantExact)
 	}
 }
 
@@ -352,8 +345,11 @@ func TestStoreKeyPublishFailureDoesNotDiscloseConnIDOrKey(t *testing.T) {
 	if strings.Contains(msg, secret) {
 		t.Fatal("StoreKey() publish error disclosed secret")
 	}
-	if !strings.Contains(msg, "~/.cvkeharness/keys") && !strings.Contains(msg, shortenHome(keysDir)) {
-		t.Fatalf("StoreKey() publish error = %q, want shortened keys directory", msg)
+	if !strings.Contains(msg, "~/.cvkeharness/keys") {
+		t.Fatalf("StoreKey() publish error = %q, want fixed ~/.cvkeharness/keys label", msg)
+	}
+	if strings.Contains(msg, home) {
+		t.Fatal("StoreKey() publish error disclosed caller home path")
 	}
 	if strings.Contains(strings.ToLower(msg), "your") || strings.Contains(msg, "!") {
 		t.Fatalf("StoreKey() publish error violates copy rules: %q", msg)
@@ -412,24 +408,292 @@ func TestStoreKeyRejectsOversizedWithoutOverwritingExisting(t *testing.T) {
 	}
 }
 
-func TestShortenUnderHome(t *testing.T) {
-	home := filepath.FromSlash("/Users/op")
-	sep := string(filepath.Separator)
-	cases := []struct {
-		path string
-		want string
-		ok   bool
-	}{
-		{home + sep + ".cvkeharness" + sep + "keys", "~" + sep + ".cvkeharness" + sep + "keys", true},
-		{home, "~", true},
-		{filepath.FromSlash("/Users/op.old/.cvkeharness/keys"), filepath.FromSlash("/Users/op.old/.cvkeharness/keys"), false},
-		{filepath.FromSlash("/var/tmp/keys"), filepath.FromSlash("/var/tmp/keys"), false},
+func TestStoreKeyRejectsReservedAndInvalidOverExisting(t *testing.T) {
+	home := privateTempHome(t)
+	existing := "sk-existing-valid-key-123456"
+
+	ref, err := StoreKey(home, "openai", existing)
+	if err != nil {
+		t.Fatalf("initial StoreKey() error = %v", err)
+	}
+	keyPath := KeyPath(home, "openai")
+	before, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("ReadFile(existing) error = %v", err)
 	}
 
-	for _, tc := range cases {
-		got, ok := shortenUnder(home, tc.path)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("shortenUnder(%q, %q) = (%q, %v), want (%q, %v)", home, tc.path, got, ok, tc.want, tc.ok)
+	rejected := []struct {
+		name  string
+		value string
+	}{
+		{"reserved REDACTED", "REDACTED"},
+		{"padded REDACTED", "  REDACTED\n"},
+		{"empty", ""},
+		{"spaces", "     "},
+		{"too short", "12345"},
+		{"space inside", "sk-has space"},
+		{"tab inside", "sk-has\ttab"},
+		{"newline inside", "sk-has\nnewline"},
+		{"carriage inside", "sk-has\rcarriage"},
+		{"nul inside", "sk-has\x00nul"},
+		{"escape inside", "sk-has\x1besc"},
+		{"oversized", strings.Repeat("k", config.MaxSecretFileBytes+1)},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := StoreKey(home, "openai", tc.value); err == nil {
+				t.Fatal("StoreKey() accepted rejected key, want error")
+			} else if err.Error() != "That doesn't look like an API key" {
+				t.Fatalf("StoreKey() error = %q, want %q", err.Error(), "That doesn't look like an API key")
+			}
+			after, err := os.ReadFile(keyPath)
+			if err != nil {
+				t.Fatalf("ReadFile(after) error = %v", err)
+			}
+			if !bytes.Equal(after, before) {
+				t.Fatal("rejected StoreKey() altered existing key file")
+			}
+		})
+	}
+
+	resolved, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("Resolve(existing) error = %v", err)
+	}
+	if resolved != existing {
+		t.Fatal("existing key no longer resolves after rejected saves")
+	}
+}
+
+func TestStoreKeyNeverLeaksHomeBasenameAcrossStages(t *testing.T) {
+	secret := "sk-home-basename-probe-987654"
+	assertSafeError := func(t *testing.T, err error, home string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("StoreKey() succeeded, want error")
+		}
+		msg := err.Error()
+		if strings.Contains(msg, secret) {
+			t.Fatal("StoreKey() error leaked key via home path")
+		}
+		if strings.Contains(msg, home) {
+			t.Fatal("StoreKey() error leaked caller home path")
+		}
+		if strings.Contains(strings.ToLower(msg), "your") || strings.Contains(msg, "!") {
+			t.Fatalf("StoreKey() error violates copy rules: %q", msg)
+		}
+	}
+
+	makeHome := func(t *testing.T) string {
+		t.Helper()
+		parent := privateTempHome(t)
+		return filepath.Join(parent, "home-"+secret)
+	}
+
+	t.Run("missing home", func(t *testing.T) {
+		home := makeHome(t)
+		_, err := StoreKey(home, "openai", secret)
+		assertSafeError(t, err, home)
+	})
+
+	t.Run("home is file", func(t *testing.T) {
+		home := makeHome(t)
+		if err := os.WriteFile(home, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := StoreKey(home, "openai", secret)
+		assertSafeError(t, err, home)
+	})
+
+	t.Run("config dir is file", func(t *testing.T) {
+		home := makeHome(t)
+		if err := os.Mkdir(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, config.DirName), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := StoreKey(home, "openai", secret)
+		assertSafeError(t, err, home)
+	})
+
+	t.Run("keys dir is file", func(t *testing.T) {
+		home := makeHome(t)
+		cfgDir := filepath.Join(home, config.DirName)
+		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "keys"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := StoreKey(home, "openai", secret)
+		assertSafeError(t, err, home)
+	})
+
+	t.Run("ref build error", func(t *testing.T) {
+		parent := privateTempHome(t)
+		home := filepath.Join(parent, "home#"+secret)
+		if err := os.Mkdir(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := StoreKey(home, "openai", secret)
+		assertSafeError(t, err, home)
+	})
+
+	t.Run("publish failure", func(t *testing.T) {
+		home := makeHome(t)
+		if err := os.MkdirAll(filepath.Join(home, config.DirName, "keys", "openai", "occupied"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := StoreKey(home, "openai", secret)
+		assertSafeError(t, err, home)
+	})
+
+	if runtime.GOOS != "windows" {
+		t.Run("home is group writable", func(t *testing.T) {
+			home := makeHome(t)
+			if err := os.Mkdir(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(home, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			_, err := StoreKey(home, "openai", secret)
+			assertSafeError(t, err, home)
+		})
+
+		t.Run("config dir create fails", func(t *testing.T) {
+			home := makeHome(t)
+			if err := os.Mkdir(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(home, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+			_, err := StoreKey(home, "openai", secret)
+			assertSafeError(t, err, home)
+		})
+
+		t.Run("config dir is group writable", func(t *testing.T) {
+			home := makeHome(t)
+			cfgDir := filepath.Join(home, config.DirName)
+			if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(cfgDir, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			_, err := StoreKey(home, "openai", secret)
+			assertSafeError(t, err, home)
+		})
+
+		t.Run("keys dir create fails", func(t *testing.T) {
+			home := makeHome(t)
+			cfgDir := filepath.Join(home, config.DirName)
+			if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(cfgDir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(cfgDir, 0o700) })
+			_, err := StoreKey(home, "openai", secret)
+			assertSafeError(t, err, home)
+		})
+
+		t.Run("keys dir is 0311", func(t *testing.T) {
+			home := makeHome(t)
+			keysDir := filepath.Join(home, config.DirName, "keys")
+			if err := os.MkdirAll(keysDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(keysDir, 0o311); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(keysDir, 0o700) })
+			_, err := StoreKey(home, "openai", secret)
+			assertSafeError(t, err, home)
+		})
+
+		t.Run("keys dir is 0755", func(t *testing.T) {
+			home := makeHome(t)
+			keysDir := filepath.Join(home, config.DirName, "keys")
+			if err := os.MkdirAll(keysDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(keysDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			_, err := StoreKey(home, "openai", secret)
+			assertSafeError(t, err, home)
+		})
+	}
+}
+
+func TestStoreKeyRefusesUnreadable0311KeysDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	home := privateTempHome(t)
+	keysDir := filepath.Join(home, config.DirName, "keys")
+	if err := os.MkdirAll(keysDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keysDir, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(keysDir, 0o700) })
+
+	secret := "sk-0311-secret-do-not-leak-654321"
+	_, err := StoreKey(home, "openai", secret)
+	if err == nil {
+		t.Fatal("StoreKey() succeeded with a 0311 keys directory, want error")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, secret) {
+		t.Fatal("StoreKey() error leaked secret")
+	}
+	if strings.Contains(msg, home) {
+		t.Fatal("StoreKey() error leaked caller home path")
+	}
+	if !strings.Contains(msg, "chmod 700 ~/.cvkeharness/keys") {
+		t.Fatalf("StoreKey() error = %q, want chmod 700 ~/.cvkeharness/keys remedy", msg)
+	}
+	if strings.Contains(strings.ToLower(msg), "your") || strings.Contains(msg, "!") {
+		t.Fatalf("StoreKey() error violates copy rules: %q", msg)
+	}
+	fi, err := os.Stat(keysDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o311 {
+		t.Fatalf("StoreKey() changed 0311 keys dir mode to %04o, want 0311", perm)
+	}
+}
+
+func TestValidConnIDRejectsWindowsReservedDeviceNames(t *testing.T) {
+	reserved := []string{"nul", "con", "prn", "aux", "com1", "com9", "lpt1", "lpt9"}
+	for _, id := range reserved {
+		if validConnIDForOS(id, "windows") {
+			t.Errorf("validConnIDForOS(%q, windows) = true, want false", id)
+		}
+	}
+	allowed := []string{"openai", "com0", "com10", "lpt0", "lpt10", "console", "nullable"}
+	for _, id := range allowed {
+		if !validConnIDForOS(id, "windows") {
+			t.Errorf("validConnIDForOS(%q, windows) = false, want true", id)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		home := privateTempHome(t)
+		for _, id := range reserved {
+			if got := KeyPath(home, id); got != "" {
+				t.Errorf("KeyPath(home, %q) = %q, want empty string", id, got)
+			}
+			if _, err := StoreKey(home, id, "sk-windows-reserved-123456"); err == nil {
+				t.Errorf("StoreKey(home, %q, ...) succeeded, want error", id)
+			}
 		}
 	}
 }

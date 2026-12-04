@@ -473,3 +473,19 @@ func TestMaskEmptyBlockScalar(t *testing.T) {
 		}
 	}
 }
+
+func TestValidLiteral(t *testing.T) {
+	for _, rejected := range []string{"", "1", "12345", "REDACTED"} {
+		if ValidLiteral(rejected) {
+			t.Errorf("ValidLiteral(%q) = true, want false", rejected)
+		}
+		if RegisterLiteral(rejected) {
+			t.Errorf("RegisterLiteral(%q) = true, want false", rejected)
+		}
+	}
+	for _, accepted := range []string{"123456", "redacted", "REDACTED-extended-credential"} {
+		if !ValidLiteral(accepted) {
+			t.Errorf("ValidLiteral(%q) = false, want true", accepted)
+		}
+	}
+}

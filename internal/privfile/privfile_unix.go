@@ -88,14 +88,44 @@ func MkdirIn(dir *safefs.Dir, name string) error {
 	}
 	var cbErr error
 	if err := dir.WithHandle(func(fd uintptr) error {
-		if err := unix.Mkdirat(int(fd), name, 0o700); err != nil {
-			cbErr = &os.PathError{Op: "mkdir", Path: path, Err: err}
-		}
+		cbErr = mkdirAt(int(fd), name, path)
 		return nil
 	}); err != nil {
 		return &os.PathError{Op: "mkdir", Path: path, Err: err}
 	}
 	return cbErr
+}
+
+func mkdirAt(dirfd int, name, path string) error {
+	if err := unix.Mkdirat(dirfd, name, 0o700); err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return errors.Join(&os.PathError{Op: "mkdir", Path: path, Err: err}, rmdirAt(dirfd, name, path))
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return errors.Join(&os.PathError{Op: "validate private directory", Path: path, Err: err}, rmdirAt(dirfd, name, path))
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != uint32(os.Geteuid()) {
+		return &os.PathError{Op: "validate private directory", Path: path, Err: errors.New("expected an owner-owned directory with mode 0700")}
+	}
+	if err := unix.Fchmod(fd, 0o700); err != nil {
+		return errors.Join(&os.PathError{Op: "chmod", Path: path, Err: err}, rmdirAt(dirfd, name, path))
+	}
+	if err := validateParentFD(fd, path); err != nil {
+		return errors.Join(err, rmdirAt(dirfd, name, path))
+	}
+	return nil
+}
+
+func rmdirAt(dirfd int, name, path string) error {
+	if err := unix.Unlinkat(dirfd, name, unix.AT_REMOVEDIR); err != nil {
+		return &os.PathError{Op: "remove", Path: path, Err: err}
+	}
+	return nil
 }
 
 func checkFileName(string) error { return nil }

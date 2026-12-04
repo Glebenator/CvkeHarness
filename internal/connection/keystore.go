@@ -16,14 +16,15 @@ import (
 	"unicode"
 
 	"github.com/glebenator/cvkeharness/config"
-	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/privfile"
 	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
 const (
-	keysDirName = "keys"
-	minKeyBytes = 6
+	keysDirName    = "keys"
+	displayHome    = "~"
+	displayCfgDir  = "~/.cvkeharness"
+	displayKeysDir = "~/.cvkeharness/keys"
 )
 
 var (
@@ -54,115 +55,98 @@ func StoreKey(home, connID, key string) (config.SecretRef, error) {
 		return "", errors.New("Can't save the key: couldn't resolve the home directory path. Check HOME and try again.")
 	}
 
-	cfgDir := filepath.Join(absHome, config.DirName)
-	keysDir := filepath.Join(cfgDir, keysDirName)
-
-	ref, err := writeVerifiedKey(absHome, cfgDir, keysDir, connID, trimmed)
+	ref, err := config.WritePrivateFileIn(absHome, []string{config.DirName, keysDirName}, connID, []byte(trimmed))
 	if err != nil {
-		return "", err
+		return "", formatPrivateWriteError(err)
 	}
 
 	resolved, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), ref)
 	if err != nil || !bytes.Equal([]byte(resolved), []byte(trimmed)) {
-		return "", formatVerifyError(keysDir)
+		return "", formatVerifyError()
 	}
 	return ref, nil
-}
-
-func writeVerifiedKey(absHome, cfgDir, keysDir, connID, trimmed string) (config.SecretRef, error) {
-	homeTD, err := config.OpenTrustedDir(absHome)
-	if err != nil {
-		return "", formatHomeError(absHome, err)
-	}
-	defer homeTD.Close()
-
-	cfgTD, err := openOrCreateTrustedDir(homeTD, config.DirName, cfgDir)
-	if err != nil {
-		return "", err
-	}
-	defer cfgTD.Close()
-
-	keysTD, err := openOrCreateTrustedDir(cfgTD, keysDirName, keysDir)
-	if err != nil {
-		return "", err
-	}
-	defer keysTD.Close()
-
-	ref, err := fileSecretRef(keysTD.ChildPath(connID))
-	if err != nil {
-		return "", formatRefError(keysDir)
-	}
-
-	if err := privfile.WriteFileIn(keysTD.Dir, connID, []byte(trimmed)); err != nil {
-		return "", formatWriteError(keysDir, keysTD.Info(), err)
-	}
-	return ref, nil
-}
-
-func openOrCreateTrustedDir(parent *config.TrustedDir, name, displayDir string) (*config.TrustedDir, error) {
-	child, err := parent.OpenChildDir(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		if mkErr := privfile.MkdirIn(parent.Dir, name); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
-			return nil, formatDirCreateError(displayDir)
-		}
-		child, err = parent.OpenChildDir(name)
-	}
-	if err != nil {
-		return nil, formatTrustedDirError(displayDir, err)
-	}
-	return child, nil
 }
 
 func validConnID(id string) bool {
-	return connIDPattern.MatchString(id)
+	return validConnIDForOS(id, runtime.GOOS)
+}
+
+func validConnIDForOS(id, goos string) bool {
+	if !connIDPattern.MatchString(id) || !filepath.IsLocal(id) {
+		return false
+	}
+	if goos == "windows" && isWindowsReservedName(id) {
+		return false
+	}
+	return true
+}
+
+func isWindowsReservedName(id string) bool {
+	switch id {
+	case "con", "prn", "aux", "nul":
+		return true
+	}
+	if len(id) == 4 && (strings.HasPrefix(id, "com") || strings.HasPrefix(id, "lpt")) {
+		return id[3] >= '1' && id[3] <= '9'
+	}
+	return false
 }
 
 func validAPIKey(trimmed string) bool {
-	if len(trimmed) < minKeyBytes || len(trimmed) > config.MaxSecretFileBytes {
+	if strings.ContainsFunc(trimmed, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
 		return false
 	}
-	return !strings.ContainsFunc(trimmed, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
-	})
+	return config.ValidateFileSecretValue(trimmed) == nil
 }
 
-func fileSecretRef(absPath string) (config.SecretRef, error) {
-	slash := filepath.ToSlash(filepath.Clean(absPath))
-	if !strings.HasPrefix(slash, "/") {
-		slash = "/" + slash
+func formatPrivateWriteError(err error) error {
+	var pwe *config.PrivateWriteError
+	if !errors.As(err, &pwe) {
+		return formatWriteError(nil, err)
 	}
-	ref := config.SecretRef("file://" + slash)
-	if err := ref.Validate(); err != nil {
-		return "", err
+	if pwe.Depth == 0 {
+		return formatHomeError(pwe.Err)
 	}
-	return ref, nil
+	disp := displayCfgDir
+	if pwe.Depth >= 2 {
+		disp = displayKeysDir
+	}
+	switch pwe.Op {
+	case "create":
+		return formatDirCreateError(disp)
+	case "open":
+		return formatTrustedDirError(disp, pwe.Err)
+	case "ref":
+		return formatRefError()
+	default:
+		return formatWriteError(pwe.DirInfo, pwe.Err)
+	}
 }
 
-func formatHomeError(home string, err error) error {
-	disp := shortenHome(home)
+func formatHomeError(err error) error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("Can't save the key: %s does not exist. Create the home folder and try again.", disp)
+		return fmt.Errorf("Can't save the key: %s does not exist. Create the home folder and try again.", displayHome)
 	case errors.Is(err, safefs.ErrSymlink):
-		return fmt.Errorf("Can't save the key: %s must be a real directory, not a symlink. Replace %s with a real directory and try again.", disp, disp)
+		return fmt.Errorf("Can't save the key: %s must be a real directory, not a symlink. Replace %s with a real directory and try again.", displayHome, displayHome)
 	case errors.Is(err, config.ErrNotDirectory):
-		return fmt.Errorf("Can't save the key: %s must be a directory, not a file. Check HOME and try again.", disp)
+		return fmt.Errorf("Can't save the key: %s must be a directory, not a file. Check HOME and try again.", displayHome)
 	case errors.Is(err, safefs.ErrChanged):
-		return fmt.Errorf("Can't save the key: %s changed while it was being checked. Check folder permissions and try again.", disp)
+		return fmt.Errorf("Can't save the key: %s changed while it was being checked. Check folder permissions and try again.", displayHome)
 	case errors.Is(err, config.ErrDirWritable):
-		return fmt.Errorf("Can't save the key: %s or a parent folder is writable by other users. Fix permissions on %s and its parent folders, then try again.", disp, disp)
+		return fmt.Errorf("Can't save the key: %s or a parent folder is writable by other users. Fix permissions on %s and its parent folders, then try again.", displayHome, displayHome)
 	default:
-		return fmt.Errorf("Can't save the key: %s or a parent folder isn't trusted. Check folder ownership and permissions, then try again.", disp)
+		return fmt.Errorf("Can't save the key: %s or a parent folder isn't trusted. Check folder ownership and permissions, then try again.", displayHome)
 	}
 }
 
-func formatDirCreateError(dir string) error {
-	disp := shortenHome(dir)
+func formatDirCreateError(disp string) error {
 	return fmt.Errorf("Can't save the key: couldn't create %s. Check parent folder permissions and try again.", disp)
 }
 
-func formatTrustedDirError(dir string, err error) error {
-	disp := shortenHome(dir)
+func formatTrustedDirError(disp string, err error) error {
 	switch {
 	case errors.Is(err, safefs.ErrSymlink):
 		return fmt.Errorf("Can't save the key: %s must be a real directory, not a symlink. Replace %s with a 0700 directory and try again.", disp, disp)
@@ -175,71 +159,36 @@ func formatTrustedDirError(dir string, err error) error {
 	case errors.Is(err, config.ErrDirOwner):
 		return fmt.Errorf("Can't save the key: %s is owned by another user. Make sure %s is a 0700 directory owned by the current user and try again.", disp, disp)
 	default:
-		return fmt.Errorf("Can't save the key: couldn't open %s. Make sure %s is a real 0700 directory and try again.", disp, disp)
+		return fmt.Errorf("Can't save the key: couldn't open %s. Run chmod 700 %s and try again.", disp, disp)
 	}
 }
 
-func formatRefError(keysDir string) error {
-	disp := shortenHome(keysDir)
-	return fmt.Errorf("Can't save the key: couldn't build a reference for %s. Check the home directory path and try again.", disp)
+func formatRefError() error {
+	return fmt.Errorf("Can't save the key: couldn't build a reference for %s. Check the home directory path and try again.", displayKeysDir)
 }
 
-func formatWriteError(keysDir string, keysInfo fs.FileInfo, err error) error {
-	disp := shortenHome(keysDir)
+func formatWriteError(keysInfo fs.FileInfo, err error) error {
 	var pe *os.PathError
 	if errors.As(err, &pe) && pe.Op == "validate private directory" {
 		if runtime.GOOS != "windows" {
 			if keysInfo != nil {
 				if perm := keysInfo.Mode().Perm(); perm&0o044 != 0 {
-					return fmt.Errorf("Can't save the key: %s is readable by other users. Run chmod 700 %s and try again.", disp, disp)
+					return fmt.Errorf("Can't save the key: %s is readable by other users. Run chmod 700 %s and try again.", displayKeysDir, displayKeysDir)
 				} else if perm&0o077 != 0 {
-					return fmt.Errorf("Can't save the key: %s is accessible by other users. Run chmod 700 %s and try again.", disp, disp)
+					return fmt.Errorf("Can't save the key: %s is accessible by other users. Run chmod 700 %s and try again.", displayKeysDir, displayKeysDir)
 				} else if perm != 0o700 {
-					return fmt.Errorf("Can't save the key: %s does not have mode 0700. Run chmod 700 %s and try again.", disp, disp)
+					return fmt.Errorf("Can't save the key: %s does not have mode 0700. Run chmod 700 %s and try again.", displayKeysDir, displayKeysDir)
 				}
 			}
 			if errors.Is(err, privfile.ErrExtendedACL) {
-				return fmt.Errorf("Can't save the key: %s has an extended ACL. Remove extra permissions on %s and try again.", disp, disp)
+				return fmt.Errorf("Can't save the key: %s has an extended ACL. Remove extra permissions on %s and try again.", displayKeysDir, displayKeysDir)
 			}
 		}
-		return fmt.Errorf("Can't save the key: %s is not a private directory. Make sure %s is a 0700 directory owned by the current user and try again.", disp, disp)
+		return fmt.Errorf("Can't save the key: %s is not a private directory. Make sure %s is a 0700 directory owned by the current user and try again.", displayKeysDir, displayKeysDir)
 	}
-	return fmt.Errorf("Can't save the key: writing to %s failed. Check free disk space and folder permissions, then try again.", disp)
+	return fmt.Errorf("Can't save the key: writing to %s failed. Check free disk space and folder permissions, then try again.", displayKeysDir)
 }
 
-func formatVerifyError(keysDir string) error {
-	disp := shortenHome(keysDir)
-	return fmt.Errorf("Can't save the key: saved file in %s couldn't be verified. Check folder permissions and try again.", disp)
-}
-
-func shortenHome(path string) string {
-	home, err := osroot.Home()
-	if err != nil {
-		return filepath.Clean(path)
-	}
-	if shortened, ok := shortenUnder(home, path); ok {
-		return shortened
-	}
-	if realHome, err := filepath.EvalSymlinks(home); err == nil && realHome != home {
-		if shortened, ok := shortenUnder(realHome, path); ok {
-			return shortened
-		}
-	}
-	return filepath.Clean(path)
-}
-
-func shortenUnder(home, path string) (string, bool) {
-	cleanHome := strings.TrimRight(filepath.Clean(home), `/\`)
-	if cleanHome == "" {
-		return filepath.Clean(path), false
-	}
-	cleanPath := filepath.Clean(path)
-	if cleanPath == cleanHome {
-		return "~", true
-	}
-	sep := string(filepath.Separator)
-	if strings.HasPrefix(cleanPath, cleanHome+sep) {
-		return "~" + cleanPath[len(cleanHome):], true
-	}
-	return cleanPath, false
+func formatVerifyError() error {
+	return fmt.Errorf("Can't save the key: saved file in %s couldn't be verified. Check folder permissions and try again.", displayKeysDir)
 }

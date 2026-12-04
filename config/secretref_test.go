@@ -415,3 +415,29 @@ func TestResolveKeychainPlatform(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateFileSecretValue(t *testing.T) {
+	for _, rejected := range []string{
+		"",
+		"\r\n",
+		"12345",
+		"12345\n",
+		"REDACTED",
+		"REDACTED\r\n",
+		strings.Repeat("x", MaxSecretFileBytes+1),
+	} {
+		if err := ValidateFileSecretValue(rejected); err == nil {
+			t.Errorf("ValidateFileSecretValue(len=%d) = nil, want error", len(rejected))
+		}
+	}
+	for _, accepted := range []string{
+		"123456",
+		"redacted",
+		"REDACTED-extended",
+		strings.Repeat("y", MaxSecretFileBytes),
+	} {
+		if err := ValidateFileSecretValue(accepted); err != nil {
+			t.Errorf("ValidateFileSecretValue(len=%d) = %v, want nil", len(accepted), err)
+		}
+	}
+}

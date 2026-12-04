@@ -243,6 +243,20 @@ func (r *Resolver) Resolve(ctx context.Context, ref SecretRef) (string, error) {
 	return val, nil
 }
 
+func ValidateFileSecretValue(value string) error {
+	if len(value) > MaxSecretFileBytes {
+		return fmt.Errorf("secret exceeds the %d KiB limit", MaxSecretFileBytes>>10)
+	}
+	val := strings.TrimRight(value, "\r\n")
+	if val == "" {
+		return errors.New("secret value is empty")
+	}
+	if !secrets.ValidLiteral(val) {
+		return errors.New("secret value cannot be masked safely")
+	}
+	return nil
+}
+
 func registerResolvedSecret(value string) error {
 	if !secrets.RegisterLiteral(value) {
 		return errors.New("the resolved value is too short to be masked safely (minimum 6 bytes); use a longer secret")
@@ -390,7 +404,7 @@ func checkHelperTrust(res proc.Resolved) error {
 			return err
 		}
 	}
-	fi, err := td.Lstat(filepath.Base(res.RealPath))
+	fi, err := td.lstat(filepath.Base(res.RealPath))
 	if err != nil {
 		return err
 	}

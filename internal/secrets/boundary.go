@@ -32,8 +32,12 @@ func (l *literalSet) contains(s string) bool {
 var literals atomic.Pointer[literalSet]
 var registerMu sync.Mutex
 
+func ValidLiteral(value string) bool {
+	return len(value) >= 6 && value != redacted
+}
+
 func RegisterLiteral(value string) bool {
-	if len(value) < 6 || value == redacted {
+	if !ValidLiteral(value) {
 		return false
 	}
 	registerMu.Lock()
