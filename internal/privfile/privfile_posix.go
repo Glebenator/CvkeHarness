@@ -4,6 +4,4 @@
 
 package privfile
 
-import "os"
-
-func checkPrivateACL(*os.File) error { return nil }
+func checkPrivateACL(uintptr) error { return nil }

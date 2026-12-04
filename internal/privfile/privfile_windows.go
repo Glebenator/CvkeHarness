@@ -7,6 +7,7 @@ package privfile
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -48,9 +49,59 @@ func Open(path string, flags int) (*os.File, error) {
 
 	if err := checkPrivateHandle(handle, owner); err != nil {
 		windows.CloseHandle(handle)
-		return nil, &os.PathError{Op: "validate private file", Path: path, Err: err}
+		err = &os.PathError{Op: "validate private file", Path: path, Err: err}
+		if disposition == windows.CREATE_NEW {
+			if rmErr := windows.DeleteFile(name); rmErr != nil {
+				err = errors.Join(err, &os.PathError{Op: "remove", Path: path, Err: rmErr})
+			}
+		}
+		return nil, err
 	}
 	return os.NewFile(uintptr(handle), path), nil
+}
+
+type parentDir struct {
+	handle windows.Handle
+	path   string
+}
+
+func openParent(dir string) (*parentDir, error) {
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open private directory", Path: dir, Err: err}
+	}
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(handle, &info)
+	if err == nil && (info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+		err = errors.New("expected a directory that is not a reparse point")
+	}
+	if err != nil {
+		windows.CloseHandle(handle)
+		return nil, &os.PathError{Op: "validate private directory", Path: dir, Err: err}
+	}
+	return &parentDir{handle: handle, path: dir}, nil
+}
+
+func (p *parentDir) create(name string) (*os.File, error) {
+	return Open(filepath.Join(p.path, name), CreateNew)
+}
+
+func (p *parentDir) rename(from, to string) error {
+	return os.Rename(filepath.Join(p.path, from), filepath.Join(p.path, to))
+}
+
+func (p *parentDir) remove(name string) error {
+	return os.Remove(filepath.Join(p.path, name))
+}
+
+func (p *parentDir) close() error {
+	return windows.CloseHandle(p.handle)
 }
 
 func checkPrivateHandle(handle windows.Handle, owner *windows.SID) error {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 )
@@ -18,13 +19,19 @@ const (
 )
 
 func WriteFile(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	parent, err := openParent(dir)
+	if err != nil {
+		return err
+	}
+	defer parent.close()
 	var suffix [16]byte
 	rand.Read(suffix[:])
-	temp := path + "." + hex.EncodeToString(suffix[:])
-	file, err := Open(temp, CreateNew)
+	temp := base + "." + hex.EncodeToString(suffix[:])
+	file, err := parent.create(temp)
 	if err != nil {
 		return err
 	}
@@ -33,10 +40,10 @@ func WriteFile(path string, data []byte) error {
 		err = file.Sync()
 	}
 	if err = errors.Join(err, file.Close()); err == nil {
-		err = os.Rename(temp, path)
+		err = parent.rename(temp, base)
 	}
 	if err != nil {
-		os.Remove(temp)
+		err = errors.Join(err, parent.remove(temp))
 	}
 	return err
 }
@@ -47,7 +54,11 @@ func ReadFile(path string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	capped := int64(limit)
+	if capped < math.MaxInt64 {
+		capped++
+	}
+	data, err := io.ReadAll(io.LimitReader(file, capped))
 	if err != nil {
 		return nil, err
 	}

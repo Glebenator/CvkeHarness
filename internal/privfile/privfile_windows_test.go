@@ -13,7 +13,7 @@ import (
 )
 
 func TestOpenRejectsWorldReadableDACL(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "a")
+	path := filepath.Join(privateDir(t), "a")
 	if err := WriteFile(path, []byte("k1234567")); err != nil {
 		t.Fatal(err)
 	}
