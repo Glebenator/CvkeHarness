@@ -4,6 +4,7 @@ package connection
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -630,6 +632,7 @@ func TestCheckOpenRouterKeyOutcomes(t *testing.T) {
 		keyStatus    int
 		keyBody      string
 		modelsStatus int
+		modelsBody   string
 		wantState    State
 		wantDetail   string
 		wantPaths    []string
@@ -659,6 +662,16 @@ func TestCheckOpenRouterKeyOutcomes(t *testing.T) {
 			wantDetail:   "model list unavailable (502 Bad Gateway)",
 			wantPaths:    []string{"/api/v1/key", "/api/v1/models"},
 		},
+		{
+			name:         "model_list_unreadable",
+			keyStatus:    http.StatusOK,
+			keyBody:      `{"data":{}}`,
+			modelsStatus: http.StatusOK,
+			modelsBody:   `<html>models</html>`,
+			wantState:    KeyWorks,
+			wantDetail:   "model list unreadable",
+			wantPaths:    []string{"/api/v1/key", "/api/v1/models"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var paths []string
@@ -670,6 +683,7 @@ func TestCheckOpenRouterKeyOutcomes(t *testing.T) {
 					return
 				}
 				w.WriteHeader(tc.modelsStatus)
+				_, _ = w.Write([]byte(tc.modelsBody))
 			}))
 			defer srv.Close()
 			setTestEndpoint(t, "openrouter", srv.URL+"/api/v1")
@@ -700,8 +714,8 @@ func TestCheckOtherStatusesAndBodies(t *testing.T) {
 		wantDetail string
 	}{
 		{name: "bad_request", status: http.StatusBadRequest, body: `{"error":{"message":"bad request"}}`, wantState: SavedNotChecked, wantDetail: "400 bad request"},
-		{name: "not_a_model_list", status: http.StatusOK, body: `<html>welcome</html>`, wantState: SavedNotChecked, wantDetail: "response was not a model list"},
-		{name: "json_without_data", status: http.StatusOK, body: `{"ok":true}`, wantState: SavedNotChecked, wantDetail: "response was not a model list"},
+		{name: "not_a_model_list", status: http.StatusOK, body: `<html>welcome</html>`, wantState: KeyWorks, wantDetail: "model list unreadable"},
+		{name: "json_without_data", status: http.StatusOK, body: `{"ok":true}`, wantState: KeyWorks, wantDetail: "model list unreadable"},
 		{name: "empty_model_list", status: http.StatusOK, body: `{"data":[]}`, wantState: KeyWorks, wantDetail: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -769,9 +783,186 @@ func TestCheckWithoutRequest(t *testing.T) {
 }
 
 func TestChatModelsDropsUnprintableIDs(t *testing.T) {
-	got := ChatModels("anthropic", []string{"claude-b", "", "  ", "bad\x1b[31mid", "claude-a", "claude-b"})
+	got := ChatModels("anthropic", []string{"claude-b", "", "  ", "bad\x1b[31mid", "claude-a", "claude-b", "claude-c\n", "\tclaude-d", " claude-a "})
 	want := []string{"claude-a", "claude-b"}
 	if !slices.Equal(got, want) {
 		t.Errorf("ChatModels = %q, want %q", got, want)
+	}
+}
+
+func TestCheckSingleRequestWhenServerDropsReusedConnection(t *testing.T) {
+	var hits atomic.Int32
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		mu.Lock()
+		reused := seen[r.RemoteAddr]
+		seen[r.RemoteAddr] = true
+		mu.Unlock()
+		if reused {
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"}]}`))
+	}))
+	defer srv.Close()
+
+	for i := range 2 {
+		res := Check(context.Background(), mustProvider(t, "openai"), srv.URL+"/v1", "sk-test-single-shot-123456")
+		if res.State != KeyWorks {
+			t.Errorf("check %d: State = %v (%q), want KeyWorks", i+1, res.State, res.Detail)
+		}
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("server received %d requests for 2 checks, want 2", got)
+	}
+}
+
+func TestCheckCancelledWhileReadingErrorBody(t *testing.T) {
+	headersSent := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = http.NewResponseController(w).Flush()
+		close(headersSent)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-headersSent
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+
+	res := Check(ctx, mustProvider(t, "openai"), srv.URL+"/v1", "sk-test-cancel-body-123456")
+	if res.State != Unreachable {
+		t.Fatalf("State = %v (%q), want Unreachable", res.State, res.Detail)
+	}
+	want := srv.Listener.Addr().String() + " (check was cancelled)"
+	if res.Detail != want {
+		t.Errorf("Detail = %q, want %q", res.Detail, want)
+	}
+}
+
+func TestCheckDropsModelIDsThatExposeKey(t *testing.T) {
+	const key = "sk-test-model-leak-abcdef123456"
+	list := fmt.Sprintf(`{"data":[{"id":"gpt-4o"},{"id":"leak-%s"},{"id":"enc-%s"},{"id":"ghp_abcdefghijklmnopqrstuvwxyz0123456789"}]}`,
+		key, base64.StdEncoding.EncodeToString([]byte(key)))
+
+	t.Run("direct", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(list))
+		}))
+		defer srv.Close()
+
+		res := Check(context.Background(), mustProvider(t, "openai"), srv.URL+"/v1", key)
+		if res.State != KeyWorks {
+			t.Fatalf("State = %v (%q), want KeyWorks", res.State, res.Detail)
+		}
+		if want := []string{"gpt-4o"}; !slices.Equal(res.Models, want) {
+			t.Errorf("Models = %q, want %q", res.Models, want)
+		}
+	})
+
+	t.Run("openrouter", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/key" {
+				_, _ = w.Write([]byte(`{"data":{}}`))
+				return
+			}
+			_, _ = w.Write([]byte(list))
+		}))
+		defer srv.Close()
+		setTestEndpoint(t, "openrouter", srv.URL+"/api/v1")
+
+		res := Check(context.Background(), mustProvider(t, "openrouter"), "", key)
+		if res.State != KeyWorks {
+			t.Fatalf("State = %v (%q), want KeyWorks", res.State, res.Detail)
+		}
+		if want := []string{"gpt-4o"}; !slices.Equal(res.Models, want) {
+			t.Errorf("Models = %q, want %q", res.Models, want)
+		}
+	})
+}
+
+func TestCheckRedirectsNeverEchoLocation(t *testing.T) {
+	t.Run("openrouter_models_302", func(t *testing.T) {
+		var modelsHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/key":
+				_, _ = w.Write([]byte(`{"data":{}}`))
+			case "/api/v1/models":
+				modelsHits.Add(1)
+				http.Redirect(w, r, "/elsewhere/models", http.StatusFound)
+			default:
+				t.Errorf("unexpected request to %s", r.URL.Path)
+			}
+		}))
+		defer srv.Close()
+		setTestEndpoint(t, "openrouter", srv.URL+"/api/v1")
+
+		res := Check(context.Background(), mustProvider(t, "openrouter"), "", "sk-or-v1-test-redirect-123456")
+		if res.State != Unreachable {
+			t.Fatalf("State = %v (%q), want Unreachable", res.State, res.Detail)
+		}
+		want := srv.Listener.Addr().String() + " (redirected; check the base URL)"
+		if res.Detail != want {
+			t.Errorf("Detail = %q, want %q", res.Detail, want)
+		}
+		if modelsHits.Load() != 1 {
+			t.Errorf("models requests = %d, want 1", modelsHits.Load())
+		}
+	})
+
+	t.Run("malformed_location", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "http://[evil.example/LOCATION-MARKER")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer srv.Close()
+
+		res := Check(context.Background(), mustProvider(t, "openai"), srv.URL+"/v1", "sk-test-badlocation-123456")
+		if res.State != Unreachable {
+			t.Fatalf("State = %v (%q), want Unreachable", res.State, res.Detail)
+		}
+		want := srv.Listener.Addr().String() + " (redirected; check the base URL)"
+		if res.Detail != want {
+			t.Errorf("Detail = %q, want %q", res.Detail, want)
+		}
+		if strings.Contains(res.Detail, "LOCATION-MARKER") {
+			t.Errorf("Detail echoed the Location header: %q", res.Detail)
+		}
+	})
+}
+
+func TestCheckRejectsBaseURLWithUserinfo(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"}]}`))
+	}))
+	defer srv.Close()
+
+	for _, base := range []string{
+		strings.Replace(srv.URL, "http://", "http://user:pass@", 1) + "/v1",
+		strings.Replace(srv.URL, "http://", "http://user@", 1) + "/v1",
+	} {
+		for _, id := range []string{"openai", "lmstudio"} {
+			res := Check(context.Background(), mustProvider(t, id), base, "sk-test-userinfo-123456")
+			if res.State != SavedNotChecked || res.Detail != "base URL is not valid" {
+				t.Errorf("%s %q = %v %q, want SavedNotChecked %q", id, base, res.State, res.Detail, "base URL is not valid")
+			}
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("server received %d requests, want 0", hits.Load())
 	}
 }

@@ -29,12 +29,14 @@ type CheckResult struct {
 }
 
 const (
-	maxModelListBytes = 8 << 20
-	maxErrorBodyBytes = 64 << 10
-	maxDetailRunes    = 120
-	anthropicVersion  = "2023-06-01"
-	redactedKey       = "REDACTED"
-	modelListTooLarge = "model list too large (over 8 MiB)"
+	maxModelListBytes   = 8 << 20
+	maxErrorBodyBytes   = 64 << 10
+	maxDetailRunes      = 120
+	anthropicVersion    = "2023-06-01"
+	redactedKey         = "REDACTED"
+	modelListTooLarge   = "model list too large (over 8 MiB)"
+	modelListUnreadable = "model list unreadable"
+	redirectedReason    = "redirected; check the base URL"
 )
 
 var checkTimeout = 10 * time.Second
@@ -48,7 +50,31 @@ var checkEndpoints = map[string]string{
 var checkClient = httputil.New(httputil.Options{
 	Retry:     httputil.RetryPolicy{MaxAttempts: 1},
 	Redirects: httputil.RedirectNone,
+	Transport: refuseRedirects{next: singleShotTransport()},
 })
+
+var errRedirected = errors.New("redirected")
+
+func singleShotTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	return t
+}
+
+type refuseRedirects struct{ next http.RoundTripper }
+
+func (r refuseRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := r.next.RoundTrip(req)
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		_ = resp.Body.Close()
+		return nil, errRedirected
+	}
+	return resp, err
+}
+
+func redirected(err error) bool {
+	return errors.Is(err, errRedirected) || errors.Is(err, httputil.ErrRedirectRefused)
+}
 
 type checker struct {
 	parent context.Context
@@ -109,7 +135,7 @@ func Check(ctx context.Context, p Provider, baseURL, key string) CheckResult {
 
 func parseBase(raw string) (*url.URL, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Opaque != "" || u.Hostname() == "" {
+	if err != nil || u.Opaque != "" || u.User != nil || u.Hostname() == "" {
 		return nil, false
 	}
 	switch strings.ToLower(u.Scheme) {
@@ -147,11 +173,11 @@ func (c *checker) modelList(providerID string, base *url.URL, header http.Header
 	if r.tooLarge {
 		return CheckResult{State: KeyWorks, Detail: modelListTooLarge}
 	}
-	ids, err := parseModelIDs(r.body)
-	if err != nil {
-		return CheckResult{State: SavedNotChecked, Detail: err.Error()}
+	ids, ok := parseModelIDs(r.body)
+	if !ok {
+		return CheckResult{State: KeyWorks, Detail: modelListUnreadable}
 	}
-	return CheckResult{State: KeyWorks, Models: ChatModels(providerID, ids)}
+	return CheckResult{State: KeyWorks, Models: c.listed(providerID, ids)}
 }
 
 func (c *checker) openRouter(base *url.URL, header http.Header) CheckResult {
@@ -167,7 +193,7 @@ func (c *checker) openRouter(base *url.URL, header http.Header) CheckResult {
 	modelsURL := endpoint(base, "models")
 	r, err = c.get(modelsURL, nil, maxModelListBytes)
 	switch {
-	case err != nil && c.parent.Err() != nil:
+	case err != nil && (c.parent.Err() != nil || redirected(err)):
 		return c.failure(modelsURL.Host, err)
 	case err != nil:
 		return CheckResult{State: KeyWorks, Detail: c.wrap("model list unavailable", c.reason(err))}
@@ -176,11 +202,22 @@ func (c *checker) openRouter(base *url.URL, header http.Header) CheckResult {
 	case r.tooLarge:
 		return CheckResult{State: KeyWorks, Detail: modelListTooLarge}
 	}
-	ids, err := parseModelIDs(r.body)
-	if err != nil {
-		return CheckResult{State: KeyWorks, Detail: c.wrap("model list unavailable", err.Error())}
+	ids, ok := parseModelIDs(r.body)
+	if !ok {
+		return CheckResult{State: KeyWorks, Detail: modelListUnreadable}
 	}
-	return CheckResult{State: KeyWorks, Models: ChatModels("openrouter", ids)}
+	return CheckResult{State: KeyWorks, Models: c.listed("openrouter", ids)}
+}
+
+func (c *checker) listed(providerID string, ids []string) []string {
+	kept := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if (c.key != "" && strings.Contains(id, c.key)) || secrets.Mask(id) != id {
+			continue
+		}
+		kept = append(kept, id)
+	}
+	return ChatModels(providerID, kept)
 }
 
 func success(status int) bool {
@@ -209,6 +246,8 @@ func (c *checker) get(target *url.URL, header http.Header, limit int64) (reply, 
 	}
 	body, err := httputil.ReadAll(resp.Body, limit)
 	switch {
+	case err != nil && c.ctx.Err() != nil:
+		return reply{}, err
 	case errors.Is(err, httputil.ErrResponseTooLarge):
 		r.tooLarge = true
 	case err != nil && ok:
@@ -221,8 +260,6 @@ func (c *checker) get(target *url.URL, header http.Header, limit int64) (reply, 
 
 func (c *checker) statusResult(host string, r reply) CheckResult {
 	switch {
-	case r.status >= 300 && r.status <= 399:
-		return CheckResult{State: Unreachable, Detail: c.wrap(host, "redirected; check the base URL")}
 	case r.status == http.StatusUnauthorized || r.status == http.StatusForbidden:
 		return CheckResult{State: Rejected, Detail: c.detail(c.statusText(r))}
 	case r.status == http.StatusTooManyRequests:
@@ -275,8 +312,8 @@ func (c *checker) reason(err error) string {
 		return "timed out"
 	case errors.Is(c.ctx.Err(), context.DeadlineExceeded):
 		return timedOut
-	case errors.Is(err, httputil.ErrRedirectRefused):
-		return "redirected; check the base URL"
+	case redirected(err):
+		return redirectedReason
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "connection refused"
 	}

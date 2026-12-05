@@ -4,7 +4,6 @@ package connection
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"unicode"
@@ -12,13 +11,13 @@ import (
 
 var nonChatMarkers = []string{"embedding", "whisper", "tts", "dall-e", "moderation", "audio", "realtime", "transcribe", "image"}
 
-var errNotModelList = errors.New("response was not a model list")
-
 func ChatModels(providerID string, ids []string) []string {
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id == "" || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+		if strings.IndexFunc(id, unicode.IsControl) >= 0 {
+			continue
+		}
+		if id = strings.TrimSpace(id); id == "" {
 			continue
 		}
 		if providerID == "openai" && nonChatModel(id) {
@@ -40,18 +39,18 @@ func nonChatModel(id string) bool {
 	return false
 }
 
-func parseModelIDs(body []byte) ([]string, error) {
+func parseModelIDs(body []byte) ([]string, bool) {
 	var list struct {
 		Data *[]struct {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &list); err != nil || list.Data == nil {
-		return nil, errNotModelList
+		return nil, false
 	}
 	ids := make([]string, 0, len(*list.Data))
 	for _, m := range *list.Data {
 		ids = append(ids, m.ID)
 	}
-	return ids, nil
+	return ids, true
 }
