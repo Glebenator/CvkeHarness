@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net"
@@ -47,17 +48,24 @@ var checkEndpoints = map[string]string{
 	"openrouter": "https://openrouter.ai/api/v1",
 }
 
-var checkClient = httputil.New(httputil.Options{
-	Retry:     httputil.RetryPolicy{MaxAttempts: 1},
-	Redirects: httputil.RedirectNone,
-	Transport: refuseRedirects{next: singleShotTransport()},
-})
+var checkClient = newCheckClient(nil)
 
 var errRedirected = errors.New("redirected")
 
-func singleShotTransport() *http.Transport {
+func newCheckClient(roots *x509.CertPool) *httputil.Client {
+	return httputil.New(httputil.Options{
+		Retry:     httputil.RetryPolicy{MaxAttempts: 1},
+		Redirects: httputil.RedirectNone,
+		Transport: refuseRedirects{next: singleShotTransport(roots)},
+	})
+}
+
+func singleShotTransport(roots *x509.CertPool) *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DisableKeepAlives = true
+	t.ForceAttemptHTTP2 = false
+	t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	t.TLSClientConfig = &tls.Config{RootCAs: roots, NextProtos: []string{"http/1.1"}}
 	return t
 }
 
@@ -89,6 +97,7 @@ type reply struct {
 }
 
 func Check(ctx context.Context, p Provider, baseURL, key string) CheckResult {
+	c := &checker{parent: ctx, key: key}
 	var rawBase string
 	switch p.ID {
 	case "openai":
@@ -98,10 +107,10 @@ func Check(ctx context.Context, p Provider, baseURL, key string) CheckResult {
 	case "lmstudio":
 		rawBase = cmp.Or(strings.TrimSpace(baseURL), p.DefaultBaseURL)
 	default:
-		return CheckResult{State: SavedNotChecked, Detail: "no key check for this provider"}
+		return CheckResult{State: SavedNotChecked, Detail: c.detail("no key check for this provider")}
 	}
 	if p.Keyless {
-		key = ""
+		key, c.key = "", ""
 	} else if strings.TrimSpace(key) == "" {
 		return CheckResult{State: NotSetUp, Detail: "no key"}
 	} else {
@@ -109,12 +118,12 @@ func Check(ctx context.Context, p Provider, baseURL, key string) CheckResult {
 	}
 	base, ok := parseBase(rawBase)
 	if !ok {
-		return CheckResult{State: SavedNotChecked, Detail: "base URL is not valid"}
+		return CheckResult{State: SavedNotChecked, Detail: c.detail("base URL is not valid")}
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	c := &checker{parent: ctx, ctx: cctx, key: key}
+	c.ctx = cctx
 	if ctx.Err() != nil {
 		return c.failure(base.Host, ctx.Err())
 	}
@@ -171,11 +180,11 @@ func (c *checker) modelList(providerID string, base *url.URL, header http.Header
 		return c.statusResult(target.Host, r)
 	}
 	if r.tooLarge {
-		return CheckResult{State: KeyWorks, Detail: modelListTooLarge}
+		return CheckResult{State: KeyWorks, Detail: c.detail(modelListTooLarge)}
 	}
 	ids, ok := parseModelIDs(r.body)
 	if !ok {
-		return CheckResult{State: KeyWorks, Detail: modelListUnreadable}
+		return CheckResult{State: KeyWorks, Detail: c.detail(modelListUnreadable)}
 	}
 	return CheckResult{State: KeyWorks, Models: c.listed(providerID, ids)}
 }
@@ -200,11 +209,11 @@ func (c *checker) openRouter(base *url.URL, header http.Header) CheckResult {
 	case !success(r.status):
 		return CheckResult{State: KeyWorks, Detail: c.wrap("model list unavailable", c.statusText(r))}
 	case r.tooLarge:
-		return CheckResult{State: KeyWorks, Detail: modelListTooLarge}
+		return CheckResult{State: KeyWorks, Detail: c.detail(modelListTooLarge)}
 	}
 	ids, ok := parseModelIDs(r.body)
 	if !ok {
-		return CheckResult{State: KeyWorks, Detail: modelListUnreadable}
+		return CheckResult{State: KeyWorks, Detail: c.detail(modelListUnreadable)}
 	}
 	return CheckResult{State: KeyWorks, Models: c.listed("openrouter", ids)}
 }

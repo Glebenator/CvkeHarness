@@ -4,12 +4,15 @@ package connection
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -965,4 +968,110 @@ func TestCheckRejectsBaseURLWithUserinfo(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Errorf("server received %d requests, want 0", hits.Load())
 	}
+}
+
+func TestCheckUsesHTTP1OverTLS(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	protos := map[string]bool{}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		protos[r.Proto] = true
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/key":
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"}]}`))
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	prev := checkClient
+	checkClient = newCheckClient(roots)
+	t.Cleanup(func() { checkClient = prev })
+	setTestEndpoint(t, "openrouter", srv.URL+"/api/v1")
+
+	if res := Check(context.Background(), mustProvider(t, "openai"), srv.URL+"/v1", "sk-test-http1-openai-123456"); res.State != KeyWorks {
+		t.Fatalf("openai State = %v (%q), want KeyWorks", res.State, res.Detail)
+	}
+	if res := Check(context.Background(), mustProvider(t, "openrouter"), "", "sk-or-v1-test-http1-123456"); res.State != KeyWorks {
+		t.Fatalf("openrouter State = %v (%q), want KeyWorks", res.State, res.Detail)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, path := range []string{"/v1/models", "/api/v1/key", "/api/v1/models"} {
+		if hits[path] != 1 {
+			t.Errorf("%s requests = %d, want 1", path, hits[path])
+		}
+	}
+	if len(protos) != 1 || !protos["HTTP/1.1"] {
+		t.Errorf("server saw protocols %v, want only HTTP/1.1", protos)
+	}
+}
+
+func TestCheckConstantDetailsMaskKey(t *testing.T) {
+	const childEnv = "CONNECTION_CHECK_MASK_CHILD"
+	if os.Getenv(childEnv) != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCheckConstantDetailsMaskKey$", "-test.count=1", "-test.v")
+		cmd.Env = append(os.Environ(), childEnv+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: TestCheckConstantDetailsMaskKey") {
+			t.Fatalf("isolated run failed: %v\n%s", err, out)
+		}
+		return
+	}
+
+	const key = "unreadable"
+	t.Run("direct", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`<html>models</html>`))
+		}))
+		defer srv.Close()
+
+		res := Check(context.Background(), mustProvider(t, "openai"), srv.URL+"/v1", key)
+		if res.State != KeyWorks {
+			t.Fatalf("State = %v (%q), want KeyWorks", res.State, res.Detail)
+		}
+		if strings.Contains(res.Detail, key) || res.Detail == "" {
+			t.Errorf("Detail = %q, want it masked", res.Detail)
+		}
+	})
+
+	t.Run("openrouter", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/key" {
+				_, _ = w.Write([]byte(`{"data":{}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`<html>models</html>`))
+		}))
+		defer srv.Close()
+		setTestEndpoint(t, "openrouter", srv.URL+"/api/v1")
+
+		res := Check(context.Background(), mustProvider(t, "openrouter"), "", key)
+		if res.State != KeyWorks {
+			t.Fatalf("State = %v (%q), want KeyWorks", res.State, res.Detail)
+		}
+		if strings.Contains(res.Detail, key) || res.Detail == "" {
+			t.Errorf("Detail = %q, want it masked", res.Detail)
+		}
+	})
+
+	t.Run("invalid_base_url", func(t *testing.T) {
+		res := Check(context.Background(), mustProvider(t, "openai"), "ftp://example.com/v1", "valid")
+		if res.State != SavedNotChecked {
+			t.Fatalf("State = %v (%q), want SavedNotChecked", res.State, res.Detail)
+		}
+		if strings.Contains(res.Detail, "valid") || res.Detail == "" {
+			t.Errorf("Detail = %q, want it masked", res.Detail)
+		}
+	})
 }
