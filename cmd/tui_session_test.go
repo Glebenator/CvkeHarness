@@ -97,6 +97,7 @@ func TestTUIProfileChangeIsEnforcedNextTurn(t *testing.T) {
 	srv := httptest.NewServer(chat)
 	defer srv.Close()
 	home, work := setupRunHome(t, srv, "")
+	t.Setenv(tuiNoHostProbesEnv, "1")
 	cfgDir := filepath.Join(home, config.DirName)
 	cfg, err := config.LoadFromDir(cfgDir)
 	if err != nil {

@@ -466,7 +466,7 @@ func (p *ConnectionPage) discard() tea.Cmd {
 
 func (p *ConnectionPage) probeLMStudio() tea.Cmd {
 	lm, ok := connection.ProviderByID("lmstudio")
-	if !ok {
+	if !ok || p.opts.NoHostProbes {
 		return nil
 	}
 	gen, ctx, check := p.loadGen, p.ctx, p.check

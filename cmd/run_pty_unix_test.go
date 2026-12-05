@@ -7,6 +7,7 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -70,12 +71,15 @@ func (c *replChat) body(i int) map[string]any {
 }
 
 type ptySession struct {
-	t    *testing.T
-	cmd  *exec.Cmd
-	tty  *os.File
-	mu   sync.Mutex
-	out  strings.Builder
-	done chan struct{}
+	t       *testing.T
+	cmd     *exec.Cmd
+	tty     *os.File
+	mu      sync.Mutex
+	out     strings.Builder
+	changed chan struct{}
+	done    chan struct{}
+	exited  chan struct{}
+	waitErr error
 }
 
 func startREPL(t *testing.T, args ...string) *ptySession {
@@ -111,15 +115,28 @@ func startPTY(t *testing.T, env []string, args ...string) *ptySession {
 	if err != nil {
 		t.Skipf("pty unavailable: %v", err)
 	}
-	s := &ptySession{t: t, cmd: cmd, tty: tty, done: make(chan struct{})}
+	s := &ptySession{
+		t: t, cmd: cmd, tty: tty,
+		changed: make(chan struct{}, 1), done: make(chan struct{}), exited: make(chan struct{}),
+	}
+	go func() {
+		s.waitErr = cmd.Wait()
+		close(s.exited)
+	}()
 	go func() {
 		defer close(s.done)
 		buf := make([]byte, 4096)
 		for {
 			n, err := tty.Read(buf)
-			s.mu.Lock()
-			s.out.Write(buf[:n])
-			s.mu.Unlock()
+			if n > 0 {
+				s.mu.Lock()
+				s.out.Write(buf[:n])
+				s.mu.Unlock()
+				select {
+				case s.changed <- struct{}{}:
+				default:
+				}
+			}
 			if err != nil {
 				return
 			}
@@ -127,6 +144,11 @@ func startPTY(t *testing.T, env []string, args ...string) *ptySession {
 	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
+		select {
+		case <-s.exited:
+		case <-time.After(time.Minute):
+			t.Errorf("the PTY child was not reaped after kill")
+		}
 		_ = tty.Close()
 	})
 	return s
@@ -138,16 +160,66 @@ func (s *ptySession) output() string {
 	return s.out.String()
 }
 
+func (s *ptySession) awaitMatch(what string, match func(string) (string, bool)) (string, error) {
+	deadline := time.NewTimer(2 * time.Minute)
+	defer deadline.Stop()
+	exited := s.exited
+	var drain <-chan time.Time
+	for {
+		if got, ok := match(s.output()); ok {
+			return got, nil
+		}
+		select {
+		case <-s.changed:
+		case <-s.done:
+			if got, ok := match(s.output()); ok {
+				return got, nil
+			}
+			return "", fmt.Errorf("output ended before %s appeared; output so far:\n%s", what, s.output())
+		case <-exited:
+			exited = nil
+			grace := time.NewTimer(2 * time.Second)
+			defer grace.Stop()
+			drain = grace.C
+		case <-drain:
+			if got, ok := match(s.output()); ok {
+				return got, nil
+			}
+			return "", fmt.Errorf("the child exited before %s appeared; output so far:\n%s", what, s.output())
+		case <-deadline.C:
+			return "", fmt.Errorf("timed out waiting for %s; output so far:\n%s", what, s.output())
+		}
+	}
+}
+
+func (s *ptySession) await(want string, n int) error {
+	_, err := s.awaitMatch(fmt.Sprintf("%q (x%d)", want, n), func(out string) (string, bool) {
+		return want, strings.Count(out, want) >= n
+	})
+	return err
+}
+
 func (s *ptySession) waitFor(want string, n int) {
 	s.t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		if strings.Count(s.output(), want) >= n {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+	if err := s.await(want, n); err != nil {
+		s.t.Fatal(err)
 	}
-	s.t.Fatalf("timed out waiting for %q (x%d); output so far:\n%s", want, n, s.output())
+}
+
+func (s *ptySession) waitForAny(wants ...string) string {
+	s.t.Helper()
+	got, err := s.awaitMatch(fmt.Sprintf("any of %q", wants), func(out string) (string, bool) {
+		for _, w := range wants {
+			if strings.Contains(out, w) {
+				return w, true
+			}
+		}
+		return "", false
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return got
 }
 
 func (s *ptySession) send(text string) {
@@ -159,21 +231,39 @@ func (s *ptySession) send(text string) {
 
 func (s *ptySession) exitCode() int {
 	s.t.Helper()
-	waited := make(chan error, 1)
-	go func() { waited <- s.cmd.Wait() }()
 	select {
-	case err := <-waited:
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return exit.ExitCode()
-		}
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		return 0
+	case <-s.exited:
 	case <-time.After(2 * time.Minute):
-		s.t.Fatalf("the REPL did not exit; output:\n%s", s.output())
-		return -1
+		s.t.Fatalf("the child did not exit; output:\n%s", s.output())
+	}
+	var exit *exec.ExitError
+	if errors.As(s.waitErr, &exit) {
+		return exit.ExitCode()
+	}
+	if s.waitErr != nil {
+		s.t.Fatal(s.waitErr)
+	}
+	return 0
+}
+
+func TestPTYWaitFailsPromptlyWhenChildExits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a child process on a pseudo-terminal")
+	}
+	s := startREPL(t, "--no-such-flag")
+	start := time.Now()
+	err := s.await("never printed", 1)
+	if err == nil {
+		t.Fatal("await succeeded after the child exited")
+	}
+	if took := time.Since(start); took > 30*time.Second {
+		t.Fatalf("await took %s after the child exited", took)
+	}
+	if !strings.Contains(err.Error(), "unknown flag: --no-such-flag") {
+		t.Fatalf("await error lacks the output so far: %v", err)
+	}
+	if code := s.exitCode(); code == 0 {
+		t.Fatalf("exit code 0 for an unknown flag; output:\n%s", s.output())
 	}
 }
 

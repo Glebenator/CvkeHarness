@@ -39,6 +39,10 @@ var (
 	tuiIsTerminal = isTerminal
 )
 
+const tuiNoHostProbesEnv = "CVKEHARNESS_TEST_NO_HOST_PROBES"
+
+func tuiNoHostProbes() bool { return os.Getenv(tuiNoHostProbesEnv) == "1" }
+
 func init() { rootCmd.AddCommand(newTUICmd()) }
 
 func newTUICmd() *cobra.Command {
@@ -195,7 +199,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	})
 	jobsView.SetSchedulerError(schedErr)
 	cfgView := tui.NewConfigView(tui.ConfigOptions{
-		Theme: theme, Context: ctx,
+		Theme: theme, Context: ctx, NoHostProbes: tuiNoHostProbes(),
 		PinnedJobsCount: func(cctx context.Context, oldHash string) int {
 			mu.Lock()
 			current := sched

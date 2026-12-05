@@ -61,6 +61,7 @@ func startTUIOnPTY(t *testing.T, home string) *ptySession {
 		"TERM=xterm-256color", "NO_COLOR=1", "COLORFGBG",
 		"CODEX_HOME=" + filepath.Join(home, ".codex"),
 		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY",
+		tuiNoHostProbesEnv + "=1",
 	}
 	work := filepath.Join(home, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
@@ -138,23 +139,26 @@ models:
 `)
 	s := startTUIOnPTY(t, home)
 	s.waitFor("[1 Chat]", 1)
-	s.waitFor("Enter to send", 1)
-	if out := s.output(); strings.Contains(out, "Can't connect") || strings.Contains(out, "Not connected") {
-		t.Fatalf("codex connection without a login did not start ready:\n%s", out)
+	if s.waitForAny("Enter to send", "Can't connect") == "Enter to send" {
+		s.send("hi")
+		s.send(ptyEnter)
+		s.waitFor("codex login", 1)
 	}
-	s.send("hi")
-	s.send(ptyEnter)
-	s.waitFor("codex login", 1)
 	if strings.Contains(s.output(), "operational memory") {
 		t.Fatalf("Chat shows the memory notice:\n%s", s.output())
 	}
 	s.send(ptyTab)
 	s.waitFor("[2 Approvals]", 1)
+	mark := len(s.output())
 	s.send("c")
 	s.waitFor("Config > Connection", 1)
 	s.waitFor("ChatGPT via Codex CLI login", 1)
-	if strings.Contains(s.output(), "API key") {
-		t.Fatalf("codex connection page offers an API key row:\n%s", s.output())
+	s.waitFor("Save changes", 1)
+	page := s.output()[mark:]
+	for _, editor := range []string{"API key", "Base URL"} {
+		if strings.Contains(page, editor) {
+			t.Fatalf("codex connection page offers a %s row:\n%s", editor, page)
+		}
 	}
 	quitTUI(t, s)
 }

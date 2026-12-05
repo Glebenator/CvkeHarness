@@ -278,6 +278,7 @@ func TestTUIReportsSchedulerFailureAfterReload(t *testing.T) {
 	srv := httptest.NewServer(&fakeChat{})
 	t.Cleanup(srv.Close)
 	home, work := setupRunHome(t, srv, "")
+	t.Setenv(tuiNoHostProbesEnv, "1")
 	prevTTY, prevRun := tuiIsTerminal, runTUIProgram
 	t.Cleanup(func() { tuiIsTerminal, runTUIProgram = prevTTY, prevRun })
 	tuiIsTerminal = func(any) bool { return true }
@@ -320,5 +321,50 @@ func TestTUIReportsSchedulerFailureAfterReload(t *testing.T) {
 	}
 	if code, _, stderr := runWithStdin(t, "", "tui", "--workdir", work); code != 0 {
 		t.Fatalf("tui exited %d: %s", code, stderr)
+	}
+}
+
+func TestTUIHostProbesHookNeedsOne(t *testing.T) {
+	for val, want := range map[string]bool{"": false, "0": false, "true": false, "1": true} {
+		t.Setenv(tuiNoHostProbesEnv, val)
+		if got := tuiNoHostProbes(); got != want {
+			t.Fatalf("%s=%q: tuiNoHostProbes() = %v, want %v", tuiNoHostProbesEnv, val, got, want)
+		}
+	}
+}
+
+func TestTUIHostProbesHookSkipsProbes(t *testing.T) {
+	setupCmdHome(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv(tuiNoHostProbesEnv, "1")
+	prevTTY, prevRun := tuiIsTerminal, runTUIProgram
+	t.Cleanup(func() { tuiIsTerminal, runTUIProgram = prevTTY, prevRun })
+	tuiIsTerminal = func(any) bool { return true }
+	var configFrame, providersFrame string
+	runTUIProgram = func(m tea.Model, _ io.Reader, _ io.Writer) error {
+		shell := m.(*tui.Shell)
+		shell.Update(tea.WindowSizeMsg{Width: 120, Height: 200})
+		_, cmd := shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+		pumpShell(t, shell, cmd)
+		configFrame = shell.View()
+		_, cmd = shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+		pumpShell(t, shell, cmd)
+		providersFrame = shell.View()
+		return nil
+	}
+	if code, _, stderr := runWithStdin(t, "", "tui"); code != 0 {
+		t.Fatalf("tui exited %d, stderr: %s", code, stderr)
+	}
+	if !strings.Contains(configFrame, "Doctor (") || !strings.Contains(configFrame, "Sandbox mode") || strings.Contains(configFrame, "Container TCP API") {
+		t.Fatalf("Config doctor with host probes off:\n%s", configFrame)
+	}
+	row := ""
+	for _, l := range strings.Split(providersFrame, "\n") {
+		if strings.Contains(l, "LM Studio") {
+			row = l
+		}
+	}
+	if row == "" || strings.Contains(row, "Not reachable") || strings.Contains(row, "Running on port") {
+		t.Fatalf("LM Studio row with host probes off = %q:\n%s", row, providersFrame)
 	}
 }

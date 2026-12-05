@@ -62,6 +62,7 @@ type ConfigOptions struct {
 	LookupEnv       func(string) (string, bool)
 	Check           func(ctx context.Context, p connection.Provider, baseURL, key string) connection.CheckResult
 	SandboxStatus   func() sandbox.Status
+	NoHostProbes    bool
 }
 
 func configDirOf(opts ConfigOptions) string {
@@ -170,7 +171,7 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 	v.loading = true
 	v.refreshSeq++
 	seq := v.refreshSeq
-	dir, home, runDoc, ctx := v.configDir(), operatorHome(v.opts.HomeDir), v.opts.RunDoctor, v.ctx
+	dir, home, runDoc, ctx, noProbes := v.configDir(), operatorHome(v.opts.HomeDir), v.opts.RunDoctor, v.ctx, v.opts.NoHostProbes
 	return func() tea.Msg {
 		homes := resolveHomes(home)
 		cfgHash, hashErr := config.FileHash(dir)
@@ -187,7 +188,7 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 		if runDoc != nil {
 			rep = runDoc(ctx, verifyHelpers)
 		} else {
-			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, SkipHelpers: !verifyHelpers})
+			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, SkipHelpers: !verifyHelpers, SkipContainerTCP: noProbes})
 		}
 		return configRefreshMsg{seq: seq, cfg: cfg, cfgHash: cfgHash, cfgPath: config.PathIn(dir), homes: homes, cfgErr: cfgErr, policy: pol, policyErr: polErr, report: rep, verifiedSecrets: verifyHelpers}
 	}

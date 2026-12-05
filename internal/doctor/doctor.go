@@ -60,21 +60,22 @@ type HostPrivileges struct {
 }
 
 type Options struct {
-	ConfigDir     string
-	HomeDir       string
-	OS            string
-	Arch          string
-	SandboxStatus func() sandbox.Status
-	Privileges    func() HostPrivileges
-	SocketProbe   func(path string) bool
-	LookPath      func(name string) (string, error)
-	TrustedPath   func() []string
-	Resolver      *config.Resolver
-	TCPProbe      func(addr string) bool
-	NoResolve     bool
-	SkipHelpers   bool
-	LookupEnv     func(string) (string, bool)
-	Now           func() time.Time
+	ConfigDir        string
+	HomeDir          string
+	OS               string
+	Arch             string
+	SandboxStatus    func() sandbox.Status
+	Privileges       func() HostPrivileges
+	SocketProbe      func(path string) bool
+	LookPath         func(name string) (string, error)
+	TrustedPath      func() []string
+	Resolver         *config.Resolver
+	TCPProbe         func(addr string) bool
+	NoResolve        bool
+	SkipHelpers      bool
+	SkipContainerTCP bool
+	LookupEnv        func(string) (string, bool)
+	Now              func() time.Time
 }
 
 func Run(ctx context.Context, opts Options) Report {
@@ -176,7 +177,9 @@ func Run(ctx context.Context, opts Options) Report {
 
 	sbStatus := sbProbe()
 	checkSandbox(add, sbStatus, cfg, goos, homeDir, privProbe(), sockProbe)
-	add(checkContainerTCP(goos, sbStatus, tcpProbe))
+	if !opts.SkipContainerTCP {
+		add(checkContainerTCP(goos, sbStatus, tcpProbe))
+	}
 
 	for _, c := range cfgChecks {
 		add(c)

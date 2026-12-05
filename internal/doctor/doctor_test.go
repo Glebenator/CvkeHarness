@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/privfile"
@@ -366,5 +367,46 @@ models:
 	}
 	if strings.Contains(strings.ToLower(c.NextStep), "your") || strings.Contains(c.NextStep, "!") {
 		t.Fatalf("NextStep violates copy rules: %q", c.NextStep)
+	}
+}
+
+func acceptedWithin(t *testing.T, ln net.Listener, d time.Duration) int {
+	t.Helper()
+	n := 0
+	for {
+		if err := ln.(*net.TCPListener).SetDeadline(time.Now().Add(d)); err != nil {
+			t.Fatal(err)
+		}
+		c, err := ln.Accept()
+		if err != nil {
+			return n
+		}
+		_ = c.Close()
+		n++
+	}
+}
+
+func TestSkipContainerTCPSendsNoConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("no loopback listener: %v", err)
+	}
+	defer ln.Close()
+	home := t.TempDir()
+	for _, skip := range []bool{false, true} {
+		opts := stubOptions(home, filepath.Join(home, config.DirName))
+		opts.TCPProbe = func(string) bool { return probeLocalTCP(ln.Addr().String()) }
+		opts.SkipContainerTCP = skip
+		report := Run(context.Background(), opts)
+		if got := acceptedWithin(t, ln, 250*time.Millisecond); (got == 0) != skip {
+			t.Fatalf("SkipContainerTCP=%v: listener accepted %d connection(s)", skip, got)
+		}
+		has := false
+		for _, c := range report.Checks {
+			has = has || c.ID == "sandbox.container_tcp"
+		}
+		if has == skip {
+			t.Fatalf("SkipContainerTCP=%v: container TCP check present = %v", skip, has)
+		}
 	}
 }
