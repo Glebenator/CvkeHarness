@@ -428,3 +428,32 @@ func assertOnlyEntries(t *testing.T, dir string, want ...string) {
 		}
 	}
 }
+
+func TestCreateFileInNeverReplaces(t *testing.T) {
+	dir := privateDir(t)
+	d := openSafeDir(t, dir)
+	defer d.Close()
+
+	if err := CreateFileIn(d, "openai", []byte("first-key")); err != nil {
+		t.Fatalf("CreateFileIn(first) error = %v", err)
+	}
+	if err := CreateFileIn(d, "openai", []byte("second-key")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("CreateFileIn(existing) error = %v, want os.ErrExist", err)
+	}
+	data, err := ReadFile(filepath.Join(dir, "openai"), 64)
+	if err != nil || string(data) != "first-key" {
+		t.Fatalf("ReadFile() = (%q, %v), want the first key untouched", data, err)
+	}
+	assertOnlyEntries(t, dir, "openai")
+	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "../a", "/a", "a\x00b"} {
+		if err := CreateFileIn(d, bad, []byte("k1234567")); err == nil {
+			t.Errorf("CreateFileIn(dir, %q) succeeded", bad)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateFileIn(d, "after-close", []byte("k1234567")); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("CreateFileIn(closed) error = %v, want os.ErrClosed", err)
+	}
+}

@@ -44,7 +44,7 @@ type SessionReady struct {
 	Runner  TurnRunner
 	Status  StatusInfo
 	Notices []string
-	Apply   func()
+	Apply   func() (retire func())
 	Release func()
 }
 
@@ -71,6 +71,7 @@ type Shell struct {
 	rebuildGen          uint64
 	pendingRebuild      *rebuildReq
 	rebuildSaved        *ConnectionSavedMsg
+	connRev             uint64
 }
 
 type rebuildReq struct {
@@ -237,20 +238,21 @@ func (s *Shell) startRebuild(req rebuildReq) tea.Cmd {
 	}
 }
 
-func releaseCmd(res SessionReady) tea.Cmd {
-	if res.Release == nil {
+func runLater(f func()) tea.Cmd {
+	if f == nil {
 		return nil
 	}
 	return func() tea.Msg {
-		res.Release()
+		f()
 		return nil
 	}
 }
 
 func (s *Shell) applyRebuilt(m sessionRebuiltMsg) tea.Cmd {
 	s.rebuilding = false
-	cmds := []tea.Cmd{releaseCmd(m.res)}
+	var cmds []tea.Cmd
 	if m.req.gen != s.rebuildGen {
+		cmds = append(cmds, runLater(m.res.Release))
 		if next := s.pendingRebuild; next != nil {
 			s.pendingRebuild = nil
 			cmds = append(cmds, s.startRebuild(*next))
@@ -279,7 +281,7 @@ func (s *Shell) applyRebuilt(m sessionRebuiltMsg) tea.Cmd {
 			s.chat.AppendNotice(fmt.Sprintf("%s: profile %s (policy %s) is now enforced.", m.req.why, SafeLine(string(m.res.Status.Profile)), fallback(shortID(m.res.Status.PolicyHash), "unknown")))
 		}
 		if m.res.Apply != nil {
-			m.res.Apply()
+			cmds = append(cmds, runLater(m.res.Apply()))
 		}
 		cmds = append(cmds, func() tea.Msg { return SessionChangedMsg{} })
 	}
@@ -402,19 +404,26 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return s, tea.Batch(cmds...)
 	case ConnectionSaveStartedMsg:
+		if m.input == nil {
+			return s, nil
+		}
+		if reason := s.busyReason(); reason != "" {
+			return s, m.refuse(reason)
+		}
 		s.saveHold = true
 		s.syncHold()
-		return s, m.run
+		return s, m.dispatch()
 	case ConnectionSaveFinishedMsg:
 		s.saveHold = false
 		s.syncHold()
 		return s, nil
 	case ConnectionSavedMsg:
+		s.connRev = m.Rev
 		return s, s.applySavedConnection(m)
 	case sessionRebuiltMsg:
 		return s, s.applyRebuilt(m)
 	case ConnectionStateMsg:
-		if s.chat.Block().Kind != ChatBroken {
+		if m.Rev == s.connRev && s.chat.Block().Kind != ChatBroken {
 			s.status.Conn = m.State
 		}
 		return s, nil

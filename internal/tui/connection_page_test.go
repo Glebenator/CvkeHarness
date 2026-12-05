@@ -175,7 +175,10 @@ func TestKeyRowEnvNotSet(t *testing.T) {
 	sendKey(s, keyDown)
 	sendKey(s, keyEnter)
 	frame := frameOf(s)
-	for _, want := range []string{"Config › Connection › Anthropic API", "Paste key", "Environment variable", "Not set in this process", "Variables exported after the TUI started aren't visible to it.", "Absolute path, ~ allowed", "Must be readable only by the owner (chmod 600)."} {
+	if strings.Contains(frame, "keys/anthropic") {
+		t.Fatalf("key page names the key file:\n%s", frame)
+	}
+	for _, want := range []string{"Config › Connection › Anthropic API", "Paste key", "Environment variable", "Not set in this process", "Variables exported after the TUI started aren't visible to it.", "Absolute path, ~ allowed", "Must be readable only by the owner (chmod 600).", "Kept in ~/.cvkeharness/keys, never in config.yaml."} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("key page lacks %q:\n%s", want, frame)
 		}

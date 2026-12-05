@@ -155,6 +155,7 @@ type ConnectionPage struct {
 	rewriteNoted          *bool
 	saving, rejectedPaste bool
 	saveGen, checkGen     uint64
+	savedRev              uint64
 	result                saveResult
 
 	mode                       connMode
@@ -297,6 +298,11 @@ func (p *ConnectionPage) Update(msg tea.Msg) (*ConnectionPage, tea.Cmd) {
 		}
 		if !p.saving {
 			return p, saveFinished
+		}
+	case connSaveRefusedMsg:
+		if m.gen == p.saveGen && p.saving {
+			p.saving, p.result, p.errNote = false, saveResult{}, ""
+			p.note = waitsText(m.reason)
 		}
 	case connRecheckMsg:
 		if m.gen == p.checkGen {
@@ -1546,12 +1552,7 @@ func (p *ConnectionPage) viewRepair(rows []string, w int) ([]string, int) {
 }
 
 func (p *ConnectionPage) keyPathDisplay() string {
-	home := operatorHome(p.opts.HomeDir)
-	path := connection.KeyPath(home, p.targetConnID())
-	if path == "" {
-		path = filepath.Join(home, config.DirName, "keys")
-	}
-	return SafeLine(p.shorten(path))
+	return SafeLine(p.shorten(filepath.Join(operatorHome(p.opts.HomeDir), config.DirName, "keys")))
 }
 
 func keyModeLabel(m keyMode) string {

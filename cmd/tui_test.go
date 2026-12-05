@@ -4,11 +4,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -366,5 +368,115 @@ func TestTUIHostProbesHookSkipsProbes(t *testing.T) {
 	}
 	if row == "" || strings.Contains(row, "Not reachable") || strings.Contains(row, "Running on port") {
 		t.Fatalf("LM Studio row with host probes off = %q:\n%s", row, providersFrame)
+	}
+}
+
+func TestSupersededRebuildKeepsJobsStoreOpen(t *testing.T) {
+	srv := httptest.NewServer(&fakeChat{})
+	t.Cleanup(srv.Close)
+	_, work := setupRunHome(t, srv, "")
+	t.Setenv(tuiNoHostProbesEnv, "1")
+	prevOpen, prevTTY, prevRun := openTUISessionForConfig, tuiIsTerminal, runTUIProgram
+	t.Cleanup(func() { openTUISessionForConfig, tuiIsTerminal, runTUIProgram = prevOpen, prevTTY, prevRun })
+	var calls atomic.Int32
+	openTUISessionForConfig = func(ctx context.Context, cfg *config.Config, o tuiOptions, obs agent.Observer, broker approval.Broker) (*session, tui.StatusInfo, error) {
+		if calls.Add(1) == 3 {
+			return nil, tui.StatusInfo{}, errors.New("authority: database is locked")
+		}
+		return prevOpen(ctx, cfg, o, obs, broker)
+	}
+	tuiIsTerminal = func(any) bool { return true }
+	runTUIProgram = func(m tea.Model, _ io.Reader, _ io.Writer) error {
+		shell := m.(*tui.Shell)
+		shell.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, first := shell.Update(tui.ConfigReloadedMsg{Config: cfg})
+		_, second := shell.Update(tui.ConfigReloadedMsg{Config: cfg})
+		pumpShell(t, shell, first)
+		pumpShell(t, shell, second)
+		if calls.Load() != 3 || shell.Chat().Block().Kind != tui.ChatBroken {
+			t.Fatalf("rebuilds = %d, chat block = %+v", calls.Load(), shell.Chat().Block())
+		}
+		_, focus := shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+		pumpShell(t, shell, focus)
+		if frame := shell.View(); strings.Contains(frame, "Load error") || !strings.Contains(frame, "No scheduled jobs") {
+			t.Fatalf("Jobs after a superseded rebuild:\n%s", frame)
+		}
+		return nil
+	}
+	if code, _, stderr := runWithStdin(t, "", "tui", "--workdir", work); code != 0 {
+		t.Fatalf("tui exited %d: %s", code, stderr)
+	}
+}
+
+func runAllCmds(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			runAllCmds(sub)
+		}
+	}
+}
+
+func TestTUIShutdownDisposesLateRebuild(t *testing.T) {
+	srv := httptest.NewServer(&fakeChat{})
+	t.Cleanup(srv.Close)
+	_, work := setupRunHome(t, srv, "")
+	t.Setenv(tuiNoHostProbesEnv, "1")
+	prevOpen, prevTTY, prevRun := openTUISessionForConfig, tuiIsTerminal, runTUIProgram
+	t.Cleanup(func() { openTUISessionForConfig, tuiIsTerminal, runTUIProgram = prevOpen, prevTTY, prevRun })
+	var calls atomic.Int32
+	var candidate atomic.Pointer[session]
+	entered := make(chan struct{})
+	openTUISessionForConfig = func(ctx context.Context, cfg *config.Config, o tuiOptions, obs agent.Observer, broker approval.Broker) (*session, tui.StatusInfo, error) {
+		if calls.Add(1) == 1 {
+			return prevOpen(ctx, cfg, o, obs, broker)
+		}
+		close(entered)
+		<-ctx.Done()
+		s, st, err := prevOpen(context.WithoutCancel(ctx), cfg, o, obs, broker)
+		candidate.Store(s)
+		return s, st, err
+	}
+	built := make(chan struct{})
+	tuiIsTerminal = func(any) bool { return true }
+	runTUIProgram = func(m tea.Model, _ io.Reader, _ io.Writer) error {
+		shell := m.(*tui.Shell)
+		shell.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rebuild := shell.Update(tui.ConfigReloadedMsg{Config: cfg})
+		go func() {
+			defer close(built)
+			runAllCmds(rebuild)
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Error("the rebuild never started")
+		}
+		return nil
+	}
+	if code, _, stderr := runWithStdin(t, "", "tui", "--workdir", work); code != 0 {
+		t.Fatalf("tui exited %d: %s", code, stderr)
+	}
+	select {
+	case <-built:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a rebuild outlived the TUI shutdown")
+	}
+	late := candidate.Load()
+	if late == nil {
+		t.Fatal("the late rebuild never produced a candidate")
+	}
+	if _, err := late.store.Exec(context.Background(), `SELECT 1`); err == nil {
+		t.Fatal("the late candidate's state store is still open after shutdown")
 	}
 }

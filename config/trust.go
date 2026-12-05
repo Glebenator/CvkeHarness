@@ -156,18 +156,6 @@ func (t *trustedDir) mkdirIn(name string) error {
 	return privfile.MkdirIn(t.dir, name)
 }
 
-func (t *trustedDir) writeFileIn(name string, data []byte) error {
-	if t == nil {
-		return os.ErrInvalid
-	}
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	if t.closed || t.dir == nil {
-		return os.ErrClosed
-	}
-	return privfile.WriteFileIn(t.dir, name, data)
-}
-
 func (t *trustedDir) createFileIn(name string, data []byte) error {
 	if t == nil {
 		return os.ErrInvalid
@@ -302,15 +290,7 @@ func openPrivateChain(home string, subdirs []string, create bool) (*trustedDir, 
 	return cur, closeAll, nil
 }
 
-func WritePrivateFileIn(home string, subdirs []string, name string, data []byte) (SecretRef, error) {
-	return writePrivateFileIn(home, subdirs, name, data, false)
-}
-
 func CreatePrivateFileIn(home string, subdirs []string, name string, data []byte) (SecretRef, error) {
-	return writePrivateFileIn(home, subdirs, name, data, true)
-}
-
-func writePrivateFileIn(home string, subdirs []string, name string, data []byte, exclusive bool) (SecretRef, error) {
 	cur, closeAll, err := openPrivateChain(home, subdirs, true)
 	if err != nil {
 		return "", err
@@ -324,11 +304,7 @@ func writePrivateFileIn(home string, subdirs []string, name string, data []byte,
 	if err != nil {
 		return "", &PrivateWriteError{Depth: len(subdirs), Op: "ref", Err: err}
 	}
-	write := cur.writeFileIn
-	if exclusive {
-		write = cur.createFileIn
-	}
-	if err := write(name, data); err != nil {
+	if err := cur.createFileIn(name, data); err != nil {
 		fi, _ := cur.statInfo()
 		return "", &PrivateWriteError{Depth: len(subdirs), Op: "write", DirInfo: fi, Err: err}
 	}

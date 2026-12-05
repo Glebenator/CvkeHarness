@@ -669,3 +669,48 @@ func TestViewsResolvePathsOnlyWhileLoading(t *testing.T) {
 		t.Fatal("loading never resolved the home path")
 	}
 }
+
+func TestRefusedSaveStartZeroesPastedClone(t *testing.T) {
+	p := loadedTestPage(t)
+	pasteInto(t, p)
+	cv := NewConfigView(p.opts)
+	cv.conn = p
+	s := New(Options{Views: map[ViewID]View{ViewConfig: cv}, Theme: &p.theme})
+	s.running = true
+	started, ok := p.save()().(ConnectionSaveStartedMsg)
+	if !ok || started.input == nil || len(started.input.pasted) == 0 {
+		t.Fatalf("save start message = %#v", started)
+	}
+	clone := started.input.pasted
+	_, next := s.Update(started)
+	for i, b := range clone {
+		if b != 0 {
+			t.Fatalf("byte %d of the undispatched key copy was not zeroed", i)
+		}
+	}
+	if next == nil {
+		t.Fatal("the refused start sent the page nothing")
+	}
+	s.Update(next())
+	if p.saving || !strings.Contains(p.note, "Waits until the turn finishes. Changes are kept.") || string(p.draft.pasted) != "sk-ant-secret123" {
+		t.Fatalf("after a refused start: saving %v, note %q, draft %d bytes", p.saving, p.note, len(p.draft.pasted))
+	}
+}
+
+func TestProblemConnIDReadsOnlyTheLeadingFieldPath(t *testing.T) {
+	for raw, want := range map[string]string{
+		"connections.anthropic.provider: unsupported provider \"x\"":                                        "anthropic",
+		"connections.lab@home.api_key: set a secret_ref for this connection":                                "lab@home",
+		"connections.lab.home.base_url: must be an http or https URL with a host":                           "lab.home",
+		"connections.x.api_key is invalid: unsupported secret_ref scheme":                                   "x",
+		"connections.\"bad id\": connection ID must be non-empty and contain no spaces, slashes, or colons": "bad id",
+		"models.fast.connection: unknown connection \"connections.anthropic.provider\"; add it":             "",
+		"set models.primary.connection and connections.anthropic.api_key, then rerun":                       "",
+		"security: setting connections.anthropic.provider: must be allow, ask, or deny":                     "",
+	} {
+		got, ok := problemConnID(raw)
+		if got != want || ok != (want != "") {
+			t.Errorf("problemConnID(%q) = %q, %v; want %q", raw, got, ok, want)
+		}
+	}
+}

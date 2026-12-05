@@ -762,7 +762,10 @@ func TestJobsPollsAfterConnectionSavedAttachesBackend(t *testing.T) {
 	s := tui.New(tui.Options{
 		Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewJobs: jv}, Theme: &th, Width: 100, Height: 30,
 		OnConfigReady: func(*config.Config) (tui.SessionReady, error) {
-			return tui.SessionReady{Status: defaultStatus(), Apply: func() { jv.SetBackend(b, defaultStatus().Target) }}, nil
+			return tui.SessionReady{Status: defaultStatus(), Apply: func() func() {
+				jv.SetBackend(b, defaultStatus().Target)
+				return nil
+			}}, nil
 		},
 	})
 	driveCmd(s, s.Init())

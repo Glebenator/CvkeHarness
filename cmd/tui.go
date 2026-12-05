@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
@@ -42,6 +43,8 @@ var (
 const tuiNoHostProbesEnv = "CVKEHARNESS_TEST_NO_HOST_PROBES"
 
 func tuiNoHostProbes() bool { return os.Getenv(tuiNoHostProbesEnv) == "1" }
+
+var errTUIClosing = errors.New("the terminal UI is closing")
 
 func init() { rootCmd.AddCommand(newTUICmd()) }
 
@@ -104,11 +107,45 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		notices  []string
 		block    tui.ChatBlock
 		foreign  *state.ForeignDatabaseError
+		building sync.WaitGroup
+		closing  bool
+		spare    = map[*session]bool{}
 	)
+	buildCtx, cancelBuilds := context.WithCancel(ctx)
+	dispose := func(s *session) {
+		mu.Lock()
+		owned := spare[s]
+		delete(spare, s)
+		mu.Unlock()
+		if owned {
+			s.close()
+		}
+	}
 	defer func() {
 		mu.Lock()
-		s, db := sess, jobsDB
+		closing = true
 		mu.Unlock()
+		cancelBuilds()
+		drained := make(chan struct{})
+		go func() {
+			building.Wait()
+			close(drained)
+		}()
+		select {
+		case <-drained:
+		case <-time.After(closeWait):
+		}
+		mu.Lock()
+		s, db := sess, jobsDB
+		left := make([]*session, 0, len(spare))
+		for x := range spare {
+			left = append(left, x)
+		}
+		clear(spare)
+		mu.Unlock()
+		for _, x := range left {
+			x.close()
+		}
 		if s != nil {
 			s.close()
 		}
@@ -253,36 +290,64 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		},
 		StartupBlock: block,
 		OnConfigReady: func(newCfg *config.Config) (tui.SessionReady, error) {
-			nextSess, nextStatus, err := openTUISessionForConfig(ctx, newCfg, o, bridge, broker)
+			mu.Lock()
+			if closing {
+				mu.Unlock()
+				return tui.SessionReady{}, errTUIClosing
+			}
+			building.Add(1)
+			mu.Unlock()
+			defer building.Done()
+			next, nextStatus, err := openTUISessionForConfig(buildCtx, newCfg, o, bridge, broker)
 			if err != nil {
 				return tui.SessionReady{}, err
 			}
-			var apply func()
-			if nextSess.store != nil {
-				nextSched, nextSchedErr := scheduler.New(ctx, nextSess.store, nil)
-				nextRec, nextConf, nextNote := openTUIRecovery(ctx, newCfg, nextSess.store, nextSess.policy.Hash)
-				backend := tui.NewStoreJobsBackend(tui.StoreJobsOptions{
-					DB: nextSess.store, Scheduler: nextSched, Recovery: nextRec, RecoveryConfigured: nextConf, RecoveryNote: nextNote,
+			var (
+				nextSched    *scheduler.Store
+				nextSchedErr error
+				nextRec      *recovery.Engine
+				nextConf     bool
+				nextNote     string
+				backend      tui.JobsBackend
+			)
+			if next.store != nil {
+				nextSched, nextSchedErr = scheduler.New(buildCtx, next.store, nil)
+				nextRec, nextConf, nextNote = openTUIRecovery(buildCtx, newCfg, next.store, next.policy.Hash)
+				backend = tui.NewStoreJobsBackend(tui.StoreJobsOptions{
+					DB: next.store, Scheduler: nextSched, Recovery: nextRec, RecoveryConfigured: nextConf, RecoveryNote: nextNote,
 					LoadPolicyAuth: loadAuth, BreakerLimits: tuiBreakerLimits(newCfg),
 				})
-				mu.Lock()
-				sched, schedErr, recEng, recConf, recNote = nextSched, nextSchedErr, nextRec, nextConf, nextNote
+			}
+			mu.Lock()
+			if closing {
 				mu.Unlock()
-				apply = func() {
+				next.close()
+				return tui.SessionReady{}, errTUIClosing
+			}
+			spare[next] = true
+			mu.Unlock()
+			apply := func() func() {
+				mu.Lock()
+				delete(spare, next)
+				old := sess
+				sess = next
+				if old != nil {
+					spare[old] = true
+				}
+				if next.store != nil {
+					sched, schedErr, recEng, recConf, recNote = nextSched, nextSchedErr, nextRec, nextConf, nextNote
+				}
+				mu.Unlock()
+				if backend != nil {
 					jobsView.SetBackend(backend, nextStatus.Target)
 					jobsView.SetSchedulerError(nextSchedErr)
 				}
-			}
-			mu.Lock()
-			old := sess
-			sess = nextSess
-			mu.Unlock()
-			release := func() {
-				if old != nil {
-					old.close()
+				if old == nil {
+					return nil
 				}
+				return func() { dispose(old) }
 			}
-			return tui.SessionReady{Runner: tuiTurns{nextSess}, Status: nextStatus, Notices: nextSess.notices, Apply: apply, Release: release}, nil
+			return tui.SessionReady{Runner: tuiTurns{next}, Status: nextStatus, Notices: next.notices, Apply: apply, Release: func() { dispose(next) }}, nil
 		},
 	})
 	defer shell.Close()

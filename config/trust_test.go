@@ -93,8 +93,8 @@ func TestTrustedDirOperationsAndCloseLifetime(t *testing.T) {
 	if err := td.mkdirIn("after-close"); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("mkdirIn after Close error = %v, want os.ErrClosed", err)
 	}
-	if err := td.writeFileIn("after-close", []byte("sk-123456")); !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("writeFileIn after Close error = %v, want os.ErrClosed", err)
+	if err := td.createFileIn("after-close", []byte("sk-123456")); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("createFileIn after Close error = %v, want os.ErrClosed", err)
 	}
 	if f, err := td.createIn("after-close"); !errors.Is(err, os.ErrClosed) {
 		if f != nil {
@@ -110,15 +110,18 @@ func TestTrustedDirOperationsAndCloseLifetime(t *testing.T) {
 	}
 }
 
-func TestWritePrivateFileIn(t *testing.T) {
+func TestCreatePrivateFileIn(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	ref, err := WritePrivateFileIn(home, []string{DirName, "keys"}, "openai", []byte("sk-test-write-123456"))
+	ref, err := CreatePrivateFileIn(home, []string{DirName, "keys"}, "openai", []byte("sk-test-write-123456"))
 	if err != nil {
-		t.Fatalf("WritePrivateFileIn() error = %v", err)
+		t.Fatalf("CreatePrivateFileIn() error = %v", err)
+	}
+	if _, err := CreatePrivateFileIn(home, []string{DirName, "keys"}, "openai", []byte("sk-test-other-654321")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("CreatePrivateFileIn(existing name) error = %v, want os.ErrExist", err)
 	}
 	got, err := (&Config{}).SecretResolver().Resolve(context.Background(), ref)
 	if err != nil {
@@ -129,9 +132,9 @@ func TestWritePrivateFileIn(t *testing.T) {
 	}
 
 	missing := filepath.Join(t.TempDir(), "missing")
-	_, err = WritePrivateFileIn(missing, []string{DirName, "keys"}, "openai", []byte("sk-test-write-123456"))
+	_, err = CreatePrivateFileIn(missing, []string{DirName, "keys"}, "openai", []byte("sk-test-write-123456"))
 	var pwe *PrivateWriteError
 	if !errors.As(err, &pwe) || pwe.Depth != 0 || pwe.Op != "open" || !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("WritePrivateFileIn(missing) error = %v, want depth=0 op=open ErrNotExist", err)
+		t.Fatalf("CreatePrivateFileIn(missing) error = %v, want depth=0 op=open ErrNotExist", err)
 	}
 }

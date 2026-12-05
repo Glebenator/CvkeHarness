@@ -4,8 +4,7 @@
   API key
 
   ▸ ◉ Paste key             •••••••••••••••••••••••••••••••▏ 
-                            Kept in ~/.cvkeharness/keys/anthropic, never in
-                            config.yaml.
+                            Kept in ~/.cvkeharness/keys, never in config.yaml.
     ○ Environment variable  ANTHROPIC_API_KEY        ● Not set in this process
                             Variables exported after the TUI started aren't
                             visible to it.
@@ -13,6 +12,7 @@
                             Must be readable only by the owner (chmod 600).
 
      Save changes 
+
 
 
 

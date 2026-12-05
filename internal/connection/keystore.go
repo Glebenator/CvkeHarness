@@ -41,31 +41,6 @@ func KeyPath(home, connID string) string {
 	return filepath.Join(home, config.DirName, keysDirName, connID)
 }
 
-func StoreKey(home, connID, key string) (config.SecretRef, error) {
-	if !validConnID(connID) {
-		return "", errInvalidConnID
-	}
-	trimmed := strings.TrimSpace(key)
-	if !validAPIKey(trimmed) {
-		return "", errInvalidAPIKey
-	}
-	absHome, err := absKeyHome(home)
-	if err != nil {
-		return "", err
-	}
-
-	ref, err := config.WritePrivateFileIn(absHome, []string{config.DirName, keysDirName}, connID, []byte(trimmed))
-	if err != nil {
-		return "", formatPrivateWriteError(err)
-	}
-
-	resolved, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), ref)
-	if err != nil || !bytes.Equal([]byte(resolved), []byte(trimmed)) {
-		return "", formatVerifyError()
-	}
-	return ref, nil
-}
-
 const maxKeySuffix = 99
 
 func newKeyBase(connID string, now time.Time) string {
