@@ -3,7 +3,6 @@
 package tui_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -15,21 +14,7 @@ import (
 
 func privateTempHome(t *testing.T) (home, cfgDir string) {
 	t.Helper()
-	base := t.TempDir()
-	if !chainIsPrivate(base) {
-		userHome, err := os.UserHomeDir()
-		if err != nil {
-			t.Skipf("no private temp home: %v", err)
-		}
-		base, err = os.MkdirTemp(userHome, ".cvkeharness-tuitest-")
-		if err != nil {
-			t.Skipf("no private temp home: %v", err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(base) })
-		if !chainIsPrivate(base) {
-			t.Skipf("neither temp nor home has a private ancestor chain")
-		}
-	}
+	base := tui.PrivateTempDir(t)
 	return base, filepath.Join(base, config.DirName)
 }
 

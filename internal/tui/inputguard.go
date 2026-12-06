@@ -40,8 +40,21 @@ func (f inputField) want() string {
 
 func secretLike(s string) bool { return secrets.PolicyTrigger(s) || looksLikeToken(s) }
 
+func pathShaped(s string) bool {
+	p := strings.TrimPrefix(strings.TrimSpace(s), "file://")
+	switch {
+	case strings.HasPrefix(p, "/"), strings.HasPrefix(p, `\`), strings.HasPrefix(p, "~"):
+		return true
+	}
+	return len(p) >= 2 && p[1] == ':' && (p[0]|0x20 >= 'a' && p[0]|0x20 <= 'z')
+}
+
 func fieldSecretLike(s string, kind inputField) bool {
-	if kind != fieldURL {
+	switch kind {
+	case fieldFile:
+		return !pathShaped(s) && secretLike(s)
+	case fieldURL:
+	default:
 		return secretLike(s)
 	}
 	if secrets.PolicyTrigger(s) {

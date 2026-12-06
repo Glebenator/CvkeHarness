@@ -5,6 +5,8 @@ package tui
 import (
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func fakeToken(alphabet string, n int) string {
@@ -87,5 +89,44 @@ func TestFieldSecretLikeURL(t *testing.T) {
 	}
 	if !fieldSecretLike(account, fieldModel) {
 		t.Error("a hex token in a non-URL field is no longer refused")
+	}
+}
+
+func TestFileFieldAcceptsKeyLookingPaths(t *testing.T) {
+	const alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	paths := []string{
+		`C:\Users\alex2\AppData\Roaming\cvke\openai.key`,
+		`D:\secrets\OpenAI\key1.txt`,
+		`\\fileserver\keys\OpenAI\Key2024a.txt`,
+		"/Users/alex/keys/sk-proj-key-for-openai-prod.txt",
+		"~/keys/sk-proj-key-for-openai-prod.txt",
+		"file:///Users/alex/keys/sk-proj-key-for-openai-prod.txt",
+		"/var/folders/y1/m5v9ft3n0r1_3cdtttc40cxh0000gn/T/TestKeyFile2846153/001/openai.key",
+		"/private/var/folders/qz/xk3b2v7n4m1p8r6t5w9y0c2d0000gn/T/go-build3141592/b001/Key7Ab3",
+	}
+	for _, path := range paths {
+		if fieldSecretLike(path, fieldFile) {
+			t.Errorf("File field refuses %q", path)
+		}
+		typed := ""
+		for _, r := range path {
+			if _, refused := guardedEdit(&typed, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}, 1024, fieldFile); refused != refusedNone {
+				t.Errorf("typing %q was refused at %q", path, typed)
+				break
+			}
+		}
+		pasted := ""
+		if _, refused := guardedEdit(&pasted, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(path), Paste: true}, 1024, fieldFile); refused != refusedNone || pasted != path {
+			t.Errorf("pasting %q gave %q (refusal %v)", path, pasted, refused)
+		}
+	}
+	bare := "sk-proj-" + fakeToken(alnum, 48)
+	for _, kind := range []inputField{fieldFile, fieldModel, fieldEnv, fieldURL} {
+		if !fieldSecretLike(bare, kind) {
+			t.Errorf("a bare key is no longer refused in field %v", kind)
+		}
+	}
+	if !fieldSecretLike("https://gateway.example.com/v1/"+bare, fieldURL) {
+		t.Error("a key inside a base URL is no longer refused")
 	}
 }

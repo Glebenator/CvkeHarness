@@ -524,11 +524,56 @@ func keyFileProblem(home, raw, goos string) string {
 	perm := fi.Mode().Perm()
 	switch {
 	case goos == "windows", perm == 0o600, perm == 0o400:
-		return ""
 	case perm&0o077 != 0:
 		return fmt.Sprintf("The file's mode is %04o, so other users can open it. Make it readable only by the owner (chmod 600), then try again.", perm)
+	default:
+		return fmt.Sprintf("The file's mode is %04o, which isn't allowed for a key file. Make it readable only by the owner (chmod 600), then try again.", perm)
 	}
-	return fmt.Sprintf("The file's mode is %04o, which isn't allowed for a key file. Make it readable only by the owner (chmod 600), then try again.", perm)
+	if _, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), fileRefFor(path)); err != nil {
+		return keyFileResolveProblem(err)
+	}
+	return ""
+}
+
+func keyFileResolveProblem(err error) string {
+	msg := err.Error()
+	has := func(subs ...string) bool {
+		for _, s := range subs {
+			if strings.Contains(msg, s) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "No file at this path. Check the path and try again."
+	case errors.Is(err, config.ErrDirWritable):
+		return "A folder above this file can be changed by other users. Move the file to a private folder, then try again."
+	case errors.Is(err, config.ErrDirOwner):
+		return "A folder above this file belongs to another user. Move the file to a folder this user owns, then try again."
+	case errors.Is(err, config.ErrNotDirectory):
+		return "A part of this path isn't a folder. Check the path and try again."
+	case has("symlink"):
+		return "The path is a symlink. Enter the path of the real file."
+	case has("hard link"):
+		return "The file has more than one hard link. Copy it to a new file, then use the copy."
+	case has("changed while"):
+		return "The file changed while it was being checked. Try again."
+	case has("is owned by uid"):
+		return "The file belongs to another user. Make it owned by this user, then try again."
+	case has("has permissions", "owner-only file DACL", "validate private file"):
+		return "Other users can open this file. Make it readable only by the owner, then try again."
+	case has("not a regular file"):
+		return "This isn't a regular file. Point to a plain file that holds only the key."
+	case has("secret file is empty"):
+		return "The file is empty. Write the key to it, then try again."
+	case has("size limit", "byte limit", "larger than"):
+		return fmt.Sprintf("The file is larger than %d KiB. Point to a file that holds only the key.", config.MaxSecretFileBytes>>10)
+	case has("too short to be masked"):
+		return "The key in this file is too short to keep hidden. Use a key of at least 6 characters."
+	}
+	return "Couldn't read a key from this file. Make sure it holds only the key and is readable only by the owner (chmod 600)."
 }
 
 func (p *ConnectionPage) fetchModels() tea.Cmd {

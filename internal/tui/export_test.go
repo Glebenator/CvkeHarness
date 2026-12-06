@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"testing"
 	"time"
 
 	"github.com/glebenator/cvkeharness/config"
@@ -33,6 +34,8 @@ func (b *EventBridge) Stats() (queuedEvents, bufferedTextBytes, droppedEvents, d
 }
 
 func (s *Shell) Running() bool { return s.running }
+
+func PrivateTempDir(t *testing.T) string { return privateTempDir(t) }
 
 func WrapConnectionSave(afterStore, afterSave func()) (restore func()) {
 	prevStore, prevSave := storeNewKey, saveWithBackup

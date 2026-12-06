@@ -325,6 +325,9 @@ func runSave(in saveInput) connSaveMsg {
 			key = v
 		case strings.HasPrefix(string(in.keyRef), "env://"):
 			check.Detail = SafeLine(in.envVar) + " isn't set in this process"
+		case strings.HasPrefix(string(in.keyRef), "file://"):
+			out.err = errors.New("API key: " + keyFileResolveProblem(err))
+			return out
 		default:
 			check.Detail = "couldn't read the key file"
 		}

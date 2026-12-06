@@ -39,7 +39,7 @@ func loadedTestPageWith(t *testing.T, th Theme, cfg *config.Config) *ConnectionP
 	p := newConnectionPage(ConfigOptions{
 		Theme:         th,
 		ConfigDir:     t.TempDir(),
-		HomeDir:       t.TempDir(),
+		HomeDir:       privateTempDir(t),
 		LookupEnv:     func(string) (string, bool) { return "", false },
 		SandboxStatus: func() sandbox.Status { return sandbox.Status{} },
 		Check: func(context.Context, connection.Provider, string, string) connection.CheckResult {
@@ -287,17 +287,18 @@ func TestInlinePathMapperPreservesDottedValues(t *testing.T) {
 }
 
 func TestKeyFileProblemExpandsHomeAndChecksMode(t *testing.T) {
-	home := t.TempDir()
-	write := func(name string, mode os.FileMode) {
+	home := privateTempDir(t)
+	write := func(name, content string, mode os.FileMode) {
 		path := filepath.Join(home, name)
-		if err := os.WriteFile(path, []byte("not read"), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("key", 0o600)
+	const key = "sk-file-key-never-shown-0123456789"
+	write("key", key, 0o600)
 	cases := []struct{ raw, goos, want string }{
 		{"~/key", runtime.GOOS, ""},
 		{filepath.Join(home, "key"), runtime.GOOS, ""},
@@ -307,14 +308,32 @@ func TestKeyFileProblemExpandsHomeAndChecksMode(t *testing.T) {
 		{"~/key", "windows", ""},
 	}
 	if runtime.GOOS != "windows" {
-		write("ro", 0o400)
-		write("loose", 0o644)
-		write("exec", 0o700)
+		write("ro", key, 0o400)
+		write("loose", key, 0o644)
+		write("exec", key, 0o700)
+		write("empty", "", 0o600)
+		write("short", "ab12", 0o600)
+		shared := filepath.Join(home, "shared")
+		if err := os.Mkdir(shared, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(shared, "key"), []byte(key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(shared, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(home, "key"), filepath.Join(home, "link")); err != nil {
+			t.Fatal(err)
+		}
 		cases = append(cases, []struct{ raw, goos, want string }{
 			{"file://~/ro", runtime.GOOS, ""},
 			{"~/loose", runtime.GOOS, "The file's mode is 0644, so other users can open it. Make it readable only by the owner (chmod 600), then try again."},
 			{"~/exec", runtime.GOOS, "The file's mode is 0700, which isn't allowed for a key file. Make it readable only by the owner (chmod 600), then try again."},
-			{"~/loose", "windows", ""},
+			{"~/empty", runtime.GOOS, "The file is empty. Write the key to it, then try again."},
+			{"~/short", runtime.GOOS, "The key in this file is too short to keep hidden. Use a key of at least 6 characters."},
+			{"~/shared/key", runtime.GOOS, "A folder above this file can be changed by other users. Move the file to a private folder, then try again."},
+			{"~/link", runtime.GOOS, "The path is a symlink. Enter the path of the real file."},
 		}...)
 	}
 	for _, c := range cases {
@@ -322,8 +341,8 @@ func TestKeyFileProblemExpandsHomeAndChecksMode(t *testing.T) {
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 			t.Errorf("keyFileProblem(%q, %s) = %q, want %q", c.raw, c.goos, got, c.want)
 		}
-		if strings.Contains(got, "may read") {
-			t.Errorf("keyFileProblem(%q) = %q still says other users may read it", c.raw, got)
+		if strings.Contains(got, "may read") || strings.Contains(got, key) || strings.Contains(got, home) {
+			t.Errorf("keyFileProblem(%q) = %q leaks a path or the key, or says other users may read it", c.raw, got)
 		}
 	}
 }
@@ -539,7 +558,7 @@ func TestFastListOffersEveryConfiguredConnection(t *testing.T) {
 
 func TestKeyFileReadyOnlyAfterCurrentCheck(t *testing.T) {
 	p := loadedTestPage(t)
-	if err := os.WriteFile(filepath.Join(p.opts.HomeDir, "key"), []byte("sk-not-read"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(p.opts.HomeDir, "key"), []byte("sk-file-key-not-read-0123"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p.focus = rowKey

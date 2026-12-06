@@ -2,7 +2,7 @@
 
 // Checks ancestor directory ownership and permissions for private temp dirs in Unix TUI tests.
 
-package tui_test
+package tui
 
 import (
 	"os"

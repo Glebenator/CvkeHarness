@@ -1125,3 +1125,91 @@ func TestConnectionSaveKeyStoreErrorIsNotPrefixedTwice(t *testing.T) {
 		t.Fatalf("key store error copy:\n%s\nwant %q", r.frame(), want)
 	}
 }
+
+func TestConnectionSaveFileKeyMustResolve(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture files need an owner-only DACL on Windows")
+	}
+	const goodKey = "sk-ant-api03-file-key-resolves-0123456789"
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	dir := filepath.Join(home, "secrets")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	empty, good := filepath.Join(dir, "empty.key"), filepath.Join(dir, "good.key")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(good, []byte(goodKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(nil)}, tui.Options{}, plainTheme(), 100, 30)
+	r.open()
+	before := readFile(t, config.PathIn(cfgDir))
+	focusTop(r.s)
+	sendKey(r.s, keyDown)
+	sendKey(r.s, keyEnter)
+	sendKey(r.s, keyDown)
+	sendKey(r.s, runeKey(empty))
+	reason := "The file is empty. Write the key to it, then try again."
+	if got := flat(r.frame()); !strings.Contains(got, "error: Can't use this file") || !strings.Contains(got, reason) {
+		t.Fatalf("an empty key file is not refused at entry:\n%s", r.frame())
+	}
+	sendKey(r.s, keyEnter)
+	if got := flat(r.frame()); !strings.Contains(got, "error: API key: "+reason) {
+		t.Fatalf("Save was not blocked for an unresolvable key file:\n%s", r.frame())
+	}
+	if readFile(t, config.PathIn(cfgDir)) != before || len(r.got) != 0 {
+		t.Fatal("an unresolvable key file was saved")
+	}
+	sendKey(r.s, tea.KeyMsg{Type: tea.KeyCtrlU})
+	sendKey(r.s, runeKey(good))
+	if got := flat(r.frame()); !strings.Contains(got, "ok: File found") || strings.Contains(got, goodKey) {
+		t.Fatalf("a good key file is not accepted:\n%s", r.frame())
+	}
+	sendKey(r.s, keyEnter)
+	if got := flat(r.frame()); !strings.Contains(got, "ok: Saved. Chat is ready.") {
+		t.Fatalf("saving a good key file:\n%s", r.frame())
+	}
+	loaded, err := config.LoadFromDir(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref := loaded.Connections["anthropic"].APIKey; resolveRef(t, ref) != goodKey {
+		t.Fatalf("saved ref %q does not resolve to the file's key", ref)
+	}
+}
+
+func TestConnectionSaveRefusesKeyFileEmptiedAfterCheck(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture files need an owner-only DACL on Windows")
+	}
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	path := filepath.Join(home, "late.key")
+	if err := os.WriteFile(path, []byte("sk-ant-api03-late-emptied-0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(nil)}, tui.Options{}, plainTheme(), 100, 30)
+	r.open()
+	before := readFile(t, config.PathIn(cfgDir))
+	focusTop(r.s)
+	sendKey(r.s, keyDown)
+	sendKey(r.s, keyEnter)
+	sendKey(r.s, keyDown)
+	sendKey(r.s, runeKey(path))
+	if got := flat(r.frame()); !strings.Contains(got, "ok: File found") {
+		t.Fatalf("key file not accepted at entry:\n%s", r.frame())
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	sendKey(r.s, keyEnter)
+	if got := flat(r.frame()); !strings.Contains(got, "The file is empty. Write the key to it, then try again.") || strings.Contains(got, "Saved") {
+		t.Fatalf("a key file emptied after its check was saved:\n%s", r.frame())
+	}
+	if readFile(t, config.PathIn(cfgDir)) != before || len(r.got) != 0 {
+		t.Fatal("config.yaml changed for an unresolvable key file")
+	}
+}
