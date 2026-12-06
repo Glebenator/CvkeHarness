@@ -516,7 +516,7 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 		s.Close()
 		return true, tea.Quit
 	case "esc":
-		if s.running {
+		if s.running && s.activeView == ViewChat {
 			return true, s.cancelTurn()
 		}
 	case "tab", "shift+tab":

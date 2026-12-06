@@ -199,7 +199,7 @@ func (p *PlaceholderView) View(width, height int) string {
 var helpEntries = [][2]string{
 	{"Enter", "Send message"},
 	{"Ctrl+J / Alt+Enter", "Insert newline"},
-	{"Esc / Ctrl+C", "Cancel running turn (2nd Ctrl+C quits)"},
+	{"Esc / Ctrl+C", "Cancel running turn (Esc in Chat; 2nd Ctrl+C quits)"},
 	{"Tab / Shift+Tab", "Switch views"},
 	{"1–4 / Alt+1–4", "Jump to Chat, Approvals, Jobs, Config"},
 	{"←/→ or s", "Switch section in Jobs view"},

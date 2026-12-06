@@ -43,7 +43,7 @@ Every screen keeps a top chrome bar visible:
 | `Tab` / `Shift+Tab` | Cycle to next / previous view |
 | `c` (on Approvals, Jobs, or Config) | Open **Config › Connection** to connect or edit a model |
 | `F1` (or `?` outside text input) | Toggle the keyboard shortcuts overlay |
-| `Esc` / `Ctrl+C` | Cancel running turn (second `Ctrl+C` exits) |
+| `Esc` (in Chat) / `Ctrl+C` (anywhere) | Cancel running turn (second `Ctrl+C` exits). On other tabs `Esc` goes to that tab, for example to close a list on **Config › Connection** |
 | `q` (when idle and not typing) | Quit |
 
 ### 1 Chat

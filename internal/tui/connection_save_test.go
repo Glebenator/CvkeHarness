@@ -1213,3 +1213,31 @@ func TestConnectionSaveRefusesKeyFileEmptiedAfterCheck(t *testing.T) {
 		t.Fatal("config.yaml changed for an unresolvable key file")
 	}
 }
+
+func TestEscOnConnectionPageDuringTurnGoesToThePage(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	run := heldRunner{release: make(chan struct{})}
+	defer close(run.release)
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{Runner: run}, colorTheme(true), 100, 30)
+	r.s.Update(tui.SubmitPromptMsg{Prompt: "long task"})
+	if !r.s.Running() {
+		t.Fatal("turn did not start")
+	}
+	r.open()
+	focusTop(r.s)
+	sendKey(r.s, keyDown)
+	sendKey(r.s, keyDown)
+	sendKey(r.s, keyEnter)
+	if !strings.Contains(r.frame(), "Enter Use model") {
+		t.Fatalf("Primary list did not open:\n%s", r.frame())
+	}
+	r.s.Update(keyEsc)
+	if frame := r.frame(); strings.Contains(frame, "Enter Use model") || !strings.Contains(frame, "Config › Connection") {
+		t.Fatalf("Esc did not close the Primary list:\n%s", frame)
+	}
+	r.s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}, Alt: true})
+	if frame := r.frame(); !r.s.Running() || strings.Contains(frame, "Cancelling turn") {
+		t.Fatalf("Esc on the Connection page cancelled the turn:\n%s", frame)
+	}
+}
