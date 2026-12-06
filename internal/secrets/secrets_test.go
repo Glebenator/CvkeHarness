@@ -446,17 +446,32 @@ func TestMaskNestedReferencesInLinearTime(t *testing.T) {
 }
 
 func TestMaskManyBlockAndChildValuesInLinearTime(t *testing.T) {
-	tail := strings.Repeat("R", 4<<20)
-	input := strings.Repeat("password: |-\n  env://X\napi_key:\n  env://X\n", 5000) + tail
-	done := make(chan string, 1)
-	go func() { done <- Mask(input) }()
-	select {
-	case got := <-done:
-		if want := strings.Repeat("password: REDACTED\napi_key:\n  REDACTED\n", 5000) + tail; got != want {
-			t.Error("Mask() did not mask every block and child value")
+	const blocks, tailBytes, scale = 125, 100 << 10, 4
+	build := func(n int) (string, string) {
+		tail := strings.Repeat("R", tailBytes*n/blocks)
+		return strings.Repeat("password: |-\n  env://X\napi_key:\n  env://X\n", n) + tail,
+			strings.Repeat("password: REDACTED\napi_key:\n  REDACTED\n", n) + tail
+	}
+	best := func(n, runs int) time.Duration {
+		input, want := build(n)
+		var fastest time.Duration
+		for i := range runs {
+			start := time.Now()
+			got := Mask(input)
+			elapsed := time.Since(start)
+			if got != want {
+				t.Fatalf("Mask() did not mask every block and child value (%d blocks)", n)
+			}
+			if i == 0 || elapsed < fastest {
+				fastest = elapsed
+			}
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("masking block and child values exceeded 10 seconds")
+		return fastest
+	}
+	small := best(blocks, 3)
+	large := best(blocks*scale, 2)
+	if ratio := float64(large) / float64(max(small, time.Microsecond)); ratio > 10 {
+		t.Fatalf("masking %dx the input took %.1fx as long (%v vs %v); want close to %dx", scale, ratio, large, small, scale)
 	}
 }
 
