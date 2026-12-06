@@ -147,12 +147,12 @@ func Run(ctx context.Context, opts Options) Report {
 	realHome, _ := filepath.EvalSymlinks(homeDir)
 	clean := func(s string) string {
 		s = tildePath(homeDir, s)
-		return shortenLine(termui.SanitizeLine(secrets.Mask(tildePath(realHome, s))))
+		return shortenLine(secrets.Mask(termui.SanitizeLine(secrets.Mask(tildePath(realHome, s)))))
 	}
 	add := func(c Check) {
 		c.Group = termui.SanitizeLine(c.Group)
 		c.ID = termui.SanitizeLine(c.ID)
-		c.Name = termui.SanitizeLine(c.Name)
+		c.Name = clean(c.Name)
 		c.Message = clean(c.Message)
 		c.NextStep = clean(c.NextStep)
 		c.Detail = clean(c.Detail)

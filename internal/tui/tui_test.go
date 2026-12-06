@@ -118,6 +118,30 @@ func TestHelpModalAndCustomModalLayer(t *testing.T) {
 	}
 }
 
+func TestHelpModalAt40ColumnsDoesNotClipDescriptions(t *testing.T) {
+	for name, th := range map[string]tui.Theme{"plain": plainTheme(), "color": colorTheme(true)} {
+		t.Run(name, func(t *testing.T) {
+			frame := tui.NewHelpModal(th).View(40, 40)
+			assertFrameBounds(t, frame, 40, 40)
+			plain := ansi.Strip(frame)
+			if strings.Contains(plain, "…") {
+				t.Fatalf("HelpModal clipped text at 40 columns:\n%s", plain)
+			}
+			collapsed := flat(strings.ReplaceAll(plain, "│", " "))
+			for _, want := range []string{
+				"c / /connect",
+				"Connect a model (/connect in Chat)",
+				"r / v / p",
+				"Config: refresh, check helpers, profile",
+			} {
+				if !strings.Contains(collapsed, want) {
+					t.Fatalf("HelpModal at 40 columns missing %q:\n%s", want, plain)
+				}
+			}
+		})
+	}
+}
+
 func TestQuitAndClearCommands(t *testing.T) {
 	th := plainTheme()
 	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 80, Height: 24})

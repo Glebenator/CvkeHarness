@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type ViewID string
@@ -195,7 +196,10 @@ func (p *PlaceholderView) View(width, height int) string {
 	return clampFrame(b.String(), width)
 }
 
-type HelpModal struct{ theme Theme }
+type HelpModal struct {
+	theme  Theme
+	scroll int
+}
 
 func NewHelpModal(theme Theme) *HelpModal { return &HelpModal{theme: theme} }
 
@@ -207,6 +211,16 @@ func (h *HelpModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
 		switch k.String() {
 		case "esc", "?", "f1", "q", "enter", "ctrl+c":
 			return h, true, nil
+		case "up", "k":
+			h.scroll = max(0, h.scroll-1)
+		case "down", "j":
+			h.scroll++
+		case "pgup":
+			h.scroll = max(0, h.scroll-8)
+		case "pgdown":
+			h.scroll += 8
+		case "home":
+			h.scroll = 0
 		}
 	}
 	return h, false, nil
@@ -233,12 +247,60 @@ func (h *HelpModal) View(maxWidth, maxHeight int) string {
 	innerW := min(max(24, maxWidth-6), 60)
 	rows := []string{h.theme.Accent.Render(h.Title()), ""}
 	for _, e := range entries {
-		keyStr := h.theme.Accent.Render(clipDisplay(e[0], 18))
-		pad := max(1, 20-lipgloss.Width(keyStr))
-		rows = append(rows, keyStr+strings.Repeat(" ", pad)+h.theme.Body.Render(clipDisplay(e[1], max(8, innerW-20))))
+		rows = append(rows, helpEntryRows(h.theme, e[0], e[1], innerW)...)
 	}
-	if maxHeight > 6 && len(rows) > maxHeight-4 {
-		rows = rows[:maxHeight-4]
+	if maxHeight > 6 {
+		vis := maxHeight - 4
+		if len(rows) > vis {
+			body := rows[2:]
+			bodyVis := max(1, vis-2)
+			h.scroll = min(max(0, h.scroll), max(0, len(body)-bodyVis))
+			rows = append(rows[:2], body[h.scroll:min(len(body), h.scroll+bodyVis)]...)
+		} else {
+			h.scroll = 0
+		}
 	}
 	return clampFrame(h.theme.ModalBorder.Width(min(maxWidth-2, innerW+4)).Render(strings.Join(rows, "\n")), maxWidth)
+}
+
+func helpEntryRows(th Theme, key, desc string, innerW int) []string {
+	if innerW >= 60 {
+		keyStr := th.Accent.Render(clipDisplay(key, 18))
+		pad := max(1, 20-lipgloss.Width(keyStr))
+		return []string{keyStr + strings.Repeat(" ", pad) + th.Body.Render(clipDisplay(desc, max(8, innerW-20)))}
+	}
+	kw := ansi.StringWidth(key)
+	if kw+2+ansi.StringWidth(desc) <= innerW {
+		return []string{th.Accent.Render(key) + "  " + th.Body.Render(desc)}
+	}
+	keyStr := th.Accent.Render(clipDisplay(key, innerW))
+	if rem := innerW - kw - 2; rem >= 8 {
+		if first, rest := splitFirstLine(desc, rem); first != "" {
+			rows := []string{keyStr + "  " + th.Body.Render(first)}
+			if rest != "" {
+				rows = append(rows, wrapRows("  ", th.Body, rest, innerW)...)
+			}
+			return rows
+		}
+	}
+	rows := []string{keyStr}
+	return append(rows, wrapRows("  ", th.Body, desc, innerW)...)
+}
+
+func splitFirstLine(s string, width int) (first, rest string) {
+	words := strings.Fields(s)
+	if len(words) == 0 || ansi.StringWidth(words[0]) > width {
+		return "", s
+	}
+	n := 1
+	used := ansi.StringWidth(words[0])
+	for n < len(words) {
+		w := ansi.StringWidth(words[n])
+		if used+1+w > width {
+			break
+		}
+		used += 1 + w
+		n++
+	}
+	return strings.Join(words[:n], " "), strings.Join(words[n:], " ")
 }

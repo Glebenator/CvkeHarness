@@ -285,10 +285,12 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 
 	modes := []struct {
 		name  string
+		want  string
 		build func(t *testing.T, th tui.Theme) *tui.Shell
 	}{
 		{
 			name: "connection_providers",
+			want: "Connect a model",
 			build: func(t *testing.T, th tui.Theme) *tui.Shell {
 				home, cfgDir := privateTempHome(t)
 				env := map[string]string{"ANTHROPIC_API_KEY": "placeholder-env-token"}
@@ -297,6 +299,7 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		},
 		{
 			name: "connection_edit",
+			want: "Save changes",
 			build: func(t *testing.T, th tui.Theme) *tui.Shell {
 				home, cfgDir := privateTempHome(t)
 				writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "claude-haiku-4-5")
@@ -306,6 +309,7 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		},
 		{
 			name: "connection_key",
+			want: "Paste key",
 			build: func(t *testing.T, th tui.Theme) *tui.Shell {
 				home, cfgDir := privateTempHome(t)
 				writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
@@ -320,6 +324,7 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		},
 		{
 			name: "connection_repair_parse",
+			want: "Couldn't load config.yaml",
 			build: func(t *testing.T, th tui.Theme) *tui.Shell {
 				home, cfgDir := privateTempHome(t)
 				writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
@@ -331,6 +336,7 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		},
 		{
 			name: "connection_repair_validation",
+			want: "not configured",
 			build: func(t *testing.T, th tui.Theme) *tui.Shell {
 				home, cfgDir := privateTempHome(t)
 				writeRawConfig(t, cfgDir, "version: 2\nconnections:\n  anthropic:\n    provider: anthropic\n    api_key: env://ANTHROPIC_API_KEY\nmodels:\n  primary:\n    connection: anthropic\n    model: claude-sonnet-4-5\n  fast:\n    connection: spare\n    model: anthropic.claude-3-5-sonnet-20241022-v2.0\n")
@@ -345,6 +351,7 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		},
 		{
 			name: "connection_model_list",
+			want: "2 of 9 models",
 			build: func(t *testing.T, th tui.Theme) *tui.Shell {
 				home, cfgDir := privateTempHome(t)
 				writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "claude-haiku-4-5")
@@ -360,6 +367,7 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		},
 		{
 			name: "chat_not_connected",
+			want: "Not connected",
 			build: func(t *testing.T, th tui.Theme) *tui.Shell {
 				st := defaultStatus()
 				st.Model = ""
@@ -368,12 +376,22 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		},
 		{
 			name: "chat_broken",
+			want: "Fix connection",
 			build: func(t *testing.T, th tui.Theme) *tui.Shell {
 				st := defaultStatus()
 				st.Model = ""
 				s := tui.New(tui.Options{Status: st, StartupBlock: tui.ChatBlock{Kind: tui.ChatBroken, Cause: "API key: ANTHROPIC_API_KEY isn't set in this process; export it or change the connection"}, Theme: &th, Width: 100, Height: 30})
 				s.Chat().AppendUser("what is the uptime of this machine?")
 				s.Chat().ApplyEvent(agent.Event{Kind: agent.EventText, Text: "This machine has been up for 29 days."})
+				return s
+			},
+		},
+		{
+			name: "help_modal",
+			want: "Keyboard shortcuts",
+			build: func(t *testing.T, th tui.Theme) *tui.Shell {
+				s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 100, Height: 30})
+				s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 				return s
 			},
 		},
@@ -390,6 +408,9 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 			t.Run(sc.name+"/"+themeCase.name, func(t *testing.T) {
 				sh := sc.build(t, themeCase.th)
 				defer sh.Close()
+				if initial := ansi.Strip(sh.View()); !strings.Contains(initial, sc.want) {
+					t.Fatalf("%s fixture did not render %q:\n%s", sc.name, sc.want, initial)
+				}
 				sweepWidths(t, sh)
 			})
 		}

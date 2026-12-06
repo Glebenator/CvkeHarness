@@ -13,7 +13,7 @@ cvkeharness tui --workdir /srv/myapp --max-steps 20
 
 Flags:
 - `--workdir <dir>`: working directory for tools (defaults to current directory; protected paths are refused).
-- `--max-steps <n>`: maximum primary model requests per turn (default `12`).
+- `--max-steps <n>`: maximum primary model requests per turn (default `24`).
 - `--prompt-dump <path>`: append masked model requests and responses (primary and advisor) to a private file outside `--workdir`.
 
 `cvkeharness tui` requires an interactive TTY on both stdin and stdout. Use `cvkeharness run` for pipes or non-interactive runs.
@@ -31,7 +31,7 @@ Every screen keeps a top chrome bar visible:
 - **Sandbox badge:** `[SANDBOX: LANDLOCK]`, `[SANDBOX: SEATBELT]`, or alert `[SANDBOX: UNCONFINED]`.
 - **Taint badge:** `[TAINT: CLEAN]` or `[TAINT: TAINTED (N) · <first source>]`.
 - **Profile badge:** active profile enforced by the live Authority plus the first 8 hex characters of `policy_hash` (or `[SESSION BLOCKED]` if a session rebuild failed).
-- **Connection status:** dot plus state (`○ Not set up`, `● Saved, not checked`, `● Checking`, `● Key works`, `● Working`, `● Rejected`, `● Not reachable`, or `● Can't connect`; prefixed with `ok:`, `warning:`, or `error:` in plain mode).
+- **Connection status:** dot plus state (`○ Not set up`, `● Saved, not checked`, `○ Checking`, `● Key works`, `● Working`, `● Rejected`, `● Not reachable`, or `● Can't connect`; prefixed with `ok:`, `warning:`, or `error:` in plain mode).
 
 ## Views and keybindings
 
@@ -57,7 +57,7 @@ Streamed assistant answers, collapsible tool call cards, inline approval notific
 | `PgUp` / `PgDn` | Scroll transcript (pauses auto-follow) |
 | `End` / `Ctrl+G` | Jump to bottom and resume auto-follow |
 | `[` / `]` or `Ctrl+P` / `Ctrl+N` | Select previous / next tool call card |
-| `e` / `Ctrl+E` | Expand or collapse selected tool call card (when not connected, `e` shows the `config.yaml` edit note) |
+| `e` / `Ctrl+E` | Expand or collapse selected tool call card (when not connected and input is empty, `e` shows the `config.yaml` edit note) |
 | `/connect` | Open **Config › Connection** (works while disconnected or during a turn) |
 | `/clear` | Clear the visible transcript (keeps conversation history) |
 | `/exit` or `/quit` | Exit the TUI |
@@ -111,7 +111,8 @@ Displays the active configuration summary, policy hash, operational memory statu
 
 Model setup and editing live on **Config › Connection**. Open it from anywhere:
 
-- Press `Enter` in **1 Chat** when no model is connected or the saved connection is broken (press `e` on the empty screen to see the path to edit `config.yaml` by hand).
+- When no model is connected, press `Enter` with empty input in **1 Chat** to open **Config › Connection** (or press `e` with empty input to see the path to edit `config.yaml` by hand).
+- When the saved connection is broken, press `Enter` with empty input in **1 Chat** to open **Config › Connection** and fix it.
 - Type `/connect` in **1 Chat** at any time, including while a turn is running.
 - Press `c` from **2 Approvals**, **3 Jobs**, or **4 Config**.
 
@@ -122,7 +123,7 @@ The Connection page edits the connection bound to `models.primary`:
 3. **Models:** **Primary model** and **Fast model** open an inline filterable list fetched from the provider; typing any full model ID is always allowed. The Fast row can also pick a model from another existing connection in `config.yaml`.
 4. **Save changes:** edits stay in an in-memory draft until **Save changes** (with **Discard changes** available). Saving checks the key against the provider before writing `config.yaml`: a rejected key is not saved, and an unreachable host saves as `Saved, not checked` with **Check again**. Before overwriting an existing `config.yaml`, a backup is written to `config.yaml.bak-YYYYMMDD-HHMMSS` (rewriting `config.yaml` does not preserve comments). If `config.yaml` changed on disk since the page loaded, saving stops and offers **Reload**.
 
-If `config.yaml` parses with validation errors, **Config › Connection** opens prefilled with a banner listing each problem by field label so it can be fixed in place. If the YAML cannot be parsed, the page shows the parse error with **Start fresh** (backs up the file and opens provider selection) and **Edit config.yaml**.
+If `config.yaml` parses with validation errors, **Config › Connection** opens prefilled with a banner listing each problem by field label so it can be fixed in place. If the YAML cannot be parsed, the page shows the parse error with **Start fresh** (opens provider selection; saving a new connection keeps a backup of the current file) and **Edit config.yaml**.
 
 ## Troubleshooting
 

@@ -867,3 +867,67 @@ func TestConfigShowsMemoryOn(t *testing.T) {
 		t.Fatalf("enrolled target still shows the enroll hint:\n%s", frame)
 	}
 }
+
+func TestConfigMapsInvalidBaseURLFieldPaths(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `version: 2
+connections:
+  local:
+    provider: lmstudio
+    base_url: not-a-url
+models:
+  primary:
+    connection: local
+    model: llama3
+`
+	if err := os.WriteFile(config.PathIn(cfgDir), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotReport doctor.Report
+	th := plainTheme()
+	cv := tui.NewConfigView(tui.ConfigOptions{
+		Theme:     th,
+		ConfigDir: cfgDir,
+		HomeDir:   home,
+		RunDoctor: func(ctx context.Context, verifyHelpers bool) doctor.Report {
+			gotReport = stubConfigDoctorOK(home, cfgDir)(ctx, verifyHelpers)
+			return gotReport
+		},
+	})
+	s := tui.New(tui.Options{
+		Status: defaultStatus(),
+		Views:  map[tui.ViewID]tui.View{tui.ViewConfig: cv},
+		Theme:  &th,
+		Width:  100,
+		Height: 40,
+	})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+
+	frame := ansi.Strip(s.View())
+	assertFrameBounds(t, frame, 100, 40)
+	if strings.Contains(frame, "connections.") {
+		t.Fatalf("Config frame leaked internal field path:\n%s", frame)
+	}
+	collapsed := flat(frame)
+	for _, want := range []string{
+		"Config error: Base URL:",
+		"[FAIL] Config file: Base URL:",
+	} {
+		if !strings.Contains(collapsed, want) {
+			t.Fatalf("Config frame missing %q:\n%s", want, frame)
+		}
+	}
+	foundConfigFile := false
+	for _, c := range gotReport.Checks {
+		if c.ID == "config.file" && c.Status == doctor.StatusProblem {
+			foundConfigFile = true
+		}
+	}
+	if !foundConfigFile {
+		t.Fatalf("doctor report missing problem check with ID config.file: %+v", gotReport.Checks)
+	}
+}

@@ -79,6 +79,7 @@ type (
 		cfg             *config.Config
 		cfgHash         string
 		cfgPath         string
+		cfgRealPath     string
 		homes           []string
 		cfgErr          error
 		policy          sp.EffectivePolicy
@@ -101,7 +102,8 @@ type ConfigView struct {
 	now                              func() time.Time
 	cfg                              *config.Config
 	cfgHash                          string
-	cfgPath, cfgErr, notice          string
+	cfgPath, cfgRealPath             string
+	cfgErr, notice                   string
 	policy                           sp.EffectivePolicy
 	hasPolicy, hasReport             bool
 	verifiedSecrets, loading, saving bool
@@ -174,6 +176,10 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 	dir, home, runDoc, ctx, noProbes := v.configDir(), operatorHome(v.opts.HomeDir), v.opts.RunDoctor, v.ctx, v.opts.NoHostProbes
 	return func() tea.Msg {
 		homes := resolveHomes(home)
+		cfgRealPath := ""
+		if realDir, err := evalSymlinks(dir); err == nil && realDir != dir {
+			cfgRealPath = config.PathIn(realDir)
+		}
 		cfgHash, hashErr := config.FileHash(dir)
 		cfg, cfgErr := config.LoadFromDir(dir)
 		if cfgErr == nil && hashErr != nil {
@@ -190,7 +196,7 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 		} else {
 			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, SkipHelpers: !verifyHelpers, SkipContainerTCP: noProbes})
 		}
-		return configRefreshMsg{seq: seq, cfg: cfg, cfgHash: cfgHash, cfgPath: config.PathIn(dir), homes: homes, cfgErr: cfgErr, policy: pol, policyErr: polErr, report: rep, verifiedSecrets: verifyHelpers}
+		return configRefreshMsg{seq: seq, cfg: cfg, cfgHash: cfgHash, cfgPath: config.PathIn(dir), cfgRealPath: cfgRealPath, homes: homes, cfgErr: cfgErr, policy: pol, policyErr: polErr, report: rep, verifiedSecrets: verifyHelpers}
 	}
 }
 
@@ -226,7 +232,7 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 		if m.seq != v.refreshSeq {
 			return v, nil
 		}
-		v.loading, v.cfg, v.cfgHash, v.cfgPath, v.cfgErr = false, m.cfg, m.cfgHash, m.cfgPath, ""
+		v.loading, v.cfg, v.cfgHash, v.cfgPath, v.cfgRealPath, v.cfgErr = false, m.cfg, m.cfgHash, m.cfgPath, m.cfgRealPath, ""
 		if len(m.homes) > 0 {
 			v.homes = m.homes
 		}
@@ -388,7 +394,8 @@ func (v *ConfigView) View(width, height int) string {
 	}
 	v.lastHeight = height
 	w := max(1, width-2)
-	pathDisp := SafeLine(shortenWith(v.homes, fallback(v.cfgPath, config.PathIn(v.configDir()))))
+	cfgPath := fallback(v.cfgPath, config.PathIn(v.configDir()))
+	pathDisp := SafeLine(shortenWith(v.homes, cfgPath))
 	rows := []string{
 		" " + v.theme.Accent.Render("Settings"),
 		"   " + v.theme.Muted.Render(clipDisplay("Config file: "+pathDisp+" (edit this file, then press r)", w-2)),
@@ -402,7 +409,8 @@ func (v *ConfigView) View(width, height int) string {
 	}
 	switch {
 	case v.cfgErr != "":
-		rows = append(rows, wrapRows("   ", v.theme.Err, "Config error: "+strings.TrimRight(v.cfgErr, ".")+". Press c to fix the connection.", w)...)
+		errText := configErrorDisplay(v.cfgErr, cfgPath, v.cfgRealPath, v.homes)
+		rows = append(rows, wrapRows("   ", v.theme.Err, "Config error: "+strings.TrimRight(errText, ".")+". Press c to fix the connection.", w)...)
 	case v.cfg == nil:
 		rows = append(rows, "   "+v.theme.Warn.Render(clipDisplay("No config loaded yet. Press c to connect a model.", w-2)))
 	default:
@@ -429,6 +437,9 @@ func (v *ConfigView) View(width, height int) string {
 			if grp := SafeLine(c.Group); grp != curGroup {
 				curGroup = grp
 				rows = append(rows, "   "+v.theme.Bold.Render(clipDisplay(grp, w-2)))
+			}
+			if (c.ID == "config.file" || c.ID == "policy.effective") && c.Status == doctor.StatusProblem {
+				c.Message = configErrorDisplay(c.Message, cfgPath, v.cfgRealPath, v.homes)
 			}
 			rows = append(rows, doctorCheckRows(v.theme, "     ", c, c.Status != doctor.StatusOK, w)...)
 		}
@@ -526,6 +537,34 @@ func shortenWith(homes []string, p string) string {
 		}
 	}
 	return p
+}
+
+func configErrorDisplay(raw, cfgPath, cfgRealPath string, homes []string) string {
+	s := shortenWith(homes, strings.TrimSpace(raw))
+	pathDisp := shortenWith(homes, cfgPath)
+	for _, p := range []string{
+		pathDisp,
+		filepath.ToSlash(pathDisp),
+		cfgPath,
+		filepath.ToSlash(cfgPath),
+		cfgRealPath,
+		filepath.ToSlash(cfgRealPath),
+	} {
+		if p == "" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(s, p+": "); ok {
+			s = rest
+			break
+		}
+	}
+	for _, p := range []string{cfgRealPath, cfgPath} {
+		if p != "" && pathDisp != "" && p != pathDisp {
+			s = strings.ReplaceAll(s, p, pathDisp)
+		}
+	}
+	label, sep, text := splitFieldPath(s)
+	return SafeLine(label + sep + text)
 }
 
 type profilePickerModal struct {

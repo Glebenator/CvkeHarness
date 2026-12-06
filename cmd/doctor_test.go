@@ -18,6 +18,7 @@ import (
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/doctor"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/state"
 )
@@ -852,6 +853,77 @@ func TestDoctorWindowsReportsProfileACL(t *testing.T) {
 	wantMsg := "Config privacy relies on the Windows profile ACL. Store keys as env:// or file:// references."
 	if got.Status != DoctorWarning || got.Message != wantMsg {
 		t.Fatalf("config.privacy = %+v, want warning %q", got, wantMsg)
+	}
+}
+
+func TestDoctorMasksSecretsInConnectionLabels(t *testing.T) {
+	const (
+		registeredSecret = "cvke-doctor-label-registered-secret-889900"
+		patternSecret    = "sk-or-v1-doctorlabelpatternsecret0123456789"
+	)
+	secrets.RegisterLiteral(registeredSecret)
+
+	home := privateTempBase(t)
+	cfgDir := filepath.Join(home, config.DirName)
+	writeDoctorFixtureConfig(t, cfgDir, `version: 2
+connections:
+  reg:
+    name: "Prod `+registeredSecret+`"
+    provider: openai
+    api_key: env://KEY_REG
+  pat:
+    name: "Backup `+patternSecret+`"
+    provider: openrouter
+    api_key: env://KEY_PAT
+models:
+  primary:
+    connection: reg
+    model: gpt-5
+security:
+  version: 2
+  profile: reasonable
+`, 0o700, 0o600)
+
+	opts := doctorTestOptions(home, cfgDir)
+	opts.NoResolve = true
+	report := RunDoctor(context.Background(), opts)
+
+	regCheck := findDoctorCheck(t, report, "secrets.connections.reg.api_key")
+	patCheck := findDoctorCheck(t, report, "secrets.connections.pat.api_key")
+	if regCheck.ID != "secrets.connections.reg.api_key" || patCheck.ID != "secrets.connections.pat.api_key" {
+		t.Fatalf("check IDs changed: %q, %q", regCheck.ID, patCheck.ID)
+	}
+	if strings.Contains(regCheck.Name, registeredSecret) || !strings.Contains(regCheck.Name, "REDACTED") {
+		t.Errorf("registered secret not masked in Check.Name: %q", regCheck.Name)
+	}
+	if strings.Contains(patCheck.Name, patternSecret) || !strings.Contains(patCheck.Name, "REDACTED") {
+		t.Errorf("pattern secret not masked in Check.Name: %q", patCheck.Name)
+	}
+
+	text := FormatDoctorText(report, false)
+	jsonBytes, err := FormatDoctorJSON(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonText := string(jsonBytes)
+
+	for _, out := range []struct {
+		kind, body string
+	}{
+		{"text", text},
+		{"json", jsonText},
+	} {
+		for _, leaked := range []string{registeredSecret, patternSecret} {
+			if strings.Contains(out.body, leaked) {
+				t.Errorf("%s output leaked secret %q:\n%s", out.kind, leaked, out.body)
+			}
+		}
+		if !strings.Contains(out.body, "Prod REDACTED API key") {
+			t.Errorf("%s output missing masked registered label:\n%s", out.kind, out.body)
+		}
+		if !strings.Contains(out.body, "Backup REDACTED API key") {
+			t.Errorf("%s output missing masked pattern label:\n%s", out.kind, out.body)
+		}
 	}
 }
 
