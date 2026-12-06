@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -231,7 +232,7 @@ func TestKeyFileReasonShownInline(t *testing.T) {
 		t.Skip("mode bits are not checked on Windows")
 	}
 	p := loadedTestPage(t)
-	loose := filepath.Join(t.TempDir(), "loose")
+	loose := filepath.Join(p.opts.HomeDir, "loose")
 	if err := os.WriteFile(loose, []byte("contents-never-shown"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +245,7 @@ func TestKeyFileReasonShownInline(t *testing.T) {
 	if p.draft.keyMode != keyFile {
 		t.Fatalf("key mode = %v, want file", p.draft.keyMode)
 	}
-	p, cmd = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(loose), Paste: true})
+	p, cmd = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("~/loose"), Paste: true})
 	if cmd == nil {
 		t.Fatal("no file check was scheduled")
 	}
@@ -437,8 +438,7 @@ func TestFastListOffersEveryConfiguredConnection(t *testing.T) {
 
 func TestKeyFileReadyOnlyAfterCurrentCheck(t *testing.T) {
 	p := loadedTestPage(t)
-	key := filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(key, []byte("sk-not-read"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(p.opts.HomeDir, "key"), []byte("sk-not-read"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p.focus = rowKey
@@ -447,7 +447,7 @@ func TestKeyFileReadyOnlyAfterCurrentCheck(t *testing.T) {
 	if p.draft.keyMode != keyFile {
 		t.Fatalf("key mode = %v, want file", p.draft.keyMode)
 	}
-	p, first := p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key), Paste: true})
+	p, first := p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("~/key"), Paste: true})
 	if first == nil {
 		t.Fatal("no file check was scheduled")
 	}
@@ -750,8 +750,8 @@ func TestModelIDContainingKeyIsRefused(t *testing.T) {
 				p.Update(tea.KeyMsg{Type: tea.KeyEnter})
 				p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("model-" + key)})
 				for _, e := range p.filtered() {
-					if e.typed && strings.Contains(e.model, key) {
-						t.Fatalf("the list offers a typed entry holding the key: %q", e.label)
+					if e.conn != "" && strings.Contains(e.model, key) {
+						t.Fatalf("the list offers a connection row holding the key: %q", e.label)
 					}
 				}
 				for _, k := range []tea.KeyMsg{{Type: tea.KeyEnter}, {Type: tea.KeyRunes, Runes: []rune("model-" + key)}, {Type: tea.KeyDown}, {Type: tea.KeyEnter}} {
@@ -811,8 +811,8 @@ func TestFastReopenKeepsUnsavedBinding(t *testing.T) {
 		t.Fatalf("picked fast = %q on %q, want nova on spare", p.draft.fast, p.draft.fastConn)
 	}
 	reopen()
-	if entries := p.filtered(); p.listSel >= len(entries) || entries[p.listSel].label != "LM Studio · nova" {
-		t.Fatalf("reopened Fast list highlights row %d of %v, want the unsaved binding", p.listSel, entries)
+	if entries := p.filtered(); entries[p.highlight(entries)].label != "LM Studio · nova" {
+		t.Fatalf("reopened Fast list highlights row %d of %v, want the unsaved binding", p.highlight(entries), entries)
 	}
 	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if p.draft.fast != "nova" || p.draft.fastConn != "spare" {
@@ -829,5 +829,85 @@ func TestFastReopenKeepsUnsavedBinding(t *testing.T) {
 	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if p.draft.fast != "gpt-typed" || p.draft.fastConn != "" {
 		t.Fatalf("reopen and Enter changed the typed fast model to %q on %q", p.draft.fast, p.draft.fastConn)
+	}
+}
+
+func TestReopenedPrimaryMasksPastedKey(t *testing.T) {
+	const key = "mylab-gateway-key-77"
+	for name, th := range map[string]Theme{"color": NewTheme(false, nil), "plain": NewTheme(true, nil)} {
+		t.Run(name, func(t *testing.T) {
+			p := loadedTestPageWith(t, th, &config.Config{
+				Version:     config.SchemaVersion,
+				Connections: map[string]config.Connection{"openai": {Provider: "openai", APIKey: "env://OPENAI_API_KEY"}},
+				Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "openai", Model: "gpt-4o"}},
+			})
+			p.focus = rowPrimary
+			p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("model-" + key)})
+			p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if p.draft.primary != "model-"+key {
+				t.Fatalf("primary = %q", p.draft.primary)
+			}
+			p.mode, p.focus = modeEdit, rowKey
+			p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			p.keySel = 0
+			p.setKeyMode(keyPaste)
+			p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+			p.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			if frame := ansi.Strip(p.View(80, 24)); strings.Contains(frame, key) {
+				t.Fatalf("edit page shows the key:\n%s", frame)
+			}
+			p.focus = rowPrimary
+			p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if frame := ansi.Strip(p.View(80, 24)); strings.Contains(frame, key) {
+				t.Fatalf("reopened Primary list shows the key:\n%s", frame)
+			}
+			p.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			if msg := p.draftProblem(); !strings.Contains(msg, "contains the API key") {
+				t.Fatalf("saving a model ID that holds the key is not blocked: %q", msg)
+			}
+		})
+	}
+}
+
+func TestModelListRenderIsLinear(t *testing.T) {
+	p := loadedTestPage(t)
+	p.focus = rowPrimary
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	models := make([]string, 20000)
+	for i := range models {
+		models[i] = fmt.Sprintf("model-%05d", i)
+	}
+	p.modelsSt = modelsLoading
+	p.applyModels(connection.CheckResult{State: connection.KeyWorks, Models: models})
+	for _, filter := range []string{"", "model-1"} {
+		p.filter = filter
+		best := time.Hour
+		for range 5 {
+			start := time.Now()
+			p.View(100, 30)
+			best = min(best, time.Since(start))
+		}
+		if best > 50*time.Millisecond {
+			t.Fatalf("rendering 20k models with filter %q took %s", filter, best)
+		}
+	}
+}
+
+func BenchmarkModelListRender(b *testing.B) {
+	th := NewTheme(true, nil)
+	p := newConnectionPage(ConfigOptions{Theme: th, ConfigDir: b.TempDir(), HomeDir: b.TempDir(), LookupEnv: func(string) (string, bool) { return "", false }, SandboxStatus: func() sandbox.Status { return sandbox.Status{} }}, th)
+	p.Load()
+	p.Update(connectionLoadedMsg{gen: p.loadGen, cfg: savedTestConfig("model-00042")})
+	p.focus = rowPrimary
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	models := make([]string, 20000)
+	for i := range models {
+		models[i] = fmt.Sprintf("model-%05d", i)
+	}
+	p.modelsSt = modelsLoading
+	p.applyModels(connection.CheckResult{State: connection.KeyWorks, Models: models})
+	for b.Loop() {
+		p.View(100, 30)
 	}
 }

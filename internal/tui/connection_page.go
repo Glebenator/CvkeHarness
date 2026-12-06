@@ -138,10 +138,9 @@ type (
 	}
 )
 
-type listEntry struct {
-	label, model, conn string
-	typed              bool
-}
+type listEntry struct{ label, model, conn, note string }
+
+type listKey struct{ model, conn string }
 
 type ConnectionPage struct {
 	opts      ConfigOptions
@@ -177,12 +176,13 @@ type ConnectionPage struct {
 	editing     bool
 	editBuf     string
 	listOpen    bool
-	listMoved   bool
 	listRow     editRow
 	filter      string
-	listSel     int
+	listPick    listKey
+	listPicked  bool
 	pendingKeys map[uint64]string
 	models      []string
+	modelSet    map[string]bool
 	modelsSt    modelsState
 	modelsLine  string
 	fileReason  string
@@ -451,7 +451,7 @@ func (p *ConnectionPage) keyFilePath() string {
 
 func (p *ConnectionPage) bumpKey() {
 	p.keyGen, p.checkGen = connGen.Add(1), connGen.Add(1)
-	p.models, p.modelsSt, p.modelsLine = nil, modelsIdle, ""
+	p.models, p.modelSet, p.modelsSt, p.modelsLine = nil, nil, modelsIdle, ""
 }
 
 func (p *ConnectionPage) zeroPasted() {
@@ -580,7 +580,10 @@ func (p *ConnectionPage) applyModels(res connection.CheckResult) {
 	switch {
 	case res.State == connection.KeyWorks && len(res.Models) > 0:
 		p.models, p.modelsSt = slices.Clone(res.Models), modelsReady
-		p.selectCurrent()
+		p.modelSet = make(map[string]bool, len(p.models))
+		for _, m := range p.models {
+			p.modelSet[m] = true
+		}
 		return
 	case res.State == connection.Unreachable:
 		p.modelsLine = "Couldn't reach " + SafeLine(res.Detail) + ". Type a model ID."
@@ -806,6 +809,10 @@ func (p *ConnectionPage) draftProblem() string {
 		return "API key: " + p.fileReason
 	case strings.TrimSpace(d.primary) == "":
 		return "Primary model isn't set. Choose one, then save."
+	case p.secretModel(d.primary) || p.secretModel(d.fast):
+		return "A model ID contains the API key. Choose another model, then save."
+	case d.fast != "" && d.fastConn != "" && !p.connConfigured(d.fastConn):
+		return "Fast model can't be saved: connection " + p.maskKeys(d.fastConn) + " isn't configured. Choose another Fast model, then save."
 	}
 	return ""
 }
@@ -859,27 +866,12 @@ func (p *ConnectionPage) keyBaseURL(k tea.KeyMsg, ks string) {
 }
 
 func (p *ConnectionPage) openList(row editRow) tea.Cmd {
-	p.listOpen, p.listRow, p.filter, p.errNote, p.listMoved = true, row, "", "", false
-	cmd := p.fetchModels()
-	p.selectCurrent()
-	return cmd
-}
-
-func (p *ConnectionPage) selectCurrent() {
-	p.listSel = 0
-	model, conn := p.draft.primary, ""
-	if p.listRow == rowFast {
-		model, conn = p.draft.fast, p.draft.fastConn
-	}
-	for i, e := range p.filtered() {
-		if e.model == model && e.conn == conn {
-			p.listSel = i
-		}
-	}
+	p.listOpen, p.listRow, p.filter, p.errNote, p.listPicked = true, row, "", "", false
+	return p.fetchModels()
 }
 
 func (p *ConnectionPage) closeList() {
-	p.listOpen, p.filter, p.listSel, p.listMoved = false, "", 0, false
+	p.listOpen, p.filter, p.listPicked = false, "", false
 }
 
 func (p *ConnectionPage) baseConnLabel(id string) string {
@@ -918,6 +910,14 @@ func (p *ConnectionPage) otherConnIDs() []string {
 	return ids
 }
 
+func (p *ConnectionPage) connConfigured(id string) bool {
+	if p.cfg == nil {
+		return false
+	}
+	_, ok := p.cfg.Connections[id]
+	return ok
+}
+
 func (p *ConnectionPage) otherEntries() []listEntry {
 	if p.cfg == nil {
 		return nil
@@ -934,100 +934,122 @@ func (p *ConnectionPage) otherEntries() []listEntry {
 		}
 		sort.Strings(known)
 		for _, m := range known {
-			out = append(out, listEntry{label: label + " · " + SafeLine(m), model: m, conn: id})
+			out = append(out, listEntry{label: label + " · " + m, model: m, conn: id})
 		}
 		if typed != "" && !slices.Contains(known, typed) && !p.secretModel(typed) {
-			out = append(out, listEntry{label: label + " · " + p.maskKeys(typed), model: typed, conn: id, typed: true})
+			out = append(out, listEntry{label: label + " · " + typed, model: typed, conn: id})
 		}
 	}
 	return out
 }
 
-func (p *ConnectionPage) listedModels() []string {
-	if p.modelsSt == modelsReady {
-		return p.models
+func (p *ConnectionPage) bindingEntry(k listKey) listEntry {
+	if p.connConfigured(k.conn) {
+		return listEntry{label: p.connLabel(k.conn) + " · " + k.model, model: k.model, conn: k.conn}
 	}
-	return nil
+	return listEntry{label: k.conn + " · " + k.model, model: k.model, conn: k.conn, note: "not configured"}
+}
+
+func (p *ConnectionPage) currentKey() listKey {
+	if p.listRow == rowFast {
+		return listKey{p.draft.fast, p.draft.fastConn}
+	}
+	return listKey{p.draft.primary, ""}
+}
+
+func (p *ConnectionPage) defaultKey() listKey {
+	if typed := strings.TrimSpace(p.filter); typed != "" {
+		return listKey{typed, ""}
+	}
+	return p.currentKey()
 }
 
 func (p *ConnectionPage) filtered() []listEntry {
-	var all []listEntry
 	typed := strings.TrimSpace(p.filter)
 	f := strings.ToLower(typed)
 	fast := p.listRow == rowFast
-	if fast && f == "" {
-		all = append(all, listEntry{label: "Same as primary model"})
-	}
-	models, current := p.listedModels(), p.draft.primary
-	if fast {
-		current = ""
-		if p.draft.fastConn == "" {
-			current = p.draft.fast
+	var all []listEntry
+	seen := map[listKey]bool{}
+	add := func(e listEntry) {
+		if k := (listKey{e.model, e.conn}); !seen[k] {
+			seen[k] = true
+			all = append(all, e)
 		}
 	}
-	if current != "" && !slices.Contains(models, current) {
-		all = append(all, listEntry{label: SafeLine(current), model: current})
+	if fast && f == "" {
+		add(listEntry{label: "Same as primary model"})
 	}
-	for _, m := range models {
-		all = append(all, listEntry{label: SafeLine(m), model: m})
+	cur := p.currentKey()
+	if cur.model != "" && cur.conn == "" && !p.modelSet[cur.model] {
+		add(listEntry{label: cur.model, model: cur.model})
+	}
+	if p.modelsSt == modelsReady {
+		for _, m := range p.models {
+			add(listEntry{label: m, model: m})
+		}
 	}
 	if fast {
-		all = append(all, p.otherEntries()...)
+		for _, e := range p.otherEntries() {
+			add(e)
+		}
+		if cur.model != "" && cur.conn != "" {
+			add(p.bindingEntry(cur))
+		}
 	}
 	if f == "" {
 		return all
 	}
-	out := all[:0]
+	out := make([]listEntry, 0, len(all)+1)
+	if !seen[listKey{typed, ""}] {
+		out = append(out, listEntry{label: typed, model: typed})
+	}
 	for _, e := range all {
 		if strings.Contains(strings.ToLower(e.label), f) {
 			out = append(out, e)
 		}
 	}
-	if fast && !p.secretModel(typed) && !slices.ContainsFunc(out, func(e listEntry) bool { return e.conn == "" && e.model == typed }) {
-		out = append([]listEntry{{label: SafeLine(typed), model: typed, typed: true}}, out...)
-	}
 	return out
 }
 
+func keyIndex(entries []listEntry, k listKey) int {
+	return slices.IndexFunc(entries, func(e listEntry) bool { return e.model == k.model && e.conn == k.conn })
+}
+
+func (p *ConnectionPage) highlight(entries []listEntry) int {
+	if p.listPicked {
+		if i := keyIndex(entries, p.listPick); i >= 0 {
+			return i
+		}
+	}
+	return max(0, keyIndex(entries, p.defaultKey()))
+}
+
 func (p *ConnectionPage) keyList(k tea.KeyMsg, ks string) {
-	entries := p.filtered()
 	switch ks {
 	case "up", "down":
-		if next := clampIdx(p.listSel+map[string]int{"up": -1, "down": 1}[ks], len(entries)); next != p.listSel {
-			p.listSel, p.listMoved = next, true
+		entries := p.filtered()
+		if len(entries) > 0 {
+			e := entries[clampIdx(p.highlight(entries)+map[string]int{"up": -1, "down": 1}[ks], len(entries))]
+			p.listPick, p.listPicked = listKey{e.model, e.conn}, true
 		}
 	case "enter":
-		p.pick(entries)
+		p.pick()
 	default:
 		if p.guarded(&p.filter, k, 128, fieldModel) {
-			p.listSel, p.listMoved = 0, false
+			p.listPicked = false
 		}
 	}
 }
 
-func exactEntry(entries []listEntry, typed string) int {
-	if i := slices.IndexFunc(entries, func(e listEntry) bool { return e.model == typed && e.conn == "" && !e.typed }); i >= 0 {
-		return i
-	}
-	return slices.IndexFunc(entries, func(e listEntry) bool { return e.model == typed && !e.typed })
-}
-
-func (p *ConnectionPage) pick(entries []listEntry) {
-	typed := strings.TrimSpace(p.filter)
-	var e listEntry
-	switch exact := exactEntry(entries, typed); {
-	case (p.listMoved || typed == "") && len(entries) > 0:
-		e = entries[clampIdx(p.listSel, len(entries))]
-	case typed != "" && exact >= 0:
-		e = entries[exact]
-	case typed != "":
-		e = listEntry{model: typed}
-	default:
+func (p *ConnectionPage) pick() {
+	entries := p.filtered()
+	if len(entries) == 0 {
 		p.closeList()
 		return
 	}
+	e := entries[p.highlight(entries)]
 	if p.secretModel(e.model) {
-		p.filter, p.listSel, p.listMoved = "", 0, false
+		p.filter, p.listPicked = "", false
 		p.errNote = refusalText(refusedSecret, fieldModel)
 		return
 	}
@@ -1753,16 +1775,16 @@ func (p *ConnectionPage) viewEdit(rows []string, w, h int) ([]string, int) {
 
 	for _, row := range []editRow{rowPrimary, rowFast} {
 		focused := at(row)
-		label, value, st := "Primary model", SafeLine(p.draft.primary), p.theme.Body
+		label, value, st := "Primary model", p.maskKeys(p.draft.primary), p.theme.Body
 		if row == rowFast {
 			label = "Fast model"
 			switch {
 			case p.draft.fast == "":
 				value, st = "Same as primary model", p.theme.Muted
 			case p.draft.fastConn != "":
-				value = p.connLabel(p.draft.fastConn) + " · " + SafeLine(p.draft.fast)
+				value = p.maskKeys(p.connLabel(p.draft.fastConn) + " · " + p.draft.fast)
 			default:
-				value = SafeLine(p.draft.fast)
+				value = p.maskKeys(p.draft.fast)
 			}
 		} else if value == "" {
 			value, st = "Not set", p.theme.Muted
@@ -1838,10 +1860,11 @@ func (p *ConnectionPage) keyRow(focused bool, w int) []string {
 func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, h int) ([]string, int) {
 	indent := strings.Repeat(" ", valueCol)
 	right := ""
+	entries := p.filtered()
 	if p.modelsSt == modelsReady {
 		n := 0
-		for _, e := range p.filtered() {
-			if e.conn == "" && !e.typed && slices.Contains(p.models, e.model) {
+		for _, e := range entries {
+			if e.conn == "" && p.modelSet[e.model] {
 				n++
 			}
 		}
@@ -1855,15 +1878,15 @@ func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, 
 	case modelsFailed:
 		rows = append(rows, wrapRows(indent, p.theme.Warn, p.modelsLine, w)...)
 	}
-	entries := p.filtered()
 	maxItems := 6
 	if h < 26 {
 		maxItems = 4
 	}
-	start := min(max(0, p.listSel-maxItems+1), max(0, len(entries)-maxItems))
+	hl := p.highlight(entries)
+	start := min(max(0, hl-maxItems+1), max(0, len(entries)-maxItems))
 	focusLine := len(rows)
 	for i := start; i < min(len(entries), start+maxItems); i++ {
-		e, sel := entries[i], i == p.listSel
+		e, sel := entries[i], i == hl
 		st := p.theme.Body
 		if sel {
 			st, focusLine = p.theme.Selected, len(rows)
@@ -1871,7 +1894,11 @@ func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, 
 		if e.model == "" {
 			st = st.Inherit(p.theme.Muted)
 		}
-		rows = append(rows, clampFrame(indent+p.markInline(sel)+st.Render(e.label), w))
+		line := indent + p.markInline(sel) + st.Render(p.maskKeys(e.label))
+		if e.note != "" {
+			line += "  " + p.theme.Muted.Render(e.note)
+		}
+		rows = append(rows, clampFrame(line, w))
 	}
 	switch p.modelsSt {
 	case modelsTypeOnly:

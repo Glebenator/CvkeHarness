@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -346,11 +347,14 @@ func TestEnterCommitsTypedModelUnlessMovedOrExact(t *testing.T) {
 		want string
 	}{
 		{"prefix of a listed ID", []tea.KeyMsg{runeKey("demo-1")}, "demo-1"},
-		{"up clamped on the only match", []tea.KeyMsg{runeKey("demo-1"), keyUp}, "demo-1"},
-		{"down clamped on the only match", []tea.KeyMsg{runeKey("demo-1"), keyDown}, "demo-1"},
-		{"moved down", []tea.KeyMsg{runeKey("demo"), keyDown}, "demo-2"},
+		{"up clamped on the typed row", []tea.KeyMsg{runeKey("demo-1"), keyUp}, "demo-1"},
+		{"down from the typed row to the only match", []tea.KeyMsg{runeKey("demo-1"), keyDown}, "demo-1-preview"},
+		{"down clamped on the last match", []tea.KeyMsg{runeKey("demo-1"), keyDown, keyDown}, "demo-1-preview"},
+		{"moved down", []tea.KeyMsg{runeKey("demo"), keyDown}, "demo-1-preview"},
+		{"moved down twice", []tea.KeyMsg{runeKey("demo"), keyDown, keyDown}, "demo-2"},
 		{"exact ID", []tea.KeyMsg{runeKey("demo-1-preview")}, "demo-1-preview"},
-		{"moved down and back up", []tea.KeyMsg{runeKey("demo"), keyDown, keyUp}, "demo-1-preview"},
+		{"exact ID then down", []tea.KeyMsg{runeKey("demo-2"), keyDown}, "demo-2"},
+		{"moved down and back up", []tea.KeyMsg{runeKey("demo"), keyDown, keyUp}, "demo"},
 		{"typed after moving", []tea.KeyMsg{keyDown, runeKey("demo-")}, "demo-"},
 		{"moved with an empty filter", []tea.KeyMsg{keyDown}, "demo-1-preview"},
 		{"no movement and no text", nil, "claude-sonnet-4-20250514"},
@@ -367,10 +371,14 @@ func TestEnterCommitsTypedModelUnlessMovedOrExact(t *testing.T) {
 			for _, k := range c.keys {
 				sendKey(s, k)
 			}
+			highlighted := highlightedListRow(frameOf(s))
 			sendKey(s, keyEnter)
 			got := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lineWith(frameOf(s), "Primary model")), "> "))
 			if want := "Primary model     " + c.want; got != want {
 				t.Fatalf("Primary row = %q, want %q\n%s", got, want, frameOf(s))
+			}
+			if highlighted != c.want {
+				t.Fatalf("the list highlighted %q but Enter committed %q", highlighted, c.want)
 			}
 		})
 	}
@@ -531,6 +539,104 @@ func TestConnectionPageGoldens(t *testing.T) {
 				}
 				assertGolden(t, name, frame)
 			})
+		}
+	}
+}
+
+func highlightedListRow(frame string) string {
+	for _, l := range strings.Split(frame, "\n") {
+		if strings.HasPrefix(l, strings.Repeat(" ", 22)+"> ") {
+			return strings.TrimSpace(strings.TrimPrefix(l, strings.Repeat(" ", 22)+"> "))
+		}
+	}
+	return ""
+}
+
+func TestFastKeepsBindingToMissingConnection(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeRawConfig(t, cfgDir, "version: 2\nconnections:\n  anthropic:\n    provider: anthropic\n    api_key: env://ANTHROPIC_API_KEY\nmodels:\n  primary:\n    connection: anthropic\n    model: claude-sonnet-4-5\n  fast:\n    connection: spare\n    model: nova\n")
+	if _, problems, err := config.LoadForRepair(cfgDir); err != nil || len(problems) == 0 {
+		t.Fatalf("LoadForRepair() = %v, %v", problems, err)
+	}
+	before := readFile(t, config.PathIn(cfgDir))
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"}), Check: stubCheck(false, anthropicModels)}, plainTheme(), 100, 30)
+	focusTop(s)
+	for range 3 {
+		sendKey(s, keyDown)
+	}
+	sendKey(s, keyEnter)
+	frame := frameOf(s)
+	if got := highlightedListRow(frame); !strings.HasPrefix(got, "spare · nova") || !strings.Contains(got, "not configured") {
+		t.Fatalf("reopened Fast list highlights %q, want the spare binding marked not configured\n%s", got, frame)
+	}
+	sendKey(s, keyEnter)
+	if l := lineWith(frameOf(s), "Fast model        "); !strings.Contains(l, "spare · nova") {
+		t.Fatalf("Enter changed the Fast binding: %q", l)
+	}
+	sendKey(s, keyDown)
+	sendKey(s, keyEnter)
+	frame = frameOf(s)
+	if !strings.Contains(flat(frame), "Fast model can't be saved: connection spare isn't configured. Choose another Fast model, then save.") {
+		t.Fatalf("save was not blocked:\n%s", frame)
+	}
+	if readFile(t, config.PathIn(cfgDir)) != before {
+		t.Fatal("a blocked save wrote config.yaml")
+	}
+}
+
+func TestReopenedPrimaryHighlightsCurrentModel(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeConnConfig(t, cfgDir, config.Connection{Name: "Anthropic", Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"}, "claude-opus-4-5", "")
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"}), Check: stubCheck(false, anthropicModels)}, plainTheme(), 100, 30)
+	if slices.Index(anthropicModels, "claude-opus-4-5") == 0 {
+		t.Fatal("the current model must not be the first listed")
+	}
+	focusTop(s)
+	sendKey(s, keyDown)
+	sendKey(s, keyDown)
+	sendKey(s, keyEnter)
+	if got := highlightedListRow(frameOf(s)); got != "claude-opus-4-5" {
+		t.Fatalf("reopened Primary list highlights %q, want the current model\n%s", got, frameOf(s))
+	}
+	sendKey(s, keyEnter)
+	if l := lineWith(frameOf(s), "Primary model"); !strings.Contains(l, "claude-opus-4-5") {
+		t.Fatalf("reopen and Enter changed the Primary model: %q", l)
+	}
+}
+
+func TestHighlightedRowIsWhatEnterCommits(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	cfg := &config.Config{
+		Version: config.SchemaVersion,
+		Connections: map[string]config.Connection{
+			"anthropic": {Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"},
+			"spare":     {Provider: "lmstudio", BaseURL: "http://localhost:1234/v1"},
+		},
+		Models: config.ModelsConfig{
+			Primary: config.ModelBinding{Connection: "anthropic", Model: "claude-sonnet-4-20250514"},
+			Fast:    config.ModelBinding{Connection: "spare", Model: "nova"},
+		},
+		Security: &sp.Selection{Version: sp.SchemaVersion, Profile: sp.ProfileReasonable},
+	}
+	if err := cfg.SaveToDir(cfgDir); err != nil {
+		t.Fatal(err)
+	}
+	for downs := range 4 {
+		s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"}), Check: stubCheck(false, []string{"nova-lite", "other"})}, plainTheme(), 100, 30)
+		focusTop(s)
+		for range 3 {
+			sendKey(s, keyDown)
+		}
+		sendKey(s, keyEnter)
+		sendKey(s, runeKey("nova"))
+		for range downs {
+			sendKey(s, keyDown)
+		}
+		highlighted := highlightedListRow(frameOf(s))
+		sendKey(s, keyEnter)
+		got := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lineWith(frameOf(s), "Fast model        ")), "> "))
+		if want := "Fast model        " + highlighted; highlighted == "" || got != want {
+			t.Fatalf("after %d downs the list highlighted %q but Enter committed %q", downs, highlighted, got)
 		}
 	}
 }

@@ -7,7 +7,8 @@
     Provider          Anthropic API
     API key           ANTHROPIC_API_KEY                                      ● Set in this process
   ▸ Primary model     sonnet-4▏                                                      2 of 9 models
-                      ▸ claude-sonnet-4-20250514
+                      ▸ sonnet-4
+                        claude-sonnet-4-20250514
                         claude-sonnet-4-5
                       Not listed? Type the full model ID and press Enter.
     Fast model        claude-haiku-4-5
@@ -16,7 +17,6 @@
     Sandbox           ● On (Seatbelt) · routine reads run in a read-only sandbox
 
      Save changes 
-
 
 
 

@@ -735,6 +735,9 @@ func TestConnectionSaveRepairIgnoresPathsInsideValues(t *testing.T) {
 		sendKey(r.s, keyDown)
 	}
 	sendKey(r.s, keyEnter)
+	for range 20 {
+		sendKey(r.s, keyUp)
+	}
 	sendKey(r.s, keyEnter)
 	if l := lineWith(r.frame(), "Fast model        "); !strings.Contains(l, "Same as primary model") {
 		t.Fatalf("Fast row = %q", l)
