@@ -276,6 +276,7 @@ func (r *Resolver) resolveEnv(varName string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("env://%s: environment variable %s is not set; export %s or change this secret_ref to file://, exec://, or keychain://", varName, varName, varName)
 	}
+	val = strings.TrimRight(val, "\r\n")
 	if val == "" {
 		return "", fmt.Errorf("env://%s: environment variable %s is set but empty; set a non-empty value", varName, varName)
 	}

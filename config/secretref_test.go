@@ -441,3 +441,29 @@ func TestValidateFileSecretValue(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveEnvTrimsTrailingLineBreaks(t *testing.T) {
+	const secretVal = "env-trailing-newline-secret-0123456789"
+	r := &Resolver{
+		ready: true,
+		lookupEnv: func(k string) (string, bool) {
+			switch k {
+			case "LF_KEY":
+				return secretVal + "\n", true
+			case "CRLF_KEY":
+				return secretVal + "\r\n\r\n", true
+			case "NEWLINE_ONLY":
+				return "\r\n", true
+			}
+			return "", false
+		},
+	}
+	for _, name := range []string{"LF_KEY", "CRLF_KEY"} {
+		if got, err := r.Resolve(context.Background(), SecretRef("env://"+name)); err != nil || got != secretVal {
+			t.Errorf("Resolve(env://%s) = (%q, %v), want the value without line breaks", name, got, err)
+		}
+	}
+	if _, err := r.Resolve(context.Background(), "env://NEWLINE_ONLY"); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Errorf("a variable holding only a line break resolved: %v", err)
+	}
+}
