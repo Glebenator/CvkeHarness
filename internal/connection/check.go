@@ -370,8 +370,41 @@ func (c *checker) scrub(s string) string {
 		}
 		return r
 	}, s)
-	s = strings.Join(strings.Fields(s), " ")
-	return secrets.Mask(c.redactKey(s))
+	fields := strings.Fields(s)
+	for i, f := range fields {
+		if maskRun(f) || c.sharesKeyEdge(f) {
+			fields[i] = redactedKey
+		}
+	}
+	return secrets.Mask(c.redactKey(strings.Join(fields, " ")))
+}
+
+const (
+	minMaskRun = 3
+	keyEdgeLen = 4
+)
+
+func maskRun(tok string) bool {
+	run := 0
+	for _, r := range tok {
+		if r != '*' && r != '•' {
+			run = 0
+			continue
+		}
+		if run++; run >= minMaskRun {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) sharesKeyEdge(tok string) bool {
+	key := strings.TrimSpace(c.key)
+	if len(key) < keyEdgeLen {
+		return false
+	}
+	core := strings.Trim(tok, "\"'`.,;:!?()[]{}<>")
+	return len(core) >= keyEdgeLen && (strings.HasPrefix(core, key[:keyEdgeLen]) || strings.HasSuffix(core, key[len(key)-keyEdgeLen:]))
 }
 
 func (c *checker) redactKey(s string) string {

@@ -1075,3 +1075,62 @@ func TestCheckConstantDetailsMaskKey(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckRedactsEchoedKeyFragments(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, msg, want string
+		status               int
+		leaks                []string
+	}{
+		{
+			name:   "openai masked echo",
+			key:    "sk-Ab12CdEfGhIjKlMnOpQrStUvWXYZ",
+			status: http.StatusUnauthorized,
+			msg:    "Incorrect API key provided: sk-Ab12C*******…***WXYZ. You can find your API key at https://platform.openai.com/account/api-keys.",
+			want:   "401 Incorrect API key provided: REDACTED You can find your API key at https://platform.openai.com/account/api-keys.",
+			leaks:  []string{"sk-Ab12C", "WXYZ", "***"},
+		},
+		{
+			name:   "gateway ellipsis echo",
+			key:    "abcdEFGH12345678ijklwxyz",
+			status: http.StatusUnauthorized,
+			msg:    "invalid key abcd…wxyz for this gateway",
+			want:   "401 invalid key REDACTED for this gateway",
+			leaks:  []string{"abcd", "wxyz"},
+		},
+		{
+			name:   "gateway quoted suffix echo",
+			key:    "abcdEFGH12345678ijklwxyz",
+			status: http.StatusForbidden,
+			msg:    `key ending in "…wxyz" is disabled`,
+			want:   "403 key ending in REDACTED is disabled",
+			leaks:  []string{"wxyz"},
+		},
+		{
+			name:   "ordinary message",
+			key:    "sk-test-ordinary-123456",
+			status: http.StatusNotFound,
+			msg:    "The model gpt-4o-mini does not exist or 2**10 requests ran out (code: model_not_found).",
+			want:   "404 The model gpt-4o-mini does not exist or 2**10 requests ran out (code: model_not_found).",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": tc.msg}})
+			}))
+			defer srv.Close()
+
+			res := Check(context.Background(), mustProvider(t, "openai"), srv.URL+"/v1", tc.key)
+			if res.Detail != tc.want {
+				t.Errorf("Detail = %q, want %q", res.Detail, tc.want)
+			}
+			for _, frag := range tc.leaks {
+				if strings.Contains(res.Detail, frag) {
+					t.Errorf("Detail %q leaks key fragment %q", res.Detail, frag)
+				}
+			}
+		})
+	}
+}
