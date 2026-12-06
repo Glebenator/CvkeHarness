@@ -107,13 +107,17 @@ type saveInput struct {
 	now                     time.Time
 }
 
-var cfgPathPrefixRe = regexp.MustCompile(`^(?:[A-Za-z]:)?[/\\]\S*` + regexp.QuoteMeta(config.FileName) + `: `)
+var (
+	cfgPathPrefixRe = regexp.MustCompile(`^(?:[A-Za-z]:)?[/\\][^:\n]*?` + regexp.QuoteMeta(config.FileName) + `: `)
+	envUnsetRe      = regexp.MustCompile(`environment variable ([A-Za-z_][A-Za-z0-9_]*) is not set; export [A-Za-z_][A-Za-z0-9_]* or change this secret_ref to file://, exec://, or keychain://`)
+)
 
 func ConnectionCause(err error) string {
 	if err == nil {
 		return ""
 	}
 	s := cfgPathPrefixRe.ReplaceAllString(strings.TrimSpace(err.Error()), "")
+	s = envUnsetRe.ReplaceAllString(s, "environment variable $1 isn't set in this process. Set $1 before starting the TUI, or paste the key in Config › Connection.")
 	if home := strings.TrimRight(operatorHome(""), `/\`); home != "" {
 		s = strings.ReplaceAll(s, home+string(filepath.Separator), "~"+string(filepath.Separator))
 	}

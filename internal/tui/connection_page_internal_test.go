@@ -1038,3 +1038,44 @@ func BenchmarkModelListRender(b *testing.B) {
 		p.View(100, 30)
 	}
 }
+
+func TestConnectionCauseOffersInTUIRemedyForMissingEnvVar(t *testing.T) {
+	const name = "CVKE_TEST_UNSET_KEY_9F3A"
+	_, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), config.SecretRef("env://"+name))
+	if err == nil {
+		t.Skipf("%s is set in this environment", name)
+	}
+	cliText := err.Error()
+	got := ConnectionCause(fmt.Errorf("build provider for connection %q: %w", "anthropic", fmt.Errorf("API key %w", err)))
+	want := "Set " + name + " before starting the TUI, or paste the key in Config › Connection."
+	if !strings.Contains(got, want) || strings.Contains(got, "export ") || strings.Contains(got, "secret_ref") {
+		t.Fatalf("ConnectionCause = %q, want it to offer %q", got, want)
+	}
+	if !strings.Contains(cliText, "export "+name) {
+		t.Fatalf("the CLI resolver text changed: %q", cliText)
+	}
+}
+
+func TestConnectionCauseStripsConfigPathWithSpaces(t *testing.T) {
+	for _, path := range []string{"/Users/Alex Smith/.cvkeharness/config.yaml", `C:\Users\Alex Smith\.cvkeharness\config.yaml`, "/home/alex/.cvkeharness/config.yaml"} {
+		got := ConnectionCause(errors.New(path + ": models.primary.model is required"))
+		if strings.Contains(got, "Alex") || strings.Contains(got, "config.yaml") || !strings.HasPrefix(got, "Primary model") {
+			t.Errorf("ConnectionCause(%q) = %q, want the path stripped and the field labelled", path, got)
+		}
+	}
+}
+
+func TestKeyPageHintsDoNotPromiseCtrlV(t *testing.T) {
+	p := loadedTestPage(t)
+	p.focus = rowKey
+	p, _ = p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	p, _ = p.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if p.mode != modeKey || p.draft.keyMode != keyPaste {
+		t.Fatalf("mode %v, key mode %v; want the Paste key option", p.mode, p.draft.keyMode)
+	}
+	for _, h := range p.Hints() {
+		if strings.Contains(strings.ToLower(h.Key), "ctrl+v") {
+			t.Fatalf("key page hints = %v, want no Ctrl+V hint", p.Hints())
+		}
+	}
+}

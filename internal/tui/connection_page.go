@@ -243,11 +243,7 @@ func (p *ConnectionPage) Hints() []KeyHint {
 	case p.mode == modeRepair:
 		return []KeyHint{{"←→", "Choose"}, {"Enter", map[bool]string{true: "Start fresh", false: "Edit config.yaml"}[p.repairSel == 0]}, {"Esc", "Back"}}
 	case p.mode == modeKey:
-		hints := []KeyHint{{"↑↓", "Choose"}, {"Enter", p.keyEnterLabel()}}
-		if p.draft.keyMode == keyPaste {
-			hints = append(hints, KeyHint{"Ctrl+V", "Paste"})
-		}
-		return append(hints, KeyHint{"Esc", "Back"})
+		return []KeyHint{{"↑↓", "Choose"}, {"Enter", p.keyEnterLabel()}, {"Esc", "Back"}}
 	case p.listOpen:
 		return []KeyHint{{"↑↓", "Choose"}, {"Enter", "Use model"}, {"Esc", "Cancel"}}
 	case p.editing:
