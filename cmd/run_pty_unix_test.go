@@ -87,8 +87,30 @@ func startREPL(t *testing.T, args ...string) *ptySession {
 	return startPTY(t, []string{"NO_COLOR=1", "TERM=xterm-256color"}, args...)
 }
 
+var ptyParentHome = os.Getenv("HOME")
+
+func requirePrivateHome(t *testing.T) string {
+	t.Helper()
+	home := os.Getenv("HOME")
+	if home == "" || home == ptyParentHome || !chainIsPrivate(home) {
+		t.Fatalf("a PTY child needs a private test HOME (call ptyHome or setupCmdHome first); HOME = %q", home)
+	}
+	return home
+}
+
+func envValue(env []string, key string) string {
+	v := ""
+	for _, kv := range env {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == key {
+			v = val
+		}
+	}
+	return v
+}
+
 func startPTY(t *testing.T, env []string, args ...string) *ptySession {
 	t.Helper()
+	requirePrivateHome(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +272,12 @@ func TestPTYWaitFailsPromptlyWhenChildExits(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a child process on a pseudo-terminal")
 	}
+	home, _ := ptyHome(t)
 	s := startREPL(t, "--no-such-flag")
+	got := envValue(s.cmd.Env, "HOME")
+	if fi, err := os.Stat(got); got != home || got == ptyParentHome || err != nil || fi.Mode().Perm() != 0o700 || !chainIsPrivate(got) {
+		t.Fatalf("child HOME = %q, want the fresh private 0700 %q", got, home)
+	}
 	start := time.Now()
 	err := s.await("never printed", 1)
 	if err == nil {
