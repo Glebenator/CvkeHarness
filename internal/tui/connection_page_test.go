@@ -268,7 +268,7 @@ func TestRepairModeOnParseError(t *testing.T) {
 	}
 	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, colorTheme(true), 80, 24)
 	frame := frameOf(s)
-	for _, want := range []string{"config.yaml doesn't load", "Edit config.yaml", "Start fresh", "line"} {
+	for _, want := range []string{"Couldn't load config.yaml", "Edit config.yaml", "Start fresh", "line"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("repair page lacks %q:\n%s", want, frame)
 		}
@@ -584,12 +584,33 @@ func TestFastKeepsBindingToMissingConnection(t *testing.T) {
 	}
 }
 
+func TestLongFastRowKeepsNotConfiguredStatusAt80x24(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeRawConfig(t, cfgDir, "version: 2\nconnections:\n  anthropic:\n    provider: anthropic\n    api_key: env://ANTHROPIC_API_KEY\nmodels:\n  primary:\n    connection: anthropic\n    model: claude-sonnet-4-5\n  fast:\n    connection: spare\n    model: anthropic.claude-3-5-sonnet-20241022-v2.0\n")
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "placeholder-env-token"}), Check: stubCheck(false, anthropicModels)}, plainTheme(), 80, 24)
+	defer s.Close()
+	focusTop(s)
+	for range 3 {
+		sendKey(s, keyDown)
+	}
+	sendKey(s, keyEnter)
+	raw := s.View()
+	assertFrameBounds(t, raw, 80, 24)
+	if strings.Contains(raw, "\x1b") {
+		t.Fatalf("plain theme emitted ANSI escapes:\n%q", raw)
+	}
+	got := highlightedListRow(raw)
+	if !strings.HasPrefix(got, "spare · ") || !strings.Contains(got, "not configured") {
+		t.Fatalf("long Fast row clipped status at 80x24: %q\n%s", got, raw)
+	}
+}
+
 func TestReopenedPrimaryHighlightsCurrentModel(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	writeConnConfig(t, cfgDir, config.Connection{Name: "Anthropic", Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"}, "claude-opus-4-5", "")
 	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"}), Check: stubCheck(false, anthropicModels)}, plainTheme(), 100, 30)
-	if slices.Index(anthropicModels, "claude-opus-4-5") == 0 {
-		t.Fatal("the current model must not be the first listed")
+	if slices.Index(anthropicModels, "claude-opus-4-5") <= 0 {
+		t.Fatal("the current model must be listed after the first row")
 	}
 	focusTop(s)
 	sendKey(s, keyDown)

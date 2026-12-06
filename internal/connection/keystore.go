@@ -29,7 +29,7 @@ const (
 )
 
 var (
-	errInvalidAPIKey = errors.New("That doesn't look like an API key")
+	errInvalidAPIKey = errors.New("Can't save the key: it isn't a valid API key. Paste the key again without spaces or line breaks.")
 	errInvalidConnID = errors.New("Can't save the key: connection ID is not valid. Use lowercase letters, digits, hyphens, or underscores, then try again.")
 	connIDPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 )
@@ -83,12 +83,12 @@ func StoreNewKey(home, connID, key string, now time.Time) (config.SecretRef, str
 		}
 		return ref, name, nil
 	}
-	return "", "", fmt.Errorf("Can't save the key: %s already holds keys with this name. Remove old key files from %s and try again.", displayKeysDir, displayKeysDir)
+	return "", "", fmt.Errorf("Can't save the key: %s already has too many key files with this name. Remove old key files there and try again.", displayKeysDir)
 }
 
 func RemoveKey(home, name string) error {
 	if !validConnID(name) {
-		return fmt.Errorf("Can't remove the key: the file name isn't a key file name. Remove it from %s by hand.", displayKeysDir)
+		return fmt.Errorf("Can't remove the key: the file name isn't valid. Remove it from %s by hand.", displayKeysDir)
 	}
 	absHome, err := absKeyHome(home)
 	if err != nil {
@@ -194,15 +194,15 @@ func formatDirCreateError(disp string) error {
 func formatTrustedDirError(disp string, err error) error {
 	switch {
 	case errors.Is(err, safefs.ErrSymlink):
-		return fmt.Errorf("Can't save the key: %s must be a real directory, not a symlink. Replace %s with a 0700 directory and try again.", disp, disp)
+		return fmt.Errorf("Can't save the key: %s is a symlink. Replace it with a 0700 directory and try again.", disp)
 	case errors.Is(err, config.ErrNotDirectory):
-		return fmt.Errorf("Can't save the key: %s must be a directory, not a file. Replace %s with a 0700 directory and try again.", disp, disp)
+		return fmt.Errorf("Can't save the key: %s is a file, not a directory. Replace it with a 0700 directory and try again.", disp)
 	case errors.Is(err, safefs.ErrChanged):
 		return fmt.Errorf("Can't save the key: %s changed while it was being checked. Check folder permissions and try again.", disp)
 	case errors.Is(err, config.ErrDirWritable):
 		return fmt.Errorf("Can't save the key: %s is writable by other users. Run chmod 700 %s and try again.", disp, disp)
 	case errors.Is(err, config.ErrDirOwner):
-		return fmt.Errorf("Can't save the key: %s is owned by another user. Make sure %s is a 0700 directory owned by the current user and try again.", disp, disp)
+		return fmt.Errorf("Can't save the key: %s is owned by another user. Make it a 0700 directory owned by this user and try again.", disp)
 	default:
 		return fmt.Errorf("Can't save the key: couldn't open %s. Run chmod 700 %s and try again.", disp, disp)
 	}
@@ -226,14 +226,14 @@ func formatWriteError(keysInfo fs.FileInfo, err error) error {
 				}
 			}
 			if errors.Is(err, privfile.ErrExtendedACL) {
-				return fmt.Errorf("Can't save the key: %s has an extended ACL. Remove extra permissions on %s and try again.", displayKeysDir, displayKeysDir)
+				return fmt.Errorf("Can't save the key: %s has an extended ACL. Remove the extra permissions and try again.", displayKeysDir)
 			}
 		}
-		return fmt.Errorf("Can't save the key: %s is not a private directory. Make sure %s is a 0700 directory owned by the current user and try again.", displayKeysDir, displayKeysDir)
+		return fmt.Errorf("Can't save the key: %s isn't a private directory. Make it readable only by this user and try again.", displayKeysDir)
 	}
-	return fmt.Errorf("Can't save the key: writing to %s failed. Check free disk space and folder permissions, then try again.", displayKeysDir)
+	return fmt.Errorf("Can't save the key: couldn't write to %s. Check disk space and directory permissions, then try again.", displayKeysDir)
 }
 
 func formatVerifyError() error {
-	return fmt.Errorf("Can't save the key: saved file in %s couldn't be verified. Check folder permissions and try again.", displayKeysDir)
+	return fmt.Errorf("Can't save the key: couldn't verify the saved file in %s. Check directory permissions and try again.", displayKeysDir)
 }

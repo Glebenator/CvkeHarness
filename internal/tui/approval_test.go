@@ -988,7 +988,7 @@ func TestEndToEndAgentApprovalApprovedAndRejected(t *testing.T) {
 			if !strings.Contains(modalFrame, "restart_nginx") {
 				t.Fatalf("modal missing action:\n%s", modalFrame)
 			}
-			if chatFrame := s.Chat().View(100, 24); !strings.Contains(chatFrame, "waiting for your approval") {
+			if chatFrame := s.Chat().View(100, 24); !strings.Contains(chatFrame, "▲ Approval (restart_nginx): waiting for approval") {
 				t.Fatalf("chat missing inline waiting line:\n%s", chatFrame)
 			}
 			clk.Advance(tui.DefaultInputGuard)

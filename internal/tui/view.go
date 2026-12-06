@@ -199,8 +199,8 @@ type HelpModal struct{ theme Theme }
 
 func NewHelpModal(theme Theme) *HelpModal { return &HelpModal{theme: theme} }
 
-func (h *HelpModal) Title() string    { return "Keyboard Shortcuts" }
-func (h *HelpModal) Hints() []KeyHint { return []KeyHint{{Key: "Esc / F1", Label: "close help"}} }
+func (h *HelpModal) Title() string    { return "Keyboard shortcuts" }
+func (h *HelpModal) Hints() []KeyHint { return []KeyHint{{Key: "Esc / F1", Label: "Close help"}} }
 
 func (h *HelpModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
 	if k, ok := msg.(tea.KeyMsg); ok {
@@ -221,14 +221,14 @@ func (h *HelpModal) View(maxWidth, maxHeight int) string {
 		{"1–4 / Alt+1–4", "Jump to Chat, Approvals, Jobs, Config"},
 		{"←/→ or s", "Switch section in Jobs view"},
 		{"p / x / i / R", "Jobs: pause, run now, inspect, recover"},
-		{"c / r / v / p", "Config: connection, refresh, verify secrets, profile"},
+		{"c / /connect", "Connect a model (/connect in Chat)"},
+		{"r / v / p", "Config: refresh, check helpers, profile"},
 		{"PgUp / PgDn", "Scroll transcript (pauses follow)"},
 		{"End / Ctrl+G", "Jump to bottom and resume follow"},
 		{"[ / ] or Ctrl+P/N", "Select previous / next tool call"},
 		{"e / Ctrl+E", "Expand or collapse selected tool call"},
-		{"/clear", "Clear visible transcript"},
-		{"/exit or q", "Quit (q on empty input)"},
-		{"F1 (or ? outside a draft)", "Toggle this help"},
+		{"/clear · /exit", "Clear transcript; quit (q when idle)"},
+		{"F1 or ?", "Toggle help (? outside input)"},
 	}
 	innerW := min(max(24, maxWidth-6), 60)
 	rows := []string{h.theme.Accent.Render(h.Title()), ""}

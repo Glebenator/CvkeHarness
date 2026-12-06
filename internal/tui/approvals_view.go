@@ -98,7 +98,7 @@ func (v *ApprovalsView) View(width, height int) string {
 			rows = append(rows, "")
 		}
 		rows = append(rows, " "+v.theme.Muted.Render("No approvals pending."))
-		for _, l := range wrapPlain("When an action needs your confirmation, its Effect Card will appear here.", max(1, width-2)) {
+		for _, l := range wrapPlain("When an action needs confirmation, its Effect Card will appear here.", max(1, width-2)) {
 			rows = append(rows, " "+v.theme.Muted.Render(l))
 		}
 		return clampFrame(strings.Join(rows, "\n"), width)

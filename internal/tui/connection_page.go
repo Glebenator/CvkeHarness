@@ -507,7 +507,7 @@ func expandHome(home, raw string) string {
 func keyFileProblem(home, raw, goos string) string {
 	path := expandHome(home, raw)
 	if !filepath.IsAbs(path) {
-		return "Use an absolute path, or start it with ~/."
+		return "Path isn't absolute. Enter an absolute path, or start it with ~/."
 	}
 	fi, err := os.Stat(path)
 	switch {
@@ -794,15 +794,15 @@ func (p *ConnectionPage) draftProblem() string {
 	d, prov := p.draft, p.provider()
 	switch {
 	case d.providerID == "":
-		return "Choose a provider first."
+		return "No provider is chosen. Choose a provider, then save."
 	case !p.knownProvider():
 		return "Provider isn't supported. Choose another provider, then save."
 	case p.hasKeyRow() && d.keyMode == keyPaste && len(d.pasted) == 0:
 		return "API key isn't set. Paste a key, or choose another option."
 	case p.hasKeyRow() && d.keyMode == keyEnv && !envNameRe.MatchString(d.envVar):
-		return "API key: the variable name isn't valid. Use capitals, digits and _, for example " + prov.EnvVar + "."
+		return "API key: variable name isn't valid. Use uppercase letters, digits, and _, for example " + prov.EnvVar + "."
 	case p.hasKeyRow() && d.keyMode == keyFile && strings.TrimSpace(d.filePath) == "":
-		return "API key: enter the path to the key file."
+		return "API key: no file path is set. Enter the path to a key file."
 	case p.hasKeyRow() && d.keyMode == keyFile && p.fileChecking():
 		return "API key: the key file is still being checked. Save again in a moment."
 	case p.hasKeyRow() && d.keyMode == keyFile && p.fileReason != "":
@@ -826,9 +826,9 @@ func refusalText(r refusal, kind inputField) string {
 		}
 		return msg
 	case refusedMultiline:
-		return "Paste a single line. The field was cleared."
+		return "Multiple lines aren't allowed here, so the field was cleared. Paste a single line."
 	case refusedEnvName:
-		return "Paste only the variable name, for example OPENAI_API_KEY. The field was cleared."
+		return "That isn't a valid variable name, so the field was cleared. Paste a name like OPENAI_API_KEY."
 	}
 	return ""
 }
@@ -855,7 +855,7 @@ func (p *ConnectionPage) keyBaseURL(k tea.KeyMsg, ks string) {
 	}
 	v := strings.TrimSpace(p.editBuf)
 	if v != "" && !validBaseURL(v) {
-		p.errNote = "Base URL must start with http:// or https:// and include a host, for example http://localhost:1234/v1."
+		p.errNote = "Base URL isn't valid. Use http:// or https:// with a host and no credentials, for example http://localhost:1234/v1."
 		return
 	}
 	p.editing, p.errNote = false, ""
@@ -1599,7 +1599,7 @@ func (p *ConnectionPage) viewProviders(rows []string, w int) ([]string, int) {
 }
 
 func (p *ConnectionPage) viewRepair(rows []string, w int) ([]string, int) {
-	rows = append(rows, p.header("config.yaml doesn't load")...)
+	rows = append(rows, p.header("Couldn't load config.yaml")...)
 	rows = append(rows, "")
 	rows = append(rows, p.errorRows("    ", p.loadErr, w)...)
 	rows = append(rows, wrapRows("    ", p.theme.Muted, "Fix the file by hand, or start fresh. Saving a new connection keeps a backup of the current file.", w)...)
@@ -1894,11 +1894,20 @@ func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, 
 		if e.model == "" {
 			st = st.Inherit(p.theme.Muted)
 		}
-		line := indent + p.markInline(sel) + st.Render(p.maskKeys(e.label))
-		if e.note != "" {
-			line += "  " + p.theme.Muted.Render(e.note)
+		prefix := indent + p.markInline(sel)
+		label := p.maskKeys(e.label)
+		if e.note == "" {
+			rows = append(rows, clampFrame(prefix+st.Render(label), w))
+			continue
 		}
-		rows = append(rows, clampFrame(line, w))
+		note := p.theme.Muted.Render(e.note)
+		prefixW, noteW := ansi.StringWidth(prefix), ansi.StringWidth(note)
+		if avail := w - prefixW - 2 - noteW; avail >= 12 {
+			rows = append(rows, clampFrame(prefix+st.Render(clipDisplay(label, avail))+"  "+note, w))
+			continue
+		}
+		rows = append(rows, clampFrame(prefix+st.Render(label), w))
+		rows = append(rows, wrapRows(indent+"  ", p.theme.Muted, e.note, w)...)
 	}
 	switch p.modelsSt {
 	case modelsTypeOnly:

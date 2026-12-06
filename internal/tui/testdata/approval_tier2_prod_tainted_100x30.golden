@@ -2,7 +2,7 @@
 [SBX: SEATBELT] [TAINTED (1): web_fetch:release-notes.example.org]
 [1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
    ╔════════════════════════════════════════════════════════════════════════════════════════════╗   
-   ║ !! HIGH-RISK — Type the name to confirm (Tier 2) !!                               10m left ║   
+   ║ ▲ High-risk — type the name to confirm (Tier 2)                                   10m left ║   
    ║ [TAINTED BY: web_fetch:release-notes.example.org]                                          ║   
    ║ this session has read untrusted content; check the request carefully                       ║   
    ║ Target: prod-db-01 · prod (VERIFIED) [PROD]                                                ║   

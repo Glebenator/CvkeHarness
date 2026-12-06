@@ -390,7 +390,7 @@ func (m *ApprovalModal) renderTop(w int) (rows, overflow []string) {
 	card := m.pending.Request.Card
 	hdr := m.theme.Accent.Render("APPROVAL REQUIRED — Approve once (Tier 1)")
 	if m.meta.tier == approval.Tier2 {
-		hdr = m.theme.BadgeAlert.Render("!! HIGH-RISK — Type the name to confirm (Tier 2) !!")
+		hdr = m.theme.BadgeAlert.Render("▲ High-risk — type the name to confirm (Tier 2)")
 	}
 	if remText, remStyle := m.remainingBadge(); remText != "" {
 		right := remStyle.Render(remText)

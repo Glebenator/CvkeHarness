@@ -192,7 +192,7 @@ func (s *Shell) busyReason() string {
 		return "a turn is running; wait for it to finish or press Esc to cancel it"
 	}
 	if s.holding() {
-		return "a save is still being applied"
+		return "a save is still finishing; try again in a moment"
 	}
 	if s.broker != nil && len(s.broker.PendingApprovals()) > 0 {
 		return "an approval is pending; approve or reject it first"

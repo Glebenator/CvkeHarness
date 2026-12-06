@@ -6,7 +6,7 @@ CvkeHarness is a Go agent harness that lets an LLM inspect and operate Linux and
 
 CvkeHarness runs under your user account. With the default `approval.allowed_changes: ask`, policy-allowed changes still require approval. The `minimal` profile sets `approval.allowed_changes: run` and is meant for disposable machines and labs only. Other profiles can opt in with that override. Tainted sessions, scheduling changes, irreversible changes on PROD targets and critical system paths still have approval floors. Scheduled runs refuse most changes after taint. See [security profiles](docs/security-profiles.md).
 
-> **Upgrading from v1?** v2.0 is a clean rewrite with no backward compatibility and no migration path. v1 config files, state databases, and markdown memory files are not read. Start fresh with `cvkeharness tui` onboarding or `cvkeharness config init`.
+> **Upgrading from v1?** v2.0 is a clean rewrite with no backward compatibility and no migration path. v1 config files, state databases, and markdown memory files are not read. Start fresh with `cvkeharness tui` or `cvkeharness config init`.
 
 ## Install and build
 
@@ -25,11 +25,13 @@ Move `cvkeharness` into a directory on your `PATH` (for example `/usr/local/bin`
 
 ### 1. Configure a provider
 
-Launch the full-screen terminal UI on a clean install to run the 5-step onboarding wizard (provider, secret reference, primary/fast models, security profile, and YAML review with a `doctor` check after saving):
+Launch the terminal UI:
 
 ```sh
 cvkeharness tui
 ```
+
+`cvkeharness tui` opens **Chat**. With no config yet, press `Enter` in Chat (or press `c` from Approvals, Jobs, or Config, or type `/connect` in Chat) to open **Config › Connection** and connect a model. Choose a provider, supply an API key (paste into a private file under `~/.cvkeharness/keys/`, use an environment variable, or point to an owner-only file), choose models, and save — setup checks the key before saving.
 
 Or initialize `~/.cvkeharness/config.yaml` from the CLI:
 
@@ -54,15 +56,15 @@ security:
   profile: reasonable
 ```
 
-Supported providers: `openai` (and OpenAI-compatible gateways), `openrouter`, `anthropic`, `lmstudio` (local, no key), and `codex`, which uses your ChatGPT subscription through the Codex CLI login instead of an API key (`provider: codex` with no `api_key`; run `codex login` first). See [docs/configuration.md](docs/configuration.md).
+Supported providers: `openai` (and OpenAI-compatible gateways), `openrouter`, `anthropic`, `lmstudio` (local, no key), and `codex` (existing ChatGPT subscription through the Codex CLI login; `provider: codex` with no `api_key`; run `codex login` first). See [docs/configuration.md](docs/configuration.md).
 
-Verify your sandbox, permissions, policy hash, and secret references:
+Verify the sandbox, permissions, policy hash, and secret references:
 
 ```sh
 cvkeharness doctor
 ```
 
-Use `cvkeharness doctor --no-resolve` if you want to inspect the configuration without invoking `exec://` or `keychain://` helpers.
+Use `cvkeharness doctor --no-resolve` to inspect the configuration without invoking `exec://` or `keychain://` helpers. (In the TUI's **4 Config** tab, the doctor checks `env://` and `file://` references by default and waits for `v` before running helpers.)
 
 ### 2. Run a first confined read
 
@@ -157,7 +159,7 @@ See [docs/tools.md](docs/tools.md) for exact rules, limits, and refusals for eac
 
 | Command | Purpose | Documentation |
 | :--- | :--- | :--- |
-| `cvkeharness tui` | Full-screen terminal UI (Chat, Approvals, Jobs, Config, onboarding) | [docs/tui.md](docs/tui.md) |
+| `cvkeharness tui` | Full-screen terminal UI (Chat, Approvals, Jobs, Config) | [docs/tui.md](docs/tui.md) |
 | `cvkeharness run` | Run a single prompt, piped stdin, or interactive CLI session | [docs/approvals.md](docs/approvals.md) |
 | `cvkeharness config` | Initialize (`init`), locate (`path`), or print masked (`show`) configuration | [docs/configuration.md](docs/configuration.md) |
 | `cvkeharness policy` | Show the effective policy and hash (`show`) or acknowledge changes (`ack`) | [docs/security-profiles.md](docs/security-profiles.md) |
@@ -177,7 +179,7 @@ Additional guides: [docs/llm-advisor.md](docs/llm-advisor.md) (Fast model approv
 | Capability | Linux | macOS | Windows |
 | :--- | :--- | :--- | :--- |
 | Tier A confinement | Landlock, with seccomp-BPF on `amd64` and `arm64`; other architectures refuse local Tier A specs | Seatbelt (`/usr/bin/sandbox-exec`) | Unavailable. Eligible subprocess reads require UNCONFINED approval in interactive `preferred` mode and are refused in `required` mode |
-| Secret refs | `env://`, `file://`, `exec://` | `env://`, `file://`, `exec://`, `keychain://` | `env://` only (`file://`, `exec://`, `keychain://` refused) |
+| Secret refs | `env://`, `file://`, `exec://` | `env://`, `file://`, `exec://`, `keychain://` | `env://`, `file://` (owner-only file; `exec://`, `keychain://` refused) |
 | Daemon service units | `systemd --user` (`daemon unit`) | `launchd` (`daemon unit`) | Unsupported (run `daemon run` directly) |
 | System cron | Supported | Supported | Unsupported |
 | Service & package tools | `systemd`, `apt`/`dnf` | `launchctl` (service inspect UNCONFINED), `brew` | Unsupported |
@@ -192,6 +194,7 @@ CvkeHarness loads its own configuration from the user profile. The Compose tool 
 | :--- | :--- | :--- |
 | `~/.cvkeharness/` | `0700` | Private state directory (owner-only) |
 | `~/.cvkeharness/config.yaml` | `0600` | Strict v2 YAML configuration (no plaintext secrets) |
+| `~/.cvkeharness/keys/` | `0700` (`0600` files) | Pasted API keys saved from the TUI (referenced as `file://` in `config.yaml`) |
 | `~/.cvkeharness/authority.key` | `0600` | 32-byte HMAC-SHA256 key authenticating grants, job pins, policy acks, and memory records |
 | `~/.cvkeharness/state.db` (`-wal`, `-shm`) | `0600` | SQLite (WAL mode) storing grants, scheduled jobs, runs, approvals, operational memory, and the recovery journal |
 | `~/.cvkeharness/audit.jsonl` | `0600` | Fallback JSONL audit trail when events cannot be delivered to the Linux systemd journal socket (`/run/systemd/journal/socket`), and on non-Linux systems |

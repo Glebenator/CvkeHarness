@@ -7,7 +7,7 @@
    The access log under /var/log/nginx/access.log has grown to 4.2 GiB.
    Logrotate did not run because the daily timer is inactive.
 
- ! Context trimmed: 1 older message dropped.
+ ▲ Context trimmed: 1 older message dropped.
 
 
 

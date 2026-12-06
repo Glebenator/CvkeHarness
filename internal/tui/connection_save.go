@@ -44,7 +44,7 @@ type (
 	}
 )
 
-const keyLeftText = "Not saved. A new key file couldn't be removed from ~/.cvkeharness/keys."
+const keyLeftText = "Couldn't remove a new key file in ~/.cvkeharness/keys. Remove it by hand."
 
 func (m ConnectionSaveStartedMsg) dispatch() tea.Cmd {
 	in := *m.input
@@ -398,9 +398,9 @@ func (p *ConnectionPage) applySave(m connSaveMsg) tea.Cmd {
 		}
 		p.setResult(saveResult{tone: connection.ToneDanger, text: text + ". Not saved.", action: "Paste again"})
 	case errors.Is(m.err, config.ErrConfigChanged):
-		p.setResult(saveResult{tone: connection.ToneDanger, text: "config.yaml changed on disk since this page loaded.", action: "Reload"})
+		p.setResult(saveResult{tone: connection.ToneDanger, text: "config.yaml changed on disk since this page loaded. Not saved.", action: "Reload"})
 	case m.err != nil:
-		res := saveResult{tone: connection.ToneDanger, text: "config.yaml wasn't saved: " + strings.TrimRight(p.loadErrorText(m.err, ""), ".") + "."}
+		res := saveResult{tone: connection.ToneDanger, text: "Couldn't save config.yaml: " + strings.TrimRight(p.loadErrorText(m.err, ""), ".") + "."}
 		if m.backup != "" {
 			res.note = "Backup: " + p.pathDisplay(m.backup)
 		}
@@ -468,7 +468,7 @@ func (p *ConnectionPage) applied(cause string) {
 	if !p.result.saved || cause == "" {
 		return
 	}
-	p.result = saveResult{saved: true, tone: connection.ToneDanger, text: "Saved, but Chat can't connect: " + strings.TrimRight(cause, ".") + ".", note: p.result.note}
+	p.result = saveResult{saved: true, tone: connection.ToneDanger, text: "Saved, but Chat can't connect: " + strings.TrimRight(cause, ".") + ". Update the connection and save again.", note: p.result.note}
 	if p.focus == rowAction {
 		p.focus = rowSave
 	}
@@ -502,7 +502,9 @@ func (p *ConnectionPage) applyRecheck(res connection.CheckResult) tea.Cmd {
 	switch res.State {
 	case connection.KeyWorks:
 		text := "Key works"
-		if n := len(res.Models); n > 0 {
+		if n := len(res.Models); n == 1 {
+			text = "Key works · 1 model available"
+		} else if n > 1 {
 			text = fmt.Sprintf("Key works · %d models available", n)
 		}
 		p.setResult(saveResult{saved: true, tone: connection.ToneOK, text: text, goChat: true})

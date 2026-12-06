@@ -64,7 +64,7 @@ func TestTUINoConfigOpensNotConnectedChat(t *testing.T) {
 	_, cfgDir := setupCmdHome(t)
 	shell := captureStartupShell(t)
 	frame := shell.View()
-	for _, want := range []string{"Not connected", "Connect a model to start chatting.", "Connect a model first", "Not set up"} {
+	for _, want := range []string{"Not connected", "Chat needs a model. Use an API key or a local LM Studio server.", "Connect a model to start chatting", "Not set up"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("startup frame lacks %q:\n%s", want, frame)
 		}

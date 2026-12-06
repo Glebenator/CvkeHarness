@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/connection"
 	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
@@ -139,7 +140,7 @@ func Run(ctx context.Context, opts Options) Report {
 	if opts.NoResolve {
 		report.Notes = []string{"secret_refs are not resolved (--no-resolve)"}
 	} else if opts.SkipHelpers {
-		report.Notes = []string{"env:// and file:// secret_refs are resolved; exec:// and keychain:// helpers are skipped"}
+		report.Notes = []string{"Checked env:// and file:// references; skipped exec:// and keychain:// helpers."}
 	} else {
 		report.Notes = []string{"doctor runs configured exec:// and keychain:// helpers to verify them (--no-resolve skips this)"}
 	}
@@ -623,7 +624,18 @@ func checkSecurityPolicy(add func(Check), cfg *config.Config, skipped string) {
 
 type namedSecretRef struct {
 	field string
+	label string
 	ref   config.SecretRef
+}
+
+func connectionSecretLabel(id string, conn config.Connection) string {
+	if name := strings.TrimSpace(conn.Name); name != "" {
+		return name
+	}
+	if p, ok := connection.ProviderByID(conn.Provider); ok {
+		return strings.TrimSuffix(p.Label, " API")
+	}
+	return id
 }
 
 func collectSecretRefs(cfg *config.Config) []namedSecretRef {
@@ -636,12 +648,29 @@ func collectSecretRefs(cfg *config.Config) []namedSecretRef {
 	}
 	sort.Strings(connIDs)
 
+	labelCounts := make(map[string]int, len(connIDs))
+	baseLabels := make(map[string]string, len(connIDs))
+	for _, id := range connIDs {
+		conn := cfg.Connections[id]
+		if !conn.APIKey.IsZero() {
+			base := connectionSecretLabel(id, conn)
+			baseLabels[id] = base
+			labelCounts[base]++
+		}
+	}
+
 	var refs []namedSecretRef
 	for _, id := range connIDs {
 		conn := cfg.Connections[id]
 		if !conn.APIKey.IsZero() {
+			base := baseLabels[id]
+			label := base + " API key"
+			if labelCounts[base] > 1 {
+				label = fmt.Sprintf("%s (%s) API key", base, id)
+			}
 			refs = append(refs, namedSecretRef{
 				field: "connections." + id + ".api_key",
+				label: label,
 				ref:   conn.APIKey,
 			})
 		}
@@ -649,12 +678,14 @@ func collectSecretRefs(cfg *config.Config) []namedSecretRef {
 	if w := cfg.Notifications.Webhook; w != nil && !w.SecretRef.IsZero() {
 		refs = append(refs, namedSecretRef{
 			field: "notifications.webhook.secret_ref",
+			label: "Webhook secret",
 			ref:   w.SecretRef,
 		})
 	}
 	if !cfg.Tools.TavilyAPIKey.IsZero() {
 		refs = append(refs, namedSecretRef{
 			field: "tools.tavily_api_key",
+			label: "Tavily API key",
 			ref:   cfg.Tools.TavilyAPIKey,
 		})
 	}
@@ -691,7 +722,7 @@ func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, reso
 			add(Check{
 				Group:   group,
 				ID:      "secrets." + item.field,
-				Name:    item.field,
+				Name:    item.label,
 				Status:  StatusOK,
 				Message: display + " not checked (--no-resolve)",
 			})
@@ -702,7 +733,7 @@ func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, reso
 				add(Check{
 					Group:   group,
 					ID:      "secrets." + item.field,
-					Name:    item.field,
+					Name:    item.label,
 					Status:  StatusWarning,
 					Message: display + " not checked; press v to check",
 				})
@@ -718,7 +749,7 @@ func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, reso
 			add(Check{
 				Group:    group,
 				ID:       "secrets." + item.field,
-				Name:     item.field,
+				Name:     item.label,
 				Status:   StatusProblem,
 				Message:  fmt.Sprintf("%s failed to resolve: %s", display, detail),
 				NextStep: secretNextStep(item.ref, goos),
@@ -728,7 +759,7 @@ func checkSecrets(ctx context.Context, add func(Check), cfg *config.Config, reso
 		add(Check{
 			Group:   group,
 			ID:      "secrets." + item.field,
-			Name:    item.field,
+			Name:    item.label,
 			Status:  StatusOK,
 			Message: display + " resolves",
 		})
@@ -748,7 +779,7 @@ func secretNextStep(ref config.SecretRef, goos string) string {
 		}
 	}
 	if err != nil {
-		return "Replace it with a valid secret_ref (env://, file://, exec://, or keychain://)."
+		return "Replace it with a valid secret reference (env://, file://, exec://, or keychain://)."
 	}
 	switch kind {
 	case config.SecretRefEnv:
@@ -761,9 +792,9 @@ func secretNextStep(ref config.SecretRef, goos string) string {
 	case config.SecretRefExec:
 		return "Verify the exec:// helper binary exists, is executable, and prints the secret within 5s."
 	case config.SecretRefKeychain:
-		return "Add the generic password item to your macOS Keychain or switch to file:// or env://."
+		return "Add the generic password item to macOS Keychain, or switch to file:// or env://."
 	default:
-		return "Check the secret_ref configuration in config.yaml."
+		return "Check the secret reference in config.yaml."
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 
 	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/connection"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/secrets"
@@ -268,6 +269,130 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
 		s.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
 		assertFrameBounds(t, s.View(), 60, 20)
+	}
+
+	sweepWidths := func(t *testing.T, s *tui.Shell) {
+		t.Helper()
+		for w := 40; w <= 140; w++ {
+			h := 24
+			if w < 60 {
+				h = 18
+			}
+			s.Update(tea.WindowSizeMsg{Width: w, Height: h})
+			assertFrameBounds(t, s.View(), w, h)
+		}
+	}
+
+	modes := []struct {
+		name  string
+		build func(t *testing.T, th tui.Theme) *tui.Shell
+	}{
+		{
+			name: "connection_providers",
+			build: func(t *testing.T, th tui.Theme) *tui.Shell {
+				home, cfgDir := privateTempHome(t)
+				env := map[string]string{"ANTHROPIC_API_KEY": "placeholder-env-token"}
+				return openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(env), Check: stubCheck(true, nil)}, th, 100, 30)
+			},
+		},
+		{
+			name: "connection_edit",
+			build: func(t *testing.T, th tui.Theme) *tui.Shell {
+				home, cfgDir := privateTempHome(t)
+				writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "claude-haiku-4-5")
+				env := map[string]string{"ANTHROPIC_API_KEY": "placeholder-env-token"}
+				return openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(env), Check: stubCheck(false, anthropicModels)}, th, 100, 30)
+			},
+		},
+		{
+			name: "connection_key",
+			build: func(t *testing.T, th tui.Theme) *tui.Shell {
+				home, cfgDir := privateTempHome(t)
+				writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+				s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, th, 100, 30)
+				focusTop(s)
+				sendKey(s, keyDown)
+				sendKey(s, keyEnter)
+				sendKey(s, keyUp)
+				sendKey(s, runeKey("placeholder-pasted-value-0000"))
+				return s
+			},
+		},
+		{
+			name: "connection_repair_parse",
+			build: func(t *testing.T, th tui.Theme) *tui.Shell {
+				home, cfgDir := privateTempHome(t)
+				writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+				if err := os.WriteFile(config.PathIn(cfgDir), []byte("version: 2\nconnections: [\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, th, 100, 30)
+			},
+		},
+		{
+			name: "connection_repair_validation",
+			build: func(t *testing.T, th tui.Theme) *tui.Shell {
+				home, cfgDir := privateTempHome(t)
+				writeRawConfig(t, cfgDir, "version: 2\nconnections:\n  anthropic:\n    provider: anthropic\n    api_key: env://ANTHROPIC_API_KEY\nmodels:\n  primary:\n    connection: anthropic\n    model: claude-sonnet-4-5\n  fast:\n    connection: spare\n    model: anthropic.claude-3-5-sonnet-20241022-v2.0\n")
+				s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "placeholder-env-token"}), Check: stubCheck(false, anthropicModels)}, th, 100, 30)
+				focusTop(s)
+				for range 3 {
+					sendKey(s, keyDown)
+				}
+				sendKey(s, keyEnter)
+				return s
+			},
+		},
+		{
+			name: "connection_model_list",
+			build: func(t *testing.T, th tui.Theme) *tui.Shell {
+				home, cfgDir := privateTempHome(t)
+				writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "claude-haiku-4-5")
+				env := map[string]string{"ANTHROPIC_API_KEY": "placeholder-env-token"}
+				s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(env), Check: stubCheck(false, anthropicModels)}, th, 100, 30)
+				focusTop(s)
+				sendKey(s, keyDown)
+				sendKey(s, keyDown)
+				sendKey(s, keyEnter)
+				sendKey(s, runeKey("sonnet-4"))
+				return s
+			},
+		},
+		{
+			name: "chat_not_connected",
+			build: func(t *testing.T, th tui.Theme) *tui.Shell {
+				st := defaultStatus()
+				st.Model = ""
+				return tui.New(tui.Options{Status: st, StartupBlock: tui.ChatBlock{Kind: tui.ChatNotConnected}, Theme: &th, Width: 100, Height: 30})
+			},
+		},
+		{
+			name: "chat_broken",
+			build: func(t *testing.T, th tui.Theme) *tui.Shell {
+				st := defaultStatus()
+				st.Model = ""
+				s := tui.New(tui.Options{Status: st, StartupBlock: tui.ChatBlock{Kind: tui.ChatBroken, Cause: "API key: ANTHROPIC_API_KEY isn't set in this process; export it or change the connection"}, Theme: &th, Width: 100, Height: 30})
+				s.Chat().AppendUser("what is the uptime of this machine?")
+				s.Chat().ApplyEvent(agent.Event{Kind: agent.EventText, Text: "This machine has been up for 29 days."})
+				return s
+			},
+		},
+	}
+
+	for _, sc := range modes {
+		for _, themeCase := range []struct {
+			name string
+			th   tui.Theme
+		}{
+			{"color", colorTheme(true)},
+			{"plain", plainTheme()},
+		} {
+			t.Run(sc.name+"/"+themeCase.name, func(t *testing.T) {
+				sh := sc.build(t, themeCase.th)
+				defer sh.Close()
+				sweepWidths(t, sh)
+			})
+		}
 	}
 }
 

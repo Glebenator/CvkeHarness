@@ -7,7 +7,8 @@
     ◖ ◗
 
     Not connected
-    Connect a model to start chatting. Setup checks the key before saving.
+    Chat needs a model. Use an API key or a local LM Studio server. Approvals, Jobs and Config
+    work without one.
 
      Connect a model    Edit config.yaml instead
 
@@ -22,9 +23,8 @@
 
 
 
-
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│› Connect a model first                                                                           │
+│› Connect a model to start chatting                                                               │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter Connect a model · e Edit config.yaml · Tab Next tab · F1 Help

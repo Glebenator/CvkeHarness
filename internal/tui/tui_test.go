@@ -90,7 +90,7 @@ func TestHelpModalAndCustomModalLayer(t *testing.T) {
 		t.Fatal("expected help modal open after '?'")
 	}
 	frame := s.View()
-	if !strings.Contains(frame, "Keyboard Shortcuts") {
+	if !strings.Contains(frame, "Keyboard shortcuts") {
 		t.Fatalf("help modal content missing:\n%s", frame)
 	}
 	if !strings.Contains(frame, "[web-01 · STAGING]") || !strings.Contains(frame, "[SANDBOX: SEATBELT]") {

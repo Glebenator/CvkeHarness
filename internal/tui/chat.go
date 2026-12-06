@@ -22,10 +22,10 @@ const emptyStatePrompt = "Type a request and press Enter. Reads run immediately 
 
 const (
 	readyPlaceholder        = "Ask something… (Enter to send, Ctrl+J for newline)"
-	notConnectedPlaceholder = "Connect a model first"
+	notConnectedPlaceholder = "Connect a model to start chatting"
 	brokenPlaceholder       = "Fix the connection to send"
-	notConnectedText        = "Connect a model to start chatting. Setup checks the key before saving."
-	holdText                = "Waits until the save finishes."
+	notConnectedText        = "Chat needs a model. Use an API key or a local LM Studio server. Approvals, Jobs and Config work without one."
+	holdText                = "Waiting for the save to finish."
 )
 
 type ChatBlockKind int
@@ -608,7 +608,7 @@ func (c *ChatView) ensureLines() {
 				lines = append(lines, "   "+c.theme.Body.Render(wl))
 			}
 		case itemNotice, itemError:
-			mark, st := "! ", c.theme.WarnBold
+			mark, st := "▲ ", c.theme.WarnBold
 			if it.kind == itemError {
 				mark, st = "✗ ", c.theme.ErrBold
 			}
@@ -620,7 +620,7 @@ func (c *ChatView) ensureLines() {
 			}
 		case itemApproval:
 			a := it.approval
-			mark, st, body := "! ", c.theme.WarnBold, fmt.Sprintf("Approval (%s): waiting for your approval", a.action)
+			mark, st, body := "▲ ", c.theme.WarnBold, fmt.Sprintf("Approval (%s): waiting for approval", a.action)
 			if a.outcome != "" {
 				body = fmt.Sprintf("Approval (%s): %s", a.action, a.outcome)
 				if a.outcome == "approved once" {

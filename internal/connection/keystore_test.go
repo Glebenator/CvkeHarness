@@ -133,8 +133,9 @@ func TestStoreNewKeyRejectsShortOrSpaced(t *testing.T) {
 			t.Errorf("StoreNewKey(%q) succeeded with ref %q, want error", input, ref)
 			continue
 		}
-		if err.Error() != "That doesn't look like an API key" {
-			t.Errorf("StoreNewKey(%q) error = %q, want %q", input, err.Error(), "That doesn't look like an API key")
+		const wantInvalid = "Can't save the key: it isn't a valid API key. Paste the key again without spaces or line breaks."
+		if err.Error() != wantInvalid {
+			t.Errorf("StoreNewKey(%q) error = %q, want %q", input, err.Error(), wantInvalid)
 		}
 		trimmed := strings.TrimSpace(input)
 		if trimmed != "" && strings.Contains(err.Error(), trimmed) {
@@ -404,8 +405,9 @@ func TestStoreNewKeyRejectsOversizedWithoutOverwritingExisting(t *testing.T) {
 	if err == nil {
 		t.Fatal("StoreNewKey() accepted oversized key, want error")
 	}
-	if err.Error() != "That doesn't look like an API key" {
-		t.Fatalf("StoreNewKey(oversized) error = %q, want %q", err.Error(), "That doesn't look like an API key")
+	const wantInvalid = "Can't save the key: it isn't a valid API key. Paste the key again without spaces or line breaks."
+	if err.Error() != wantInvalid {
+		t.Fatalf("StoreNewKey(oversized) error = %q, want %q", err.Error(), wantInvalid)
 	}
 
 	after, err := os.ReadFile(keyPath)
@@ -463,10 +465,11 @@ func TestStoreNewKeyRejectsReservedAndInvalidOverExisting(t *testing.T) {
 	}
 	for _, tc := range rejected {
 		t.Run(tc.name, func(t *testing.T) {
+			const wantInvalid = "Can't save the key: it isn't a valid API key. Paste the key again without spaces or line breaks."
 			if _, err := storeTestKey(home, "openai", tc.value); err == nil {
 				t.Fatal("StoreNewKey() accepted rejected key, want error")
-			} else if err.Error() != "That doesn't look like an API key" {
-				t.Fatalf("StoreNewKey() error = %q, want %q", err.Error(), "That doesn't look like an API key")
+			} else if err.Error() != wantInvalid {
+				t.Fatalf("StoreNewKey() error = %q, want %q", err.Error(), wantInvalid)
 			}
 			after, err := os.ReadFile(keyPath)
 			if err != nil {

@@ -683,7 +683,7 @@ func TestF1OpensHelpWhileDrafting(t *testing.T) {
 		t.Fatalf("draft or F1 hint missing:\n%s", frame)
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyF1})
-	if !s.HasModal() || !strings.Contains(s.View(), "Keyboard Shortcuts") {
+	if !s.HasModal() || !strings.Contains(s.View(), "Keyboard shortcuts") {
 		t.Fatalf("F1 did not open help while drafting:\n%s", s.View())
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyF1})

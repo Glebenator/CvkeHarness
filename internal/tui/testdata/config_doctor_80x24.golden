@@ -21,4 +21,4 @@
             binaries and other processes' task information are blocked); run
             them as approved Tier B commands
      [OK]   Scheduled service checks: launchctl cannot run under the macOS
-c connection · r refresh · v verify secret helpers · p profile · ↑↓ scroll
+c Connection · r Refresh · v Check helpers · p Profile · ↑↓ Scroll · F1 Help

@@ -200,7 +200,7 @@ func TestKeyFileProblemExpandsHomeAndChecksMode(t *testing.T) {
 	cases := []struct{ raw, goos, want string }{
 		{"~/key", runtime.GOOS, ""},
 		{filepath.Join(home, "key"), runtime.GOOS, ""},
-		{"key", "linux", "Use an absolute path"},
+		{"key", "linux", "Path isn't absolute. Enter an absolute path, or start it with ~/."},
 		{"~/missing", "linux", "No file at this path"},
 		{"~", "linux", "This is a folder"},
 		{"~/key", "windows", ""},
@@ -645,6 +645,13 @@ func TestOldRecheckDroppedAfterNewerSaveAndBackupNoteKept(t *testing.T) {
 	p.Update(connRecheckMsg{gen: p.checkGen, res: connection.CheckResult{State: connection.KeyWorks, Models: []string{"a", "b"}}})
 	if p.result.text != "Key works · 2 models available" || p.result.note != "Backup: ~/config.yaml.bak-2" {
 		t.Fatalf("recheck result = %+v", p.result)
+	}
+	p.result = saveResult{saved: true, tone: connection.ToneWarn, text: "Saved, not checked.", action: "Check again", note: "Backup: ~/config.yaml.bak-2"}
+	p.mode, p.focus = modeEdit, rowAction
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	p.Update(connRecheckMsg{gen: p.checkGen, res: connection.CheckResult{State: connection.KeyWorks, Models: []string{"only-one"}}})
+	if p.result.text != "Key works · 1 model available" || p.result.note != "Backup: ~/config.yaml.bak-2" {
+		t.Fatalf("singular recheck result = %+v", p.result)
 	}
 }
 

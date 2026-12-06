@@ -147,7 +147,7 @@ func (v *ConfigView) Hints() []KeyHint {
 	if v.conn != nil {
 		return v.conn.Hints()
 	}
-	return []KeyHint{{"c", "connection"}, {"r", "refresh"}, {"v", "verify secret helpers"}, {"p", "profile"}, {"↑↓", "scroll"}, {"F1", "help"}}
+	return []KeyHint{{"c", "Connection"}, {"r", "Refresh"}, {"v", "Check helpers"}, {"p", "Profile"}, {"↑↓", "Scroll"}, {"F1", "Help"}}
 }
 
 func (v *ConfigView) configDir() string { return configDirOf(v.opts) }
@@ -256,7 +256,7 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 		v.notice = ""
 		return v, v.RefreshCmd(false)
 	case "v":
-		v.notice = "Verifying secret references (running configured exec:// and keychain:// helpers)…"
+		v.notice = "Checking exec:// and keychain:// secret helpers…"
 		return v, v.RefreshCmd(true)
 	case "c":
 		return v, func() tea.Msg { return OpenConnectionMsg{} }

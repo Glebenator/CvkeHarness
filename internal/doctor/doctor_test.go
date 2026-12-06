@@ -410,3 +410,50 @@ func TestSkipContainerTCPSendsNoConnection(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretRowLabelsKeepCheckIDs(t *testing.T) {
+	home := privateTempHome(t)
+	cfgDir := writeTestConfig(t, home, `version: 2
+connections:
+  a:
+    provider: openai
+    api_key: env://KEY_A
+  b:
+    provider: openai
+    api_key: env://KEY_B
+  c:
+    name: Work Anthropic
+    provider: anthropic
+    api_key: env://KEY_C
+models:
+  primary:
+    connection: a
+    model: gpt-5
+security:
+  version: 2
+  profile: reasonable
+notifications:
+  webhook:
+    url: https://hooks.example.invalid/notify
+    secret_ref: env://KEY_W
+tools:
+  tavily_api_key: env://KEY_T
+`)
+	opts := stubOptions(home, cfgDir)
+	opts.NoResolve = true
+	report := Run(context.Background(), opts)
+
+	want := map[string]string{
+		"secrets.connections.a.api_key":            "OpenAI (a) API key",
+		"secrets.connections.b.api_key":            "OpenAI (b) API key",
+		"secrets.connections.c.api_key":            "Work Anthropic API key",
+		"secrets.notifications.webhook.secret_ref": "Webhook secret",
+		"secrets.tools.tavily_api_key":             "Tavily API key",
+	}
+	for id, wantName := range want {
+		c := findCheck(t, report, id)
+		if c.Name != wantName {
+			t.Errorf("check %s Name = %q, want %q", id, c.Name, wantName)
+		}
+	}
+}

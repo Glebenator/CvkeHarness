@@ -496,7 +496,7 @@ func TestChatStateGoldens(t *testing.T) {
 				frame := ansi.Strip(raw)
 				wants := []string{"Can't connect: API key: ANTHROPIC_API_KEY isn't set in this process", "Fix connection", "29 days", "Fix the connection to send"}
 				if sc.block.Kind == tui.ChatNotConnected {
-					wants = []string{"Not connected", "Connect a model to start chatting. Setup checks the key before saving.", "Connect a model", "Edit config.yaml instead", "Connect a model first", "Enter Connect a model"}
+					wants = []string{"Not connected", "Chat needs a model. Use an API key or a local LM Studio server.", "Connect a model", "Edit config.yaml instead", "Connect a model to start chatting", "Enter Connect a model"}
 				}
 				for _, want := range wants {
 					if !strings.Contains(frame, want) {
@@ -703,7 +703,7 @@ func TestConnectionSaveWarnsWhenNewKeyCannotBeRemoved(t *testing.T) {
 			r.open()
 			pasteKeyAndSave(r.s, 1, newKey)
 			frame := flat(r.frame())
-			for _, want := range []string{"config.yaml changed on disk since this page loaded.", "Not saved. A new key file couldn't be removed from ~/.cvkeharness/keys."} {
+			for _, want := range []string{"config.yaml changed on disk since this page loaded. Not saved.", "Couldn't remove a new key file in ~/.cvkeharness/keys. Remove it by hand."} {
 				if !strings.Contains(frame, want) {
 					t.Fatalf("result lacks %q:\n%s", want, r.frame())
 				}
@@ -910,7 +910,7 @@ func TestTurnsWaitForSaveAndRebuild(t *testing.T) {
 		sendKey(r.s, keyEnter)
 		r.s.Update(tui.SubmitPromptMsg{Prompt: "direct"})
 		frame := r.frame()
-		if r.s.Running() || ran.Load() != 0 || !strings.Contains(frame, "Waits until the save finishes") || !strings.Contains(lineWith(frame, "› "), "hello") {
+		if r.s.Running() || ran.Load() != 0 || !strings.Contains(frame, "Waiting for the save to finish.") || !strings.Contains(lineWith(frame, "› "), "hello") {
 			t.Fatalf("%s: turn admitted (runs %d) or composer text lost:\n%s", stage, ran.Load(), frame)
 		}
 		for range len("hello") {

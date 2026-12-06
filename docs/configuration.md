@@ -7,8 +7,8 @@ The YAML decoder rejects unknown fields. Secret reference fields reject plaintex
 ## File location and permissions
 
 - **Path:** `~/.cvkeharness/config.yaml` (inspect with `cvkeharness config path`).
-- **Linux and macOS permissions:** Your user must own the real `0700` configuration directory and its regular, single-link `0600` config file. Ancestor directories must be owned by your user or root and have neither group nor world write permission.
-- **Windows permissions:** CvkeHarness relies on the Windows profile ACL for config privacy. Owner and ACL validation are unavailable, and Windows supports only `env://` secret resolution.
+- **Linux and macOS permissions:** The current user must own the real `0700` configuration directory and its regular, single-link `0600` config file. Ancestor directories must be owned by the current user or root and have neither group nor world write permission.
+- **Windows permissions:** CvkeHarness relies on the Windows profile ACL for config privacy. Both `env://` and `file://` secret references are supported; `file://` requires a regular, owner-only file readable only by the current user. `exec://` and `keychain://` remain refused on Windows.
 - **Size and schema:** maximum 1 MiB, strict decoder (`KnownFields(true)`), `version: 2`.
 
 ### CLI commands
@@ -59,9 +59,18 @@ Plaintext API keys and tokens in `config.yaml` are always rejected. Resolved sec
 | Scheme | Platforms | Rules and behavior |
 | :--- | :--- | :--- |
 | `env://VAR` | Linux, macOS, Windows | Reads environment variable `VAR`. Automatically scrubbed from every child process (including `exec://` helpers) and rejected in `env_passthrough`. |
-| `file:///abs/path` | Linux, macOS (refused on Windows) | Reads a real, non-symlink, single-hard-link file owned by your user with mode `0600` or `0400` in trusted ancestor directories (max 64 KiB; trailing CR/LF trimmed). On Linux, files inside systemd's `$CREDENTIALS_DIRECTORY` owned by root or by you with mode `0400` or `0440` (or by you with `0600`) are also accepted when it is a unit directory directly under `/run/credentials/` (system manager) or `/run/user/<euid>/credentials/` (user manager). |
+| `file:///abs/path` | Linux, macOS, Windows | On Linux and macOS, reads a real, non-symlink, single-hard-link file owned by the current user with mode `0600` or `0400` in trusted ancestor directories (max 64 KiB; trailing CR/LF trimmed). On Linux, files inside systemd's `$CREDENTIALS_DIRECTORY` owned by root or the current user with mode `0400` or `0440` (or by the current user with `0600`) are also accepted when it is a unit directory directly under `/run/credentials/` or `/run/user/<euid>/credentials/`. On Windows, reads a regular file with an owner-only ACL readable only by the current user. |
 | `exec:///abs/path?arg=...` | Linux, macOS (refused on Windows) | Runs a trusted binary (root-owned system binary or user-owned in trusted directories) with fixed `argv` and no shell. Uses a clean Tier B environment with no `env_passthrough`, scrubbed `env://` vars, 5-second timeout, 64 KiB stdout cap, stderr discarded. Arguments that look like inline credentials are rejected. |
 | `keychain://service/account` | macOS only | Reads a generic password via `/usr/bin/security` (5-second timeout, 64 KiB cap). |
+
+### Pasted keys in the TUI
+
+When a key is pasted on **Config › Connection**, it is never written to `config.yaml`. CvkeHarness writes it to an owner-only file under `~/.cvkeharness/keys/` (mode `0600` on Unix, an owner-only ACL on Windows) and stores a `file://` reference in `config.yaml`. Each paste creates a timestamped file (`<connection-id>-YYYYMMDD-HHMMSS`). When a key is later changed, previous key files under `~/.cvkeharness/keys/` are kept (unused key files are not automatically deleted in this version; remove old files by hand if no longer needed).
+
+### Doctor checks on secret references
+
+- **In the TUI (`4 Config`):** the doctor resolves `env://` and `file://` references by default so missing environment variables or bad file permissions show up immediately. `exec://` and `keychain://` references are reported as `not checked; press v to check`; press `v` to run those helpers too.
+- **In the CLI (`cvkeharness doctor`):** resolves all configured secret references, including `exec://` and `keychain://` helpers. Pass `--no-resolve` to skip all secret resolution.
 
 > **Display safety:** `cvkeharness config show` masks `exec://` arguments as `exec://.../helper [N arguments hidden]`, never prints resolved secret values or lengths, and displays `env://`, `file://`, and `keychain://` references without resolving them.
 
@@ -167,9 +176,9 @@ models:
 
 ## Troubleshooting
 
-- **`inline plaintext secret is not allowed`:** Move the key into an environment variable (`env://VAR`) or a `0600` file (`file:///abs/path`).
+- **`inline plaintext secret is not allowed`:** Paste the key on **Config › Connection** (which stores an owner-only file under `~/.cvkeharness/keys/`), or move the key into an environment variable (`env://VAR`) or an owner-only file (`file:///abs/path`).
 - **`field ... not found in type`:** v2 rejects unknown YAML keys. Remove v1 keys (such as `llm_judge`, `reuse_this_session`, or old nested model blocks) and check the table above.
 - **Permission errors on Unix:** Set the config directory to `0700`, `config.yaml` to `0600`, and ordinary secret files to `0600` or `0400`. Check the ownership and permissions of their ancestor directories.
 - **`unknown YAML field auth_file`:** a `codex` connection has no `auth_file` field; remove it. The login is always read from `$CODEX_HOME/auth.json` or `~/.codex/auth.json`.
 - **`run codex login`:** the Codex CLI login is missing, expired, in API-key mode, or was rejected. Run `codex login` and choose Sign in with ChatGPT (or run `codex` once to let it refresh), then retry. `cvkeharness doctor` shows the login's state.
-- **Inspecting without running helpers:** Run `cvkeharness doctor --no-resolve` to check config structure and file permissions without executing `exec://` or `keychain://` helpers.
+- **Inspecting without running helpers:** In the TUI, **4 Config** checks `env://` and `file://` references by default and waits for `v` before running `exec://` or `keychain://` helpers. From the CLI, run `cvkeharness doctor --no-resolve` to skip all secret resolution.
