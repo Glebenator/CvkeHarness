@@ -86,29 +86,6 @@ func RemoveIn(dir *safefs.Dir, name string) error {
 	return cbErr
 }
 
-func WriteFileIn(dir *safefs.Dir, name string, data []byte) error {
-	path := entryPath(dir, name)
-	if dir == nil {
-		return &os.PathError{Op: "write private file", Path: path, Err: os.ErrInvalid}
-	}
-	if err := checkEntryName(name); err != nil {
-		return &os.PathError{Op: "write private file", Path: path, Err: err}
-	}
-	var cbErr error
-	if err := dir.WithHandle(func(handle uintptr) error {
-		if err := validateParentHandle(windows.Handle(handle), dir.RealPath()); err != nil {
-			cbErr = err
-			return nil
-		}
-		parent := &parentDir{handle: windows.Handle(handle), path: dir.RealPath()}
-		cbErr = writeInParent(parent, name, data)
-		return nil
-	}); err != nil {
-		return &os.PathError{Op: "write private file", Path: path, Err: err}
-	}
-	return cbErr
-}
-
 func CreateFileIn(dir *safefs.Dir, name string, data []byte) error {
 	path := entryPath(dir, name)
 	if dir == nil {
@@ -241,6 +218,11 @@ func ownerOnlyDescriptor(owner *windows.SID) (*windows.SECURITY_DESCRIPTOR, erro
 	return windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;FA;;;" + sid + ")")
 }
 
+func ownerOnlyDirDescriptor(owner *windows.SID) (*windows.SECURITY_DESCRIPTOR, error) {
+	sid := owner.String()
+	return windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;" + sid + ")")
+}
+
 func validateHandle(handle windows.Handle, owner *windows.SID, path string, created bool) (*os.File, error) {
 	if err := checkPrivateHandle(handle, owner); err != nil {
 		err = &os.PathError{Op: "validate private file", Path: path, Err: err}
@@ -304,19 +286,12 @@ type parentDir struct {
 	path   string
 }
 
-type fileRenameInformation struct {
-	ReplaceIfExists uint32
-	RootDirectory   windows.Handle
-	FileNameLength  uint32
-	FileName        [1]uint16
-}
-
 func mkdirAt(dir windows.Handle, name, path string) error {
 	owner, err := currentOwner()
 	if err != nil {
 		return &os.PathError{Op: "mkdir", Path: path, Err: err}
 	}
-	sd, err := ownerOnlyDescriptor(owner)
+	sd, err := ownerOnlyDirDescriptor(owner)
 	if err != nil {
 		return &os.PathError{Op: "mkdir", Path: path, Err: err}
 	}
@@ -357,65 +332,14 @@ func validateParentHandle(handle windows.Handle, dir string) error {
 	return nil
 }
 
-func openParent(dir string) (*parentDir, error) {
-	name, err := windows.UTF16PtrFromString(dir)
-	if err != nil {
-		return nil, err
-	}
-	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES|windows.FILE_TRAVERSE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open private directory", Path: dir, Err: err}
-	}
-	if err := validateParentHandle(handle, dir); err != nil {
-		windows.CloseHandle(handle)
-		return nil, err
-	}
-	return &parentDir{handle: handle, path: dir}, nil
-}
-
 func (p *parentDir) create(name string) (*os.File, error) {
 	return createAt(p.handle, name, filepath.Join(p.path, name))
-}
-
-func (p *parentDir) publish(file *os.File, temp, base string) error {
-	err := p.rename(file, temp, base)
-	if err != nil {
-		err = errors.Join(err, deleteHandle(windows.Handle(file.Fd()), filepath.Join(p.path, temp)))
-	}
-	return errors.Join(err, file.Close())
 }
 
 func (p *parentDir) discard(file *os.File, temp string) error {
 	return errors.Join(deleteHandle(windows.Handle(file.Fd()), filepath.Join(p.path, temp)), file.Close())
 }
 
-func (p *parentDir) rename(file *os.File, from, to string) error {
-	name, err := windows.UTF16FromString(to)
-	if err != nil {
-		return err
-	}
-	name = name[:len(name)-1]
-	offset := unsafe.Offsetof(fileRenameInformation{}.FileName)
-	size := unsafe.Sizeof(fileRenameInformation{}) + uintptr(len(name))*2
-	buf := make([]byte, size)
-	info := (*fileRenameInformation)(unsafe.Pointer(&buf[0]))
-	info.ReplaceIfExists = 1
-	info.RootDirectory = p.handle
-	info.FileNameLength = uint32(len(name) * 2)
-	copy(unsafe.Slice((*uint16)(unsafe.Pointer(&buf[offset])), len(name)), name)
-	var iosb windows.IO_STATUS_BLOCK
-	if err := windows.NtSetInformationFile(windows.Handle(file.Fd()), &iosb, &buf[0], uint32(size), windows.FileRenameInformation); err != nil {
-		return &os.LinkError{Op: "rename", Old: filepath.Join(p.path, from), New: filepath.Join(p.path, to), Err: err}
-	}
-	return nil
-}
-
 func (p *parentDir) remove(name string) error {
 	return removeAt(p.handle, name, filepath.Join(p.path, name))
-}
-
-func (p *parentDir) close() error {
-	return windows.CloseHandle(p.handle)
 }

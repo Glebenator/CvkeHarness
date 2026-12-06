@@ -3,8 +3,6 @@
 package privfile
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,46 +20,6 @@ const (
 )
 
 var ErrExtendedACL = errors.New("expected a private file without an extended ACL")
-
-func WriteFile(path string, data []byte) error {
-	dir, base := filepath.Split(path)
-	if base == "" || base == "." || base == ".." {
-		return &os.PathError{Op: "write private file", Path: path, Err: errors.New("path must name a file")}
-	}
-	if err := checkFileName(base); err != nil {
-		return &os.PathError{Op: "write private file", Path: path, Err: err}
-	}
-	dir = filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	parent, err := openParent(dir)
-	if err != nil {
-		return err
-	}
-	defer parent.close()
-	return writeInParent(parent, base, data)
-}
-
-func writeInParent(parent *parentDir, base string, data []byte) error {
-	var suffix [16]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return err
-	}
-	temp := base + "." + hex.EncodeToString(suffix[:])
-	file, err := parent.create(temp)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(data)
-	if err == nil {
-		err = file.Sync()
-	}
-	if err != nil {
-		return errors.Join(err, parent.discard(file, temp))
-	}
-	return parent.publish(file, temp, base)
-}
 
 func createInParent(parent *parentDir, name string, data []byte) error {
 	file, err := parent.create(name)

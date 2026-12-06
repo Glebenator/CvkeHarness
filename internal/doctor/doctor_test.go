@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/glebenator/cvkeharness/config"
-	"github.com/glebenator/cvkeharness/internal/privfile"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 )
 
@@ -150,7 +149,7 @@ func TestDoctorSkipHelpersResolvesEnv(t *testing.T) {
 	home := privateTempHome(t)
 	keyPath := filepath.Join(home, config.DirName, "keys", "fileconn")
 	const fileSecret = "file-secret-value-0123456789"
-	if err := privfile.WriteFile(keyPath, []byte(fileSecret+"\n")); err != nil {
+	if _, err := config.CreatePrivateFileIn(home, []string{config.DirName, "keys"}, "fileconn", []byte(fileSecret+"\n")); err != nil {
 		t.Fatal(err)
 	}
 	fileSlash := filepath.ToSlash(keyPath)
@@ -304,7 +303,7 @@ notifications:
 		home := privateTempHome(t)
 		keyPath := filepath.Join(home, config.DirName, "keys", "webhook")
 		const secretVal = "webhook-file-secret-0123456789"
-		if err := privfile.WriteFile(keyPath, []byte(secretVal+"\n")); err != nil {
+		if _, err := config.CreatePrivateFileIn(home, []string{config.DirName, "keys"}, "webhook", []byte(secretVal+"\n")); err != nil {
 			t.Fatal(err)
 		}
 		fileSlash := filepath.ToSlash(keyPath)

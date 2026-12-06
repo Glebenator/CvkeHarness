@@ -13,9 +13,7 @@ import (
 
 func TestOpenRejectsDarwinACL(t *testing.T) {
 	path := filepath.Join(privateDir(t), "a")
-	if err := WriteFile(path, []byte("k1234567")); err != nil {
-		t.Fatal(err)
-	}
+	writePrivate(t, path, "k1234567")
 	if out, err := exec.Command("/bin/chmod", "+a", "everyone allow read", path).CombinedOutput(); err != nil {
 		t.Fatalf("add test ACL: %v: %s", err, out)
 	}

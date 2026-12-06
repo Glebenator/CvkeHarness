@@ -270,7 +270,18 @@ func TestResolveFileWindowsOwnerOnly(t *testing.T) {
 	dir := t.TempDir()
 	const secretVal = "windows-owner-only-secret-abc123"
 	path := filepath.Join(dir, "keys", "a")
-	if err := privfile.WriteFile(path, []byte(secretVal+"\r\n")); err != nil {
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := privfile.Open(path, privfile.CreateNew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(secretVal + "\r\n")); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
 	ref, err := formatFileRef(path)

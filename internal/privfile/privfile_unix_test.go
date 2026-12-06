@@ -28,30 +28,6 @@ func TestOpenCreateNewRemovesRejectedFile(t *testing.T) {
 	assertOnlyEntries(t, dir)
 }
 
-func TestWriteFileRemovesRejectedTemp(t *testing.T) {
-	dir := privateDir(t)
-	withUmask(t, 0o277)
-	err := WriteFile(filepath.Join(dir, "a"), []byte("k1234567"))
-	if err == nil || !strings.Contains(err.Error(), "validate private file") {
-		t.Fatalf("WriteFile error = %v, want temp file validation failure", err)
-	}
-	assertOnlyEntries(t, dir)
-}
-
-func TestWriteFileRefusesLooseParent(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "keys")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteFile(filepath.Join(dir, "a"), []byte("k1234567")); err == nil {
-		t.Fatal("WriteFile accepted a parent directory with mode 0755")
-	}
-	assertOnlyEntries(t, dir)
-}
-
 func TestOpenExclWithoutCreateKeepsExistingFile(t *testing.T) {
 	path := filepath.Join(privateDir(t), "a")
 	if err := os.WriteFile(path, []byte("k1234567"), 0o644); err != nil {
@@ -133,7 +109,7 @@ func TestCreateInRemovesRejectedFile(t *testing.T) {
 	assertOnlyEntries(t, dir)
 }
 
-func TestWriteFileInFollowsRenamedDirHandle(t *testing.T) {
+func TestCreateFileInFollowsRenamedDirHandle(t *testing.T) {
 	base := privateDir(t)
 	orig := filepath.Join(base, "orig")
 	if err := os.Mkdir(orig, 0o700); err != nil {
@@ -150,8 +126,8 @@ func TestWriteFileInFollowsRenamedDirHandle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := WriteFileIn(d, "key", []byte("sk-123456")); err != nil {
-		t.Fatalf("WriteFileIn() after rename error = %v", err)
+	if err := CreateFileIn(d, "key", []byte("sk-123456")); err != nil {
+		t.Fatalf("CreateFileIn() after rename error = %v", err)
 	}
 	assertOnlyEntries(t, orig)
 	assertOnlyEntries(t, moved, "key")
@@ -161,7 +137,7 @@ func TestWriteFileInFollowsRenamedDirHandle(t *testing.T) {
 	}
 }
 
-func TestWriteFileInRefusesLooseParentAndRemovesRejectedTemp(t *testing.T) {
+func TestCreateFileInRefusesLooseParentAndRemovesRejectedFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "keys")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -172,8 +148,8 @@ func TestWriteFileInRefusesLooseParentAndRemovesRejectedTemp(t *testing.T) {
 	d := openSafeDir(t, dir)
 	defer d.Close()
 
-	if err := WriteFileIn(d, "a", []byte("k1234567")); err == nil || !strings.Contains(err.Error(), "validate private directory") {
-		t.Fatalf("WriteFileIn(0755) error = %v, want validate private directory failure", err)
+	if err := CreateFileIn(d, "a", []byte("k1234567")); err == nil || !strings.Contains(err.Error(), "validate private directory") {
+		t.Fatalf("CreateFileIn(0755) error = %v, want validate private directory failure", err)
 	}
 	assertOnlyEntries(t, dir)
 
@@ -181,8 +157,8 @@ func TestWriteFileInRefusesLooseParentAndRemovesRejectedTemp(t *testing.T) {
 		t.Fatal(err)
 	}
 	withUmask(t, 0o277)
-	if err := WriteFileIn(d, "a", []byte("k1234567")); err == nil || !strings.Contains(err.Error(), "validate private file") {
-		t.Fatalf("WriteFileIn(umask 0277) error = %v, want validate private file failure", err)
+	if err := CreateFileIn(d, "a", []byte("k1234567")); err == nil || !strings.Contains(err.Error(), "validate private file") {
+		t.Fatalf("CreateFileIn(umask 0277) error = %v, want validate private file failure", err)
 	}
 	assertOnlyEntries(t, dir)
 }

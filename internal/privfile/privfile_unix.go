@@ -55,29 +55,6 @@ func RemoveIn(dir *safefs.Dir, name string) error {
 	return cbErr
 }
 
-func WriteFileIn(dir *safefs.Dir, name string, data []byte) error {
-	path := entryPath(dir, name)
-	if dir == nil {
-		return &os.PathError{Op: "write private file", Path: path, Err: os.ErrInvalid}
-	}
-	if err := checkEntryName(name); err != nil {
-		return &os.PathError{Op: "write private file", Path: path, Err: err}
-	}
-	var cbErr error
-	if err := dir.WithHandle(func(fd uintptr) error {
-		if err := validateParentFD(int(fd), dir.RealPath()); err != nil {
-			cbErr = err
-			return nil
-		}
-		parent := &parentDir{fd: int(fd), path: dir.RealPath()}
-		cbErr = writeInParent(parent, name, data)
-		return nil
-	}); err != nil {
-		return &os.PathError{Op: "write private file", Path: path, Err: err}
-	}
-	return cbErr
-}
-
 func CreateFileIn(dir *safefs.Dir, name string, data []byte) error {
 	path := entryPath(dir, name)
 	if dir == nil {
@@ -206,33 +183,8 @@ func validateParentFD(fd int, dir string) error {
 	return nil
 }
 
-func openParent(dir string) (*parentDir, error) {
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open private directory", Path: dir, Err: err}
-	}
-	if err := validateParentFD(fd, dir); err != nil {
-		unix.Close(fd)
-		return nil, err
-	}
-	return &parentDir{fd: fd, path: dir}, nil
-}
-
 func (p *parentDir) create(name string) (*os.File, error) {
 	return openAt(p.fd, name, filepath.Join(p.path, name), CreateNew)
-}
-
-func (p *parentDir) publish(file *os.File, temp, base string) error {
-	err := file.Close()
-	if err == nil {
-		if err = unix.Renameat(p.fd, temp, p.fd, base); err != nil {
-			err = &os.LinkError{Op: "rename", Old: filepath.Join(p.path, temp), New: filepath.Join(p.path, base), Err: err}
-		}
-	}
-	if err != nil {
-		err = errors.Join(err, unlinkAt(p.fd, temp, filepath.Join(p.path, temp)))
-	}
-	return err
 }
 
 func (p *parentDir) discard(file *os.File, temp string) error {
@@ -241,8 +193,4 @@ func (p *parentDir) discard(file *os.File, temp string) error {
 
 func (p *parentDir) remove(name string) error {
 	return unlinkAt(p.fd, name, filepath.Join(p.path, name))
-}
-
-func (p *parentDir) close() error {
-	return unix.Close(p.fd)
 }
