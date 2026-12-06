@@ -340,38 +340,39 @@ func TestCodexConnectionReadOnly(t *testing.T) {
 }
 
 func TestEnterCommitsTypedModelUnlessMovedOrExact(t *testing.T) {
-	home, cfgDir := privateTempHome(t)
-	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
-	env := lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"})
-	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: env, Check: stubCheck(false, []string{"demo-1-preview", "demo-2", "other-model"})}, plainTheme(), 100, 30)
-	pick := func(keys ...tea.KeyMsg) string {
-		t.Helper()
-		focusTop(s)
-		sendKey(s, keyDown)
-		sendKey(s, keyDown)
-		sendKey(s, keyEnter)
-		for _, k := range keys {
-			sendKey(s, k)
-		}
-		sendKey(s, keyEnter)
-		return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lineWith(frameOf(s), "Primary model")), "> "))
-	}
 	for _, c := range []struct {
 		name string
 		keys []tea.KeyMsg
 		want string
 	}{
-		{"prefix of a listed ID", []tea.KeyMsg{runeKey("demo-1")}, "Primary model     demo-1"},
-		{"moved down", []tea.KeyMsg{runeKey("demo"), keyDown}, "Primary model     demo-2"},
-		{"exact ID", []tea.KeyMsg{runeKey("demo-1-preview")}, "Primary model     demo-1-preview"},
-		{"moved down and back up", []tea.KeyMsg{runeKey("demo"), keyDown, keyUp}, "Primary model     demo-1-preview"},
-		{"typed after moving", []tea.KeyMsg{keyDown, runeKey("demo-")}, "Primary model     demo-"},
-		{"moved with an empty filter", []tea.KeyMsg{keyDown}, "Primary model     demo-2"},
-		{"no movement and no text", nil, "Primary model     demo-2"},
+		{"prefix of a listed ID", []tea.KeyMsg{runeKey("demo-1")}, "demo-1"},
+		{"up clamped on the only match", []tea.KeyMsg{runeKey("demo-1"), keyUp}, "demo-1"},
+		{"down clamped on the only match", []tea.KeyMsg{runeKey("demo-1"), keyDown}, "demo-1"},
+		{"moved down", []tea.KeyMsg{runeKey("demo"), keyDown}, "demo-2"},
+		{"exact ID", []tea.KeyMsg{runeKey("demo-1-preview")}, "demo-1-preview"},
+		{"moved down and back up", []tea.KeyMsg{runeKey("demo"), keyDown, keyUp}, "demo-1-preview"},
+		{"typed after moving", []tea.KeyMsg{keyDown, runeKey("demo-")}, "demo-"},
+		{"moved with an empty filter", []tea.KeyMsg{keyDown}, "demo-1-preview"},
+		{"no movement and no text", nil, "claude-sonnet-4-20250514"},
 	} {
-		if got := pick(c.keys...); got != c.want {
-			t.Fatalf("%s: Primary row = %q, want %q\n%s", c.name, got, c.want, frameOf(s))
-		}
+		t.Run(c.name, func(t *testing.T) {
+			home, cfgDir := privateTempHome(t)
+			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+			env := lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"})
+			s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: env, Check: stubCheck(false, []string{"demo-1-preview", "demo-2", "other-model"})}, plainTheme(), 100, 30)
+			focusTop(s)
+			sendKey(s, keyDown)
+			sendKey(s, keyDown)
+			sendKey(s, keyEnter)
+			for _, k := range c.keys {
+				sendKey(s, k)
+			}
+			sendKey(s, keyEnter)
+			got := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lineWith(frameOf(s), "Primary model")), "> "))
+			if want := "Primary model     " + c.want; got != want {
+				t.Fatalf("Primary row = %q, want %q\n%s", got, want, frameOf(s))
+			}
+		})
 	}
 }
 
@@ -393,7 +394,8 @@ func TestRepairBannerMapsRealValidatorMessages(t *testing.T) {
 		{"lab@home without a key", "version: 2\nconnections:\n  lab@home:\n    provider: anthropic\nmodels:\n  primary:\n    connection: lab@home\n    model: claude-sonnet-4-5\n", "API key: set a secret_ref for this connection"},
 		{"dotted ID with a bad base URL", "version: 2\nconnections:\n  lab.home:\n    provider: openai\n    base_url: ftp://x\n    api_key: env://OPENAI_API_KEY\nmodels:\n  primary:\n    connection: lab.home\n    model: gpt-4o\n", "Base URL: must be an http or https URL with a host and no embedded credentials"},
 		{"unknown leading path", base + "taint:\n  untrusted_roots:\n    - relative/dir\n", "Config file: must contain absolute filesystem paths"},
-		{"unknown embedded path", base + "security:\n  version: 2\n  profile: reasonable\n  overrides:\n    filesystem.delete: maybe\n", "Security profile: security setting Config file: must be allow, ask, or deny"},
+		{"unknown embedded path", base + "security:\n  version: 2\n  profile: reasonable\n  overrides:\n    filesystem.delete: maybe\n", "Security profile: security setting Delete files: must be allow, ask, or deny"},
+		{"quote inside the ID", "version: 2\nconnections:\n  'lab\"home':\n    provider: anthropic\nmodels:\n  primary:\n    connection: 'lab\"home'\n    model: claude-sonnet-4-5\n", "API key: set a secret_ref for this connection"},
 	} {
 		for name, th := range map[string]tui.Theme{"color": colorTheme(true), "plain": plainTheme()} {
 			t.Run(c.name+"/"+name, func(t *testing.T) {
@@ -406,7 +408,7 @@ func TestRepairBannerMapsRealValidatorMessages(t *testing.T) {
 				if !strings.Contains(frame, c.want) {
 					t.Fatalf("banner lacks %q:\n%s", c.want, frame)
 				}
-				for _, bad := range []string{"connections.", "Connection@", "@home", "lab.home", "api_key", "base_url", "taint.", "filesystem.delete", "REDACTED"} {
+				for _, bad := range []string{"connections.", "Connection@", "Connection\"", "@home", "\"home", "lab.home", "api_key", "base_url", "taint.", "filesystem.delete", "Config file: set", "REDACTED"} {
 					if strings.Contains(frame, bad) {
 						t.Fatalf("banner shows %q:\n%s", bad, frame)
 					}

@@ -5,6 +5,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"gopkg.in/yaml.v3"
 
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/connection"
@@ -159,15 +161,22 @@ func TestProblemTextNeverShowsFieldPaths(t *testing.T) {
 		"connections.a.b.base_url: must be an http or https URL with a host and no embedded credentials":    "Base URL: must be an http or https URL",
 		"connections.lab@home.name: too long":                                                               "Connection: too long",
 		"taint.untrusted_roots must contain absolute filesystem paths":                                      "Config file: must contain absolute filesystem paths",
-		"security: security setting filesystem.delete: must be allow, ask, or deny":                         "Security profile: security setting Config file",
+		"security: security setting filesystem.delete: must be allow, ask, or deny":                         "Security profile: security setting Delete files: must be allow, ask, or deny",
+		"security: security list services.allow: blank entry":                                               "Security profile: security list Allowed units: blank entry",
+		"security: unknown security setting \"nope.unknown\"":                                               "Security profile: unknown security setting \"Config file\"",
 		"set widgets.frobnicate.level before saving":                                                        "Config file: set Config file before saving",
+		"connections.lab\"home.api_key: set a secret_ref for this connection":                               "API key: set a secret_ref for this connection",
+		"connections.lab\"home.base_url is invalid: must be an http or https URL":                           "Base URL is invalid: must be an http or https URL",
+		"connections.a\"b\".provider: unsupported provider \"x\"":                                           "Provider: unsupported provider",
+		"Fast model setting x.foo is unknown":                                                               "Config file: Fast model setting Config file is unknown",
+		"see e.g. the docs":                                                                                 "see e.g. the docs",
 	}
 	for raw, want := range cases {
 		got := problemText(raw)
 		if !strings.Contains(got, want) {
 			t.Errorf("problemText(%q) = %q, want it to contain %q", raw, got, want)
 		}
-		for _, bad := range []string{"connections.", "models.", "tools.", "target.", "widgets.", "taint.", "filesystem.", "@home", "api_key", "REDACTED"} {
+		for _, bad := range []string{"connections.", "models.", "tools.", "target.", "widgets.", "taint.", "filesystem.", "services.", "@home", "\"home", "x.foo", "api_key", "REDACTED"} {
 			if strings.Contains(got, bad) {
 				t.Errorf("problemText(%q) = %q shows %q", raw, got, bad)
 			}
@@ -188,8 +197,8 @@ func TestKeyFileProblemExpandsHomeAndChecksMode(t *testing.T) {
 	}
 	write("key", 0o600)
 	cases := []struct{ raw, goos, want string }{
-		{"~/key", "linux", ""},
-		{filepath.Join(home, "key"), "linux", ""},
+		{"~/key", runtime.GOOS, ""},
+		{filepath.Join(home, "key"), runtime.GOOS, ""},
 		{"key", "linux", "Use an absolute path"},
 		{"~/missing", "linux", "No file at this path"},
 		{"~", "linux", "This is a folder"},
@@ -410,7 +419,9 @@ func TestFastListOffersEveryConfiguredConnection(t *testing.T) {
 			t.Fatalf("Fast list for a typed ID = %q, want %q", got, want)
 		}
 	}
-	p.Update(tea.KeyMsg{Type: tea.KeyDown})
+	for range slices.IndexFunc(p.filtered(), func(e listEntry) bool { return e.label == "OpenRouter · qwen-coder" }) {
+		p.Update(tea.KeyMsg{Type: tea.KeyDown})
+	}
 	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if p.draft.fast != "qwen-coder" || p.draft.fastConn != "openrouter" {
 		t.Fatalf("picked fast = %q on %q, want qwen-coder on openrouter", p.draft.fast, p.draft.fastConn)
@@ -712,5 +723,111 @@ func TestProblemConnIDReadsOnlyTheLeadingFieldPath(t *testing.T) {
 		if got != want || ok != (want != "") {
 			t.Errorf("problemConnID(%q) = %q, %v; want %q", raw, got, ok, want)
 		}
+	}
+}
+
+func TestModelIDContainingKeyIsRefused(t *testing.T) {
+	const key = "mylab-gateway-key-77"
+	for name, th := range map[string]Theme{"color": NewTheme(false, nil), "plain": NewTheme(true, nil)} {
+		for _, row := range []editRow{rowPrimary, rowFast} {
+			t.Run(fmt.Sprintf("%s/%d", name, row), func(t *testing.T) {
+				p := loadedTestPageWith(t, th, &config.Config{
+					Version: config.SchemaVersion,
+					Connections: map[string]config.Connection{
+						"openai": {Provider: "openai", APIKey: "env://OPENAI_API_KEY"},
+						"spare":  {Provider: "lmstudio"},
+					},
+					Models: config.ModelsConfig{Primary: config.ModelBinding{Connection: "openai", Model: "gpt-4o"}},
+				})
+				p.mode, p.focus = modeEdit, rowKey
+				p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				p.keySel = 0
+				p.setKeyMode(keyPaste)
+				p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+				p.Update(tea.KeyMsg{Type: tea.KeyEsc})
+				before := p.draft
+				p.focus = row
+				p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("model-" + key)})
+				for _, e := range p.filtered() {
+					if e.typed && strings.Contains(e.model, key) {
+						t.Fatalf("the list offers a typed entry holding the key: %q", e.label)
+					}
+				}
+				for _, k := range []tea.KeyMsg{{Type: tea.KeyEnter}, {Type: tea.KeyRunes, Runes: []rune("model-" + key)}, {Type: tea.KeyDown}, {Type: tea.KeyEnter}} {
+					p.Update(k)
+					if frame := ansi.Strip(p.View(100, 30)); strings.Contains(frame, key) {
+						t.Fatalf("the page shows the key:\n%s", frame)
+					}
+				}
+				if p.draft.primary != before.primary || p.draft.fast != before.fast || p.draft.fastConn != before.fastConn {
+					t.Fatalf("a model ID holding the key was committed: primary %q fast %q", p.draft.primary, p.draft.fast)
+				}
+				if p.errNote == "" {
+					t.Fatal("no refusal was shown")
+				}
+				cfg, _ := p.buildConfig()
+				raw, err := yaml.Marshal(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(raw), key) {
+					t.Fatalf("buildConfig holds the key:\n%s", raw)
+				}
+			})
+		}
+	}
+}
+
+func TestFastReopenKeepsUnsavedBinding(t *testing.T) {
+	p := loadedTestPageWith(t, NewTheme(true, nil), &config.Config{
+		Version: config.SchemaVersion,
+		Connections: map[string]config.Connection{
+			"anthropic": {Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"},
+			"spare":     {Provider: "lmstudio", BaseURL: "http://localhost:1234/v1"},
+		},
+		Models: config.ModelsConfig{Primary: config.ModelBinding{Connection: "anthropic", Model: "claude-sonnet-4-20250514"}},
+	})
+	reopen := func() {
+		p.focus = rowFast
+		p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	reopen()
+	p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("nova")})
+	idx := slices.IndexFunc(p.filtered(), func(e listEntry) bool { return e.label == "LM Studio · nova" })
+	switch {
+	case idx < 0:
+		t.Fatalf("Fast list lacks the spare connection entry: %v", p.filtered())
+	case idx == 0:
+		p.Update(tea.KeyMsg{Type: tea.KeyDown})
+		p.Update(tea.KeyMsg{Type: tea.KeyUp})
+	default:
+		for range idx {
+			p.Update(tea.KeyMsg{Type: tea.KeyDown})
+		}
+	}
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if p.draft.fast != "nova" || p.draft.fastConn != "spare" {
+		t.Fatalf("picked fast = %q on %q, want nova on spare", p.draft.fast, p.draft.fastConn)
+	}
+	reopen()
+	if entries := p.filtered(); p.listSel >= len(entries) || entries[p.listSel].label != "LM Studio · nova" {
+		t.Fatalf("reopened Fast list highlights row %d of %v, want the unsaved binding", p.listSel, entries)
+	}
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if p.draft.fast != "nova" || p.draft.fastConn != "spare" {
+		t.Fatalf("reopen and Enter changed fast to %q on %q", p.draft.fast, p.draft.fastConn)
+	}
+
+	reopen()
+	p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("gpt-typed")})
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if p.draft.fast != "gpt-typed" || p.draft.fastConn != "" {
+		t.Fatalf("typed fast = %q on %q", p.draft.fast, p.draft.fastConn)
+	}
+	reopen()
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if p.draft.fast != "gpt-typed" || p.draft.fastConn != "" {
+		t.Fatalf("reopen and Enter changed the typed fast model to %q on %q", p.draft.fast, p.draft.fastConn)
 	}
 }

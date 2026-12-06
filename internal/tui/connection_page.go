@@ -927,7 +927,7 @@ func (p *ConnectionPage) otherEntries() []listEntry {
 	for _, id := range p.otherConnIDs() {
 		label := p.connLabel(id)
 		var known []string
-		for _, b := range []config.ModelBinding{p.cfg.Models.Primary, p.cfg.Models.Fast} {
+		for _, b := range []config.ModelBinding{p.cfg.Models.Primary, p.cfg.Models.Fast, {Connection: p.draft.fastConn, Model: p.draft.fast}} {
 			if m := strings.TrimSpace(b.Model); b.Connection == id && m != "" && !slices.Contains(known, m) {
 				known = append(known, m)
 			}
@@ -943,18 +943,35 @@ func (p *ConnectionPage) otherEntries() []listEntry {
 	return out
 }
 
+func (p *ConnectionPage) listedModels() []string {
+	if p.modelsSt == modelsReady {
+		return p.models
+	}
+	return nil
+}
+
 func (p *ConnectionPage) filtered() []listEntry {
 	var all []listEntry
-	f := strings.ToLower(strings.TrimSpace(p.filter))
-	if p.listRow == rowFast && f == "" {
+	typed := strings.TrimSpace(p.filter)
+	f := strings.ToLower(typed)
+	fast := p.listRow == rowFast
+	if fast && f == "" {
 		all = append(all, listEntry{label: "Same as primary model"})
 	}
-	if p.modelsSt == modelsReady {
-		for _, m := range p.models {
-			all = append(all, listEntry{label: SafeLine(m), model: m})
+	models, current := p.listedModels(), p.draft.primary
+	if fast {
+		current = ""
+		if p.draft.fastConn == "" {
+			current = p.draft.fast
 		}
 	}
-	if p.listRow == rowFast {
+	if current != "" && !slices.Contains(models, current) {
+		all = append(all, listEntry{label: SafeLine(current), model: current})
+	}
+	for _, m := range models {
+		all = append(all, listEntry{label: SafeLine(m), model: m})
+	}
+	if fast {
 		all = append(all, p.otherEntries()...)
 	}
 	if f == "" {
@@ -966,16 +983,19 @@ func (p *ConnectionPage) filtered() []listEntry {
 			out = append(out, e)
 		}
 	}
+	if fast && !p.secretModel(typed) && !slices.ContainsFunc(out, func(e listEntry) bool { return e.conn == "" && e.model == typed }) {
+		out = append([]listEntry{{label: SafeLine(typed), model: typed, typed: true}}, out...)
+	}
 	return out
 }
 
 func (p *ConnectionPage) keyList(k tea.KeyMsg, ks string) {
 	entries := p.filtered()
 	switch ks {
-	case "up":
-		p.listSel, p.listMoved = clampIdx(p.listSel-1, len(entries)), true
-	case "down":
-		p.listSel, p.listMoved = clampIdx(p.listSel+1, len(entries)), true
+	case "up", "down":
+		if next := clampIdx(p.listSel+map[string]int{"up": -1, "down": 1}[ks], len(entries)); next != p.listSel {
+			p.listSel, p.listMoved = next, true
+		}
 	case "enter":
 		p.pick(entries)
 	default:
@@ -1022,36 +1042,32 @@ func (p *ConnectionPage) pick(entries []listEntry) {
 }
 
 func (p *ConnectionPage) secretModel(m string) bool {
-	if m == "" {
-		return false
-	}
-	if n := len(p.draft.pasted); n > 0 && bytes.Equal([]byte(m), p.draft.pasted) {
-		return true
-	}
-	for _, k := range p.pendingKeys {
-		if k != "" && m == k {
-			return true
-		}
-	}
-	return false
+	_, found := p.maskRaw(m)
+	return found
 }
 
-func (p *ConnectionPage) maskKeys(s string) string {
+func (p *ConnectionPage) maskRaw(s string) (string, bool) {
+	found := false
 	if key := p.draft.pasted; len(key) > 0 {
 		var out []byte
 		rest := []byte(s)
 		for i := bytes.Index(rest, key); i >= 0; i = bytes.Index(rest, key) {
 			out = append(append(out, rest[:i]...), strings.Repeat("•", utf8.RuneCount(key))...)
-			rest = rest[i+len(key):]
+			rest, found = rest[i+len(key):], true
 		}
 		s = string(append(out, rest...))
 	}
 	for _, k := range p.pendingKeys {
-		if k != "" {
-			s = strings.ReplaceAll(s, k, strings.Repeat("•", utf8.RuneCountInString(k)))
+		if k != "" && strings.Contains(s, k) {
+			s, found = strings.ReplaceAll(s, k, strings.Repeat("•", utf8.RuneCountInString(k))), true
 		}
 	}
-	return SafeLine(s)
+	return s, found
+}
+
+func (p *ConnectionPage) maskKeys(s string) string {
+	masked, _ := p.maskRaw(s)
+	return SafeLine(masked)
 }
 
 func (p *ConnectionPage) keyOptions() []keyMode {
@@ -1151,9 +1167,10 @@ var (
 	leadingPathRe = regexp.MustCompile(`^(?:([a-z_]+(?:\.` + pathSeg + `)+)(:\s*|\s+|$)|(` + configRoots + `)(:\s*))`)
 	connPathRe    = regexp.MustCompile(`\bconnections\.(?:"(?:[^"\\]|\\.)*"(?:\.[a-z_]+)?|[^\s:"]+)`)
 	pathTokenRe   = regexp.MustCompile(`[A-Za-z0-9_.~/@\\-]+`)
-	dottedPathRe  = regexp.MustCompile(`^[a-z][a-z0-9_]+(?:\.[a-z][a-z0-9_]+)+$`)
+	dottedPathRe  = regexp.MustCompile(`^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$`)
 	connFields    = []string{"api_key", "base_url", "provider", "name"}
 	notPathEnds   = []string{"yaml", "yml", "json", "db", "toml", "txt", "pem", "lock", "log", "bak", "sock", "md", "com", "org", "net", "io", "ai", "dev", "app", "local", "internal"}
+	notPaths      = []string{"e.g", "i.e"}
 )
 
 func fieldLabel(path string) string {
@@ -1184,19 +1201,41 @@ func fieldLabel(path string) string {
 	case "scheduler":
 		return "Scheduler"
 	}
+	if s, ok := sp.SettingByID(path); ok {
+		return s.Label
+	}
+	if i := slices.IndexFunc(sp.Lists(), func(l sp.ListSpec) bool { return l.ID == path }); i >= 0 {
+		return sp.Lists()[i].Label
+	}
 	return genericFieldLabel
 }
 
 func trimPathEnd(tok string) string { return strings.TrimRight(tok, ".,;)") }
 
 func pathLike(tok string) bool {
-	if !dottedPathRe.MatchString(tok) {
+	if !dottedPathRe.MatchString(tok) || slices.Contains(notPaths, tok) {
 		return false
 	}
 	return !slices.Contains(notPathEnds, tok[strings.LastIndexByte(tok, '.')+1:])
 }
 
+func connLead(text string) (label, sep, rest string, ok bool) {
+	lead, after, found := strings.Cut(text, ": ")
+	if !found {
+		return "", "", text, false
+	}
+	if path, cut := strings.CutSuffix(lead, " is invalid"); cut {
+		return fieldLabel(path), " ", "is invalid: " + after, true
+	}
+	return fieldLabel(lead), ": ", after, true
+}
+
 func leadingField(text string) (label, sep, rest string, ok bool) {
+	if strings.HasPrefix(text, "connections.") {
+		if label, sep, rest, ok := connLead(text); ok {
+			return label, sep, rest, true
+		}
+	}
 	tok := ""
 	if loc := connPathRe.FindStringIndex(text); loc != nil && loc[0] == 0 {
 		tok = trimPathEnd(text[:loc[1]])
@@ -1802,7 +1841,7 @@ func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, 
 	if p.modelsSt == modelsReady {
 		n := 0
 		for _, e := range p.filtered() {
-			if e.conn == "" && e.model != "" {
+			if e.conn == "" && !e.typed && slices.Contains(p.models, e.model) {
 				n++
 			}
 		}
