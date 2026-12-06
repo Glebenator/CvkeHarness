@@ -65,7 +65,7 @@ Plaintext API keys and tokens in `config.yaml` are always rejected. Resolved sec
 
 ### Pasted keys in the TUI
 
-When a key is pasted on **Config › Connection**, it is never written to `config.yaml`. CvkeHarness writes it to an owner-only file under `~/.cvkeharness/keys/` (mode `0600` on Unix, an owner-only ACL on Windows) and stores a `file://` reference in `config.yaml`. The timestamped key file (`<connection-id>-YYYYMMDD-HHMMSS`) is written when **Save changes** succeeds, after the key check and the conflict check. When a key is later changed, previous key files under `~/.cvkeharness/keys/` are kept (unused key files are not automatically deleted in this version; remove old files by hand if no longer needed).
+When a key is pasted on **Config › Connection**, it is never written to `config.yaml`. CvkeHarness writes it to an owner-only file under `~/.cvkeharness/keys/` (mode `0600` on Unix, an owner-only ACL on Windows) and stores a `file://` reference in `config.yaml`. The timestamped key file (`<name>-YYYYMMDD-HHMMSS`, where `<name>` is the connection ID in lowercase with any character other than letters, digits, `-` and `_` replaced by `-`; the connection ID in `config.yaml` is not changed) is written when **Save changes** succeeds, after the key check and the conflict check. When a key is later changed, previous key files under `~/.cvkeharness/keys/` are kept (unused key files are not automatically deleted in this version; remove old files by hand if no longer needed).
 
 ### Doctor checks on secret references
 

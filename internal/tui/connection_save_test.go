@@ -563,7 +563,7 @@ func resolveRef(t *testing.T, ref config.SecretRef) string {
 func TestConnectionSaveLateConflictKeepsActiveKey(t *testing.T) {
 	const oldKey, newKey = "sk-ant-api03-old-active-0123456789", "sk-ant-api03-new-pasted-0123456789"
 	home, cfgDir := privateTempHome(t)
-	oldRef, oldName, err := connection.StoreNewKey(home, "anthropic", oldKey, oldKeyTime)
+	oldRef, oldName, err := connection.StoreNewKey(home, "anthropic", "anthropic", oldKey, oldKeyTime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +640,7 @@ func TestConnectionSaveKeepsOldKeyFiles(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home, cfgDir := privateTempHome(t)
-			oldRef, oldName, err := connection.StoreNewKey(home, "anthropic", oldKey, oldKeyTime)
+			oldRef, oldName, err := connection.StoreNewKey(home, "anthropic", "anthropic", oldKey, oldKeyTime)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1065,5 +1065,63 @@ func TestStatusBarPlainBadgeForEveryState(t *testing.T) {
 		if !strings.HasSuffix(bar, "] "+want) {
 			t.Errorf("plain status for %v = %q, want it to end with %q", state, bar, want)
 		}
+	}
+}
+
+func TestConnectionSavePastedKeyForMixedCaseConnectionID(t *testing.T) {
+	const secret = "sk-ant-api03-mixed-case-conn-0123456789"
+	home, cfgDir := privateTempHome(t)
+	cfg := &config.Config{
+		Version:     config.SchemaVersion,
+		Connections: map[string]config.Connection{"Anthropic": {Provider: "anthropic", APIKey: "env://ANTHROPIC_API_KEY"}},
+		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "Anthropic", Model: "claude-sonnet-4-20250514"}},
+		Security:    &sp.Selection{Version: sp.SchemaVersion, Profile: sp.ProfileReasonable},
+		Sandbox:     config.SandboxPreferred,
+	}
+	if err := cfg.SaveToDir(cfgDir); err != nil {
+		t.Fatal(err)
+	}
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(nil)}, tui.Options{}, plainTheme(), 80, 24)
+	r.open()
+	pasteKeyAndSave(r.s, 1, secret)
+	frame := r.frame()
+	if !strings.Contains(frame, "ok: Saved. Chat is ready.") || strings.Contains(frame, "Can't save the key") {
+		t.Fatalf("saving a pasted key for connection Anthropic:\n%s", frame)
+	}
+	loaded, err := config.LoadFromDir(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, ok := loaded.Connections["Anthropic"]
+	if !ok || len(loaded.Connections) != 1 || loaded.Models.Primary.Connection != "Anthropic" {
+		t.Fatalf("connections after save = %v, primary = %q; want the Anthropic ID unchanged", loaded.Connections, loaded.Models.Primary.Connection)
+	}
+	if resolveRef(t, conn.APIKey) != secret {
+		t.Fatal("the saved ref does not resolve to the pasted key")
+	}
+	if names := keyFiles(t, home); len(names) != 1 || !regexp.MustCompile(`^anthropic-\d{8}-\d{6}$`).MatchString(names[0]) {
+		t.Fatalf("key files = %v, want one anthropic-<UTC> file", names)
+	}
+}
+
+func TestConnectionSaveKeyStoreErrorIsNotPrefixedTwice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	if err := os.Mkdir(filepath.Join(cfgDir, "keys"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(cfgDir, "keys"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(nil)}, tui.Options{}, plainTheme(), 100, 30)
+	r.open()
+	pasteKeyAndSave(r.s, 1, "sk-ant-api03-loose-dir-0123456789")
+	got := flat(r.frame())
+	want := "error: Can't save the key: ~/.cvkeharness/keys is readable by other users. Run chmod 700 ~/.cvkeharness/keys and try again."
+	if !strings.Contains(got, want) || strings.Contains(got, "Couldn't save config.yaml: Can't save the key") {
+		t.Fatalf("key store error copy:\n%s\nwant %q", r.frame(), want)
 	}
 }

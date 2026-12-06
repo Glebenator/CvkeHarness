@@ -36,8 +36,8 @@ func (s *Shell) Running() bool { return s.running }
 
 func WrapConnectionSave(afterStore, afterSave func()) (restore func()) {
 	prevStore, prevSave := storeNewKey, saveWithBackup
-	storeNewKey = func(home, id, key string, now time.Time) (config.SecretRef, string, error) {
-		ref, name, err := prevStore(home, id, key, now)
+	storeNewKey = func(home, id, providerID, key string, now time.Time) (config.SecretRef, string, error) {
+		ref, name, err := prevStore(home, id, providerID, key, now)
 		if err == nil && afterStore != nil {
 			afterStore()
 		}

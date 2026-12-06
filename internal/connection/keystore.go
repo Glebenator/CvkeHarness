@@ -30,30 +30,50 @@ const (
 
 var (
 	errInvalidAPIKey = errors.New("Can't save the key: it isn't a valid API key. Paste the key again without spaces or line breaks.")
-	errInvalidConnID = errors.New("Can't save the key: connection ID is not valid. Use lowercase letters, digits, hyphens, or underscores, then try again.")
-	connIDPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	errNoKeyName     = errors.New("Can't save the key: couldn't make a key file name for this connection. Rename the connection in config.yaml, then try again.")
+	keyNamePattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 )
 
-func KeyPath(home, connID string) string {
-	if !validConnID(connID) {
+func KeyPath(home, name string) string {
+	if !validKeyName(name) {
 		return ""
 	}
-	return filepath.Join(home, config.DirName, keysDirName, connID)
+	return filepath.Join(home, config.DirName, keysDirName, name)
 }
 
 const maxKeySuffix = 99
 
-func newKeyBase(connID string, now time.Time) string {
-	stamp := "-" + now.UTC().Format("20060102-150405")
-	if limit := 64 - len(stamp) - len(fmt.Sprintf("-%d", maxKeySuffix)); len(connID) > limit {
-		connID = connID[:limit]
+var keyStampLimit = 64 - len("-20060102-150405") - len(fmt.Sprintf("-%d", maxKeySuffix))
+
+func KeyFileBase(connID, providerID string) string {
+	if base := keyNameStem(connID); base != "" {
+		return base
 	}
-	return connID + stamp
+	return keyNameStem(providerID)
 }
 
-func StoreNewKey(home, connID, key string, now time.Time) (config.SecretRef, string, error) {
-	if !validConnID(connID) {
-		return "", "", errInvalidConnID
+func keyNameStem(id string) string {
+	stem := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(id))
+	stem = strings.Trim(stem, "-_")
+	if len(stem) > keyStampLimit {
+		stem = strings.TrimRight(stem[:keyStampLimit], "-_")
+	}
+	return stem
+}
+
+func newKeyBase(stem string, now time.Time) string {
+	return stem + "-" + now.UTC().Format("20060102-150405")
+}
+
+func StoreNewKey(home, connID, providerID, key string, now time.Time) (config.SecretRef, string, error) {
+	stem := KeyFileBase(connID, providerID)
+	if stem == "" {
+		return "", "", errNoKeyName
 	}
 	trimmed := strings.TrimSpace(key)
 	if !validAPIKey(trimmed) {
@@ -63,11 +83,14 @@ func StoreNewKey(home, connID, key string, now time.Time) (config.SecretRef, str
 	if err != nil {
 		return "", "", err
 	}
-	base := newKeyBase(connID, now)
+	base := newKeyBase(stem, now)
 	for i := 0; i <= maxKeySuffix; i++ {
 		name := base
 		if i > 0 {
 			name = fmt.Sprintf("%s-%d", base, i)
+		}
+		if !validKeyName(name) {
+			return "", "", errNoKeyName
 		}
 		ref, err := config.CreatePrivateFileIn(absHome, []string{config.DirName, keysDirName}, name, []byte(trimmed))
 		if errors.Is(err, fs.ErrExist) {
@@ -87,7 +110,7 @@ func StoreNewKey(home, connID, key string, now time.Time) (config.SecretRef, str
 }
 
 func RemoveKey(home, name string) error {
-	if !validConnID(name) {
+	if !validKeyName(name) {
 		return fmt.Errorf("Can't remove the key: the file name isn't valid. Remove it from %s by hand.", displayKeysDir)
 	}
 	absHome, err := absKeyHome(home)
@@ -112,15 +135,15 @@ func absKeyHome(home string) (string, error) {
 	return absHome, nil
 }
 
-func validConnID(id string) bool {
-	return validConnIDForOS(id, runtime.GOOS)
+func validKeyName(name string) bool {
+	return validKeyNameForOS(name, runtime.GOOS)
 }
 
-func validConnIDForOS(id, goos string) bool {
-	if !connIDPattern.MatchString(id) || !filepath.IsLocal(id) {
+func validKeyNameForOS(name, goos string) bool {
+	if !keyNamePattern.MatchString(name) || !filepath.IsLocal(name) {
 		return false
 	}
-	if goos == "windows" && isWindowsReservedName(id) {
+	if goos == "windows" && isWindowsReservedName(name) {
 		return false
 	}
 	return true

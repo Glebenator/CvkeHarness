@@ -44,7 +44,10 @@ type (
 	}
 )
 
-const keyLeftText = "Couldn't remove a new key file in ~/.cvkeharness/keys. Remove it by hand."
+const (
+	keyLeftText  = "Couldn't remove a new key file in ~/.cvkeharness/keys. Remove it by hand."
+	keyErrPrefix = "Can't save the key"
+)
 
 func (m ConnectionSaveStartedMsg) dispatch() tea.Cmd {
 	in := *m.input
@@ -344,13 +347,13 @@ func runSave(in saveInput) connSaveMsg {
 	stored := ""
 	if len(in.pasted) > 0 {
 		conn := in.cfg.Connections[in.target]
-		conn.APIKey = fileRefFor(connection.KeyPath(in.home, in.target))
+		conn.APIKey = fileRefFor(connection.KeyPath(in.home, connection.KeyFileBase(in.target, in.prov.ID)))
 		in.cfg.Connections[in.target] = conn
 		if err := in.cfg.Validate(); err != nil {
 			out.err = err
 			return out
 		}
-		ref, name, err := storeNewKey(in.home, in.target, key, in.now)
+		ref, name, err := storeNewKey(in.home, in.target, in.prov.ID, key, in.now)
 		if err != nil {
 			out.err = err
 			return out
@@ -400,7 +403,11 @@ func (p *ConnectionPage) applySave(m connSaveMsg) tea.Cmd {
 	case errors.Is(m.err, config.ErrConfigChanged):
 		p.setResult(saveResult{tone: connection.ToneDanger, text: "config.yaml changed on disk since this page loaded. Not saved.", action: "Reload"})
 	case m.err != nil:
-		res := saveResult{tone: connection.ToneDanger, text: "Couldn't save config.yaml: " + strings.TrimRight(p.loadErrorText(m.err, ""), ".") + "."}
+		text := strings.TrimRight(p.loadErrorText(m.err, ""), ".") + "."
+		if !strings.HasPrefix(text, keyErrPrefix) {
+			text = "Couldn't save config.yaml: " + text
+		}
+		res := saveResult{tone: connection.ToneDanger, text: text}
 		if m.backup != "" {
 			res.note = "Backup: " + p.pathDisplay(m.backup)
 		}

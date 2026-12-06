@@ -21,7 +21,7 @@ var testNow = time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
 const testStamp = "-20261202-150405"
 
 func storeTestKey(home, connID, key string) (config.SecretRef, error) {
-	ref, _, err := StoreNewKey(home, connID, key, testNow)
+	ref, _, err := StoreNewKey(home, connID, "openai", key, testNow)
 	return ref, err
 }
 
@@ -190,10 +190,10 @@ func TestStoreNewKeyRefusesLooseKeysDir(t *testing.T) {
 	}
 }
 
-func TestStoreNewKeyAndKeyPathRejectUnsafeConnID(t *testing.T) {
+func TestStoreNewKeySanitizesConnIDAndKeyPathRejectsUnsafeNames(t *testing.T) {
 	home := privateTempHome(t)
 	secret := "sk-another-secret-never-leak-456789"
-	badIDs := []string{
+	unsafe := []string{
 		"",
 		"openai ",
 		"Open AI",
@@ -211,41 +211,61 @@ func TestStoreNewKeyAndKeyPathRejectUnsafeConnID(t *testing.T) {
 		"UpperCase",
 		strings.Repeat("a", 65),
 	}
-
-	for _, id := range badIDs {
+	for _, id := range unsafe {
 		if got := KeyPath(home, id); got != "" {
 			t.Errorf("KeyPath(home, %q) = %q, want empty string", id, got)
 		}
-		_, err := storeTestKey(home, id, secret)
-		if err == nil {
-			t.Errorf("StoreNewKey(home, %q, secret) succeeded, want error", id)
-			continue
-		}
-		if strings.Contains(err.Error(), secret) {
-			t.Fatal("StoreNewKey() error leaked secret for unsafe connID")
-		}
 	}
 
-	if _, err := os.Lstat(filepath.Join(home, config.DirName, "evil")); err == nil {
-		t.Fatal("unsafe connID wrote a file outside keys directory")
+	stems := map[string]string{
+		"":               "openai",
+		"openai ":        "openai",
+		"Open AI":        "open-ai",
+		"../x":           "x",
+		"a/b":            "a-b",
+		".":              "openai",
+		"..":             "openai",
+		"../evil":        "evil",
+		"..\\evil":       "evil",
+		"a\\b":           "a-b",
+		"/etc/passwd":    "etc-passwd",
+		"bad\x00id":      "bad-id",
+		"-leading-dash":  "leading-dash",
+		"_leading_under": "leading_under",
+		"UpperCase":      "uppercase",
+		"Anthropic":      "anthropic",
+		"lab@home":       "lab-home",
+		"my-gateway_2":   "my-gateway_2",
 	}
-
-	for _, id := range []string{"openai", "my-gateway_2"} {
-		if got := KeyPath(home, id); got != filepath.Join(home, config.DirName, "keys", id) {
-			t.Errorf("KeyPath(home, %q) = %q, want keys/%s", id, got, id)
+	keysDir := filepath.Join(home, config.DirName, "keys")
+	for id, stem := range stems {
+		if got := KeyFileBase(id, "openai"); got != stem {
+			t.Errorf("KeyFileBase(%q, openai) = %q, want %q", id, got, stem)
 		}
-		ref, err := storeTestKey(home, id, secret)
+		ref, name, err := StoreNewKey(home, id, "openai", secret, testNow)
 		if err != nil {
-			t.Errorf("StoreNewKey(home, %q, secret) error = %v", id, err)
+			t.Errorf("StoreNewKey(home, %q, ...) error = %v", id, err)
 			continue
 		}
-		resolved, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), ref)
-		if err != nil {
-			t.Errorf("Resolve(%q) error = %v", ref, err)
-			continue
+		if !strings.HasPrefix(name, stem+testStamp) || !validKeyName(name) || KeyPath(home, name) != filepath.Join(keysDir, name) {
+			t.Errorf("StoreNewKey(home, %q, ...) name = %q, want %s%s[-n]", id, name, stem, testStamp)
 		}
-		if resolved != secret {
-			t.Fatal("resolved secret did not match expected key")
+		if resolved, err := (&config.Config{}).SecretResolver().Resolve(context.Background(), ref); err != nil || resolved != secret {
+			t.Errorf("Resolve(%q) = %v, want the stored key", ref, err)
+		}
+	}
+	if got := KeyFileBase(strings.Repeat("A", 80), "openai"); len(got) > keyStampLimit || got != strings.Repeat("a", keyStampLimit) {
+		t.Errorf("KeyFileBase(80 x A) = %q, want %d lowercase characters", got, keyStampLimit)
+	}
+	if got := KeyFileBase("@@@", "@@@"); got != "" {
+		t.Errorf("KeyFileBase(@@@, @@@) = %q, want empty", got)
+	}
+	if _, _, err := StoreNewKey(home, "@@@", "@@@", secret, testNow); err == nil || strings.Contains(err.Error(), secret) || !strings.HasPrefix(err.Error(), "Can't save the key: ") {
+		t.Errorf("StoreNewKey(@@@, @@@) error = %v, want a fixed key-name error", err)
+	}
+	for _, p := range []string{filepath.Join(home, config.DirName, "evil"), filepath.Join(home, "etc"), filepath.Join(home, config.DirName, "x")} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Fatalf("an unsafe connection ID wrote outside the keys directory: %s", p)
 		}
 	}
 }
@@ -695,17 +715,17 @@ func TestStoreNewKeyRefusesUnreadable0311KeysDir(t *testing.T) {
 	}
 }
 
-func TestValidConnIDRejectsWindowsReservedDeviceNames(t *testing.T) {
+func TestValidKeyNameRejectsWindowsReservedDeviceNames(t *testing.T) {
 	reserved := []string{"nul", "con", "prn", "aux", "com1", "com9", "lpt1", "lpt9"}
 	for _, id := range reserved {
-		if validConnIDForOS(id, "windows") {
-			t.Errorf("validConnIDForOS(%q, windows) = true, want false", id)
+		if validKeyNameForOS(id, "windows") {
+			t.Errorf("validKeyNameForOS(%q, windows) = true, want false", id)
 		}
 	}
 	allowed := []string{"openai", "com0", "com10", "lpt0", "lpt10", "console", "nullable"}
 	for _, id := range allowed {
-		if !validConnIDForOS(id, "windows") {
-			t.Errorf("validConnIDForOS(%q, windows) = false, want true", id)
+		if !validKeyNameForOS(id, "windows") {
+			t.Errorf("validKeyNameForOS(%q, windows) = false, want true", id)
 		}
 	}
 	if runtime.GOOS == "windows" {
@@ -714,8 +734,8 @@ func TestValidConnIDRejectsWindowsReservedDeviceNames(t *testing.T) {
 			if got := KeyPath(home, id); got != "" {
 				t.Errorf("KeyPath(home, %q) = %q, want empty string", id, got)
 			}
-			if _, err := storeTestKey(home, id, "sk-windows-reserved-123456"); err == nil {
-				t.Errorf("StoreNewKey(home, %q, ...) succeeded, want error", id)
+			if _, name, err := StoreNewKey(home, id, "openai", "sk-windows-reserved-123456", testNow); err != nil || name != id+testStamp {
+				t.Errorf("StoreNewKey(home, %q, ...) = %q, %v; want %s", id, name, err, id+testStamp)
 			}
 		}
 	}
@@ -732,7 +752,7 @@ func TestStoreNewKeyPicksFreshNamesAndNeverOverwrites(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(keysDir, taken), []byte("sk-ant-referenced-0123456789"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ref, name, err := StoreNewKey(home, "anthropic", "sk-ant-fresh-0123456789", now)
+	ref, name, err := StoreNewKey(home, "anthropic", "anthropic", "sk-ant-fresh-0123456789", now)
 	if err != nil {
 		t.Fatalf("StoreNewKey() error = %v", err)
 	}
@@ -745,15 +765,15 @@ func TestStoreNewKeyPicksFreshNamesAndNeverOverwrites(t *testing.T) {
 	if got, _ := os.ReadFile(KeyPath(home, name)); string(got) != "sk-ant-fresh-0123456789" {
 		t.Fatal("new key file does not hold the new key")
 	}
-	if _, second, err := StoreNewKey(home, "anthropic", "sk-ant-third-0123456789", now); err != nil || second != taken+"-2" {
+	if _, second, err := StoreNewKey(home, "anthropic", "anthropic", "sk-ant-third-0123456789", now); err != nil || second != taken+"-2" {
 		t.Fatalf("second StoreNewKey() = %q, %v; want %s-2", second, err, taken)
 	}
 	long := strings.Repeat("a", 64)
-	if _, n, err := StoreNewKey(home, long, "sk-ant-long-0123456789", now); err != nil || !validConnID(n) || len(n) > 64 || !strings.HasSuffix(n, "-20261202-200405") {
+	if _, n, err := StoreNewKey(home, long, "anthropic", "sk-ant-long-0123456789", now); err != nil || !validKeyName(n) || len(n) > 64 || !strings.HasSuffix(n, "-20261202-200405") {
 		t.Fatalf("StoreNewKey(long ID) = %q, %v", n, err)
 	}
-	if _, _, err := StoreNewKey(home, "Lab@Home", "sk-ant-bad-0123456789", now); err == nil || !strings.HasPrefix(err.Error(), "Can't save the key: connection ID is not valid.") {
-		t.Fatalf("StoreNewKey(invalid ID) error = %v", err)
+	if _, n, err := StoreNewKey(home, "Lab@Home", "anthropic", "sk-ant-lab-0123456789", now); err != nil || n != "lab-home-20261202-200405" {
+		t.Fatalf("StoreNewKey(Lab@Home) = %q, %v; want lab-home-20261202-200405", n, err)
 	}
 
 	if err := RemoveKey(home, name); err != nil {
