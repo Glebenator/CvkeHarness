@@ -25,6 +25,7 @@ import (
 
 type ConnectionSavedMsg struct {
 	Config     *config.Config
+	Hash       string
 	BackupPath string
 	Check      connection.CheckResult
 	Rev        uint64
@@ -440,7 +441,7 @@ func (p *ConnectionPage) applySaved(m connSaveMsg) tea.Cmd {
 	}
 	p.setResult(res)
 	p.savedRev = m.gen
-	saved := ConnectionSavedMsg{Config: m.cfg, BackupPath: m.backup, Check: m.check, Rev: m.gen}
+	saved := ConnectionSavedMsg{Config: m.cfg, Hash: m.hash, BackupPath: m.backup, Check: m.check, Rev: m.gen}
 	return tea.Batch(p.checkFileCmd(), func() tea.Msg { return saved })
 }
 

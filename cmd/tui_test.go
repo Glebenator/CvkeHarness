@@ -480,3 +480,50 @@ func TestTUIShutdownDisposesLateRebuild(t *testing.T) {
 		t.Fatal("the late candidate's state store is still open after shutdown")
 	}
 }
+
+func TestTUIRefreshRebuildsOnlyAfterAHandEdit(t *testing.T) {
+	srv := httptest.NewServer(&fakeChat{})
+	t.Cleanup(srv.Close)
+	_, work := setupRunHome(t, srv, "")
+	t.Setenv(tuiNoHostProbesEnv, "1")
+	prevOpen, prevTTY, prevRun := openTUISessionForConfig, tuiIsTerminal, runTUIProgram
+	t.Cleanup(func() { openTUISessionForConfig, tuiIsTerminal, runTUIProgram = prevOpen, prevTTY, prevRun })
+	var calls atomic.Int32
+	openTUISessionForConfig = func(ctx context.Context, cfg *config.Config, o tuiOptions, obs agent.Observer, broker approval.Broker) (*session, tui.StatusInfo, error) {
+		calls.Add(1)
+		return prevOpen(ctx, cfg, o, obs, broker)
+	}
+	tuiIsTerminal = func(any) bool { return true }
+	runTUIProgram = func(m tea.Model, _ io.Reader, _ io.Writer) error {
+		shell := m.(*tui.Shell)
+		shell.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+		press := func(k tea.KeyMsg) {
+			_, cmd := shell.Update(k)
+			pumpShellDepth(shell, cmd, 5)
+		}
+		press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}, Alt: true})
+		press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+		if n := calls.Load(); n != 1 {
+			t.Fatalf("r with config.yaml unchanged opened %d session(s), want only the startup one", n)
+		}
+		dir, err := config.Dir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(config.PathIn(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(config.PathIn(dir), []byte(strings.Replace(string(raw), "model: test-model", "model: edited-model", 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+		if n := calls.Load(); n != 2 || shell.Chat().Block().Kind != tui.ChatReady || shell.Status().Model != "edited-model" {
+			t.Fatalf("r after a hand edit: sessions %d, chat %+v, model %q", n, shell.Chat().Block(), shell.Status().Model)
+		}
+		return nil
+	}
+	if code, _, stderr := runWithStdin(t, "", "tui", "--workdir", work); code != 0 {
+		t.Fatalf("tui exited %d: %s", code, stderr)
+	}
+}

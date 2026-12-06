@@ -38,6 +38,7 @@ type Options struct {
 	OnTurnEnd       func() []string
 	OnConfigReady   func(*config.Config) (SessionReady, error)
 	StartupBlock    ChatBlock
+	ConfigHash      string
 }
 
 type SessionReady struct {
@@ -72,12 +73,16 @@ type Shell struct {
 	pendingRebuild      *rebuildReq
 	rebuildSaved        *ConnectionSavedMsg
 	connRev             uint64
+	sessionHash         string
+	pendingReload       *configEditedMsg
+	reloadNote          string
 }
 
 type rebuildReq struct {
-	gen uint64
-	cfg *config.Config
-	why string
+	gen  uint64
+	cfg  *config.Config
+	hash string
+	why  string
 }
 
 type sessionRebuiltMsg struct {
@@ -124,7 +129,7 @@ func New(opts Options) *Shell {
 		opts: opts, theme: theme, status: opts.Status, bridge: bridge, broker: opts.Broker,
 		approvals: approvals, nowFn: nowFn, inputGuard: guard,
 		viewOrder: append([]ViewID(nil), DefaultViewOrder...), activeView: ViewChat,
-		chat: chat, width: w, height: h,
+		chat: chat, width: w, height: h, sessionHash: opts.ConfigHash,
 		views: map[ViewID]View{
 			ViewChat:      chat,
 			ViewApprovals: approvals,
@@ -205,7 +210,7 @@ func (s *Shell) busyReason() string {
 	return ""
 }
 
-func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
+func (s *Shell) rebuildSession(cfg *config.Config, hash, why string) tea.Cmd {
 	if s.running {
 		s.cancelTurn()
 	}
@@ -219,7 +224,7 @@ func (s *Shell) rebuildSession(cfg *config.Config, why string) tea.Cmd {
 	}
 	s.modals = kept
 	s.rebuildGen++
-	req := rebuildReq{gen: s.rebuildGen, cfg: cfg, why: why}
+	req := rebuildReq{gen: s.rebuildGen, cfg: cfg, hash: hash, why: why}
 	if s.rebuilding {
 		s.pendingRebuild = &req
 		s.syncHold()
@@ -262,13 +267,13 @@ func (s *Shell) applyRebuilt(m sessionRebuiltMsg) tea.Cmd {
 	}
 	s.pendingRebuild = nil
 	if m.err != nil {
-		s.opts.Runner = nil
+		s.opts.Runner, s.sessionHash = nil, ""
 		s.status.Profile, s.status.PolicyHash, s.status.Blocked = "", "", true
 		s.status.Conn = connection.Broken
 		s.chat.SetBlock(ChatBlock{Kind: ChatBroken, Cause: ConnectionCause(m.err)})
 	} else {
 		prevConn := s.status.Conn
-		s.opts.Runner, s.status = m.res.Runner, m.res.Status
+		s.opts.Runner, s.status, s.sessionHash = m.res.Runner, m.res.Status, m.req.hash
 		s.status.Conn = prevConn
 		if prevConn == connection.NotSetUp || prevConn == connection.Broken {
 			s.status.Conn = connection.SavedNotChecked
@@ -300,9 +305,11 @@ func (s *Shell) applySavedConnection(m ConnectionSavedMsg) tea.Cmd {
 	switch {
 	case m.Config == nil:
 	case s.opts.OnConfigReady != nil:
+		s.dropPendingReload()
 		s.rebuildSaved = &m
-		return s.rebuildSession(m.Config, "")
+		return s.rebuildSession(m.Config, m.Hash, "")
 	default:
+		s.sessionHash = m.Hash
 		if pol, err := m.Config.EffectiveSecurity(); err == nil {
 			s.status.Profile = pol.Profile
 		}
@@ -313,6 +320,40 @@ func (s *Shell) applySavedConnection(m ConnectionSavedMsg) tea.Cmd {
 	}
 	s.syncHold()
 	return s.finishSaved(m)
+}
+
+func (s *Shell) admitReload(m configEditedMsg) tea.Cmd {
+	if s.opts.OnConfigReady == nil || m.cfg == nil {
+		s.dropPendingReload()
+		return nil
+	}
+	if m.hash != "" && m.hash == s.sessionHash && s.chat.Block().Kind == ChatReady {
+		s.dropPendingReload()
+		return nil
+	}
+	if reason := s.busyReason(); reason != "" {
+		s.pendingReload = &m
+		s.setReloadNote(reloadWaitsText(reason))
+		return nil
+	}
+	s.dropPendingReload()
+	return s.rebuildSession(m.cfg, m.hash, "")
+}
+
+func (s *Shell) dropPendingReload() {
+	s.pendingReload = nil
+	s.setReloadNote("")
+}
+
+func (s *Shell) setReloadNote(text string) {
+	if cv, ok := s.views[ViewConfig].(*ConfigView); ok && (text != "" || cv.notice == s.reloadNote) {
+		cv.notice = text
+	}
+	s.reloadNote = text
+}
+
+func reloadWaitsText(reason string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(waitsText(reason), " Changes are kept."), ".") + ", then reconnects Chat."
 }
 
 func (s *Shell) finishSaved(m ConnectionSavedMsg) tea.Cmd {
@@ -372,6 +413,14 @@ func (s *Shell) Init() tea.Cmd {
 }
 
 func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := s.update(msg)
+	if s.pendingReload != nil && s.busyReason() == "" {
+		cmd = tea.Batch(cmd, s.admitReload(*s.pendingReload))
+	}
+	return model, cmd
+}
+
+func (s *Shell) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		if m.Width > 0 {
@@ -427,10 +476,13 @@ func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.status.Conn = m.State
 		}
 		return s, nil
+	case configEditedMsg:
+		return s, s.admitReload(m)
 	case ConfigReloadedMsg:
 		var cmds []tea.Cmd
 		if s.opts.OnConfigReady != nil && m.Config != nil {
-			cmds = append(cmds, s.rebuildSession(m.Config, "Security profile changed"))
+			s.dropPendingReload()
+			cmds = append(cmds, s.rebuildSession(m.Config, m.Hash, "Security profile changed"))
 		} else if m.Policy.Profile != "" {
 			s.status.Profile, s.status.PolicyHash = m.Policy.Profile, m.Policy.Hash
 		}

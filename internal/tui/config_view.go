@@ -49,6 +49,12 @@ func profileDescription(p sp.Profile) string {
 type ConfigReloadedMsg struct {
 	Config *config.Config
 	Policy sp.EffectivePolicy
+	Hash   string
+}
+
+type configEditedMsg struct {
+	cfg  *config.Config
+	hash string
 }
 
 type ConfigOptions struct {
@@ -86,6 +92,7 @@ type (
 		policyErr       error
 		report          doctor.Report
 		verifiedSecrets bool
+		reload          bool
 	}
 	configProfileSavedMsg struct {
 		cfg    *config.Config
@@ -169,7 +176,9 @@ func (v *ConfigView) connectionApplied(cause string) {
 	}
 }
 
-func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
+func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd { return v.refresh(verifyHelpers, false) }
+
+func (v *ConfigView) refresh(verifyHelpers, reload bool) tea.Cmd {
 	v.loading = true
 	v.refreshSeq++
 	seq := v.refreshSeq
@@ -196,7 +205,7 @@ func (v *ConfigView) RefreshCmd(verifyHelpers bool) tea.Cmd {
 		} else {
 			rep = doctor.Run(ctx, doctor.Options{ConfigDir: dir, HomeDir: home, SkipHelpers: !verifyHelpers, SkipContainerTCP: noProbes})
 		}
-		return configRefreshMsg{seq: seq, cfg: cfg, cfgHash: cfgHash, cfgPath: config.PathIn(dir), cfgRealPath: cfgRealPath, homes: homes, cfgErr: cfgErr, policy: pol, policyErr: polErr, report: rep, verifiedSecrets: verifyHelpers}
+		return configRefreshMsg{seq: seq, cfg: cfg, cfgHash: cfgHash, cfgPath: config.PathIn(dir), cfgRealPath: cfgRealPath, homes: homes, cfgErr: cfgErr, policy: pol, policyErr: polErr, report: rep, verifiedSecrets: verifyHelpers, reload: reload}
 	}
 }
 
@@ -241,6 +250,10 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 		}
 		v.policy, v.hasPolicy = m.policy, (m.cfg != nil && m.policyErr == nil)
 		v.report, v.hasReport, v.verifiedSecrets = m.report, true, m.verifiedSecrets
+		if m.reload && m.cfg != nil {
+			edited := configEditedMsg{cfg: m.cfg, hash: m.cfgHash}
+			return v, func() tea.Msg { return edited }
+		}
 	case configProfileSavedMsg:
 		v.saving = false
 		if m.err != nil {
@@ -249,7 +262,7 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 		}
 		v.cfg, v.cfgHash, v.policy, v.hasPolicy = m.cfg, m.hash, m.policy, true
 		v.notice = fmt.Sprintf("Saved security profile %s (hash %s).", SafeLine(string(m.policy.Profile)), shortID(m.policy.Hash))
-		return v, tea.Batch(func() tea.Msg { return ConfigReloadedMsg{m.cfg, m.policy} }, v.RefreshCmd(false))
+		return v, tea.Batch(func() tea.Msg { return ConfigReloadedMsg{Config: m.cfg, Policy: m.policy, Hash: m.hash} }, v.RefreshCmd(false))
 	case tea.KeyMsg:
 		return v.handleKey(m.String())
 	}
@@ -260,7 +273,7 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 	switch ks {
 	case "r":
 		v.notice = ""
-		return v, v.RefreshCmd(false)
+		return v, v.refresh(false, true)
 	case "v":
 		v.notice = "Checking exec:// and keychain:// secret helpers…"
 		return v, v.RefreshCmd(true)
@@ -405,7 +418,7 @@ func (v *ConfigView) View(width, height int) string {
 		if strings.HasPrefix(v.notice, "Error:") {
 			st = v.theme.Err
 		}
-		rows = append(rows, "   "+st.Render(clipDisplay(v.notice, w-2)))
+		rows = append(rows, wrapRows("   ", st, v.notice, w)...)
 	}
 	switch {
 	case v.cfgErr != "":

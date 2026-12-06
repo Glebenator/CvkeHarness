@@ -101,7 +101,7 @@ Displays the active configuration summary, policy hash, operational memory statu
 | Key | Action |
 | :--- | :--- |
 | `c` | Open **Config › Connection** to connect or edit a model |
-| `r` | Refresh config and re-run doctor (`env://` and `file://` checked) |
+| `r` | Refresh config and re-run doctor (`env://` and `file://` checked). If `config.yaml` was edited by hand, or Chat isn't connected, Chat reconnects with the file as it is now; during a turn or a pending approval this waits until it ends |
 | `v` | Check `exec://` and `keychain://` secret helpers too |
 | `p` | Change the active security profile (with confirmation modal) |
 

@@ -1241,3 +1241,78 @@ func TestEscOnConnectionPageDuringTurnGoesToThePage(t *testing.T) {
 		t.Fatalf("Esc on the Connection page cancelled the turn:\n%s", frame)
 	}
 }
+
+func TestRefreshAfterHandEditReconnectsChat(t *testing.T) {
+	for name, block := range map[string]tui.ChatBlock{
+		"not connected": {Kind: tui.ChatNotConnected},
+		"can't connect": {Kind: tui.ChatBroken, Cause: "API key: ANTHROPIC_API_KEY isn't set in this process"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, cfgDir := privateTempHome(t)
+			r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{StartupBlock: block}, plainTheme(), 100, 30)
+			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+			sendKey(r.s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}, Alt: true})
+			if len(r.got) != 0 {
+				t.Fatal("opening the Config tab rebuilt the session")
+			}
+			sendKey(r.s, runeKey("r"))
+			if len(r.got) != 1 || r.got[0].Models.Primary.Connection != "anthropic" {
+				t.Fatalf("pressing r after a hand edit rebuilt %d time(s), want once with the edited config", len(r.got))
+			}
+			if b := r.s.Chat().Block(); b.Kind != tui.ChatReady {
+				t.Fatalf("Chat block after r = %+v, want ready", b)
+			}
+			if st := r.s.Status().Conn; st != connection.SavedNotChecked {
+				t.Fatalf("status after r = %v, want Saved, not checked", st)
+			}
+			if bar := strings.SplitN(r.frame(), "\n", 2)[0]; !strings.Contains(bar, "Saved, not checked") {
+				t.Fatalf("status bar after r: %q", bar)
+			}
+			sendKey(r.s, runeKey("r"))
+			if len(r.got) != 1 {
+				t.Fatalf("pressing r again with nothing changed rebuilt again (%d rebuilds)", len(r.got))
+			}
+			sendKey(r.s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}, Alt: true})
+			if frame := r.frame(); strings.Contains(frame, "Security profile changed") || strings.Contains(frame, "Not connected") || strings.Contains(frame, "Can't connect") {
+				t.Fatalf("Chat after r:\n%s", frame)
+			}
+		})
+	}
+}
+
+func TestRefreshReloadWaitsForTheTurn(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	hash, err := config.FileHash(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := heldRunner{release: make(chan struct{})}
+	defer close(run.release)
+	r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{Runner: run, ConfigHash: hash}, plainTheme(), 100, 30)
+	sendKey(r.s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}, Alt: true})
+	sendKey(r.s, runeKey("r"))
+	if len(r.got) != 0 {
+		t.Fatal("r rebuilt a session whose config did not change")
+	}
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "claude-haiku-4-5")
+	r.s.Update(tui.SubmitPromptMsg{Prompt: "long task"})
+	if !r.s.Running() {
+		t.Fatal("turn did not start")
+	}
+	sendKey(r.s, runeKey("r"))
+	if frame := r.frame(); len(r.got) != 0 || !strings.Contains(frame, "Waits until the turn finishes, then reconnects Chat.") {
+		t.Fatalf("r during a turn rebuilt %d time(s) or gave no note:\n%s", len(r.got), frame)
+	}
+	if !r.s.Running() {
+		t.Fatal("r cancelled the running turn")
+	}
+	_, next := r.s.Update(tui.TurnFinishedMsg{})
+	driveCmd(r.s, next)
+	if len(r.got) != 1 || r.got[0].Models.Fast.Model != "claude-haiku-4-5" {
+		t.Fatalf("the pending reload did not run once the turn finished (%d rebuilds)", len(r.got))
+	}
+	if frame := r.frame(); strings.Contains(frame, "Waits until the turn finishes") {
+		t.Fatalf("the wait note stayed after the reload:\n%s", frame)
+	}
+}

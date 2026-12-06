@@ -154,6 +154,10 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		}
 	}()
 
+	cfgHash := ""
+	if dir, err := config.Dir(); err == nil {
+		cfgHash, _ = config.FileHash(dir)
+	}
 	cfg, cfgErr := config.Load()
 	if cfgErr == nil {
 		cfgErr = cfg.CheckReady()
@@ -289,6 +293,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 			return s.collectAuditFailures()
 		},
 		StartupBlock: block,
+		ConfigHash:   cfgHash,
 		OnConfigReady: func(newCfg *config.Config) (tui.SessionReady, error) {
 			mu.Lock()
 			if closing {
