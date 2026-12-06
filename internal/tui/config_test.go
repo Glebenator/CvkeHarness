@@ -931,3 +931,65 @@ models:
 		t.Fatalf("doctor report missing problem check with ID config.file: %+v", gotReport.Checks)
 	}
 }
+
+func TestConfigAndConnectionBannerPreserveDottedValues(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "unknown connection prod.west",
+			raw:  "version: 2\nconnections:\n  anthropic:\n    provider: anthropic\n    api_key: env://ANTHROPIC_API_KEY\nmodels:\n  primary:\n    connection: prod.west\n    model: claude-sonnet-4-5\n",
+			want: `Primary model: unknown connection "prod.west"`,
+		},
+		{
+			name: "unsupported provider my.gateway",
+			raw:  "version: 2\nconnections:\n  local:\n    provider: my.gateway\n    api_key: env://LOCAL_API_KEY\nmodels:\n  primary:\n    connection: local\n    model: qwen.qwen3\n",
+			want: `Provider: unsupported provider "my.gateway"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home, cfgDir := privateTempHome(t)
+			if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(config.PathIn(cfgDir), []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			th := plainTheme()
+			cv := tui.NewConfigView(tui.ConfigOptions{
+				Theme:     th,
+				ConfigDir: cfgDir,
+				HomeDir:   home,
+				RunDoctor: stubConfigDoctorOK(home, cfgDir),
+			})
+			s := tui.New(tui.Options{
+				Status: defaultStatus(),
+				Views:  map[tui.ViewID]tui.View{tui.ViewConfig: cv},
+				Theme:  &th,
+				Width:  100,
+				Height: 40,
+			})
+			defer s.Close()
+			sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+			cfgFrame := flat(ansi.Strip(s.View()))
+			if !strings.Contains(cfgFrame, tc.want) {
+				t.Fatalf("Config tab lacks %q:\n%s", tc.want, ansi.Strip(s.View()))
+			}
+			if strings.Contains(cfgFrame, `"Config file"`) {
+				t.Fatalf("Config tab rewrote quoted dotted value to Config file:\n%s", ansi.Strip(s.View()))
+			}
+
+			sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+			connFrame := flat(ansi.Strip(s.View()))
+			if !strings.Contains(connFrame, tc.want) {
+				t.Fatalf("Connection banner lacks %q:\n%s", tc.want, ansi.Strip(s.View()))
+			}
+			if strings.Contains(connFrame, `"Config file"`) {
+				t.Fatalf("Connection banner rewrote quoted dotted value to Config file:\n%s", ansi.Strip(s.View()))
+			}
+		})
+	}
+}

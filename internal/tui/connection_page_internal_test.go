@@ -157,19 +157,19 @@ func TestProblemTextNeverShowsFieldPaths(t *testing.T) {
 		"tools.tavily_api_key is invalid: unsupported secret_ref scheme":                                    "is invalid: unsupported secret_ref scheme",
 		"connections.\"bad id\": connection ID must be non-empty and contain no spaces, slashes, or colons": "connection ID must be non-empty",
 		"target.id must be a non-secret identifier of up to 64 characters":                                  "must be a non-secret identifier",
-		"widgets.frobnicate.level: out of range":                                                            "out of range",
+		"widgets.frobnicate.level: out of range":                                                            "Config file: out of range",
 		"connections.lab@home.api_key: set a secret_ref for this connection":                                "API key: set a secret_ref for this connection",
 		"connections.a.b.base_url: must be an http or https URL with a host and no embedded credentials":    "Base URL: must be an http or https URL",
 		"connections.lab@home.name: too long":                                                               "Connection: too long",
 		"taint.untrusted_roots must contain absolute filesystem paths":                                      "Config file: must contain absolute filesystem paths",
 		"security: security setting filesystem.delete: must be allow, ask, or deny":                         "Security profile: security setting Delete files: must be allow, ask, or deny",
 		"security: security list services.allow: blank entry":                                               "Security profile: security list Allowed units: blank entry",
-		"security: unknown security setting \"nope.unknown\"":                                               "Security profile: unknown security setting \"Config file\"",
-		"set widgets.frobnicate.level before saving":                                                        "Config file: set Config file before saving",
+		"security: unknown security setting \"nope.unknown\"":                                               "Security profile: unknown security setting \"nope.unknown\"",
+		"set widgets.frobnicate.level before saving":                                                        "Config file: set widgets.frobnicate.level before saving",
 		"connections.lab\"home.api_key: set a secret_ref for this connection":                               "API key: set a secret_ref for this connection",
 		"connections.lab\"home.base_url is invalid: must be an http or https URL":                           "Base URL is invalid: must be an http or https URL",
 		"connections.a\"b\".provider: unsupported provider \"x\"":                                           "Provider: unsupported provider",
-		"Fast model setting x.foo is unknown":                                                               "Config file: Fast model setting Config file is unknown",
+		"Fast model setting x.foo is unknown":                                                               "Config file: Fast model setting x.foo is unknown",
 		"see e.g. the docs":                                                                                 "see e.g. the docs",
 	}
 	for raw, want := range cases {
@@ -177,11 +177,112 @@ func TestProblemTextNeverShowsFieldPaths(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("problemText(%q) = %q, want it to contain %q", raw, got, want)
 		}
-		for _, bad := range []string{"connections.", "models.", "tools.", "target.", "widgets.", "taint.", "filesystem.", "services.", "@home", "\"home", "x.foo", "api_key", "REDACTED"} {
+		for _, bad := range []string{"connections.", "models.", "tools.", "target.", "taint.", "filesystem.", "services.", "@home", "\"home", "api_key", "REDACTED"} {
 			if strings.Contains(got, bad) {
 				t.Errorf("problemText(%q) = %q shows %q", raw, got, bad)
 			}
 		}
+	}
+	if got := problemText("widgets.frobnicate.level: out of range"); strings.Contains(got, "widgets.") {
+		t.Errorf("leading unknown path leaked: %q", got)
+	}
+}
+
+func TestInlinePathMapperPreservesDottedValues(t *testing.T) {
+	cfgPath := "/tmp/home/.cvkeharness/config.yaml"
+	homes := []string{"/tmp/home"}
+	p := loadedTestPage(t)
+	cases := []struct {
+		name       string
+		raw        string
+		wantConfig string
+		wantBanner string
+	}{
+		{
+			name:       "quoted unknown connection prod.west",
+			raw:        `models.primary.connection: unknown connection "prod.west"`,
+			wantConfig: `Primary model: unknown connection "prod.west"`,
+			wantBanner: `Primary model: unknown connection "prod.west"`,
+		},
+		{
+			name:       "single-quoted unknown connection prod.west",
+			raw:        `models.primary.connection: unknown connection 'prod.west'`,
+			wantConfig: `Primary model: unknown connection 'prod.west'`,
+			wantBanner: `Primary model: unknown connection 'prod.west'`,
+		},
+		{
+			name:       "quoted unsupported provider my.gateway",
+			raw:        `connections.local.provider: unsupported provider "my.gateway"`,
+			wantConfig: `Provider: unsupported provider "my.gateway"`,
+			wantBanner: `Provider: unsupported provider "my.gateway"`,
+		},
+		{
+			name:       "quoted model qwen.qwen3",
+			raw:        `models.primary.model: unknown model "qwen.qwen3"`,
+			wantConfig: `Primary model: unknown model "qwen.qwen3"`,
+			wantBanner: `Primary model: unknown model "qwen.qwen3"`,
+		},
+		{
+			name:       "unquoted host gateway.corp after leading field",
+			raw:        `connections.local.base_url: dial tcp: lookup gateway.corp: no such host`,
+			wantConfig: `Base URL: dial tcp: lookup gateway.corp: no such host`,
+			wantBanner: `Base URL: dial tcp: lookup gateway.corp: no such host`,
+		},
+		{
+			name:       "unquoted host gateway.corp mid-message",
+			raw:        `dial tcp: lookup gateway.corp: no such host`,
+			wantConfig: `dial tcp: lookup gateway.corp: no such host`,
+			wantBanner: `Config file: dial tcp: lookup gateway.corp: no such host`,
+		},
+		{
+			name:       "quoted sandbox strict.mode",
+			raw:        `sandbox: invalid value "strict.mode"; must be "required" or "preferred"`,
+			wantConfig: `Sandbox: invalid value "strict.mode"; must be "required" or "preferred"`,
+			wantBanner: `Sandbox: invalid value "strict.mode"; must be "required" or "preferred"`,
+		},
+		{
+			name:       "quoted security profile custom.v2",
+			raw:        `security: unknown security profile "custom.v2"`,
+			wantConfig: `Security profile: unknown security profile "custom.v2"`,
+			wantBanner: `Security profile: unknown security profile "custom.v2"`,
+		},
+		{
+			name:       "quoted webhook host web.corp",
+			raw:        `notifications.webhook: host "web.corp" is not allowed`,
+			wantConfig: `Notifications: host "web.corp" is not allowed`,
+			wantBanner: `Notifications: host "web.corp" is not allowed`,
+		},
+		{
+			name:       "quoted known root stays verbatim",
+			raw:        `models.primary.connection: unknown connection "connections.anthropic.api_key"`,
+			wantConfig: `Primary model: unknown connection "connections.anthropic.api_key"`,
+			wantBanner: `Primary model: unknown connection "connections.anthropic.api_key"`,
+		},
+		{
+			name:       "mid-message known connection path maps to API key",
+			raw:        `missing secret for connections.anthropic.api_key`,
+			wantConfig: `API key: missing secret for API key`,
+			wantBanner: `API key: missing secret for API key`,
+		},
+		{
+			name:       "mid-message known connection path after leading path maps to API key",
+			raw:        `models.primary: can't resolve connections.anthropic.api_key; it isn't set`,
+			wantConfig: `Primary model: can't resolve API key; it isn't set`,
+			wantBanner: `Primary model: can't resolve API key; it isn't set`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := configErrorDisplay(cfgPath+": "+tc.raw, cfgPath, cfgPath, homes); got != tc.wantConfig {
+				t.Errorf("configErrorDisplay = %q, want %q", got, tc.wantConfig)
+			}
+			if got := problemText(tc.raw); got != tc.wantBanner {
+				t.Errorf("problemText = %q, want %q", got, tc.wantBanner)
+			}
+			if got := p.loadErrorText(errors.New(tc.raw), ""); got != tc.wantConfig {
+				t.Errorf("loadErrorText = %q, want %q", got, tc.wantConfig)
+			}
+		})
 	}
 }
 

@@ -93,6 +93,9 @@ func TestHelpModalAndCustomModalLayer(t *testing.T) {
 	if !strings.Contains(frame, "Keyboard shortcuts") {
 		t.Fatalf("help modal content missing:\n%s", frame)
 	}
+	if strings.Contains(frame, "↑↓ scroll") {
+		t.Fatalf("non-overflowing help modal should not show scroll cue:\n%s", frame)
+	}
 	if !strings.Contains(frame, "[web-01 · STAGING]") || !strings.Contains(frame, "[SANDBOX: SEATBELT]") {
 		t.Fatalf("top status bar missing while modal open:\n%s", frame)
 	}
@@ -137,6 +140,110 @@ func TestHelpModalAt40ColumnsDoesNotClipDescriptions(t *testing.T) {
 				if !strings.Contains(collapsed, want) {
 					t.Fatalf("HelpModal at 40 columns missing %q:\n%s", want, plain)
 				}
+			}
+		})
+	}
+}
+
+func firstHelpBodyLine(t *testing.T, frame string) string {
+	t.Helper()
+	lines := strings.Split(ansi.Strip(frame), "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "Keyboard shortcuts") {
+			for j := i + 1; j < len(lines); j++ {
+				inner := strings.TrimRight(lines[j], " ")
+				inner = strings.TrimPrefix(inner, "│")
+				inner = strings.TrimSuffix(inner, "│")
+				inner = strings.TrimPrefix(inner, "  ")
+				if strings.TrimSpace(inner) == "" {
+					continue
+				}
+				return inner
+			}
+		}
+	}
+	t.Fatalf("could not find Help modal body in frame:\n%s", ansi.Strip(frame))
+	return ""
+}
+
+func isHelpEntryStart(line string) bool {
+	if strings.HasPrefix(line, " ") {
+		return false
+	}
+	keys := []string{
+		"Enter",
+		"Ctrl+J / Alt+Enter",
+		"Esc / Ctrl+C",
+		"Tab / Shift+Tab",
+		"1–4 / Alt+1–4",
+		"←/→ or s",
+		"p / x / i / R",
+		"c / /connect",
+		"r / v / p",
+		"PgUp / PgDn",
+		"End / Ctrl+G",
+		"[ / ] or Ctrl+P/N",
+		"e / Ctrl+E",
+		"/clear · /exit",
+		"F1 or ?",
+	}
+	for _, k := range keys {
+		if strings.HasPrefix(line, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHelpModalScrollingAt40x18(t *testing.T) {
+	for name, th := range map[string]tui.Theme{"plain": plainTheme(), "color": colorTheme(true)} {
+		t.Run(name, func(t *testing.T) {
+			s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 40, Height: 18})
+			defer s.Close()
+
+			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+			if !s.HasModal() {
+				t.Fatal("expected help modal open after '?'")
+			}
+
+			frame := s.View()
+			assertFrameBounds(t, frame, 40, 18)
+			plain := ansi.Strip(frame)
+			if !strings.Contains(plain, "↑↓ scroll") {
+				t.Fatalf("overflowing Help modal missing scroll cue at 40x18:\n%s", plain)
+			}
+			topLine := firstHelpBodyLine(t, frame)
+			if !strings.HasPrefix(topLine, "Enter") {
+				t.Fatalf("initial first body line = %q, want Enter entry\n%s", topLine, plain)
+			}
+
+			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+			frame = s.View()
+			assertFrameBounds(t, frame, 40, 18)
+			afterJ := firstHelpBodyLine(t, frame)
+			if !isHelpEntryStart(afterJ) || afterJ == topLine {
+				t.Fatalf("after j, first body line = %q (want next entry start)\n%s", afterJ, ansi.Strip(frame))
+			}
+
+			s.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+			frame = s.View()
+			assertFrameBounds(t, frame, 40, 18)
+			afterPgDn := firstHelpBodyLine(t, frame)
+			if !isHelpEntryStart(afterPgDn) || afterPgDn == afterJ {
+				t.Fatalf("after PgDn, first body line = %q (want an entry start, not a continuation line)\n%s", afterPgDn, ansi.Strip(frame))
+			}
+
+			s.Update(tea.KeyMsg{Type: tea.KeyHome})
+			frame = s.View()
+			assertFrameBounds(t, frame, 40, 18)
+			afterHome := firstHelpBodyLine(t, frame)
+			if !strings.HasPrefix(afterHome, "Enter") {
+				t.Fatalf("after Home, first body line = %q, want Enter entry\n%s", afterHome, ansi.Strip(frame))
+			}
+
+			s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			if s.HasModal() {
+				t.Fatal("expected Esc to close Help modal")
 			}
 		})
 	}

@@ -196,29 +196,67 @@ func (p *PlaceholderView) View(width, height int) string {
 	return clampFrame(b.String(), width)
 }
 
+var helpEntries = [][2]string{
+	{"Enter", "Send message"},
+	{"Ctrl+J / Alt+Enter", "Insert newline"},
+	{"Esc / Ctrl+C", "Cancel running turn (2nd Ctrl+C quits)"},
+	{"Tab / Shift+Tab", "Switch views"},
+	{"1–4 / Alt+1–4", "Jump to Chat, Approvals, Jobs, Config"},
+	{"←/→ or s", "Switch section in Jobs view"},
+	{"p / x / i / R", "Jobs: pause, run now, inspect, recover"},
+	{"c / /connect", "Connect a model (/connect in Chat)"},
+	{"r / v / p", "Config: refresh, check helpers, profile"},
+	{"PgUp / PgDn", "Scroll transcript (pauses follow)"},
+	{"End / Ctrl+G", "Jump to bottom and resume follow"},
+	{"[ / ] or Ctrl+P/N", "Select previous / next tool call"},
+	{"e / Ctrl+E", "Expand or collapse selected tool call"},
+	{"/clear · /exit", "Clear transcript; quit (q when idle)"},
+	{"F1 or ?", "Toggle help (? outside input)"},
+}
+
 type HelpModal struct {
-	theme  Theme
-	scroll int
+	theme     Theme
+	scroll    int
+	maxScroll int
+	pageStep  int
+	overflows bool
 }
 
 func NewHelpModal(theme Theme) *HelpModal { return &HelpModal{theme: theme} }
 
-func (h *HelpModal) Title() string    { return "Keyboard shortcuts" }
-func (h *HelpModal) Hints() []KeyHint { return []KeyHint{{Key: "Esc / F1", Label: "Close help"}} }
+func (h *HelpModal) Title() string { return "Keyboard shortcuts" }
+func (h *HelpModal) Hints() []KeyHint {
+	if h.overflows {
+		return []KeyHint{{Key: "↑↓", Label: "scroll"}, {Key: "Esc / F1", Label: "Close help"}}
+	}
+	return []KeyHint{{Key: "Esc / F1", Label: "Close help"}}
+}
 
 func (h *HelpModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
 	if k, ok := msg.(tea.KeyMsg); ok {
+		step := h.pageStep
+		if step <= 0 {
+			step = 4
+		}
 		switch k.String() {
 		case "esc", "?", "f1", "q", "enter", "ctrl+c":
 			return h, true, nil
 		case "up", "k":
 			h.scroll = max(0, h.scroll-1)
 		case "down", "j":
-			h.scroll++
+			if h.overflows {
+				h.scroll = min(h.maxScroll, h.scroll+1)
+			} else {
+				h.scroll++
+			}
 		case "pgup":
-			h.scroll = max(0, h.scroll-8)
+			h.scroll = max(0, h.scroll-step)
 		case "pgdown":
-			h.scroll += 8
+			if h.overflows {
+				h.scroll = min(h.maxScroll, h.scroll+step)
+			} else {
+				h.scroll += step
+			}
 		case "home":
 			h.scroll = 0
 		}
@@ -227,37 +265,53 @@ func (h *HelpModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
 }
 
 func (h *HelpModal) View(maxWidth, maxHeight int) string {
-	entries := [][2]string{
-		{"Enter", "Send message"},
-		{"Ctrl+J / Alt+Enter", "Insert newline"},
-		{"Esc / Ctrl+C", "Cancel running turn (2nd Ctrl+C quits)"},
-		{"Tab / Shift+Tab", "Switch views"},
-		{"1–4 / Alt+1–4", "Jump to Chat, Approvals, Jobs, Config"},
-		{"←/→ or s", "Switch section in Jobs view"},
-		{"p / x / i / R", "Jobs: pause, run now, inspect, recover"},
-		{"c / /connect", "Connect a model (/connect in Chat)"},
-		{"r / v / p", "Config: refresh, check helpers, profile"},
-		{"PgUp / PgDn", "Scroll transcript (pauses follow)"},
-		{"End / Ctrl+G", "Jump to bottom and resume follow"},
-		{"[ / ] or Ctrl+P/N", "Select previous / next tool call"},
-		{"e / Ctrl+E", "Expand or collapse selected tool call"},
-		{"/clear · /exit", "Clear transcript; quit (q when idle)"},
-		{"F1 or ?", "Toggle help (? outside input)"},
-	}
 	innerW := min(max(24, maxWidth-6), 60)
 	rows := []string{h.theme.Accent.Render(h.Title()), ""}
-	for _, e := range entries {
-		rows = append(rows, helpEntryRows(h.theme, e[0], e[1], innerW)...)
+	blocks := make([][]string, len(helpEntries))
+	totalBody := 0
+	for i, e := range helpEntries {
+		blocks[i] = helpEntryRows(h.theme, e[0], e[1], innerW)
+		totalBody += len(blocks[i])
 	}
 	if maxHeight > 6 {
-		vis := maxHeight - 4
-		if len(rows) > vis {
-			body := rows[2:]
-			bodyVis := max(1, vis-2)
-			h.scroll = min(max(0, h.scroll), max(0, len(body)-bodyVis))
-			rows = append(rows[:2], body[h.scroll:min(len(body), h.scroll+bodyVis)]...)
+		bodyVis := max(1, maxHeight-6)
+		if totalBody > bodyVis {
+			h.overflows = true
+			maxScroll := len(blocks) - 1
+			used := len(blocks[maxScroll])
+			for maxScroll > 0 && used+len(blocks[maxScroll-1]) <= bodyVis {
+				maxScroll--
+				used += len(blocks[maxScroll])
+			}
+			h.maxScroll = maxScroll
+			h.scroll = min(max(0, h.scroll), maxScroll)
+			var vis []string
+			shown := 0
+			for i := h.scroll; i < len(blocks); i++ {
+				if len(vis) > 0 && len(vis)+len(blocks[i]) > bodyVis {
+					break
+				}
+				vis = append(vis, blocks[i]...)
+				shown++
+				if len(vis) >= bodyVis {
+					break
+				}
+			}
+			if len(vis) > bodyVis {
+				vis = vis[:bodyVis]
+			}
+			h.pageStep = max(1, shown)
+			rows = append(rows, vis...)
 		} else {
-			h.scroll = 0
+			h.overflows, h.scroll, h.maxScroll, h.pageStep = false, 0, 0, len(blocks)
+			for _, b := range blocks {
+				rows = append(rows, b...)
+			}
+		}
+	} else {
+		h.overflows, h.scroll, h.maxScroll, h.pageStep = false, 0, 0, len(blocks)
+		for _, b := range blocks {
+			rows = append(rows, b...)
 		}
 	}
 	return clampFrame(h.theme.ModalBorder.Width(min(maxWidth-2, innerW+4)).Render(strings.Join(rows, "\n")), maxWidth)

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -1183,16 +1184,38 @@ func (p *ConnectionPage) editPasted(k tea.KeyMsg) {
 
 const genericFieldLabel = "Config file"
 
+func configTopLevelKeys() map[string]struct{} {
+	t := reflect.TypeOf(config.Config{})
+	keys := make(map[string]struct{}, t.NumField())
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
+		if name != "" && name != "-" {
+			keys[name] = struct{}{}
+		}
+	}
+	return keys
+}
+
+func configRootsPattern(roots map[string]struct{}) string {
+	keys := make([]string, 0, len(roots))
+	for k := range roots {
+		keys = append(keys, regexp.QuoteMeta(k))
+	}
+	slices.Sort(keys)
+	return `(?:` + strings.Join(keys, "|") + `)`
+}
+
 var (
-	pathSeg       = `(?:"[^"]*"|[A-Za-z0-9_-]+)`
-	configRoots   = `(?:connections|models|security|sandbox|target|tools|notifications|scheduler|taint|recovery|version|env_passthrough)`
-	leadingPathRe = regexp.MustCompile(`^(?:([a-z_]+(?:\.` + pathSeg + `)+)(:\s*|\s+|$)|(` + configRoots + `)(:\s*))`)
-	connPathRe    = regexp.MustCompile(`\bconnections\.(?:"(?:[^"\\]|\\.)*"(?:\.[a-z_]+)?|[^\s:"]+)`)
-	pathTokenRe   = regexp.MustCompile(`[A-Za-z0-9_.~/@\\-]+`)
-	dottedPathRe  = regexp.MustCompile(`^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$`)
-	connFields    = []string{"api_key", "base_url", "provider", "name"}
-	notPathEnds   = []string{"yaml", "yml", "json", "db", "toml", "txt", "pem", "lock", "log", "bak", "sock", "md", "com", "org", "net", "io", "ai", "dev", "app", "local", "internal"}
-	notPaths      = []string{"e.g", "i.e"}
+	knownConfigRoots = configTopLevelKeys()
+	pathSeg          = `(?:"[^"]*"|[A-Za-z0-9_-]+)`
+	configRoots      = configRootsPattern(knownConfigRoots)
+	leadingPathRe    = regexp.MustCompile(`^(?:([a-z_]+(?:\.` + pathSeg + `)+)(:\s*|\s+|$)|(` + configRoots + `)(:\s*))`)
+	connPathRe       = regexp.MustCompile(`\bconnections\.(?:"(?:[^"\\]|\\.)*"(?:\.[a-z_]+)?|[^\s:"/]+)`)
+	pathTokenRe      = regexp.MustCompile(`[A-Za-z0-9_.~/@\\-]+`)
+	dottedPathRe     = regexp.MustCompile(`^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$`)
+	connFields       = []string{"api_key", "base_url", "provider", "name"}
+	notPathEnds      = []string{"yaml", "yml", "json", "db", "toml", "txt", "pem", "lock", "log", "bak", "sock", "md", "com", "org", "net", "io", "ai", "dev", "app", "local", "internal"}
+	notPaths         = []string{"e.g", "i.e"}
 )
 
 func fieldLabel(path string) string {
@@ -1291,17 +1314,112 @@ func leadingField(text string) (label, sep, rest string, ok bool) {
 	return label, sep, rest, true
 }
 
-func replaceInlinePaths(s string) string {
-	s = connPathRe.ReplaceAllStringFunc(s, func(m string) string {
+func inlineFieldLabel(tok string) (string, bool) {
+	if !pathLike(tok) {
+		return "", false
+	}
+	root, _, _ := strings.Cut(tok, ".")
+	if _, ok := knownConfigRoots[root]; ok {
+		return fieldLabel(tok), true
+	}
+	if s, ok := sp.SettingByID(tok); ok {
+		return s.Label, true
+	}
+	if i := slices.IndexFunc(sp.Lists(), func(l sp.ListSpec) bool { return l.ID == tok }); i >= 0 {
+		return sp.Lists()[i].Label, true
+	}
+	return "", false
+}
+
+func isWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func findClosingQuote(s string, start int, quote byte) int {
+	for i := start + 1; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == quote {
+			if quote == '\'' && i+1 < len(s) && isWordByte(s[i+1]) {
+				continue
+			}
+			return i
+		}
+	}
+	return -1
+}
+
+func mapUnquoted(s string, fn func(string) string) string {
+	var b strings.Builder
+	segStart := 0
+	for i := 0; i < len(s); i++ {
+		q := s[i]
+		if q != '"' && q != '\'' {
+			continue
+		}
+		if q == '\'' && i > 0 && isWordByte(s[i-1]) {
+			continue
+		}
+		end := findClosingQuote(s, i, q)
+		if end < 0 {
+			continue
+		}
+		if i > segStart {
+			b.WriteString(fn(s[segStart:i]))
+		}
+		b.WriteString(s[i : end+1])
+		i = end
+		segStart = end + 1
+	}
+	if segStart < len(s) {
+		b.WriteString(fn(s[segStart:]))
+	}
+	return b.String()
+}
+
+func validConnSpan(s string, start, end int) bool {
+	if start > 0 && strings.IndexByte("/:.@", s[start-1]) >= 0 {
+		return false
+	}
+	return end >= len(s) || s[end] != '/'
+}
+
+func replaceConnPaths(s string) string {
+	locs := connPathRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	pos := 0
+	for _, loc := range locs {
+		if !validConnSpan(s, loc[0], loc[1]) {
+			continue
+		}
+		b.WriteString(s[pos:loc[0]])
+		m := s[loc[0]:loc[1]]
 		tok := trimPathEnd(m)
-		return fieldLabel(tok) + m[len(tok):]
-	})
+		b.WriteString(fieldLabel(tok))
+		b.WriteString(m[len(tok):])
+		pos = loc[1]
+	}
+	if pos == 0 {
+		return s
+	}
+	b.WriteString(s[pos:])
+	return b.String()
+}
+
+func replaceUnquotedInlinePaths(s string) string {
+	s = replaceConnPaths(s)
 	s = pathTokenRe.ReplaceAllStringFunc(s, func(m string) string {
 		tok := trimPathEnd(m)
-		if !pathLike(tok) {
+		label, ok := inlineFieldLabel(tok)
+		if !ok {
 			return m
 		}
-		return fieldLabel(tok) + m[len(tok):]
+		return label + m[len(tok):]
 	})
 	for _, l := range []string{"Primary model", "Fast model", "API key", "Base URL", "Provider", "Connection", genericFieldLabel} {
 		s = strings.ReplaceAll(s, l+" and "+l, l)
@@ -1309,16 +1427,31 @@ func replaceInlinePaths(s string) string {
 	return s
 }
 
+func replaceInlinePaths(s string) string {
+	return mapUnquoted(s, replaceUnquotedInlinePaths)
+}
+
 func firstInlineLabel(s string) string {
-	if m := connPathRe.FindString(s); m != "" {
-		return fieldLabel(trimPathEnd(m))
-	}
-	for _, m := range pathTokenRe.FindAllString(s, -1) {
-		if tok := trimPathEnd(m); pathLike(tok) {
-			return fieldLabel(tok)
+	label := ""
+	mapUnquoted(s, func(seg string) string {
+		if label != "" {
+			return seg
 		}
-	}
-	return ""
+		for _, loc := range connPathRe.FindAllStringIndex(seg, -1) {
+			if validConnSpan(seg, loc[0], loc[1]) {
+				label = fieldLabel(trimPathEnd(seg[loc[0]:loc[1]]))
+				return seg
+			}
+		}
+		for _, m := range pathTokenRe.FindAllString(seg, -1) {
+			if l, ok := inlineFieldLabel(trimPathEnd(m)); ok {
+				label = l
+				return seg
+			}
+		}
+		return seg
+	})
+	return label
 }
 
 func splitFieldPath(raw string) (label, sep, text string) {
