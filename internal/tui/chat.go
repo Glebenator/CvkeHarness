@@ -196,6 +196,10 @@ func (c *ChatView) idlePlaceholder() string {
 
 func openConnectionCmd() tea.Msg { return OpenConnectionMsg{} }
 
+type quitRequestMsg struct{}
+
+func requestQuit() tea.Msg { return quitRequestMsg{} }
+
 func (c *ChatView) AppendUser(text string)   { c.push(itemUser, SafeText(text)) }
 func (c *ChatView) AppendNotice(text string) { c.pushTrimmed(itemNotice, text) }
 func (c *ChatView) AppendError(text string)  { c.pushTrimmed(itemError, text) }
@@ -444,7 +448,9 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 			return c, nil
 		}
 	case "ctrl+j", "alt+enter", "shift+enter":
-		c.input.InsertString("\n")
+		if c.block.Kind == ChatReady || !empty {
+			c.input.InsertString("\n")
+		}
 		return c, nil
 	case "enter":
 		raw := strings.TrimSpace(c.input.Value())
@@ -457,6 +463,7 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 			return c, nil
 		}
 		if blocked && raw != "/exit" && raw != "/quit" && raw != "/clear" {
+			c.input.Reset()
 			return c, nil
 		}
 		if c.hold && raw != "/exit" && raw != "/quit" && raw != "/clear" {
@@ -465,7 +472,7 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 		}
 		c.input.Reset()
 		if raw == "/exit" || raw == "/quit" {
-			return c, tea.Quit
+			return c, requestQuit
 		}
 		if raw == "/clear" {
 			c.ClearDisplay()
@@ -474,6 +481,9 @@ func (c *ChatView) handleKey(k tea.KeyMsg) (View, tea.Cmd) {
 		}
 		c.jumpToBottom()
 		return c, func() tea.Msg { return SubmitPromptMsg{Prompt: raw} }
+	}
+	if c.block.Kind != ChatReady && empty && !(k.Type == tea.KeyRunes && len(k.Runes) > 0 && k.Runes[0] == '/') {
+		return c, nil
 	}
 	var cmd tea.Cmd
 	c.input, cmd = c.input.Update(k)

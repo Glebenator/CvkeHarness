@@ -271,7 +271,10 @@ func TestQuitAndClearCommands(t *testing.T) {
 		s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	_, cmd = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd == nil || cmd() != tea.Quit() {
+	if cmd == nil {
+		t.Fatal("expected /exit to ask to quit")
+	}
+	if _, cmd = s.Update(cmd()); cmd == nil || cmd() != tea.Quit() {
 		t.Fatal("expected /exit to quit")
 	}
 }

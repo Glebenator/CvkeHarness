@@ -26,6 +26,7 @@ import (
 	"github.com/glebenator/cvkeharness/internal/doctor"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/tui"
+	"github.com/glebenator/cvkeharness/provider"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -1314,5 +1315,140 @@ func TestRefreshReloadWaitsForTheTurn(t *testing.T) {
 	}
 	if frame := r.frame(); strings.Contains(frame, "Waits until the turn finishes") {
 		t.Fatalf("the wait note stayed after the reload:\n%s", frame)
+	}
+}
+
+func pumpForQuit(s *tui.Shell, cmd tea.Cmd) bool {
+	queue := []tea.Cmd{cmd}
+	for steps := 0; len(queue) > 0 && steps < 200; steps++ {
+		next := queue[0]
+		queue = queue[1:]
+		if next == nil {
+			continue
+		}
+		msg := next()
+		switch m := msg.(type) {
+		case nil:
+		case tea.QuitMsg:
+			return true
+		case tea.BatchMsg:
+			queue = append(queue, m...)
+		default:
+			_, follow := s.Update(m)
+			queue = append(queue, follow)
+		}
+	}
+	return false
+}
+
+func TestQuitDuringSaveWaitsForTheSave(t *testing.T) {
+	quitters := map[string]func(*tui.Shell) tea.Cmd{
+		"q": func(s *tui.Shell) tea.Cmd { _, cmd := s.Update(runeKey("q")); return cmd },
+		"ctrl+c": func(s *tui.Shell) tea.Cmd {
+			_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			return cmd
+		},
+		"/quit": func(s *tui.Shell) tea.Cmd {
+			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}, Alt: true})
+			sendRunes(s, "/quit")
+			_, cmd := s.Update(keyEnter)
+			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}, Alt: true})
+			return cmd
+		},
+	}
+	for name, quitWith := range quitters {
+		t.Run(name, func(t *testing.T) {
+			home, cfgDir := privateTempHome(t)
+			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+			t.Setenv("ANTHROPIC_API_KEY", "sk-ant-env-value-0123")
+			r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{}, plainTheme(), 100, 30)
+			r.open()
+			pickPrimary(r.s, 2, "claude-opus-4-5")
+			sendKey(r.s, keyDown)
+			sendKey(r.s, keyDown)
+			_, started := r.s.Update(keyEnter)
+			var finished []tea.Msg
+			for _, m := range msgsOf(started) {
+				_, dispatch := r.s.Update(m)
+				finished = append(finished, msgsOf(dispatch)...)
+			}
+			if len(finished) == 0 {
+				t.Fatal("the save was not dispatched")
+			}
+			if pumpForQuit(r.s, quitWith(r.s)) {
+				t.Fatal("quitting abandoned the save in flight")
+			}
+			if frame := r.frame(); !strings.Contains(frame, "Quits when the save finishes.") {
+				t.Fatalf("no note while quit waits for the save:\n%s", frame)
+			}
+			quitted := false
+			for _, m := range finished {
+				_, next := r.s.Update(m)
+				quitted = pumpForQuit(r.s, next) || quitted
+			}
+			if !quitted {
+				t.Fatal("the TUI did not quit after the save finished")
+			}
+			if !strings.Contains(readFile(t, config.PathIn(cfgDir)), "claude-opus-4-5") {
+				t.Fatal("the save did not finish before quitting")
+			}
+		})
+	}
+}
+
+func TestAuthFailedTurnMarksConnectionBroken(t *testing.T) {
+	th := plainTheme()
+	var ran atomic.Int32
+	s := tui.New(tui.Options{Runner: countingRunner{n: &ran}, Status: defaultStatus(), Theme: &th, Width: 100, Height: 30})
+	defer s.Close()
+	s.Update(tui.SubmitPromptMsg{Prompt: "hi"})
+	s.Update(tui.TurnFinishedMsg{})
+	if s.Status().Conn != connection.Working {
+		t.Fatalf("conn after a successful turn = %v", s.Status().Conn)
+	}
+	s.Update(tui.SubmitPromptMsg{Prompt: "server trouble"})
+	s.Update(tui.TurnFinishedMsg{Err: fmt.Errorf("agent: %w", &provider.APIError{Provider: "anthropic", Status: http.StatusInternalServerError, Message: "overloaded"})})
+	if s.Status().Conn != connection.Working {
+		t.Fatalf("a 500 changed conn to %v", s.Status().Conn)
+	}
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		s.Update(tui.SubmitPromptMsg{Prompt: "auth trouble"})
+		s.Update(tui.TurnFinishedMsg{Err: fmt.Errorf("agent: %w", &provider.APIError{Provider: "anthropic", Status: status, Message: "invalid x-api-key"})})
+		if s.Status().Conn != connection.Broken || !strings.Contains(s.View(), "error: Can't connect") {
+			t.Fatalf("conn after HTTP %d = %v:\n%s", status, s.Status().Conn, s.View())
+		}
+		s.Update(tui.SubmitPromptMsg{Prompt: "fixed"})
+		s.Update(tui.TurnFinishedMsg{})
+		if s.Status().Conn != connection.Working {
+			t.Fatalf("conn after recovering from HTTP %d = %v", status, s.Status().Conn)
+		}
+	}
+}
+
+func TestBlockedComposerRefusesTyping(t *testing.T) {
+	for name, block := range map[string]tui.ChatBlock{
+		"not connected": {Kind: tui.ChatNotConnected},
+		"can't connect": {Kind: tui.ChatBroken, Cause: "API key: ANTHROPIC_API_KEY isn't set in this process"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			th := plainTheme()
+			s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 100, Height: 30, StartupBlock: block})
+			defer s.Close()
+			placeholder := map[tui.ChatBlockKind]string{tui.ChatNotConnected: "Connect a model to start chatting", tui.ChatBroken: "Fix the connection to send"}[block.Kind]
+			sendRunes(s, "hello there")
+			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("pasted text"), Paste: true})
+			s.Update(tea.KeyMsg{Type: tea.KeyCtrlJ})
+			if frame := s.View(); strings.Contains(frame, "hello") || strings.Contains(frame, "pasted") || !strings.Contains(frame, placeholder) {
+				t.Fatalf("the blocked composer took typing:\n%s", frame)
+			}
+			sendRunes(s, "/nope")
+			if frame := s.View(); !strings.Contains(frame, "/nope") {
+				t.Fatalf("a slash command could not be typed:\n%s", frame)
+			}
+			s.Update(keyEnter)
+			if frame := s.View(); strings.Contains(frame, "/nope") || !strings.Contains(frame, placeholder) {
+				t.Fatalf("Enter on a blocked composer did not show why:\n%s", frame)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -76,6 +77,7 @@ type Shell struct {
 	sessionHash         string
 	pendingReload       *configEditedMsg
 	reloadNote          string
+	quitAfterSave       bool
 }
 
 type rebuildReq struct {
@@ -414,10 +416,41 @@ func (s *Shell) Init() tea.Cmd {
 
 func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := s.update(msg)
+	if s.quitAfterSave && !s.saveInFlight() {
+		s.quitAfterSave = false
+		s.Close()
+		return model, tea.Batch(cmd, tea.Quit)
+	}
 	if s.pendingReload != nil && s.busyReason() == "" {
 		cmd = tea.Batch(cmd, s.admitReload(*s.pendingReload))
 	}
 	return model, cmd
+}
+
+const quitWaitsText = "Quits when the save finishes."
+
+func (s *Shell) saveInFlight() bool {
+	if s.saveHold {
+		return true
+	}
+	cv, ok := s.views[ViewConfig].(*ConfigView)
+	return ok && (cv.saving || (cv.conn != nil && cv.conn.saving))
+}
+
+func (s *Shell) quit() tea.Cmd {
+	if !s.saveInFlight() {
+		s.Close()
+		return tea.Quit
+	}
+	s.quitAfterSave = true
+	if cv, ok := s.views[ViewConfig].(*ConfigView); ok {
+		if cv.conn != nil {
+			cv.conn.note = quitWaitsText
+		} else {
+			cv.notice = quitWaitsText
+		}
+	}
+	return nil
 }
 
 func (s *Shell) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -523,6 +556,8 @@ func (s *Shell) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return s.handleTurnFinished(m)
 	case SubmitPromptMsg:
 		return s.startTurn(m.Prompt)
+	case quitRequestMsg:
+		return s, s.quit()
 	case tea.KeyMsg:
 		if len(s.modals) > 0 {
 			next, closed, cmd := s.modals[len(s.modals)-1].Update(m)
@@ -565,8 +600,7 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 		if s.running && !s.cancelling {
 			return true, s.cancelTurnWith(cancelQuitHint)
 		}
-		s.Close()
-		return true, tea.Quit
+		return true, s.quit()
 	case "esc":
 		if s.running && s.activeView == ViewChat {
 			return true, s.cancelTurn()
@@ -603,8 +637,7 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 		return true, nil
 	case "q":
 		if !s.running {
-			s.Close()
-			return true, tea.Quit
+			return true, s.quit()
 		}
 	}
 	return false, nil
@@ -777,8 +810,13 @@ func (s *Shell) handleTurnFinished(m TurnFinishedMsg) (tea.Model, tea.Cmd) {
 		s.status.Taint = s.opts.Runner.Taint()
 	}
 	focusCmd := s.chat.SetRunning(false, false)
-	if m.Err == nil && s.chat.Block().Kind == ChatReady {
+	var apiErr *provider.APIError
+	switch {
+	case s.chat.Block().Kind != ChatReady:
+	case m.Err == nil:
 		s.status.Conn = connection.Working
+	case errors.As(m.Err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden):
+		s.status.Conn = connection.Broken
 	}
 	if m.Err != nil {
 		switch {

@@ -31,7 +31,7 @@ Every screen keeps a top chrome bar visible:
 - **Sandbox badge:** `[SANDBOX: LANDLOCK]`, `[SANDBOX: SEATBELT]`, or alert `[SANDBOX: UNCONFINED]`.
 - **Taint badge:** `[TAINT: CLEAN]` or `[TAINT: TAINTED (N) · <first source>]`.
 - **Profile badge:** active profile enforced by the live Authority plus the first 8 hex characters of `policy_hash` (or `[SESSION BLOCKED]` if a session rebuild failed).
-- **Connection status:** dot plus state (`○ Not set up`, `● Saved, not checked`, `○ Checking`, `● Key works`, `● Working`, `● Rejected`, `● Not reachable`, or `● Can't connect`; prefixed with `ok:`, `warning:`, or `error:` in plain mode).
+- **Connection status:** dot plus state (`○ Not set up`, `● Saved, not checked`, `○ Checking`, `● Key works`, `● Working`, `● Rejected`, `● Not reachable`, or `● Can't connect`; prefixed with `ok:`, `warning:`, or `error:` in plain mode). `Working` drops to `Can't connect` when a chat request is refused with HTTP 401 or 403.
 
 ## Views and keybindings
 
@@ -44,7 +44,7 @@ Every screen keeps a top chrome bar visible:
 | `c` (on Approvals, Jobs, or Config) | Open **Config › Connection** to connect or edit a model |
 | `F1` (or `?` outside text input) | Toggle the keyboard shortcuts overlay |
 | `Esc` (in Chat) / `Ctrl+C` (anywhere) | Cancel running turn (second `Ctrl+C` exits). On other tabs `Esc` goes to that tab, for example to close a list on **Config › Connection** |
-| `q` (when idle and not typing) | Quit |
+| `q` (when idle and not typing) | Quit. If a save is in progress, the TUI quits when it finishes |
 
 ### 1 Chat
 
@@ -52,7 +52,7 @@ Streamed assistant answers, collapsible tool call cards, inline approval notific
 
 | Key / Command | Action |
 | :--- | :--- |
-| `Enter` | Send message (or open **Config › Connection** when not connected or broken) |
+| `Enter` | Send message (or open **Config › Connection** when not connected or broken; while Chat can't send, the input takes only `/` commands) |
 | `Ctrl+J` / `Alt+Enter` | Insert newline in draft |
 | `PgUp` / `PgDn` | Scroll transcript (pauses auto-follow) |
 | `End` / `Ctrl+G` | Jump to bottom and resume auto-follow |
@@ -60,7 +60,7 @@ Streamed assistant answers, collapsible tool call cards, inline approval notific
 | `e` / `Ctrl+E` | Expand or collapse selected tool call card (when not connected and input is empty, `e` shows the `config.yaml` edit note) |
 | `/connect` | Open **Config › Connection** (works while disconnected or during a turn) |
 | `/clear` | Clear the visible transcript (keeps conversation history) |
-| `/exit` or `/quit` | Exit the TUI |
+| `/exit` or `/quit` | Exit the TUI (after a save in progress finishes) |
 
 ### 2 Approvals
 
