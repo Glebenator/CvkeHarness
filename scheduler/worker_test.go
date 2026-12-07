@@ -120,7 +120,7 @@ func TestTakeoverCancelsOldWorkerAndFencesItsResults(t *testing.T) {
 			<-ctx.Done()
 			close(cancelled)
 			return Result{Summary: "late write"}, nil
-		}, old, WorkerOptions{Heartbeat: 10 * time.Millisecond, Lease: time.Minute, RunTimeout: 10 * time.Minute})
+		}, old, WorkerOptions{Heartbeat: 250 * time.Millisecond, Lease: time.Minute, RunTimeout: 10 * time.Minute})
 		done <- err
 	}()
 	<-started
