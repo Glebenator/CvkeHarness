@@ -128,6 +128,8 @@ func (r *renderer) finishedLine(t *agent.ToolEvent) string {
 		return r.paint("31", "✗ "+detail+" · "+lines)
 	case agent.ToolDenied:
 		return r.paint("31", "✗ denied by policy: "+detail)
+	case agent.ToolBlocked:
+		return r.paint("31", "✗ blocked by the reviewer: "+detail)
 	case agent.ToolRefused:
 		return r.paint("31", "✗ refused: "+detail)
 	case agent.ToolRejected:

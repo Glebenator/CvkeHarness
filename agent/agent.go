@@ -100,6 +100,7 @@ type Agent struct {
 	specs      []provider.ToolSpec
 	taint      taintRecord
 	transcript transcript
+	autoState  autoState
 	meter      turnMeter
 	replay     replayCursor
 	dump       *os.File
@@ -168,10 +169,11 @@ func New(opts Options) (*Agent, error) {
 	if opts.Observer == nil {
 		opts.Observer = ObserverFunc(func(Event) {})
 	}
-	if opts.SystemPrompt == "" {
-		opts.SystemPrompt = SystemPrompt(opts.Registry, opts.Host, opts.WorkDir)
-	}
 	a := &Agent{opts: opts}
+	if opts.SystemPrompt == "" {
+		opts.SystemPrompt = SystemPrompt(opts.Registry, opts.Host, opts.WorkDir) + a.autoPrompt()
+		a.opts.SystemPrompt = opts.SystemPrompt
+	}
 	for _, t := range opts.Registry.Tools() {
 		a.specs = append(a.specs, provider.ToolSpec{Name: t.Name(), Description: t.Description(), Parameters: t.Schema()})
 	}
@@ -335,7 +337,7 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 			if stop != nil {
 				status, detail := ToolSkipped, "an earlier tool in this turn crashed"
 				switch {
-				case errors.Is(stop, ErrApprovalDeferred), errors.Is(stop, ErrProbeActionDenied):
+				case errors.Is(stop, ErrApprovalDeferred), errors.Is(stop, ErrProbeActionDenied), errors.Is(stop, ErrTokenBudget):
 					detail = "an earlier tool ended this turn"
 				case errors.Is(stop, approval.ErrOperatorCancelled):
 					status, detail = ToolCancelled, "the operator cancelled the turn"

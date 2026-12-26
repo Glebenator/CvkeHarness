@@ -187,7 +187,7 @@ func TestReviewerRequiredOnlyUnderAuto(t *testing.T) {
 }
 
 func TestReviewRequest(t *testing.T) {
-	f, judge := reviewFixture(t, answer(verdictResponse("tool_calls", verdictArgs("low", "implied", "", "approve"))))
+	f, judge := reviewFixture(t, approves, approves)
 	f.model.steps = []step{
 		func(context.Context, provider.Request, func(provider.Event)) (provider.Response, error) {
 			resp := verdictResponse("tool_calls", `{"note":"earlier call"}`)
@@ -197,7 +197,6 @@ func TestReviewRequest(t *testing.T) {
 		say("ASSISTANT-MARKER"),
 	}
 	f.register(t, &fakeTool{name: "marker", effects: []sp.Effect{{Setting: sp.SettingFileCreate}}, result: tools.Result{Output: "RESULT-MARKER"}})
-	f.broker.decide = approveAll
 	f.opts.PromptDumpPath = filepath.Join(t.TempDir(), "dump.jsonl")
 	a := f.agent(t)
 	if _, err := a.Run(WithOrigin(t.Context(), OriginTyped), "tidy the project"); err != nil {
@@ -212,7 +211,7 @@ func TestReviewRequest(t *testing.T) {
 	if err != nil || got != reviewApprove || v.Reason != "Routine step." {
 		t.Fatalf("review = %s, %+v, %v", got, v, err)
 	}
-	req := judge.requests()[0]
+	req := judge.requests()[1]
 	if req.Model != "reviewer-test" || req.MaxTokens != 4096 || req.Effort != "low" || req.RequireTool != "verdict" ||
 		len(req.Tools) != 1 || req.Tools[0].Name != "verdict" || len(req.Messages) != 2 ||
 		req.Messages[0].Role != provider.RoleSystem || req.Messages[0].Content != reviewpolicy.Text || req.Messages[1].Role != provider.RoleUser {
@@ -255,7 +254,7 @@ func TestReviewRequest(t *testing.T) {
 		t.Error("an untainted session is described as tainted")
 	}
 	dump, err := os.ReadFile(f.opts.PromptDumpPath)
-	if err != nil || strings.Count(string(dump), `"role":"reviewer"`) != 1 {
+	if err != nil || strings.Count(string(dump), `"role":"reviewer"`) != 2 {
 		t.Errorf("reviewer records in the dump: %v\n%s", err, dump)
 	}
 	var schema struct {

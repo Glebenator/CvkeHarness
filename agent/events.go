@@ -32,6 +32,7 @@ const (
 	ToolCancelled ToolStatus = "cancelled"
 	ToolSkipped   ToolStatus = "skipped"
 	ToolCrashed   ToolStatus = "crashed"
+	ToolBlocked   ToolStatus = "blocked"
 )
 
 type ToolEvent struct {
@@ -41,6 +42,7 @@ type ToolEvent struct {
 	Confinement string
 	Decision    string
 	Unapproved  string
+	Review      string
 
 	Status      ToolStatus
 	Detail      string

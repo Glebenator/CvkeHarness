@@ -55,11 +55,11 @@ func (a *Agent) allowedChangeLabel() string {
 	return "ran without approval (" + policy.Summary() + ")"
 }
 
-func (a *Agent) auditAllowedChange(ctx context.Context, ev *ToolEvent, name, target string) error {
+func (a *Agent) auditAllowedChange(ctx context.Context, ev *ToolEvent, name, target, reason string) error {
 	ev.Unapproved = a.allowedChangeLabel()
 	err := a.opts.Authority.Audit(context.WithoutCancel(ctx), authority.AuditEvent{
 		Time: a.opts.Now(), Kind: authority.AuditToolUnapproved, ActionKind: name, Target: target,
-		Decision: string(sp.DecisionAllow), Reason: allowedChangeReason,
+		Decision: string(sp.DecisionAllow), Reason: reason,
 	})
 	if err != nil {
 		ev.Unapproved = ""

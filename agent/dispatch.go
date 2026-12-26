@@ -131,11 +131,16 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	card := a.genericCard(tool, display, reviewed, effects)
 	var unapproved, diverged error
 	silent := false
-	if decision == sp.DecisionAllow && !verifiedRead(tool, args, effects, card) {
+	if decision == sp.DecisionAsk && a.quietEdit(effects, card) {
+		decision, silent = sp.DecisionAllow, true
+		if diverged = a.replayGate(); diverged == nil {
+			unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display, projectEditReason)
+		}
+	} else if decision == sp.DecisionAllow && !verifiedRead(tool, args, effects, card) {
 		if ok, floor := a.allowedChange(tool.Name(), effects, card); ok {
 			silent = true
 			if diverged = a.replayGate(); diverged == nil {
-				unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display)
+				unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display, allowedChangeReason)
 			}
 		} else if floor != "" {
 			decision, reason = sp.DecisionAsk, floor
@@ -171,7 +176,7 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	if card.PlanDigest != "" {
 		scope.EffectDigest = plannedEffectDigest(scope.EffectDigest, card.PlanDigest)
 	}
-	digest, status, detail, resumedID := a.approve(ctx, ev, display, card, scope, reason)
+	digest, status, detail, resumedID := a.approve(ctx, ev, display, card, scope, reason, a.typedCall(effects))
 	if status != ToolOK {
 		return a.finish(ev, status, detail), a.stopForApproval(ev, status)
 	}
@@ -218,27 +223,26 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 	}
 	for attempt := 0; ; attempt++ {
 		review, err := sh.Preflight(args)
-		if review.Card.Confined {
-			ev.Confinement = "confined"
-		} else {
-			ev.Confinement = "unconfined"
-		}
+		ev.Confinement = a.confinement(review)
 		if err != nil {
 			start()
 			return a.refuse(ctx, ev, display, err), nil
 		}
-		decision, reason, stop := a.decide(ctx, tool.Name(), args, review.Assessment.Effects)
+		decision, reason, stop := a.decideShell(ctx, tool.Name(), args, review)
 		runCtx := ctx
-		ev.Unapproved = ""
+		ev.Unapproved, ev.Review = "", ""
 		var unapproved, diverged error
-		silent := false
+		silent := a.sandboxed(review)
+		if silent {
+			diverged = a.replayGate()
+		}
 		if review.NeedsApproval && decision == sp.DecisionAllow {
 			card := review.Card
 			card.Operation = nil
 			if ok, floor := a.allowedChange(tool.Name(), review.Assessment.Effects, a.finalizeCard(card)); ok {
 				silent = true
 				if diverged = a.replayGate(); diverged == nil {
-					unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display)
+					unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display, allowedChangeReason)
 				}
 				runCtx = tools.WithAllowedChange(ctx, review.ExecutionDigest)
 			} else if floor != "" {
@@ -275,7 +279,7 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 		}
 		reason += a.taintLockWarning(review.Taint)
 		review.Card.Operation = nil
-		digest, status, detail, resumedID := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason)
+		digest, status, detail, resumedID := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason, shellCall(review))
 		if status != ToolOK {
 			return a.finish(ev, status, detail), a.stopForApproval(ev, status)
 		}
@@ -375,6 +379,9 @@ func (a *Agent) runTool(ctx context.Context, tool tools.Tool, args json.RawMessa
 }
 
 func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, effects []sp.Effect) (sp.Decision, string, error) {
+	if reason := a.disaster(effects); reason != "" {
+		return sp.DecisionDeny, reason, nil
+	}
 	verdict := a.opts.Authority.Policy().Evaluate(effects)
 	decision, reason := verdict.Decision, strings.Join(verdict.Reasons, "; ")
 	if a.opts.TaintLock != nil {
@@ -401,7 +408,7 @@ func (a *Agent) decide(ctx context.Context, name string, args json.RawMessage, e
 	return decision, reason, nil
 }
 
-func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string) (digest string, status ToolStatus, detail string, resumedID string) {
+func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card approval.EffectCard, scope authority.GrantScope, reason string, call autoCall) (digest string, status ToolStatus, detail string, resumedID string) {
 	digest, err := a.opts.Authority.ScopeDigest(ctx, scope)
 	if err != nil {
 		return digest, ToolError, "could not bind the approval to this action: " + err.Error(), ""
@@ -422,7 +429,12 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 			return digest, ToolOK, "", id
 		}
 	}
-	req.Advice = a.advise(ctx, card, req.Reason)
+	if status, detail := a.autoApprove(ctx, ev, target, &req, call); status != "" {
+		return digest, status, detail, ""
+	}
+	if req.Advice == "" {
+		req.Advice = a.advise(ctx, card, req.Reason)
+	}
 	a.emit(Event{Kind: EventApprovalRequested, Approval: &ApprovalEvent{CallID: ev.CallID, Request: req}})
 	dec, err := a.opts.Broker.Decide(ctx, req)
 	if errors.Is(err, approval.ErrOperatorCancelled) {
@@ -454,6 +466,7 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	case dec.Outcome == approval.Deferred:
 		return digest, ToolDeferred, "this action requires operator approval and no operator is present", ""
 	case dec.Outcome != approval.Approved:
+		a.noteRejected(digest)
 		detail := "rejected by the operator"
 		if dec.Note != "" {
 			detail += " (" + dec.Note + ")"
@@ -467,6 +480,7 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	case auditErr != nil:
 		return digest, ToolError, "not run: the approval could not be recorded in the audit log", ""
 	}
+	a.noteApproved(digest)
 	return digest, ToolOK, "", ""
 }
 
@@ -479,6 +493,8 @@ func (a *Agent) taintLockWarning(label string) string {
 
 func (a *Agent) stopForApproval(ev *ToolEvent, status ToolStatus) error {
 	switch {
+	case errors.Is(ev.approvalErr, ErrTokenBudget):
+		return ev.approvalErr
 	case status == ToolCancelled:
 		return approval.ErrOperatorCancelled
 	case a.opts.ResumeApproval != nil && status == ToolDeferred:
@@ -631,6 +647,8 @@ func (a *Agent) finish(ev *ToolEvent, status ToolStatus, detail string) string {
 			break
 		}
 		body = "not run: this action requires operator approval and no operator is present. Nothing was queued. Tell the user the action was skipped and needs an attended run."
+	case ToolBlocked:
+		body = "Blocked by the reviewer: " + strings.TrimRight(detail, ". ") + ". " + blockedAdvice
 	case ToolCancelled, ToolSkipped:
 		body = "not run: " + detail
 	default:
@@ -696,7 +714,11 @@ func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res t
 
 func (a *Agent) recordTaint(label string) {
 	if label != "" && a.taint.add(label, a.opts.Now()) {
-		a.emit(Event{Kind: EventNotice, Text: oneLine(taintNotice(label, a.opts.TaintLock != nil), 300)})
+		notice := taintNotice(label, a.opts.TaintLock != nil)
+		if a.auto() && !a.opts.Unattended {
+			notice = autoTaintNotice(label)
+		}
+		a.emit(Event{Kind: EventNotice, Text: oneLine(notice, 300)})
 	}
 }
 
