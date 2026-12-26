@@ -474,6 +474,22 @@ func TestSessionNeedsReviewerOnlyUnderAuto(t *testing.T) {
 	}
 }
 
+func TestAutoSessionHasAReviewer(t *testing.T) {
+	srv := httptest.NewServer(&fakeChat{})
+	defer srv.Close()
+	_, work := setupRunHome(t, srv, "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Security = &sp.Selection{Version: sp.SchemaVersion, Profile: sp.ProfileAuto}
+	s, err := openAgentSession(t.Context(), cfg, sessionOptions{workDir: work, maxSteps: 1, broker: approval.NewDeferredBroker()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+}
+
 func TestProviderFactoryKinds(t *testing.T) {
 	factory := providerFactory(nil)
 	p, err := factory(t.Context(), "a", config.Connection{Provider: "anthropic"})

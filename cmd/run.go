@@ -96,9 +96,9 @@ the prompt with "cvkeharness jobs add".`,
 	f := c.Flags()
 	f.StringVarP(&o.file, "file", "f", "", "read the prompt from this file")
 	f.StringVar(&o.workDir, "workdir", "", "working directory for tools (default: current directory)")
-	f.IntVar(&o.maxSteps, "max-steps", agent.DefaultMaxSteps, "maximum primary model requests per turn (advisor calls and HTTP retries are not counted)")
+	f.IntVar(&o.maxSteps, "max-steps", agent.DefaultMaxSteps, "maximum primary model requests per turn (reviewer and advisor calls and HTTP retries are not counted)")
 	f.BoolVar(&o.unattended, "unattended", false, "no operator present: require the sandbox and skip actions that need approval")
-	f.StringVar(&o.promptDump, "prompt-dump", "", "append every model request and response, primary and advisor (masked), to this private file outside the working directory")
+	f.StringVar(&o.promptDump, "prompt-dump", "", "append every model request and response, primary, reviewer and advisor (masked), to this private file outside the working directory")
 	return c
 }
 

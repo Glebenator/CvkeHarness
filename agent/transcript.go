@@ -231,11 +231,14 @@ func excerptOf(s string, limit int) excerpt {
 }
 
 func jsonLine(v any) string {
+	line, _ := encodeLine(v)
+	return line
+}
+
+func encodeLine(v any) (string, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return "null\n"
-	}
-	return b.String()
+	err := enc.Encode(v)
+	return b.String(), err
 }

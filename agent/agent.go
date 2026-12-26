@@ -52,6 +52,7 @@ var ErrTokenBudget = errors.New("scheduled turn reached its model token budget")
 type Options struct {
 	Model          provider.Model
 	Advisor        provider.Model
+	Reviewer       provider.Model
 	Registry       *tools.Registry
 	Authority      authority.Authority
 	Broker         approval.Broker
@@ -75,6 +76,7 @@ type Options struct {
 	MaxTokens                                 int
 	TokenBudget                               int
 	ToolTimeout, ModelTimeout, AdvisorTimeout time.Duration
+	ReviewerTimeout                           time.Duration
 	GrantTTL                                  time.Duration
 
 	PromptDumpPath string
@@ -98,6 +100,7 @@ type Agent struct {
 	specs      []provider.ToolSpec
 	taint      taintRecord
 	transcript transcript
+	meter      turnMeter
 	replay     replayCursor
 	dump       *os.File
 	dumpMu     sync.Mutex
@@ -113,6 +116,8 @@ func New(opts Options) (*Agent, error) {
 		return nil, errors.New("agent: an Authority is required")
 	case opts.Broker == nil:
 		return nil, errors.New("agent: an approval broker is required")
+	case opts.Authority.Policy().AutoReview() && (opts.Reviewer.Provider == nil || opts.Reviewer.ID == ""):
+		return nil, errors.New("agent: the auto profile requires a reviewer model")
 	}
 	switch {
 	case opts.NoTaintLock && opts.TaintLock != nil:
@@ -154,6 +159,7 @@ func New(opts Options) (*Agent, error) {
 	defDur(&opts.ToolTimeout, DefaultToolTimeout)
 	defDur(&opts.ModelTimeout, DefaultModelTimeout)
 	defDur(&opts.AdvisorTimeout, defaultAdvisorTimeout)
+	defDur(&opts.ReviewerTimeout, defaultReviewerTimeout)
 	defDur(&opts.GrantTTL, DefaultGrantTTL)
 	opts.GrantTTL = min(opts.GrantTTL, authority.MaxGrantTTL)
 	if opts.Now == nil {
@@ -252,11 +258,10 @@ type probeObservation struct {
 	truncated bool
 }
 
-func (a *Agent) run(ctx context.Context, userText string, probe *probeObservation) (TurnResult, error) {
+func (a *Agent) run(ctx context.Context, userText string, probe *probeObservation) (res TurnResult, _ error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ctx = tools.WithOutcomeAuditWarning(ctx, func(warning string) { a.emit(Event{Kind: EventNotice, Text: warning}) })
-	var res TurnResult
 	a.transcript.addUser(userText, OriginFrom(ctx))
 	content := secrets.Mask(userText)
 	if probe != nil {
@@ -268,7 +273,8 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 	a.messages = append(a.messages, provider.Message{Role: provider.RoleUser, Content: content})
 	userIdx := len(a.messages) - 1
 	a.replay = replayCursor{}
-	remaining := a.opts.TokenBudget
+	a.meter = turnMeter{budget: a.opts.TokenBudget, remaining: a.opts.TokenBudget}
+	defer func() { res.Usage, res.UsageUnreported = a.meter.usage, a.meter.unreported }()
 	for {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -284,34 +290,18 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 			a.messages, userIdx = trimmed.messages, trimmed.userIdx
 			a.emit(Event{Kind: EventNotice, Text: fmt.Sprintf("context trimmed: %d tool results elided, %d older messages dropped", trimmed.elided, trimmed.dropped)})
 		}
-		maxTokens := a.opts.MaxTokens
-		if a.opts.TokenBudget > 0 {
-			if remaining <= 0 {
-				return res, ErrTokenBudget
-			}
-			if maxTokens == 0 {
-				maxTokens = DefaultBudgetedMaxTokens
-			}
-			maxTokens = min(maxTokens, remaining)
+		maxTokens, err := a.meter.allow(a.opts.MaxTokens)
+		if err != nil {
+			return res, err
 		}
 		resp, err := a.chat(ctx, maxTokens)
 		res.Steps++
 		if err != nil {
 			return res, err
 		}
-		res.Usage.InputTokens += resp.Usage.InputTokens
-		res.Usage.OutputTokens += resp.Usage.OutputTokens
-		res.Usage.CachedInputTokens += resp.Usage.CachedInputTokens
-		if a.opts.TokenBudget > 0 {
-			charged := max(0, resp.Usage.InputTokens) + max(0, resp.Usage.OutputTokens)
-			if charged == 0 {
-				res.UsageUnreported = true
-				charged = maxTokens
-			}
-			remaining -= charged
-			if remaining < 0 || (remaining == 0 && len(resp.Message.ToolCalls) > 0) {
-				return res, ErrTokenBudget
-			}
+		a.meter.charge(resp.Usage, maxTokens)
+		if a.meter.overspent() || (a.meter.spent() && len(resp.Message.ToolCalls) > 0) {
+			return res, ErrTokenBudget
 		}
 		res.FinishReason = resp.FinishReason
 		usage := resp.Usage
@@ -367,6 +357,44 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 		}
 	}
 }
+
+type turnMeter struct {
+	usage             provider.Usage
+	budget, remaining int
+	unreported        bool
+}
+
+func (m *turnMeter) allow(maxTokens int) (int, error) {
+	if m.budget <= 0 {
+		return maxTokens, nil
+	}
+	if m.spent() {
+		return 0, ErrTokenBudget
+	}
+	if maxTokens == 0 {
+		maxTokens = DefaultBudgetedMaxTokens
+	}
+	return min(maxTokens, m.remaining), nil
+}
+
+func (m *turnMeter) charge(u provider.Usage, maxTokens int) {
+	m.usage.InputTokens += u.InputTokens
+	m.usage.OutputTokens += u.OutputTokens
+	m.usage.CachedInputTokens += u.CachedInputTokens
+	if m.budget <= 0 {
+		return
+	}
+	charged := max(0, u.InputTokens) + max(0, u.OutputTokens)
+	if charged == 0 {
+		m.unreported = true
+		charged = maxTokens
+	}
+	m.remaining -= charged
+}
+
+func (m *turnMeter) spent() bool { return m.budget > 0 && m.remaining <= 0 }
+
+func (m *turnMeter) overspent() bool { return m.budget > 0 && m.remaining < 0 }
 
 func incomplete(reason string) error {
 	switch reason {
