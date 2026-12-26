@@ -5,8 +5,10 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -133,7 +135,7 @@ func TestTranscriptBounds(t *testing.T) {
 		t.Fatalf("typed %d bytes, piped %d bytes, %d calls", typed, piped, calls)
 	}
 	for text, want := range map[string]bool{
-		"message 00": true, "message 01": true, "message 38": true, "message 39": true, "message 20": false,
+		"message 00": true, "message 05": false, "message 38": true, "message 39": true, "message 20": true,
 		"call 09": false, "call 10": true, "end 10": true, "call 49": true,
 		`{"omitted":"earlier tool calls","count":10}`: true,
 	} {
@@ -153,6 +155,103 @@ func TestTranscriptBounds(t *testing.T) {
 	}
 	if strings.ContainsRune(rendered, '\uFFFD') {
 		t.Error("a cut split a character")
+	}
+}
+
+func TestTranscriptKeepsFirstAndLastWhole(t *testing.T) {
+	first := strings.Repeat("a", 10<<10) + "don't push" + strings.Repeat("a", 10<<10-10)
+	middle, last := strings.Repeat("m", 14000), "carry on"
+	for name, c := range map[string]struct {
+		messages []string
+		want     []string
+	}{
+		"middle dropped": {[]string{first, middle, last}, []string{first, "omitted 1", last}},
+		"newest first": {
+			[]string{first, middle, "older", strings.Repeat("n", 11000), "newer", last},
+			[]string{first, "omitted 1", "older", strings.Repeat("n", 11000), "newer", last},
+		},
+		"separate gaps": {
+			[]string{first, middle, "older", middle, "between", last},
+			[]string{first, "omitted 1", "older", "omitted 1", "between", last},
+		},
+		"exact fit": {
+			[]string{strings.Repeat("a", maxTypedBytes-8), "x", last},
+			[]string{strings.Repeat("a", maxTypedBytes-8), "omitted 1", last},
+		},
+	} {
+		var tr transcript
+		for _, m := range c.messages {
+			tr.addUser(m, OriginTyped)
+		}
+		var got []string
+		for _, line := range transcriptLines(t, tr.render(maxTypedBytes)) {
+			if line["omitted"] != nil {
+				got = append(got, fmt.Sprintf("omitted %v", line["count"]))
+				continue
+			}
+			if line["omitted_bytes"] != nil {
+				t.Errorf("%s: a message was cut", name)
+			}
+			got = append(got, line["text"].(string))
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %d lines differ from the %d wanted", name, len(got), len(c.want))
+		}
+	}
+
+	for name, messages := range map[string][]string{
+		"long first": {strings.Repeat("a", 40<<10), middle, last},
+		"long last":  {last, middle, strings.Repeat("a", 40<<10)},
+		"both long":  {strings.Repeat("a", 20<<10), middle, strings.Repeat("b", 20<<10)},
+	} {
+		var tr transcript
+		for _, m := range messages {
+			tr.addUser(m, OriginTyped)
+		}
+		lines := transcriptLines(t, tr.render(maxTypedBytes))
+		if len(lines) != 3 || lines[1]["omitted"] != "user messages" {
+			t.Fatalf("%s: %d lines", name, len(lines))
+		}
+		size := 0
+		for i, m := range []string{messages[0], messages[2]} {
+			line := lines[2*i]
+			head, _ := line["text"].(string)
+			tail, _ := line["text_end"].(string)
+			size += len(head) + len(tail)
+			if (line["omitted_bytes"] != nil) != (len(m) > maxTypedBytes/2) {
+				t.Errorf("%s: message %d of %d bytes has omitted_bytes %v", name, i, len(m), line["omitted_bytes"])
+			}
+		}
+		if size > maxTypedBytes || size < maxTypedBytes-8 {
+			t.Errorf("%s: %d bytes shown", name, size)
+		}
+	}
+}
+
+func TestExcerptReleasesTheOriginal(t *testing.T) {
+	long := strings.Repeat("x", 1<<20)
+	x := excerptOf(long, maxCallArgs)
+	start := uintptr(unsafe.Pointer(unsafe.StringData(long)))
+	for _, part := range []string{x.head, x.tail} {
+		if at := uintptr(unsafe.Pointer(unsafe.StringData(part))); at >= start && at < start+uintptr(len(long)) {
+			t.Error("a cut string still points into the original")
+		}
+	}
+}
+
+func TestMaskingNeverSupportsAQuote(t *testing.T) {
+	var tr transcript
+	tr.addUser("log in with password=hunter2222 to it", OriginTyped)
+	tr.addUser(`{"pin": "a & b", "token": 991234, "note": "x & api_key=abcdef123456"}`, OriginTyped)
+	for quote, want := range map[string]bool{
+		"redact": false, "REDACTED": false, "acted to it": false, "=REDACTED t": false,
+		"=REDACTED to": true, "with password=REDACTED to it": true, "WITH password=redacted TO": true,
+		"password=hunter2222 to": true,
+		`:"REDACTED"`:            false, `"redacted"`: false, "u0026": false, `x & api_key=REDACTED`: true, `x \u0026 api_key=REDACTED`: true,
+	} {
+		if tr.typedContains(quote) != want {
+			t.Errorf("typedContains(%q) = %t", quote, !want)
+		}
 	}
 }
 

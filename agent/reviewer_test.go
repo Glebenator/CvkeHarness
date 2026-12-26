@@ -47,6 +47,12 @@ func TestParseVerdict(t *testing.T) {
 		t.Fatalf("verdict without a quote = %+v, %v", v, err)
 	}
 
+	beside := verdictResponse("tool_calls", valid)
+	beside.Message.Content = "This looks routine."
+	if v, err := parseVerdict(beside); err != nil || v.Outcome != "approve" {
+		t.Errorf("prose beside a valid call = %+v, %v", v, err)
+	}
+
 	prose := verdictResponse("stop")
 	prose.Message.Content = "I approve. " + valid
 	wrongTool := verdictResponse("tool_calls", valid)

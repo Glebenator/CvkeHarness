@@ -25,7 +25,12 @@ const (
 	maxTranscriptCalls = 40
 	maxCallArgs        = 2 << 10
 	minQuoteChars      = 4
-	maskedWord         = "redacted"
+	maskMark           = "\x00"
+)
+
+var markMasked = strings.NewReplacer(
+	"\x00", "\uFFFD", `"redacted"`, maskMark, "redacted", maskMark,
+	`\u0026`, "&", `\u003c`, "<", `\u003e`, ">", `\u2028`, " ", `\u2029`, " ",
 )
 
 var originLabels = map[Origin]string{
@@ -119,34 +124,32 @@ func (t *transcript) render(limit int) string {
 	}
 	shownTyped, shownOther := fitMessages(typed, limit), fitMessages(other, limit)
 	hiddenCalls := max(0, finished-maxTranscriptCalls)
-	reported := map[string]bool{}
 	var b strings.Builder
-	omit := func(what string, count int) {
-		if !reported[what] {
-			reported[what] = true
-			b.WriteString(jsonLine(omittedLine{what, count}))
-		}
-	}
-	message := func(e transcriptEntry, shown *[]*excerpt, what string) {
-		x := (*shown)[0]
-		*shown = (*shown)[1:]
+	message := func(e transcriptEntry, shown []*excerpt, at *int, what string) {
+		i := *at
+		*at++
+		x := shown[i]
 		if x == nil {
-			omit(what, countOmitted(*shown)+1)
+			if i == 0 || shown[i-1] != nil {
+				b.WriteString(jsonLine(omittedLine{what, leadingGaps(shown[i:])}))
+			}
 			return
 		}
 		b.WriteString(jsonLine(transcriptLine{From: originLabels[e.origin], Text: x.head, TextEnd: x.tail, OmittedBytes: x.omitted}))
 	}
-	calls := 0
+	calls, atTyped, atOther := 0, 0, 0
 	for _, e := range t.entries {
 		switch {
 		case e.origin == OriginTyped:
-			message(e, &shownTyped, "user messages")
+			message(e, shownTyped, &atTyped, "user messages")
 		case e.origin != "":
-			message(e, &shownOther, "piped or scheduled messages")
+			message(e, shownOther, &atOther, "piped or scheduled messages")
 		case e.status == "":
 		case calls < hiddenCalls:
+			if calls == 0 {
+				b.WriteString(jsonLine(omittedLine{"earlier tool calls", hiddenCalls}))
+			}
 			calls++
-			omit("earlier tool calls", hiddenCalls)
 		default:
 			b.WriteString(jsonLine(transcriptLine{
 				Call: e.tool, Arguments: secrets.Mask(e.text.head), ArgumentsEnd: secrets.Mask(e.text.tail),
@@ -159,7 +162,7 @@ func (t *transcript) render(limit int) string {
 
 func (t *transcript) typedContains(quote string) bool {
 	quote = normalizeQuote(quote)
-	if utf8.RuneCountInString(strings.TrimSpace(strings.ReplaceAll(quote, maskedWord, ""))) < minQuoteChars {
+	if utf8.RuneCountInString(collapseSpace(strings.ReplaceAll(quote, maskMark, ""))) < minQuoteChars {
 		return false
 	}
 	for _, e := range t.entries {
@@ -171,49 +174,49 @@ func (t *transcript) typedContains(quote string) bool {
 }
 
 func normalizeQuote(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(maskValid(s)), " "))
+	return collapseSpace(markMasked.Replace(strings.ToLower(maskValid(s))))
 }
+
+func collapseSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func maskValid(s string) string { return secrets.Mask(strings.ToValidUTF8(s, "\uFFFD")) }
 
 func fitMessages(texts []string, limit int) []*excerpt {
 	shown := make([]*excerpt, len(texts))
-	total := 0
-	for _, text := range texts {
-		total += len(text)
-	}
-	if total <= limit {
-		for i, text := range texts {
-			shown[i] = &excerpt{head: text}
-		}
+	if len(texts) == 0 {
 		return shown
 	}
-	room, each := limit, limit/min(2, len(texts))
-	for lo, hi := 0, len(texts)-1; lo <= hi; {
-		i := lo
-		if lo <= len(texts)-1-hi {
-			lo++
-		} else {
-			i = hi
-			hi--
-		}
-		x := excerptOf(texts[i], each)
-		if room -= len(x.head) + len(x.tail); room < 0 {
-			break
-		}
+	room := limit
+	keep := func(i, most int) {
+		x := excerptOf(texts[i], most)
 		shown[i] = &x
+		room -= len(x.head) + len(x.tail)
+	}
+	last := len(texts) - 1
+	if last == 0 {
+		keep(0, limit)
+		return shown
+	}
+	keep(0, max(limit/2, limit-len(texts[last])))
+	keep(last, room)
+	if shown[0].omitted > 0 || shown[last].omitted > 0 {
+		return shown
+	}
+	for i := last - 1; i > 0; i-- {
+		if len(texts[i]) <= room {
+			keep(i, room)
+		}
 	}
 	return shown
 }
 
-func countOmitted(shown []*excerpt) int {
-	n := 0
-	for _, x := range shown {
-		if x == nil {
-			n++
+func leadingGaps(shown []*excerpt) int {
+	for i, x := range shown {
+		if x != nil {
+			return i
 		}
 	}
-	return n
+	return len(shown)
 }
 
 func excerptOf(s string, limit int) excerpt {
@@ -227,7 +230,7 @@ func excerptOf(s string, limit int) excerpt {
 	for end < len(s) && !utf8.RuneStart(s[end]) {
 		end++
 	}
-	return excerpt{head: s[:start], omitted: end - start, tail: s[end:]}
+	return excerpt{head: strings.Clone(s[:start]), omitted: end - start, tail: strings.Clone(s[end:])}
 }
 
 func jsonLine(v any) string {
