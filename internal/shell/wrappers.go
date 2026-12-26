@@ -416,14 +416,16 @@ func (a *analyzer) xargsEffects(opts []option, rest []string, remote bool, depth
 }
 
 func (a *analyzer) opaqueCode(detail string) {
-	for _, setting := range []string{
-		sp.SettingScriptExecution, sp.SettingUnknownCommands, sp.SettingFileCreate, sp.SettingFileOverwrite,
-		sp.SettingFileAppend, sp.SettingFileDelete, sp.SettingPrivilegeEscalation, sp.SettingServiceChanges,
-		sp.SettingPackageChanges, sp.SettingNetworkAccess, sp.SettingRemoteMutation, sp.SettingCloudChanges,
-		sp.SettingContainerChanges, sp.SettingDatabaseDestructive, sp.SettingScheduledChanges,
-	} {
-		a.add(setting, detail, "")
-	}
+	a.guess(func() {
+		for _, setting := range []string{
+			sp.SettingScriptExecution, sp.SettingUnknownCommands, sp.SettingFileCreate, sp.SettingFileOverwrite,
+			sp.SettingFileAppend, sp.SettingFileDelete, sp.SettingPrivilegeEscalation, sp.SettingServiceChanges,
+			sp.SettingPackageChanges, sp.SettingNetworkAccess, sp.SettingRemoteMutation, sp.SettingCloudChanges,
+			sp.SettingContainerChanges, sp.SettingDatabaseDestructive, sp.SettingScheduledChanges,
+		} {
+			a.add(setting, detail, "")
+		}
+	})
 }
 
 func (a *analyzer) sourceDynamic(text string, remote bool, depth int) {

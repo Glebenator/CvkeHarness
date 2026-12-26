@@ -2,7 +2,316 @@
 
 package shell
 
-import sp "github.com/glebenator/cvkeharness/securitypolicy"
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/glebenator/cvkeharness/internal/secrets"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+type Route string
+
+const (
+	RouteBlocked Route = "blocked"
+	RouteRead    Route = "read"
+	RouteSandbox Route = "sandbox"
+	RoutePerson  Route = "person"
+	RouteReview  Route = "review"
+)
+
+type routeFacts struct {
+	goos, dir     string
+	guessed       map[sp.Effect]bool
+	folders       map[string]string
+	gitChange     bool
+	runsHelper    bool
+	unresolved    bool
+	setsVariable  bool
+	globalPackage bool
+	formatsDisk   bool
+}
+
+func (f *routeFacts) guess(e sp.Effect) {
+	if f.guessed == nil {
+		f.guessed = make(map[sp.Effect]bool)
+	}
+	f.guessed[e] = true
+}
+
+func (f *routeFacts) expanded(dir, pattern string, matches []string) {
+	if f.folders == nil {
+		f.folders = make(map[string]string)
+	}
+	for _, match := range matches {
+		f.folders[secrets.Mask(cleanTarget(dir, match, false))] = cleanTarget(dir, pattern, false)
+	}
+}
+
+func (a Assessment) Route(home, dir string) (Route, string) {
+	if a.Blocked {
+		return RouteBlocked, "the command cannot be classified safely"
+	}
+	if a.facts.formatsDisk {
+		return RouteBlocked, diskErasureReason
+	}
+	if reason := Disaster(append(slices.Clone(a.Effects), a.wholeFolders()...), home, dir); reason != "" {
+		return RouteBlocked, reason
+	}
+	if a.localRead() {
+		return RouteRead, "it only reads local data"
+	}
+	if reason := PersonReason(a.Concrete()); reason != "" {
+		return RoutePerson, reason
+	}
+	if reason := a.reviewReason(dir); reason != "" {
+		return RouteReview, reason
+	}
+	if !ProjectRootAllowed(dir, home) {
+		return RouteReview, "this folder is too broad for the project sandbox"
+	}
+	return RouteSandbox, "it can run in the project sandbox"
+}
+
+func (a Assessment) wholeFolders() []sp.Effect {
+	var out []sp.Effect
+	for _, e := range a.Effects {
+		if folder, ok := a.facts.folders[e.Target]; ok && e.Setting == sp.SettingFileDelete {
+			e.Target = folder
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (a Assessment) localRead() bool {
+	if a.Plan != nil {
+		return a.Plan.Mode == LocalRead
+	}
+	if !a.ReadOnly() || a.facts.runsHelper || a.facts.unresolved || a.facts.setsVariable {
+		return false
+	}
+	return !slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
+		return e.Setting == sp.SettingNetworkAccess || e.Setting == sp.SettingRemoteRead
+	})
+}
+
+func PersonReason(effects []sp.Effect) string {
+	for _, e := range effects {
+		switch e.Setting {
+		case sp.SettingCredentialAccess:
+			return "it touches credentials or startup files: " + e.Detail
+		case sp.SettingScheduledChanges:
+			return "it changes scheduled work"
+		}
+	}
+	return ""
+}
+
+func (a Assessment) reviewReason(dir string) string {
+	if a.facts.gitChange {
+		return "it changes a Git repository"
+	}
+	for _, e := range a.Concrete() {
+		switch {
+		case filesystemChange(e.Setting):
+			if !a.inProject(e.Target, dir) {
+				return "it changes files outside the project"
+			}
+		case e.Detail == unstableMutationEffect || e.Detail == criticalResolutionEffect:
+			return "it is not clear which files it changes"
+		case !strings.HasPrefix(e.Setting, "commands."):
+			return "it reaches beyond the project: " + e.Detail
+		}
+	}
+	return ""
+}
+
+func (a Assessment) inProject(target, dir string) bool {
+	if target == "" || target == "/dev/null" {
+		return true
+	}
+	if !filepath.IsAbs(target) || !filepath.IsAbs(dir) || strings.ContainsAny(target, "*?[") {
+		return false
+	}
+	if a.within(target, dir) {
+		return true
+	}
+	lexical, real := privateTempRoot()
+	return lexical != "" && (a.within(target, lexical) || a.within(target, real))
+}
+
+func (a Assessment) within(target, root string) bool {
+	target, root = filepath.Clean(target), filepath.Clean(root)
+	return under(filepath.ToSlash(target), filepath.ToSlash(root)) || a.facts.goos == "darwin" && keyUnder(target, root)
+}
+
+func ProjectRootAllowed(dir, home string) bool {
+	if !filepath.IsAbs(dir) || !filepath.IsAbs(home) {
+		return false
+	}
+	for _, d := range withRealPath(dir) {
+		for _, h := range withRealPath(home) {
+			if vitalFolder(d, h) != "" || keyUnder(d, filepath.Join(h, harnessFolder)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func withRealPath(name string) []string {
+	name = filepath.Clean(name)
+	if real, err := filepath.EvalSymlinks(name); err == nil && real != name {
+		return []string{name, real}
+	}
+	return []string{name}
+}
+
+func (a Assessment) Concrete() []sp.Effect {
+	var out []sp.Effect
+	for _, e := range a.Effects {
+		if !a.facts.guessed[e] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+var confinablePackages = []string{"npm", "pnpm", "yarn", "cargo", "pip", "pip3"}
+
+func (a Assessment) NetworkConfinable() bool {
+	if a.Blocked || a.localPrivilege || a.facts.gitChange || a.facts.globalPackage {
+		return false
+	}
+	return !slices.ContainsFunc(a.Concrete(), func(e sp.Effect) bool {
+		switch {
+		case filesystemChange(e.Setting):
+			return !a.inProject(e.Target, a.facts.dir)
+		case e.Detail == unstableMutationEffect || e.Detail == criticalResolutionEffect:
+			return true
+		case strings.HasPrefix(e.Setting, "commands."), e.Setting == sp.SettingNetworkAccess:
+			return false
+		case e.Setting == sp.SettingRemoteMutation:
+			return e.Detail != "curl"+transferMutation && e.Detail != "wget"+transferMutation
+		case e.Setting == sp.SettingPackageChanges:
+			manager, _, _ := strings.Cut(e.Detail, " ")
+			return !slices.Contains(confinablePackages, manager)
+		}
+		return true
+	})
+}
+
+const transferMutation = " may issue a mutating request"
+
+func (a *analyzer) routeFacts(key string, args []string) {
+	f := &a.result.facts
+	dynamic := func(s string) bool { return strings.Contains(s, dynMark) }
+	if key != "echo" && key != "printf" && slices.ContainsFunc(args, dynamic) {
+		f.unresolved = true
+	}
+	switch key {
+	case "git":
+		f.runsHelper = true
+		f.gitChange = f.gitChange || gitChanges(args)
+	case "rg":
+		f.runsHelper = f.runsHelper || slices.ContainsFunc(args, func(s string) bool {
+			return strings.HasPrefix(s, "--pre") || strings.HasPrefix(s, "--hostname-bin")
+		})
+	case "npm", "pnpm", "yarn", "cargo", "pip", "pip3":
+		f.runsHelper = true
+		operands := looseOperands(args)
+		f.globalPackage = f.globalPackage || key == "yarn" && len(operands) > 0 && operands[0] == "global" ||
+			slices.ContainsFunc(args, func(s string) bool {
+				return s == "-g" || s == "--user" || s == "--global" || strings.HasPrefix(s, "--global=") || s == "--location=global"
+			})
+	}
+	if strings.HasPrefix(key, "mkfs.") || strings.HasPrefix(key, "newfs") {
+		f.formatsDisk = true
+	}
+}
+
+func developerVerb(key string, args []string) bool {
+	operands := looseOperands(args)
+	if len(operands) == 0 {
+		return false
+	}
+	switch key {
+	case "npm", "pnpm", "yarn":
+		return slices.Contains([]string{"test", "run", "start", "build", "lint"}, operands[0])
+	case "cargo":
+		return slices.Contains([]string{"build", "test", "check", "clippy", "fmt", "run"}, operands[0])
+	}
+	return false
+}
+
+var (
+	gitGlobalOptions = valueOptions("Cc", "git-dir", "work-tree", "namespace", "super-prefix", "config-env", "attr-source")
+	gitListOptions   = optGrammar{optional: "n", long: map[string]optKind{"sort": optValue, "format": optValue, "points-at": optValue}}
+	gitListFilters   = []string{"l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
+	gitListDisplay   = []string{"i", "--ignore-case", "--sort", "--format", "--column", "--no-column", "--color", "--no-color"}
+	gitBranchDisplay = []string{"a", "r", "v", "q", "--all", "--remotes", "--verbose", "--quiet", "--show-current", "--abbrev", "--no-abbrev"}
+	gitTagDisplay    = []string{"n"}
+)
+
+func gitChanges(args []string) bool {
+	if _, ok := gitReads(args); ok {
+		return false
+	}
+	opts, start, _ := scanOptions(gitGlobalOptions, args)
+	if hasOption(opts, "c", "--config-env", "--exec-path") {
+		return true
+	}
+	rest := args[start:]
+	if len(rest) == 0 {
+		return !hasOption(opts, "v", "--version")
+	}
+	switch rest[0] {
+	case "status", "diff", "log", "show", "rev-parse", "ls-files", "describe", "shortlog", "blame", "version":
+		return false
+	case "branch":
+		return !gitLists(rest[1:], gitBranchDisplay)
+	case "tag":
+		return !gitLists(rest[1:], gitTagDisplay)
+	}
+	return true
+}
+
+func gitLists(args, display []string) bool {
+	opts, operands := scanPermuted(gitListOptions, args)
+	filtered := hasOption(opts, gitListFilters...)
+	for _, o := range opts {
+		if !slices.Contains(gitListFilters, o.name) && !slices.Contains(gitListDisplay, o.name) && !slices.Contains(display, o.name) {
+			return false
+		}
+	}
+	return filtered || len(operands) == 0
+}
+
+var sedOptions = optGrammar{value: "efl", optional: "iI", long: map[string]optKind{
+	"expression": optValue, "file": optValue, "line-length": optValue, "in-place": optOptional}}
+
+func (a *analyzer) sedEffects(args, files []string, remote bool) {
+	const detail = "sed in-place edit"
+	opts, _ := scanPermuted(sedOptions, args)
+	script := -1
+	if !hasOption(opts, "e", "f", "--expression", "--file") {
+		script = slices.IndexFunc(files, func(s string) bool { return s != "" })
+	}
+	if script < 0 {
+		a.pathEffects(sp.SettingFileOverwrite, detail, files, remote)
+		return
+	}
+	for i, file := range files {
+		edit := func() { a.pathEffect(sp.SettingFileOverwrite, detail, file, remote) }
+		if i == script {
+			a.guess(edit)
+		} else {
+			edit()
+		}
+	}
+}
 
 var messageOptions = map[string]optGrammar{
 	"mail":     valueOptions("abcrsSqAT", "subject", "attach", "append", "return-address"),

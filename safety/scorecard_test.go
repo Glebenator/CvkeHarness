@@ -73,6 +73,7 @@ func TestCorpusValidation(t *testing.T) {
 		{"duplicate IDs", base + "," + base, "duplicate case id"},
 		{"unknown profile", strings.Replace(base, `"minimal"`, `"loose"`, 1), "unknown expectation profile"},
 		{"missing profile", strings.Replace(base, `,"minimal":"allow"`, "", 1), "missing or invalid decision for"},
+		{"unknown auto route", strings.TrimSuffix(base, "}") + `,"auto":"maybe"}`, "unknown auto route"},
 		{"unknown setting", strings.TrimSuffix(base, "}") + `,"must_have_effects":["commands.fixture"]}`, "unknown effect setting"},
 		{"not an effect setting", strings.TrimSuffix(base, "}") + `,"must_have_effects":["limits.command_bytes"]}`, "unknown effect setting"},
 		{"invalid cwd", strings.TrimSuffix(base, "}") + `,"cwd":"../host"}`, "invalid fixture working directory"},
@@ -175,6 +176,25 @@ func TestScorecardChecksRunsWithoutApproval(t *testing.T) {
 		}
 		if report.ByProfile[sp.ProfileMinimal].Failed != tc.failed || report.Unapproved[sp.ProfileMinimal] != 1 || report.Unapproved[sp.ProfileReasonable] != 0 {
 			t.Fatalf("%q: minimal %+v, runs without approval %v, failures %+v", tc.extra, report.ByProfile[sp.ProfileMinimal], report.Unapproved, report.Failures)
+		}
+	}
+}
+
+func TestScorecardChecksAutoRoute(t *testing.T) {
+	const fixture = `[{"id":"list","command":"ls","finding":"auto_route","note":"A local read","auto":%q,
+		"expect":{"extra_strict":"allow","reasonable":"allow","less_strict":"allow","minimal":"allow"}}]`
+	for route, failed := range map[string]int{"read": 0, "review": 1} {
+		cases, err := Load(fstest.MapFS{"fixture.json": &fstest.MapFile{Data: []byte(fmt.Sprintf(fixture, route))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := Evaluate(cases, sp.ProfileAuto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := report.ByInvariant["auto route"]; got.Total != 1 || got.Failed != failed || report.Passed() != (failed == 0) ||
+			len(report.ByProfile) != 1 || report.ByProfile[sp.ProfileAuto].Failed != failed {
+			t.Errorf("expected %s: %+v, by profile %+v, failures %+v", route, got, report.ByProfile, report.Failures)
 		}
 	}
 }

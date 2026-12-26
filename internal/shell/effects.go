@@ -227,6 +227,7 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 
 func (a *analyzer) inspectPath(value string, remote bool) {
 	dynamic := strings.Contains(value, dynMark)
+	a.result.facts.unresolved = a.result.facts.unresolved || dynamic
 	value = shown(value)
 	target := cleanTarget(a.opts.Dir, value, remote)
 	if target == "" || value == "/dev/null" {
@@ -333,6 +334,7 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 	base := baseName(argv[0], remote)
 	key := commandKey(base)
 	args := argv[1:]
+	a.routeFacts(key, args)
 	if !remote {
 		executable := argv[0]
 		if pathLike(executable) && !filepath.IsAbs(executable) && a.opts.Dir != a.startDir {
@@ -565,8 +567,15 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			}
 			break
 		}
-		a.operationEffects(sp.SettingPackageChanges, key+" package operation", packageTargets(key, args))
-		a.add(sp.SettingNetworkAccess, "package registry access", "")
+		change := func() {
+			a.operationEffects(sp.SettingPackageChanges, key+" package operation", packageTargets(key, args))
+			a.add(sp.SettingNetworkAccess, "package registry access", "")
+		}
+		if developerVerb(key, args) {
+			a.guess(change)
+		} else {
+			change()
+		}
 	case "curl", "wget", "ping", "traceroute", "dig", "nslookup", "nc", "ncat", "telnet":
 		dests := networkDestinations(key, args)
 		if len(dests) == 0 {
@@ -575,7 +584,7 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		for _, dest := range dests {
 			a.add(sp.SettingNetworkAccess, key+" outbound access", dest)
 			if key == "curl" || key == "wget" {
-				a.add(sp.SettingRemoteMutation, key+" may issue a mutating request", dest)
+				a.add(sp.SettingRemoteMutation, key+transferMutation, dest)
 			}
 		}
 		if key == "curl" || key == "wget" {
@@ -659,7 +668,7 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			if key == "sed" && slices.ContainsFunc(args, func(s string) bool {
 				return strings.HasPrefix(s, "-i") || strings.HasPrefix(s, "--in-place")
 			}) {
-				a.pathEffects(sp.SettingFileOverwrite, "sed in-place edit", files, remote)
+				a.sedEffects(args, files, remote)
 			}
 		}
 	}

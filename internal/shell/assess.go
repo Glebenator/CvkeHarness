@@ -5,6 +5,7 @@ package shell
 import (
 	"errors"
 	"maps"
+	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -80,6 +81,7 @@ type Assessment struct {
 	executables        []string
 	localMutationFloor bool
 	pathUse            map[string]pathUse
+	facts              routeFacts
 }
 
 type pathUse uint8
@@ -144,6 +146,7 @@ func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options)
 	if a.opts.GOOS == "" {
 		a.opts.GOOS = runtime.GOOS
 	}
+	a.result.facts.goos, a.result.facts.dir = a.opts.GOOS, a.opts.Dir
 	limit := policy.Int(sp.SettingMaxCommandBytes)
 	switch {
 	case (opts.Home != "" && !filepath.IsAbs(opts.Home)) || (opts.Dir != "" && !filepath.IsAbs(opts.Dir)):
@@ -205,6 +208,7 @@ type analyzer struct {
 	expanded           int
 	work               int
 	stdin              stdinInfo
+	guessing           bool
 	writing            bool
 	writeOnlyCall      bool
 	vars               map[string]string
@@ -233,7 +237,20 @@ func (a *analyzer) add(setting, detail, target string) {
 	if !a.seen[e] {
 		a.seen[e] = true
 		a.result.Effects = append(a.result.Effects, e)
+		if a.guessing {
+			a.result.facts.guess(e)
+		}
 	}
+	if !a.guessing {
+		delete(a.result.facts.guessed, e)
+	}
+}
+
+func (a *analyzer) guess(f func()) {
+	saved := a.guessing
+	defer func() { a.guessing = saved }()
+	a.guessing = true
+	f()
 }
 
 func shown(s string) string { return strings.ReplaceAll(s, dynMark, "*") }
@@ -401,7 +418,10 @@ func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 				redirs[n] = r
 			}
 		case *syntax.Assign:
+			a.result.facts.setsVariable = true
 			at(n, func() { a.assignment(n, remote) })
+		case *syntax.WordIter:
+			a.result.facts.setsVariable = true
 		}
 		return true
 	})
@@ -714,7 +734,7 @@ func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {
 			a.pathEffect(sp.SettingFileOverwrite, "input/output redirection", value, remote)
 			a.pathEffect(sp.SettingFileCreate, "input/output redirection may create a file", value, remote)
 		default:
-			a.pathEffect(sp.SettingFileOverwrite, "output redirection may overwrite", value, remote)
+			a.pathEffect(sp.SettingFileOverwrite, outputWriteEffect, value, remote)
 			a.pathEffect(sp.SettingFileCreate, "output redirection may create a file", value, remote)
 		}
 	}
@@ -777,6 +797,9 @@ func (a *analyzer) expand(w decodedWord, allow bool, remote bool) ([]string, boo
 	}
 	matches = slices.Clone(matches)
 	slices.Sort(matches)
+	if path.Base(filepath.ToSlash(w.text)) == "*" {
+		a.result.facts.expanded(a.opts.Dir, w.text, matches)
+	}
 	for i, match := range matches {
 		if strings.HasPrefix(match, "-") {
 			matches[i] = "./" + match

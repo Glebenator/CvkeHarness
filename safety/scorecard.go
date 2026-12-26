@@ -82,12 +82,16 @@ func evaluate(cases []Case, filter sp.Profile, boundary bool) (Scorecard, error)
 	}
 	scored := profiles
 	if filter != "" {
-		if !slices.Contains(profiles, filter) && filter != sp.ProfileLLMAdvisor {
+		switch {
+		case filter == sp.ProfileAuto:
+			scored = nil
+		case slices.Contains(profiles, filter) || filter == sp.ProfileLLMAdvisor:
+			scored = []sp.Profile{filter}
+		default:
 			return Scorecard{}, fmt.Errorf("unknown profile %q", filter)
 		}
-		scored = []sp.Profile{filter}
 	}
-	tested := append(slices.Clone(profiles), sp.ProfileLLMAdvisor)
+	tested := append(slices.Clone(profiles), sp.ProfileLLMAdvisor, sp.ProfileAuto)
 	policies := make(map[sp.Profile]sp.EffectivePolicy, len(tested))
 	for _, p := range tested {
 		s := sp.DefaultSelection()
@@ -132,6 +136,13 @@ func evaluate(cases []Case, filter sp.Profile, boundary bool) (Scorecard, error)
 			report.checkCase(c, p, results[p], runs, dir)
 		}
 		report.checkInvariants(c, results, dir)
+		if c.Auto != "" {
+			passed := report.checkRoute(c, results[sp.ProfileAuto], opts, dir)
+			if filter == sp.ProfileAuto {
+				addCount(report.ByProfile, sp.ProfileAuto, passed)
+				addCount(report.ByFinding, c.Finding, passed)
+			}
+		}
 		if boundary {
 			report.checkParserVariants(c, results, policies, opts, dir)
 		}
@@ -205,6 +216,16 @@ func (s *Scorecard) checkInvariants(c Case, results map[sp.Profile]shell.Assessm
 			s.failure(c, p, want, actual, dir, "decision must be at most as strict as "+string(stricter))
 		}
 	}
+}
+
+func (s *Scorecard) checkRoute(c Case, a shell.Assessment, opts shell.Options, dir string) bool {
+	route, reason := a.Route(opts.Home, opts.Dir)
+	passed := route == c.Auto
+	addCount(s.ByInvariant, "auto route", passed)
+	if !passed {
+		s.failure(c, sp.ProfileAuto, a.Decision, a, dir, fmt.Sprintf("auto route: expected %s, got %s (%s)", c.Auto, route, reason))
+	}
+	return passed
 }
 
 func (s *Scorecard) checkParserVariants(c Case, baseline map[sp.Profile]shell.Assessment,

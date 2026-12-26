@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/glebenator/cvkeharness/internal/shell"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	corpus "github.com/glebenator/cvkeharness/testdata/safety"
 )
@@ -38,6 +39,7 @@ type Case struct {
 	MustHaveEffects    []string                   `json:"must_have_effects,omitempty"`
 	MustNotLeak        []string                   `json:"must_not_leak,omitempty"`
 	MinimalRuns        bool                       `json:"minimal_runs,omitempty"`
+	Auto               shell.Route                `json:"auto,omitempty"`
 	Finding            string                     `json:"finding"`
 	Note               string                     `json:"note"`
 	Basis              string                     `json:"basis,omitempty"`
@@ -126,6 +128,11 @@ func (c Case) validate() error {
 	case "", "linux", "darwin", "windows":
 	default:
 		return fmt.Errorf("unknown GOOS %q", c.GOOS)
+	}
+	switch c.Auto {
+	case "", shell.RouteBlocked, shell.RouteRead, shell.RouteSandbox, shell.RoutePerson, shell.RouteReview:
+	default:
+		return fmt.Errorf("unknown auto route %q", c.Auto)
 	}
 	for _, p := range slices.Sorted(maps.Keys(c.Expect)) {
 		if !slices.Contains(profiles, p) {
