@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/httputil"
@@ -67,15 +69,60 @@ type anTool struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
-type anRequest struct {
-	Model       string      `json:"model"`
-	System      string      `json:"system,omitempty"`
-	Messages    []anMessage `json:"messages"`
-	Tools       []anTool    `json:"tools,omitempty"`
-	MaxTokens   int         `json:"max_tokens"`
-	Temperature *float64    `json:"temperature,omitempty"`
-	Stream      bool        `json:"stream,omitempty"`
+type anToolChoice struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
 }
+
+type anOutputConfig struct {
+	Effort string `json:"effort"`
+}
+
+type anRequest struct {
+	Model        string          `json:"model"`
+	System       string          `json:"system,omitempty"`
+	Messages     []anMessage     `json:"messages"`
+	Tools        []anTool        `json:"tools,omitempty"`
+	ToolChoice   *anToolChoice   `json:"tool_choice,omitempty"`
+	OutputConfig *anOutputConfig `json:"output_config,omitempty"`
+	MaxTokens    int             `json:"max_tokens"`
+	Temperature  *float64        `json:"temperature,omitempty"`
+	Stream       bool            `json:"stream,omitempty"`
+}
+
+type anModelSupport struct {
+	forcedTool bool
+	effort     bool
+}
+
+var anModels = map[string]anModelSupport{
+	"claude-opus-4":         {forcedTool: true},
+	"claude-opus-4-1":       {forcedTool: true},
+	"claude-opus-4-5":       {forcedTool: true, effort: true},
+	"claude-opus-4-6":       {forcedTool: true, effort: true},
+	"claude-opus-4-7":       {forcedTool: true, effort: true},
+	"claude-opus-4-8":       {forcedTool: true, effort: true},
+	"claude-opus-5":         {forcedTool: true, effort: true},
+	"claude-opus-5-5":       {effort: true},
+	"claude-opus-5-6":       {effort: true},
+	"claude-sonnet-4":       {forcedTool: true},
+	"claude-sonnet-4-5":     {forcedTool: true},
+	"claude-sonnet-4-6":     {forcedTool: true, effort: true},
+	"claude-sonnet-5":       {forcedTool: true, effort: true},
+	"claude-sonnet-5-5":     {effort: true},
+	"claude-sonnet-5-6":     {effort: true},
+	"claude-haiku-4-5":      {forcedTool: true},
+	"claude-haiku-5-5":      {forcedTool: true, effort: true},
+	"claude-fable-5":        {forcedTool: true, effort: true},
+	"claude-fable-5-1":      {effort: true},
+	"claude-fable-5-2":      {effort: true},
+	"claude-mythos-preview": {forcedTool: true, effort: true},
+	"claude-mythos-5":       {forcedTool: true, effort: true},
+	"claude-mythos-5-1":     {effort: true},
+	"claude-mythos-5-2":     {effort: true},
+}
+
+var anModelDate = regexp.MustCompile(`-\d{8}$`)
 
 type anUsage struct {
 	InputTokens              int `json:"input_tokens"`
@@ -144,12 +191,27 @@ func (p *Anthropic) Chat(ctx context.Context, req Request, onEvent func(Event)) 
 }
 
 func (p *Anthropic) request(req Request, stream bool) (anRequest, error) {
+	if err := req.checkRequiredTool(); err != nil {
+		return anRequest{}, fmt.Errorf("%s: %w", p.ep.name, err)
+	}
 	out := anRequest{Model: req.Model, MaxTokens: req.MaxTokens, Temperature: req.Temperature, Stream: stream}
+	support := anModels[anModelDate.ReplaceAllString(req.Model, "")]
+	if req.Effort != "" && support.effort {
+		out.OutputConfig = &anOutputConfig{Effort: req.Effort}
+	}
+	messages := req.Messages
+	switch {
+	case req.RequireTool == "":
+	case support.forcedTool:
+		out.ToolChoice = &anToolChoice{Type: "tool", Name: req.RequireTool}
+	default:
+		messages = append(slices.Clone(messages), Message{Role: RoleUser, Content: "Answer by calling the " + req.RequireTool + " tool exactly once."})
+	}
 	if out.MaxTokens <= 0 {
 		out.MaxTokens = defaultAnthropicMaxTokens
 	}
 	var system []string
-	for _, m := range req.Messages {
+	for _, m := range messages {
 		var role string
 		var blocks []anBlock
 		switch m.Role {

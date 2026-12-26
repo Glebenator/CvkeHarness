@@ -96,6 +96,8 @@ type oaRequest struct {
 	MaxTokens           int            `json:"max_tokens,omitempty"`
 	MaxCompletionTokens int            `json:"max_completion_tokens,omitempty"`
 	Temperature         *float64       `json:"temperature,omitempty"`
+	ToolChoice          string         `json:"tool_choice,omitempty"`
+	ReasoningEffort     string         `json:"reasoning_effort,omitempty"`
 	Stream              bool           `json:"stream,omitempty"`
 	StreamOptions       map[string]any `json:"stream_options,omitempty"`
 }
@@ -154,7 +156,13 @@ func (p *OpenAI) Chat(ctx context.Context, req Request, onEvent func(Event)) (Re
 }
 
 func (p *OpenAI) request(req Request, stream bool) (oaRequest, error) {
-	out := oaRequest{Model: req.Model, Temperature: req.Temperature, Stream: stream}
+	if err := req.checkRequiredTool(); err != nil {
+		return oaRequest{}, fmt.Errorf("%s: %w", p.ep.name, err)
+	}
+	out := oaRequest{Model: req.Model, Temperature: req.Temperature, ReasoningEffort: req.Effort, Stream: stream}
+	if req.RequireTool != "" {
+		out.ToolChoice = "required"
+	}
 	if p.completionTokensField {
 		out.MaxCompletionTokens = req.MaxTokens
 	} else {

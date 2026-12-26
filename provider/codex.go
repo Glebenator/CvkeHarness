@@ -208,9 +208,20 @@ type cxRequest struct {
 	Instructions string            `json:"instructions"`
 	Input        []json.RawMessage `json:"input"`
 	Tools        []cxTool          `json:"tools,omitempty"`
+	ToolChoice   *cxToolChoice     `json:"tool_choice,omitempty"`
+	Reasoning    *cxReasoning      `json:"reasoning,omitempty"`
 	Store        bool              `json:"store"`
 	Stream       bool              `json:"stream"`
 	Include      []string          `json:"include,omitempty"`
+}
+
+type cxToolChoice struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+}
+
+type cxReasoning struct {
+	Effort string `json:"effort"`
 }
 
 type cxTool struct {
@@ -312,7 +323,16 @@ func (p *Codex) Chat(ctx context.Context, req Request, onEvent func(Event)) (Res
 }
 
 func (p *Codex) request(req Request) (cxRequest, error) {
+	if err := req.checkRequiredTool(); err != nil {
+		return cxRequest{}, fmt.Errorf("%s: %w", p.name, err)
+	}
 	out := cxRequest{Model: req.Model, Store: false, Stream: true, Include: []string{codexReasoningExtra}, Input: []json.RawMessage{}}
+	if req.RequireTool != "" {
+		out.ToolChoice = &cxToolChoice{Type: "function", Name: req.RequireTool}
+	}
+	if req.Effort != "" {
+		out.Reasoning = &cxReasoning{Effort: req.Effort}
+	}
 	var instructions []string
 	add := func(v any) {
 		raw, _ := json.Marshal(v)

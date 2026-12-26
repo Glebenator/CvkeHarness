@@ -5,6 +5,8 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 )
 
 type Role string
@@ -42,6 +44,15 @@ type Request struct {
 	Tools       []ToolSpec `json:"tools,omitempty"`
 	MaxTokens   int        `json:"max_tokens,omitempty"`
 	Temperature *float64   `json:"temperature,omitempty"`
+	RequireTool string     `json:"require_tool,omitempty"`
+	Effort      string     `json:"effort,omitempty"`
+}
+
+func (r Request) checkRequiredTool() error {
+	if r.RequireTool == "" || slices.ContainsFunc(r.Tools, func(t ToolSpec) bool { return t.Name == r.RequireTool }) {
+		return nil
+	}
+	return fmt.Errorf("required tool %q is not among the request's tools", r.RequireTool)
 }
 
 type Usage struct {

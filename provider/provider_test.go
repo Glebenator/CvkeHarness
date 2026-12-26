@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/internal/httputil"
 )
@@ -553,5 +554,121 @@ func TestOpenAIReasoningNotDuplicated(t *testing.T) {
 	}
 	if len(*evs) != 1 || (*evs)[0].Text != "think" {
 		t.Fatalf("events = %+v", *evs)
+	}
+}
+
+func verdictReq(model string) Request {
+	return Request{
+		Model:       model,
+		Messages:    []Message{{Role: RoleSystem, Content: "policy"}, {Role: RoleUser, Content: "pending call"}},
+		Tools:       []ToolSpec{{Name: "verdict", Parameters: json.RawMessage(`{"type":"object"}`)}},
+		RequireTool: "verdict",
+		Effort:      "low",
+	}
+}
+
+func sentBody(t *testing.T, newProvider func(url string) Provider, req Request) map[string]any {
+	t.Helper()
+	srv, rc := newServer(t, serveString(400, `{"error":{"message":"recorded"}}`))
+	_, _ = newProvider(srv.URL).Chat(context.Background(), req, nil)
+	_, body := rc.last()
+	if body == nil {
+		t.Fatal("no request was sent")
+	}
+	return body
+}
+
+func codexP(t *testing.T) func(string) Provider {
+	return func(u string) Provider { return newTestCodex(t, u, codexToken(time.Now().Add(time.Hour))) }
+}
+
+func TestRequiredToolAndEffortBodies(t *testing.T) {
+	cases := map[string]struct {
+		provider func(string) Provider
+		model    string
+		want     map[string]any
+	}{
+		"chat completions": {openaiP, "m", map[string]any{"tool_choice": "required", "reasoning_effort": "low"}},
+		"codex": {codexP(t), "m", map[string]any{
+			"tool_choice": map[string]any{"type": "function", "name": "verdict"}, "reasoning": map[string]any{"effort": "low"},
+		}},
+		"anthropic": {anthropicP, "claude-opus-5", map[string]any{
+			"tool_choice": map[string]any{"type": "tool", "name": "verdict"}, "output_config": map[string]any{"effort": "low"},
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			req := verdictReq(tc.model)
+			body := sentBody(t, tc.provider, req)
+			for field, want := range tc.want {
+				if !reflect.DeepEqual(body[field], want) {
+					t.Errorf("%s = %#v, want %#v", field, body[field], want)
+				}
+				delete(body, field)
+			}
+			req.RequireTool, req.Effort = "", ""
+			if plain := sentBody(t, tc.provider, req); !reflect.DeepEqual(body, plain) {
+				t.Errorf("empty fields changed the body:\n with: %v\n plain: %v", body, plain)
+			}
+		})
+	}
+}
+
+func TestAnthropicSendsOnlyWhatTheModelAccepts(t *testing.T) {
+	cases := []struct {
+		model          string
+		forced, effort bool
+	}{
+		{"claude-haiku-4-5", true, false},
+		{"claude-haiku-4-5-20251001", true, false},
+		{"claude-sonnet-4-20250514", true, false},
+		{"claude-opus-4-5-20251101", true, true},
+		{"claude-sonnet-5", true, true},
+		{"claude-haiku-5-5", true, true},
+		{"claude-opus-5-5", false, true},
+		{"claude-opus-5-6", false, true},
+		{"claude-sonnet-5-6", false, true},
+		{"claude-fable-5-2", false, true},
+		{"unlisted-model", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			body := sentBody(t, anthropicP, verdictReq(tc.model))
+			if _, got := body["tool_choice"]; got != tc.forced {
+				t.Errorf("tool_choice sent = %v, want %v", got, tc.forced)
+			}
+			if _, got := body["output_config"]; got != tc.effort {
+				t.Errorf("output_config sent = %v, want %v", got, tc.effort)
+			}
+			if _, got := body["thinking"]; got {
+				t.Error("thinking must not be sent")
+			}
+			msgs := body["messages"].([]any)
+			content := msgs[len(msgs)-1].(map[string]any)["content"].([]any)
+			if len(msgs) != 1 || content[0].(map[string]any)["text"] != "pending call" {
+				t.Fatalf("messages = %v", msgs)
+			}
+			asked := len(content) == 2 && strings.Contains(content[1].(map[string]any)["text"].(string), "verdict")
+			if asked == tc.forced {
+				t.Errorf("asked for the tool in the message = %v, forced = %v", asked, tc.forced)
+			}
+		})
+	}
+}
+
+func TestRequiredToolMustBeOffered(t *testing.T) {
+	for name, newProvider := range map[string]func(string) Provider{"openai": openaiP, "anthropic": anthropicP, "codex": codexP(t)} {
+		t.Run(name, func(t *testing.T) {
+			srv, rc := newServer(t, serveString(200, `{}`))
+			req := verdictReq("m")
+			req.Tools = nil
+			_, err := newProvider(srv.URL).Chat(context.Background(), req, nil)
+			if err == nil || !strings.Contains(err.Error(), `"verdict"`) {
+				t.Fatalf("err = %v", err)
+			}
+			if hdr, _ := rc.last(); hdr != nil {
+				t.Fatal("an invalid request was sent")
+			}
+		})
 	}
 }
