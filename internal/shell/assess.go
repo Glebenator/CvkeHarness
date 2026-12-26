@@ -142,6 +142,7 @@ func benignUnconfinedReadDetail(detail string) bool {
 func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options) Assessment {
 	a := analyzer{opts: opts.cleaned(), policy: policy, seen: make(map[sp.Effect]bool)}
 	a.startDir = a.opts.Dir
+	a.tempKnown = policy.AutoReview() && onlyReadsTemp(command)
 	a.result.Host = "localhost"
 	if a.opts.GOOS == "" {
 		a.opts.GOOS = runtime.GOOS
@@ -227,6 +228,7 @@ type analyzer struct {
 	dirPasses          int
 	dirVisited         []string
 	places             []string
+	tempKnown          bool
 }
 
 type stdinInfo struct {

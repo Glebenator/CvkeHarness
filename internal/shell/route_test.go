@@ -106,10 +106,7 @@ func TestRouteTempFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", dir)
-	if lexical, _ := privateTempRoot(); lexical == "" {
-		t.Skip("no private temp folder here")
-	}
-	if got, reason := routeOf(t, "echo x > "+filepath.Join(dir, "a"), routeOptions()); got != RouteSandbox {
+	if got, reason := routeOf(t, "echo x > "+filepath.Join(dir, "a"), routeOptions()); got != RouteReview {
 		t.Errorf("temp folder write: %s (%s)", got, reason)
 	}
 }

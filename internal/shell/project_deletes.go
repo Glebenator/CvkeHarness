@@ -245,4 +245,3 @@ func (engine *Engine) deleteStates(ctx context.Context, g *deleteGroup) []Delete
 	}
 	return states
 }
-

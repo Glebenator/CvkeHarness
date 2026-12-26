@@ -116,6 +116,8 @@ func (a *analyzer) lookup(name string) (string, bool) {
 		return a.opts.Home, a.opts.Home != ""
 	case "PWD":
 		return a.opts.Dir, a.opts.Dir != "" && !a.dirUnknown
+	case "TMPDIR":
+		return privateTempFolder(), a.tempKnown && !a.remoteShell
 	}
 	return "", false
 }

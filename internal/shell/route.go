@@ -162,8 +162,8 @@ func (a Assessment) inProject(target, dir string) bool {
 	if root, ok := realPath(dir); ok && a.within(target, root) {
 		return true
 	}
-	_, temp := privateTempRoot()
-	return temp != "" && a.within(target, temp)
+	temp, ok := realPath(privateTempFolder())
+	return ok && a.within(target, temp)
 }
 
 func realPath(name string) (string, bool) {

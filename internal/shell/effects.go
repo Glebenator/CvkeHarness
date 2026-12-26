@@ -527,6 +527,7 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		for i, value := range targets {
 			if key == "mv" && i < len(targets)-1 {
 				a.pathEffect(sp.SettingFileDelete, moveSourceEffect, value, remote)
+				a.noteMove(value, targets[len(targets)-1], remote)
 			}
 			a.inspectPath(value, remote)
 			if key == "cp" && len(targets) > 1 && i < len(targets)-1 {
