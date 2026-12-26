@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -314,15 +315,24 @@ func sweepStaleTierATempDirs(parent string) {
 	}
 }
 
-var errHoldsRepository = errors.New("sandbox: temporary folder holds a git repository")
+var (
+	errHoldsKeptFile = errors.New("sandbox: temporary folder holds a git repository or a credential file")
+
+	credentialNames   = regexp.MustCompile(strings.Join(credentialReadDenyRegexes, "|"))
+	credentialSamples = regexp.MustCompile(strings.Join(credentialReadAllowRegexes, "|"))
+)
+
+func isCredentialName(p string) bool {
+	return credentialNames.MatchString(p) && !credentialSamples.MatchString(p)
+}
 
 func removeProjectTemp(dir string) error {
-	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if strings.EqualFold(d.Name(), ".git") {
-			return errHoldsRepository
+		if strings.EqualFold(d.Name(), ".git") || isCredentialName(strings.TrimPrefix(p, dir)) {
+			return errHoldsKeptFile
 		}
 		return nil
 	})

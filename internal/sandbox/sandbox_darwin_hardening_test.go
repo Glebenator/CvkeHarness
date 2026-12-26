@@ -40,6 +40,14 @@ func darwinProbe(args []string) int {
 		_ = syscall.Close(fd)
 		darwinShmUnlink(args[1])
 		return 0
+	case "unix-connect":
+		conn, err := net.Dial("unix", args[1])
+		fmt.Println("connect:", err)
+		if err != nil {
+			return 1
+		}
+		_ = conn.Close()
+		return 0
 	case "procinfo":
 		return darwinProcInfoProbe(args[1:])
 	}

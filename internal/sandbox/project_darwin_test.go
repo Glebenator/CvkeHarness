@@ -36,14 +36,6 @@ func TestTierAProfileUnchangedWithoutWriteRoots(t *testing.T) {
 		}
 		fmt.Fprintf(&b, "== local=%t loopback=%t\n%s\n", mode.local, mode.loopback, strings.Join(args, "\n"))
 	}
-	if os.Getenv("CVKE_UPDATE_GOLDEN") == "1" {
-		if err := os.MkdirAll(filepath.Dir(tierAGolden), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(tierAGolden, []byte(b.String()), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	want, err := os.ReadFile(tierAGolden)
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +50,7 @@ func projectSpec(t *testing.T, root string, argv ...string) Spec {
 	if st := Default().Status(); !st.Available {
 		darwinControlFailed(t, "seatbelt sandbox unavailable: %s", st.Reason)
 	}
+	t.Setenv("TMPDIR", t.TempDir())
 	return Spec{
 		Tier: TierA, Argv: argv, Dir: root, Env: tierAEnv(t, nil),
 		WriteRoots: []string{root}, Local: true, LocalServer: true,
@@ -95,8 +88,8 @@ func wantAllowed(t *testing.T, root, script string) {
 
 func wantDenied(t *testing.T, root, script string) {
 	t.Helper()
-	res := projectShell(t, root, script)
-	if res.ExitCode() == 0 || !strings.Contains(string(res.Stderr), "Operation not permitted") {
+	res := projectShell(t, root, "echo started; "+script)
+	if res.ExitCode() == 0 || !strings.HasPrefix(string(res.Stdout), "started\n") || !strings.Contains(string(res.Stderr), "Operation not permitted") {
 		t.Errorf("%q was not denied: exit %d, stdout %s, stderr %s", script, res.ExitCode(), res.Stdout, res.Stderr)
 	}
 }
@@ -169,6 +162,9 @@ func TestProjectWriteSeveralRoots(t *testing.T) {
 
 func TestProjectWriteGit(t *testing.T) {
 	root := gitProject(t)
+	if err := os.Mkdir(filepath.Join(root, "w2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, script := range []string{
 		`echo x > .git/hooks/pre-commit`,
 		`echo x > .GIT/hooks/x`,
@@ -181,11 +177,12 @@ func TestProjectWriteGit(t *testing.T) {
 		`mkdir -p new/.git`,
 		`mkdir -p new/.Git`,
 		`echo x > new-file && mv new-file .git/hooks/pre-commit`,
-		`mkdir d; mv d new/.git`,
-		`echo "gitdir: x" > .git2 && mkdir -p w && mv .git2 w/.git`,
+		`mkdir d && mv d w2/.git`,
+		`echo "gitdir: x" > .git2 && mv .git2 w2/.git`,
 		`ln -s .git/hooks link && echo x > link/pre-commit`,
 		`ln .git/config linked-config`,
-		`ln -s /tmp w2/.git || ln -s /tmp .git/l`,
+		`ln -s target w2/.git`,
+		`ln -s target .git/l`,
 		`chmod 777 .git/config`,
 		`mkdir -p "$TMPDIR/r/.git"`,
 	} {
@@ -221,41 +218,57 @@ func TestProjectWriteGitFile(t *testing.T) {
 	wantContent(t, filepath.Join(root, "module/.git"), pointer)
 }
 
-func TestProjectKeepsRepositoryMovedToTemp(t *testing.T) {
-	root := gitProject(t)
-	prep, err := Default().Prepare(t.Context(), projectSpec(t, root, "/bin/sh", "-c", `mv sub "$TMPDIR/sub"`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(prep.TempDir) })
-	res, err := proc.Run(t.Context(), proc.Options{Tier: proc.TierA, Timeout: time.Minute}, prep.Cmd)
-	if err != nil || res.ExitCode() != 0 {
-		t.Fatalf("move: %v, exit %d, %s", err, res.ExitCode(), res.Stderr)
-	}
-	prep.Cleanup()
-	if _, err := os.Stat(filepath.Join(prep.TempDir, "sub/nested/.git/HEAD")); err != nil {
-		t.Fatalf("cleanup deleted a repository: %v", err)
-	}
-	old := time.Now().Add(-2 * staleTempAge)
-	if err := os.Chtimes(prep.TempDir, old, old); err != nil {
-		t.Fatal(err)
-	}
-	parent := filepath.Dir(prep.TempDir)
-	sweepMu.Lock()
-	delete(lastSweep, parent)
-	sweepMu.Unlock()
-	sweepStaleTierATempDirs(parent)
-	if _, err := os.Stat(filepath.Join(prep.TempDir, "sub/nested/.git/HEAD")); err != nil {
-		t.Fatalf("the stale sweep deleted a repository: %v", err)
-	}
-
-	plain, err := Default().Prepare(t.Context(), projectSpec(t, root, "/usr/bin/true"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain.Cleanup()
-	if _, err := os.Stat(plain.TempDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("private temp folder survived cleanup: %v", err)
+func TestProjectTempCleanupKeepsMovedFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, file string
+		kept               bool
+	}{
+		{"repository", `mv sub "$TMPDIR/"`, "sub/nested/.git/HEAD", true},
+		{"env file", `mv config "$TMPDIR/"`, "config/.env", true},
+		{"key file", `mv keys "$TMPDIR/"`, "keys/deep/server.PEM", true},
+		{"credential folder", `mv dot "$TMPDIR/"`, "dot/.ssh/config", true},
+		{"env template", `mv sample "$TMPDIR/"`, "sample/.env.example", false},
+		{"ordinary folder", `mv plain "$TMPDIR/"`, "plain/file", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := gitProject(t)
+			for _, name := range []string{"config/.env", "keys/deep/server.PEM", "dot/.ssh/config", "sample/.env.example", "plain/file"} {
+				writeTestFile(t, filepath.Join(root, name), "x")
+			}
+			prep, err := Default().Prepare(t.Context(), projectSpec(t, root, "/bin/sh", "-c", tc.script))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := proc.Run(t.Context(), proc.Options{Tier: proc.TierA, Timeout: time.Minute}, prep.Cmd)
+			if err != nil || res.ExitCode() != 0 {
+				t.Fatalf("move: %v, %+v", err, res)
+			}
+			parent := t.TempDir()
+			stale := filepath.Join(parent, filepath.Base(prep.TempDir))
+			if out, err := exec.Command("/bin/cp", "-R", prep.TempDir, stale).CombinedOutput(); err != nil {
+				t.Fatalf("copy: %v %s", err, out)
+			}
+			old := time.Now().Add(-2 * staleTempAge)
+			if err := os.Chtimes(stale, old, old); err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{prep.TempDir, stale} {
+				if _, err := os.Stat(filepath.Join(dir, tc.file)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prep.Cleanup()
+			sweepStaleTierATempDirs(parent)
+			for path, dir := range map[string]string{"cleanup": prep.TempDir, "stale sweep": stale} {
+				want := dir
+				if tc.kept {
+					want = filepath.Join(dir, tc.file)
+				}
+				if _, err := os.Stat(want); (err == nil) != tc.kept {
+					t.Errorf("%s: kept = %t, want %t", path, err == nil, tc.kept)
+				}
+			}
+		})
 	}
 }
 
@@ -294,6 +307,7 @@ func TestProjectWriteRootRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("TMPDIR", t.TempDir())
 	env := append(tierAEnv(t, nil), "HOME="+home)
 	for _, root := range []string{
 		"/", "", "relative", file, filepath.Join(home, "missing"), home, home + "/code/..", filepath.Dir(home), link,
@@ -402,15 +416,18 @@ func TestProjectReadsCredentials(t *testing.T) {
 		`mv conf/server.pem plain; cat plain conf/server.pem`,
 		`mv conf/.config c; cat c/gh/hosts.yml conf/.config/gh/hosts.yml`,
 	} {
-		res := projectShell(t, root, script)
-		if res.ExitCode() == 0 || strings.Contains(string(res.Stdout), "secret") || !strings.Contains(string(res.Stderr), "Operation not permitted") {
+		res := projectShell(t, root, "echo started; "+script)
+		if res.ExitCode() == 0 || !strings.HasPrefix(string(res.Stdout), "started\n") || strings.Contains(string(res.Stdout), "secret") || !strings.Contains(string(res.Stderr), "Operation not permitted") {
 			t.Errorf("%q: exit %d, stdout %s, stderr %s", script, res.ExitCode(), res.Stdout, res.Stderr)
 		}
 	}
 	if _, err := os.Stat("/usr/bin/python3"); err == nil {
-		const swap = `import ctypes; l = ctypes.CDLL(None); open("decoy", "w").close(); l.renamex_np(b"decoy", b".env", 2); print(open("decoy").read())`
-		if res := runSpec(t, projectSpec(t, root, "/usr/bin/python3", "-c", swap)); strings.Contains(string(res.Stdout), "secret") {
-			t.Errorf("swapping names exposed .env")
+		const swap = `import ctypes
+l = ctypes.CDLL(None, use_errno=True)
+open("decoy", "w").write("decoy")
+print("started", l.renamex_np(b"decoy", b".env", 2), ctypes.get_errno(), open("decoy").read())`
+		if res := runSpec(t, projectSpec(t, root, "/usr/bin/python3", "-c", swap)); string(res.Stdout) != "started -1 1 decoy\n" {
+			t.Errorf("swapping names with .env was not denied: exit %d, stdout %s, stderr %s", res.ExitCode(), res.Stdout, res.Stderr)
 		}
 	}
 	wantAllowed(t, root, `echo A=1 > .env && echo A=1 > new.pem && mv .env.example .env.sample && rm .env.sample`)
@@ -463,20 +480,20 @@ func TestProjectDeniesScheduledJobs(t *testing.T) {
 	}
 }
 
-func TestProjectNetworkedDeniesUnixSockets(t *testing.T) {
+func TestProjectUnixSockets(t *testing.T) {
 	root := t.TempDir()
-	dir, err := os.MkdirTemp("/tmp", "cvke")
+	sock := filepath.Join(t.TempDir(), "s")
+	startUnixPong(t, sock)
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "s")
-	startUnixPong(t, sock)
 	for _, local := range []bool{true, false} {
-		spec := projectSpec(t, root, "/usr/bin/nc", "-U", "-w", "2", sock)
+		spec := projectSpec(t, root, exe, probeArg, "unix-connect", sock)
 		spec.Local = local
-		if res := runSpec(t, spec); res.ExitCode() == 0 || len(res.Stdout) != 0 {
-			t.Errorf("local=%t: reached a socket outside the sandbox: %s", local, res.Stdout)
+		res := runSpec(t, spec)
+		if res.ExitCode() == 0 || !strings.HasSuffix(string(res.Stdout), "connect: operation not permitted\n") {
+			t.Errorf("local=%t: exit %d, stdout %s, stderr %s", local, res.ExitCode(), res.Stdout, res.Stderr)
 		}
 	}
 }
@@ -485,8 +502,8 @@ func TestProjectMachLookups(t *testing.T) {
 	helper := machLookupHelper(t)
 	root := t.TempDir()
 	for _, svc := range []string{"com.apple.nsurlsessiond", "com.apple.xpc.smd", "com.apple.coreservices.launchservicesd", "com.apple.coreservices.appleevents", "com.apple.dnssd.service"} {
-		if res := runSpec(t, projectSpec(t, root, helper, svc)); res.ExitCode() == 0 {
-			t.Errorf("project sandbox looked up %s", svc)
+		if res := runSpec(t, projectSpec(t, root, helper, svc)); res.ExitCode() != 1 || string(res.Stdout) != "1100\n" {
+			t.Errorf("lookup of %s was not denied: exit %d, stdout %s, stderr %s", svc, res.ExitCode(), res.Stdout, res.Stderr)
 		}
 	}
 	if res := runSpec(t, projectSpec(t, root, helper, "com.apple.cfprefsd.daemon")); res.ExitCode() != 0 {
@@ -574,8 +591,9 @@ func TestProjectNetworkedStillConfinesWrites(t *testing.T) {
 	}
 	wantContent(t, filepath.Join(root, "got"), "body")
 	spec.Argv = []string{"/bin/sh", "-c", "echo x > ../escaped"}
-	if res := runSpec(t, spec); res.ExitCode() == 0 {
-		t.Fatal("a networked project command wrote outside the project")
+	spec.Argv[2] = "echo started; " + spec.Argv[2]
+	if res := runSpec(t, spec); res.ExitCode() == 0 || string(res.Stdout) != "started\n" || !strings.Contains(string(res.Stderr), "Operation not permitted") {
+		t.Fatalf("a networked write outside the project was not denied: exit %d, stdout %s, stderr %s", res.ExitCode(), res.Stdout, res.Stderr)
 	}
 }
 
@@ -609,8 +627,8 @@ func TestProjectStandardStreams(t *testing.T) {
 	if res.ExitCode() != 0 || string(res.Stdout) != "out\nfd\n" || string(res.Stderr) != "err\n" {
 		t.Errorf("exit %d, stdout %q, stderr %q", res.ExitCode(), res.Stdout, res.Stderr)
 	}
-	if res := projectShell(t, root, `exec 3< `+outside+`; echo x > /dev/fd/3`); res.ExitCode() == 0 {
-		t.Error("reopening a read-only descriptor for writing succeeded")
+	if res := projectShell(t, root, `exec 3< `+outside+` && echo started && echo x > /dev/fd/3`); res.ExitCode() == 0 || string(res.Stdout) != "started\n" {
+		t.Errorf("writing through a read-only descriptor: exit %d, stdout %s, stderr %s", res.ExitCode(), res.Stdout, res.Stderr)
 	}
 	wantContent(t, outside, "keep")
 }
@@ -623,9 +641,9 @@ func TestProjectWriteProtectedHomePaths(t *testing.T) {
 	root := filepath.Join(home, ".config")
 	writeTestFile(t, filepath.Join(root, "gh/hosts.yml"), "keep")
 	for script, allowed := range map[string]bool{`echo x > tool.conf`: true, `echo x > gh/hosts.yml`: false, `mv gh g`: false} {
-		spec := projectSpec(t, root, "/bin/sh", "-c", script)
+		spec := projectSpec(t, root, "/bin/sh", "-c", "echo started; "+script)
 		spec.Env = append(spec.Env, "HOME="+home)
-		if res := runSpec(t, spec); (res.ExitCode() == 0) != allowed {
+		if res := runSpec(t, spec); (res.ExitCode() == 0) != allowed || string(res.Stdout) != "started\n" {
 			t.Errorf("%q: exit %d, stderr %s", script, res.ExitCode(), res.Stderr)
 		}
 	}
