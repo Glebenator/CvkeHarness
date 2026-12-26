@@ -153,10 +153,16 @@ func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options)
 	case limit <= 0 || len(command) > limit:
 		a.block("command exceeds the policy byte limit")
 	default:
-		if secrets.PolicyTrigger(command) {
-			a.add(sp.SettingCredentialAccess, "literal credential in command", "")
+		fresh := a
+		a.whole(command)
+		if len(a.dirFuncs) != 0 && a.dirMoved {
+			blocked := a.result.Blocked
+			fresh.seen = make(map[sp.Effect]bool)
+			fresh.dirFuncs, fresh.dirFuncsLost = a.dirFuncs, true
+			a = fresh
+			a.whole(command)
+			a.result.Blocked = a.result.Blocked || blocked
 		}
-		a.result.Plan = a.source(command, false, 0)
 	}
 	r := a.result
 	r.Verdict = policy.Evaluate(r.Effects)
@@ -176,6 +182,13 @@ func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options)
 		r.Reasons = append(r.Reasons, "execution outside the read subset requires explicit approval")
 	}
 	return r
+}
+
+func (a *analyzer) whole(command string) {
+	if secrets.PolicyTrigger(command) {
+		a.add(sp.SettingCredentialAccess, "literal credential in command", "")
+	}
+	a.result.Plan = a.source(command, false, 0)
 }
 
 const (
@@ -203,7 +216,8 @@ type analyzer struct {
 	homeChanged        bool
 	cdPathChanged      bool
 	dirFuncs           map[string]bool
-	dirFuncsMove       bool
+	dirFuncsLost       bool
+	dirMoved           bool
 	dirEvals           int
 }
 
@@ -684,6 +698,11 @@ func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {
 		values = []string{""}
 	}
 	for _, value := range values {
+		if r.Op == syntax.DplIn || r.Op == syntax.DplOut {
+			value = streamOperand(value)
+		} else {
+			value = fileOperand(value)
+		}
 		switch r.Op {
 		case syntax.RdrIn, syntax.DplIn:
 			a.pathEffect(sp.SettingReadCommands, "input redirection", value, remote)

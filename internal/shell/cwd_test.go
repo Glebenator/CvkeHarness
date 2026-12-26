@@ -212,3 +212,71 @@ func TestDirectoryWorkIsBounded(t *testing.T) {
 		t.Errorf("nested loops qualified: %+v", a)
 	}
 }
+
+func TestFunctionsAndDirectoryChanges(t *testing.T) {
+	skipWindowsPaths(t)
+	p := policyFor(t, sp.ProfileReasonable)
+	for _, command := range []string{
+		`cd() { builtin cd "$@" && pwd; }; cd sub && rm a`,
+		`cd() { command cd "$@" && pwd; }; cd sub && rm a`,
+		`cd() { builtin cd sub; }; cd x; rm a`,
+		`f() { rm a; }; eval '(cd sub && f)'`,
+		`f() { rm a; }; (cd sub && f)`,
+		`f() { rm a; }; export -f f; bash -c 'cd sub && f'`,
+		`f() { rm a; }; export -f f; env -C sub bash -c f`,
+		`eval 'f() { rm a; }'; cd sub && f`,
+		`eval 'f() { cd sub; }'; f; rm a`,
+		`f() { sh -c 'rm a'; }; cd sub && f`,
+		`f() { g; }; g() { cd sub; }; f; rm a`,
+	} {
+		if a := AssessShellCommand(command, p, folderOptions()); !unstable(a) {
+			t.Errorf("%q: no unstable-path effect: %+v", command, a.Effects)
+		}
+	}
+	for command, want := range map[string]string{
+		"cd() { :; }; cd sub && rm a":        "/Users/u/proj/a",
+		"builtin cd sub && rm a":             "/Users/u/proj/sub/a",
+		"f() { rm a; }; f && sh -c 'echo x'": "/Users/u/proj/a",
+		"f() { rm a; }; cd /Users/u/proj; f": "/Users/u/proj/a",
+		"f() { ls; }; f; cd /tmp/x && rm a":  "/tmp/x/a",
+	} {
+		a := AssessShellCommand(command, p, folderOptions())
+		if got := targetsOf(a, sp.SettingFileDelete); !slices.Equal(got, []string{want}) || unstable(a) {
+			t.Errorf("%q: targets %q, want %s; effects %+v", command, got, want, a.Effects)
+		}
+	}
+}
+
+func TestDashFileName(t *testing.T) {
+	skipWindowsPaths(t)
+	p := policyFor(t, sp.ProfileReasonable)
+	for _, tc := range []struct{ command, setting string }{
+		{"echo x > -", sp.SettingFileOverwrite}, {"echo x >> -", sp.SettingFileAppend},
+		{"rm -- -", sp.SettingFileDelete}, {"rm -", sp.SettingFileDelete}, {"mv - /tmp/x/b", sp.SettingFileDelete},
+		{"tee -", sp.SettingFileOverwrite}, {"chmod 777 -", sp.SettingPrivilegeEscalation},
+		{"rsync -a --delete src/ -", sp.SettingFileDelete}, {"dd of=-", sp.SettingFileOverwrite},
+	} {
+		a := AssessShellCommand("cd sub; "+tc.command, p, folderOptions())
+		if !slices.Contains(targetsOf(a, tc.setting), "-") || !unstable(a) {
+			t.Errorf("after cd, %q: %+v", tc.command, a.Effects)
+		}
+		a = AssessShellCommand("cd sub && "+tc.command, p, folderOptions())
+		if !slices.Contains(targetsOf(a, tc.setting), "/Users/u/proj/sub/-") || unstable(a) {
+			t.Errorf("in sub, %q: %+v", tc.command, a.Effects)
+		}
+	}
+	if a := AssessShellCommand("curl -o -x https://example.com", p, folderOptions()); !slices.Contains(targetsOf(a, sp.SettingFileOverwrite), "/Users/u/proj/-x") {
+		t.Errorf("a file name that starts with - was changed: %+v", a.Effects)
+	}
+	for _, command := range []string{"cat < -", "cp - /tmp/x/b", "ls -"} {
+		if a := AssessShellCommand(command, p, folderOptions()); !slices.Contains(targetsOf(a, sp.SettingReadCommands), "/Users/u/proj/-") {
+			t.Errorf("%q does not read a file named -: %+v", command, a.Effects)
+		}
+	}
+	for _, command := range []string{"cat -", "sort -", "head -n 1 -", "curl -o - https://example.com", "curl -d @- https://example.com", "echo x 2>&-", "cat <&-"} {
+		a := AssessShellCommand("cd sub; "+command, p, folderOptions())
+		if unstable(a) || slices.ContainsFunc(a.Effects, func(e sp.Effect) bool { return strings.HasSuffix(e.Target, "-") }) {
+			t.Errorf("%q uses a stream, not a file: %+v", command, a.Effects)
+		}
+	}
+}

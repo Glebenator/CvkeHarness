@@ -25,7 +25,6 @@ type dirWalk struct {
 	lost   dirState
 	depth  int
 	scoped bool
-	moved  bool
 }
 
 func (a *analyzer) dirMap(file *syntax.File) map[syntax.Node]dirState {
@@ -54,20 +53,16 @@ func (a *analyzer) followDirs(file *syntax.File, in dirState, depth int) (map[sy
 		a.noteDirVariables(n)
 		return true
 	})
+	start := in
+	if a.dirFuncsLost {
+		start = w.lost
+	}
 	w.scoped = true
 	for _, body := range bodies {
-		if _, after := w.stmt(body, in); after != in {
-			a.dirFuncsMove = true
-		}
+		w.stmt(body, start)
 	}
 	w.scoped = false
 	_, after := w.stmts(file.Stmts, in)
-	if w.moved {
-		w.scoped = true
-		for _, body := range bodies {
-			w.stmt(body, w.lost)
-		}
-	}
 	return w.states, after
 }
 
@@ -103,7 +98,7 @@ func (w *dirWalk) join(x, y dirState) dirState {
 }
 
 func (w *dirWalk) lose(in dirState) (dirState, dirState) {
-	w.moved = w.moved || in != w.lost
+	w.a.dirMoved = w.a.dirMoved || in != w.lost
 	return w.lost, w.lost
 }
 
@@ -256,15 +251,15 @@ func (w *dirWalk) literal(word *syntax.Word) (decodedWord, bool) {
 }
 
 func (w *dirWalk) call(call *syntax.CallExpr, in dirState) (ok, after dirState) {
-	args := call.Args
+	args, functions := call.Args, true
 	for len(args) > 0 {
 		name, plain := w.literal(args[0])
 		args = args[1:]
 		if !plain {
 			return w.lose(in)
 		}
-		if w.a.dirFuncs[name.text] {
-			if w.a.dirFuncsMove {
+		if functions && w.a.dirFuncs[name.text] {
+			if w.a.dirFuncsLost {
 				return w.lose(in)
 			}
 			return in, in
@@ -277,6 +272,7 @@ func (w *dirWalk) call(call *syntax.CallExpr, in dirState) (ok, after dirState) 
 		case "eval":
 			return w.eval(args, in)
 		case "command", "builtin":
+			functions = false
 			for len(args) > 0 {
 				option, plain := w.literal(args[0])
 				if !plain {
@@ -338,7 +334,7 @@ func (w *dirWalk) cd(args []*syntax.Word, in dirState) (ok, after dirState) {
 	if w.scoped {
 		return w.lose(in)
 	}
-	w.moved = true
+	w.a.dirMoved = true
 	return dest, w.lost
 }
 

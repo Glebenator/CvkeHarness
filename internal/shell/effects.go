@@ -169,19 +169,41 @@ func inTempRoot(name, root string) bool {
 	return root != "" && (name == root || strings.HasPrefix(name, root+string(filepath.Separator)))
 }
 
+const dashFile = "./-"
+
 func (a *analyzer) floating(value string, remote bool) bool {
 	absolute := filepath.IsAbs(value) || remote && strings.HasPrefix(value, "/")
 	return a.dirUnknown && value != "" && value != "-" && !absolute
 }
 
+func fileOperand(value string) string {
+	if value == "-" {
+		return dashFile
+	}
+	return value
+}
+
+func streamOperand(value string) string {
+	if value == "-" {
+		return ""
+	}
+	return value
+}
+
 func (a *analyzer) displayTarget(value string, remote bool) string {
 	if a.floating(value, remote) {
+		if value == dashFile {
+			return "-"
+		}
 		return value
 	}
 	return cleanTarget(a.opts.Dir, value, remote)
 }
 
 func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
+	if setting != sp.SettingReadCommands {
+		value = fileOperand(value)
+	}
 	target := cleanTarget(a.opts.Dir, shown(value), remote)
 	a.add(setting, detail, a.displayTarget(shown(value), remote))
 	if setting != sp.SettingReadCommands && a.floating(shown(value), remote) {
@@ -359,6 +381,9 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 				a.add(sp.SettingReadCommands, base+" read", "")
 			}
 			for _, target := range targets {
+				if base == "ls" || base == "du" || base == "git" {
+					target = fileOperand(target)
+				}
 				a.pathEffect(sp.SettingReadCommands, base+" read", target, false)
 			}
 			a.enumerationRules(base, args, roots)
@@ -450,7 +475,7 @@ func shortFlag(args []string, c byte) bool {
 }
 
 func (a *analyzer) otherCommand(key string, args []string, remote bool, depth int) {
-	targets := looseOperands(args)
+	targets, files := looseOperands(args), fileOperands(args)
 	first := ""
 	if len(targets) > 0 {
 		first = targets[0]
@@ -472,16 +497,16 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 	case "git":
 		a.gitEffects(args, remote)
 	case "rm", "unlink", "rmdir", "shred":
-		a.pathEffects(sp.SettingFileDelete, key+" deletion", targets, remote)
+		a.pathEffects(sp.SettingFileDelete, key+" deletion", files, remote)
 	case "cp", "mv", "install", "ln", "tee", "touch", "mkdir", "truncate":
-		targets = append(targets, optionTargets(args, "-t", "--target-directory")...)
+		targets = append(files, optionTargets(args, "-t", "--target-directory")...)
 		for i, value := range targets {
 			if key == "mv" && i < len(targets)-1 {
 				a.pathEffect(sp.SettingFileDelete, "move removes source path", value, remote)
 			}
 			a.inspectPath(value, remote)
 			if key == "cp" && len(targets) > 1 && i < len(targets)-1 {
-				a.pathEffect(sp.SettingReadCommands, "copy source", value, remote)
+				a.pathEffect(sp.SettingReadCommands, "copy source", fileOperand(value), remote)
 			}
 		}
 		setting := sp.SettingFileOverwrite
@@ -505,14 +530,14 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 				a.writeEffect("dd output", value, remote)
 			}
 			if ok && k == "if" {
-				a.pathEffect(sp.SettingReadCommands, "dd input", value, remote)
+				a.pathEffect(sp.SettingReadCommands, "dd input", fileOperand(value), remote)
 			}
 		}
 		a.unknown("dd requires operator review")
 	case "mount", "umount", "mkfs", "wipefs", "fdisk", "parted":
 		a.add(sp.SettingRawDeviceAccess, key+" device operation", first)
 	case "chmod", "chown", "chgrp", "setfacl", "dscl", "useradd", "userdel", "usermod":
-		a.pathEffects(sp.SettingPrivilegeEscalation, key+" permission or identity change", targets, remote)
+		a.pathEffects(sp.SettingPrivilegeEscalation, key+" permission or identity change", files, remote)
 	case "systemctl", "journalctl", "service", "launchctl":
 		if serviceReadOnly(key, args) {
 			a.add(sp.SettingReadCommands, key+" read", "")
@@ -545,7 +570,7 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		}
 		if key == "curl" || key == "wget" {
 			for _, v := range optionTargets(args, "-o", "--output") {
-				a.writeEffect("download output", v, remote)
+				a.writeEffect("download output", streamOperand(v), remote)
 			}
 			for _, file := range uploadedFiles(key, args) {
 				a.pathEffect(sp.SettingReadCommands, "uploaded file", file, remote)
@@ -624,7 +649,7 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			if key == "sed" && slices.ContainsFunc(args, func(s string) bool {
 				return strings.HasPrefix(s, "-i") || strings.HasPrefix(s, "--in-place")
 			}) {
-				a.pathEffects(sp.SettingFileOverwrite, "sed in-place edit", targets, remote)
+				a.pathEffects(sp.SettingFileOverwrite, "sed in-place edit", files, remote)
 			}
 		}
 	}
@@ -654,6 +679,14 @@ func (a *analyzer) writeEffect(detail, target string, remote bool) {
 }
 
 func looseOperands(args []string) []string {
+	return operandsOf(args, false)
+}
+
+func fileOperands(args []string) []string {
+	return operandsOf(args, true)
+}
+
+func operandsOf(args []string, dash bool) []string {
 	var out []string
 	literal := false
 	for _, arg := range args {
@@ -661,7 +694,7 @@ func looseOperands(args []string) []string {
 			literal = true
 			continue
 		}
-		if literal || !strings.HasPrefix(arg, "-") {
+		if literal || dash && arg == "-" || !strings.HasPrefix(arg, "-") {
 			out = append(out, arg)
 		}
 	}
