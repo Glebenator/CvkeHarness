@@ -120,7 +120,7 @@ func (a *Agent) decideShell(ctx context.Context, name string, args json.RawMessa
 }
 
 func (a *Agent) quietEdit(effects []sp.Effect, card approval.EffectCard) bool {
-	if !a.auto() || card.Reversibility != approval.Reversible && card.Reversibility != approval.Recoverable {
+	if !a.auto() || tools.SnapshotChange(effects) || card.Reversibility != approval.Reversible && card.Reversibility != approval.Recoverable {
 		return false
 	}
 	set := a.opts.Protected

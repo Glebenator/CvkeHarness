@@ -425,7 +425,7 @@ func (p EffectivePolicy) Int(id string) int {
 func (p EffectivePolicy) List(id string) []string { return slices.Clone(p.lists[id]) }
 
 func (p EffectivePolicy) RunsAllowedChanges() bool {
-	return p.values[SettingAllowedChanges] == AllowedChangesRun
+	return p.values[SettingAllowedChanges] == AllowedChangesRun && !p.AutoReview()
 }
 
 func (p EffectivePolicy) Advisor() bool { return p.Profile == ProfileLLMAdvisor }

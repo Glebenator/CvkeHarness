@@ -19,6 +19,7 @@ import (
 	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/provider"
+	"github.com/glebenator/cvkeharness/recovery"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/tools"
 )
@@ -48,7 +49,12 @@ func shellStep(command string) step {
 
 func autoFixture(t *testing.T, judge []step, steps ...step) (*fixture, *scriptedProvider) {
 	t.Helper()
-	f := newFixture(t, fixtureConfig{profile: sp.ProfileAuto, sandbox: true}, steps...)
+	return autoFixtureWith(t, nil, judge, steps...)
+}
+
+func autoFixtureWith(t *testing.T, overrides map[string]string, judge []step, steps ...step) (*fixture, *scriptedProvider) {
+	t.Helper()
+	f := newFixture(t, fixtureConfig{profile: sp.ProfileAuto, sandbox: true, overrides: overrides}, steps...)
 	reviewer := &scriptedProvider{steps: judge}
 	f.opts.Reviewer = provider.Model{Provider: reviewer, ID: "reviewer-test"}
 	return f, reviewer
@@ -598,8 +604,11 @@ func TestAutoTypedEditInProject(t *testing.T) {
 		undo               approval.Reversibility
 		tainted            bool
 		unattended, silent bool
+		allow              bool
 	}{
 		"plain":              {target: "a.go", undo: approval.Recoverable, silent: true},
+		"allowed":            {target: "a.go", undo: approval.Recoverable, allow: true, silent: true},
+		"allowed outside":    {target: "../a.go", undo: approval.Recoverable, allow: true},
 		"tainted":            {target: "a.go", undo: approval.Recoverable, tainted: true, silent: true},
 		"tainted unattended": {target: "a.go", undo: approval.Recoverable, tainted: true, unattended: true},
 		"cannot be undone":   {target: "a.go"},
@@ -608,6 +617,9 @@ func TestAutoTypedEditInProject(t *testing.T) {
 		"outside":            {target: "../a.go", undo: approval.Recoverable},
 	} {
 		f, judge := autoFixture(t, []step{blocks}, callTool("c1", "edit", `{}`), say("ok"))
+		if tc.allow {
+			f, judge = autoFixtureWith(t, map[string]string{sp.SettingFileOverwrite: "allow"}, []step{blocks}, callTool("c1", "edit", `{}`), say("ok"))
+		}
 		f.opts.Unattended = tc.unattended
 		tool := edit(f, tc.target, tc.undo)
 		f.register(t, tool)
@@ -622,6 +634,75 @@ func TestAutoTypedEditInProject(t *testing.T) {
 		}
 		if (tool.runCount() == 1) != tc.silent || len(judge.requests()) != reviews || len(f.auth.audited(authority.AuditToolUnapproved)) != tool.runCount() {
 			t.Errorf("%s: %d runs, %d reviews, audit %+v", name, tool.runCount(), len(judge.requests()), f.auth.audited(authority.AuditToolUnapproved))
+		}
+	}
+}
+
+func TestAutoRecoveryEdits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		action string
+		plan   func(work string) recovery.Manifest
+		silent bool
+	}{
+		"apply": {"apply", func(work string) recovery.Manifest {
+			return recovery.Manifest{Entries: []recovery.Entry{{Action: "replace", Path: filepath.Join(work, "a.go"),
+				Before: recovery.Fingerprint{Exists: true}, After: recovery.Fingerprint{Exists: true}}}}
+		}, true},
+		"apply_snapshot":   {"apply_snapshot", snapshotPlan("restore"), false},
+		"recover_snapshot": {"recover_snapshot", snapshotPlan("restore"), false},
+		"checkpoint":       {"apply_snapshot", snapshotPlan("checkpoint"), false},
+	} {
+		for _, setting := range []string{"ask", "allow"} {
+			f, judge := autoFixtureWith(t, map[string]string{
+				sp.SettingFileCreate: setting, sp.SettingFileOverwrite: setting, sp.SettingFileDelete: setting,
+			}, []step{blocks}, callTool("c1", "recovery_manage", `{}`), say("ok"))
+			op := recovery.Operation{Plan: tc.plan(f.work)}
+			op.ID, op.Digest = strings.Repeat("a", 32), strings.Repeat("b", 64)
+			card := tools.RecoveryCard(tc.action, op)
+			tool := &fakeTool{name: "recovery_manage", card: &card,
+				effects: tools.RecoverySessionEffects(tc.action, op, tools.RecoverySession{Home: f.home, WorkDir: f.work})}
+			f.reg = tools.NewRegistry()
+			f.opts.Registry = f.reg
+			f.register(t, reviewedTool{tool})
+			f.run(t, f.agent(t), "go")
+			if (tool.runCount() == 1) != tc.silent || (len(judge.requests()) == 0) != tc.silent {
+				t.Errorf("%s with %s: %d runs, %d reviews", name, setting, tool.runCount(), len(judge.requests()))
+			}
+		}
+	}
+}
+
+func snapshotPlan(action string) func(string) recovery.Manifest {
+	return func(work string) recovery.Manifest {
+		return recovery.Manifest{Snapshot: &recovery.SnapshotPlan{Action: action, Config: recovery.SnapshotTarget{Name: "data", Path: filepath.Join(work, "data")}}}
+	}
+}
+
+func TestAutoTypedToolsIgnoreAllowedChanges(t *testing.T) {
+	overrides := map[string]string{sp.SettingAllowedChanges: "run", sp.SettingNetworkAccess: "allow", sp.SettingCloudChanges: "allow"}
+	for _, unattended := range []bool{false, true} {
+		for name, effect := range map[string]sp.Effect{
+			"web_search": {Setting: sp.SettingNetworkAccess, Target: "example.com"},
+			"deploy":     {Setting: sp.SettingCloudChanges, Target: "demo"},
+		} {
+			f, judge := autoFixtureWith(t, overrides, []step{blocks}, callTool("c1", name, `{}`), say("ok"))
+			f.opts.Unattended = unattended
+			f.broker.decide = func(approval.Request) approval.Outcome { return approval.Deferred }
+			tool := &fakeTool{name: name, effects: []sp.Effect{effect}}
+			f.reg = tools.NewRegistry()
+			f.opts.Registry = f.reg
+			f.register(t, tool)
+			f.run(t, f.agent(t), "go")
+			if tool.runCount() != 0 {
+				t.Errorf("%s, unattended %t: ran without a decision", name, unattended)
+			}
+			if unattended {
+				f.wantCalls(t, judge, 0, 1)
+				wantStatus(t, f, ToolDeferred)
+			} else {
+				f.wantCalls(t, judge, 1, 0)
+				wantStatus(t, f, ToolBlocked)
+			}
 		}
 	}
 }

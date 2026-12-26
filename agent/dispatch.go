@@ -131,7 +131,7 @@ func (a *Agent) dispatchGeneric(ctx context.Context, tool tools.Tool, args json.
 	card := a.genericCard(tool, display, reviewed, effects)
 	var unapproved, diverged error
 	silent := false
-	if decision == sp.DecisionAsk && a.quietEdit(effects, card) {
+	if a.quietEdit(effects, card) {
 		decision, silent = sp.DecisionAllow, true
 		if diverged = a.replayGate(); diverged == nil {
 			unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display, projectEditReason)

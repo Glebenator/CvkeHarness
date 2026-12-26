@@ -285,6 +285,13 @@ func TestAllowedChangesSetting(t *testing.T) {
 	}
 	base := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileReasonable})
 	run := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileReasonable, Overrides: map[string]string{SettingAllowedChanges: " Run "}})
+	auto := Selection{Version: SchemaVersion, Profile: ProfileAuto}
+	if err := auto.SetOverride(SettingAllowedChanges, AllowedChangesRun); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := Resolve(&auto); err != nil || p.RunsAllowedChanges() {
+		t.Errorf("auto runs allowed changes without a reviewer: %v", err)
+	}
 	if !run.RunsAllowedChanges() || run.Origin(SettingAllowedChanges) != OriginOverride || run.Hash == base.Hash {
 		t.Fatalf("override: runs %t origin %q hash changed %t", run.RunsAllowedChanges(), run.Origin(SettingAllowedChanges), run.Hash != base.Hash)
 	}

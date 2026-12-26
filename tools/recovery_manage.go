@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -264,17 +265,30 @@ func withPathEffects(out []sp.Effect, flagged func(string) bool) []sp.Effect {
 	return out
 }
 
+const (
+	snapshotCheckpoint = "native read-only subvolume checkpoint"
+	snapshotClone      = "native subvolume restore clone"
+	snapshotReplace    = "whole reviewed subvolume namespace replacement"
+	snapshotDisplace   = "current tree displaced into the retained private recovery store"
+)
+
+func SnapshotChange(effects []sp.Effect) bool {
+	return slices.ContainsFunc(effects, func(e sp.Effect) bool {
+		return slices.Contains([]string{snapshotCheckpoint, snapshotClone, snapshotReplace, snapshotDisplace}, e.Detail)
+	})
+}
+
 func manifestEffects(action string, op recovery.Operation) []sp.Effect {
 	restore := strings.HasPrefix(action, "recover")
 	var out []sp.Effect
 	if s := op.Plan.Snapshot; s != nil {
 		if s.Action == "checkpoint" {
-			return []sp.Effect{{Setting: sp.SettingFileCreate, Detail: "native read-only subvolume checkpoint", Target: s.Config.Path}}
+			return []sp.Effect{{Setting: sp.SettingFileCreate, Detail: snapshotCheckpoint, Target: s.Config.Path}}
 		}
 		return []sp.Effect{
-			{Setting: sp.SettingFileCreate, Detail: "native subvolume restore clone", Target: s.Config.Path},
-			{Setting: sp.SettingFileOverwrite, Detail: "whole reviewed subvolume namespace replacement", Target: s.Config.Path},
-			{Setting: sp.SettingFileDelete, Detail: "current tree displaced into the retained private recovery store", Target: s.Config.Path},
+			{Setting: sp.SettingFileCreate, Detail: snapshotClone, Target: s.Config.Path},
+			{Setting: sp.SettingFileOverwrite, Detail: snapshotReplace, Target: s.Config.Path},
+			{Setting: sp.SettingFileDelete, Detail: snapshotDisplace, Target: s.Config.Path},
 		}
 	}
 	if action != "confirm_ssh" {
