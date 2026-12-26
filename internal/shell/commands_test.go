@@ -43,3 +43,24 @@ func hasTarget(a Assessment, setting, target string) bool {
 	}
 	return false
 }
+
+func TestTargetDirectoryIsTheDestination(t *testing.T) {
+	skipWindowsPaths(t)
+	const source, dest = "/Users/u/proj/sub/a", "/Users/u/proj/out"
+	for _, args := range []string{"-t out sub/a", "-tout sub/a", "--target-directory=out sub/a", "--target-directory out sub/a", "sub/a -t out", "-vt out sub/a"} {
+		a := AssessShellCommand("mv "+args, policyFor(t, sp.ProfileReasonable), folderOptions())
+		if got := targetsOf(a, sp.SettingFileDelete); len(got) != 1 || got[0] != source {
+			t.Errorf("mv %s removes %v, want only %s", args, got, source)
+		}
+		if !hasTarget(a, sp.SettingFileOverwrite, dest) {
+			t.Errorf("mv %s does not name its destination: %+v", args, a.Effects)
+		}
+		a = AssessShellCommand("cp "+args, policyFor(t, sp.ProfileReasonable), folderOptions())
+		if got := targetsOf(a, sp.SettingReadCommands); len(got) != 1 || got[0] != source {
+			t.Errorf("cp %s reads %v, want only %s", args, got, source)
+		}
+		if got := targetsOf(a, sp.SettingFileOverwrite); len(got) != 1 || got[0] != dest {
+			t.Errorf("cp %s writes %v, want only %s", args, got, dest)
+		}
+	}
+}

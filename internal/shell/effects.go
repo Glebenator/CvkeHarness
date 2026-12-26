@@ -502,6 +502,12 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		a.pathEffects(sp.SettingFileDelete, key+" deletion", files, remote)
 	case "cp", "mv", "install", "ln", "tee", "touch", "mkdir", "truncate":
 		targets = append(files, optionTargets(args, "-t", "--target-directory")...)
+		if key == "mv" || key == "cp" {
+			opts, sources := scanPermuted(moveOptions, args)
+			if folder := optionValue(opts, "t", "--target-directory"); folder != "" {
+				targets = append(sources, folder)
+			}
+		}
 		for i, value := range targets {
 			if key == "mv" && i < len(targets)-1 {
 				a.pathEffect(sp.SettingFileDelete, "move removes source path", value, remote)
@@ -696,6 +702,8 @@ func (a *analyzer) writeEffect(detail, target string, remote bool) {
 	a.pathEffect(sp.SettingFileOverwrite, detail, target, remote)
 	a.pathEffect(sp.SettingFileCreate, detail+" may create a file", target, remote)
 }
+
+var moveOptions = valueOptions("tS", "target-directory", "suffix")
 
 func looseOperands(args []string) []string {
 	return operandsOf(args, false)

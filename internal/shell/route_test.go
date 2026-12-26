@@ -225,3 +225,23 @@ func details(effects []sp.Effect) string {
 	}
 	return strings.Join(out, "; ")
 }
+
+func checkRoutes(t *testing.T, want map[Route][]string) {
+	t.Helper()
+	skipWindowsPaths(t)
+	for route, commands := range want {
+		for _, command := range commands {
+			if got, reason := routeOf(t, command, routeOptions()); got != route {
+				t.Errorf("%q: route %s (%s), want %s", command, got, reason, route)
+			}
+		}
+	}
+}
+
+func TestRouteTargetDirectory(t *testing.T) {
+	checkRoutes(t, map[Route][]string{
+		RouteSandbox: {"mv -t . sub/a", "mv -t. sub/a", "mv --target-directory=. sub/a", "mv --target-directory . sub/a", "mv -vt . sub/a", "cp -t . ../x"},
+		RouteBlocked: {"mv -t /tmp ~/Documents", "mv -t/tmp ~/Documents", "mv --target-directory=/tmp ~/Documents", "mv ~/Documents -t /tmp"},
+		RouteReview:  {"mv -t ~/Documents sub/a", "mv -t . ../other/a", "cp -t ~/Documents a"},
+	})
+}
