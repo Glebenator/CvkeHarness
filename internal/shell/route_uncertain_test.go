@@ -120,6 +120,7 @@ func TestRouteGitFolder(t *testing.T) {
 }
 
 func TestRoutePackageVerbs(t *testing.T) {
+	routeOf(t, "pip - --version", routeOptions())
 	checkRoutes(t, map[Route][]string{
 		RouteReview: {
 			"npm --prefix test install lodash", "npm -w test install x", "npm --prefix=run install x", "pnpm --filter build add x", "pnpm -C test install",
@@ -133,6 +134,25 @@ func TestRoutePackageVerbs(t *testing.T) {
 			"pnpm -w test", "pnpm --filter client build", "pnpm -r run build", "pnpm -C frontend test", "yarn --cwd frontend test", "yarn --cwd=frontend build",
 			"cargo --manifest-path sub/Cargo.toml build", "cargo +nightly fmt", "cargo -q test", "cargo test --manifest-path sub/Cargo.toml",
 			"npm test -- --prefix ../other", "npm ls", "npm --version", "pip list",
+		},
+	})
+}
+
+func TestRouteFindBranches(t *testing.T) {
+	checkRoutes(t, map[Route][]string{
+		RouteSandbox: {
+			"find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete", "find . -name '*.tmp' -not -path './vendor/*' -delete",
+			"find . -not -path './vendor/*' -name '*.tmp' -delete", "find . -name '*.a' -delete -o -name '*.b' -delete",
+			"find . -name vendor -prune -o -name '*.tmp' -delete", "find . ! ! -name '*.tmp' -delete",
+			"find . -name '*.tmp' -exec echo {} \\; -delete", "find . -type f -a \\( -empty -or -name '*.o' \\) -delete",
+			"find . ! \\( ! -name '*.o' -o -type d \\) -delete",
+		},
+		RouteBlocked: {
+			"find . \\( -name '*.pyc' -o -type f \\) -delete", "find . \\( -name '*.pyc' -o -name '*' \\) -delete", "find . -name '*.pyc' -o -delete",
+			"find . -not -path './vendor/*' -delete", "find . -not \\( -name a -o -name b \\) -delete", "find . ! \\( ! -name a -a ! -name b \\) -o -delete",
+			"find . -name a -delete -o -delete", "find . -name keep -prune -o -delete", "find . -name a , -delete", "find . \\( -name a -delete",
+			"find . -name a -o \\( -type f -delete \\)", "find . -name a -surprise -delete",
+			"cd ~ && find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete",
 		},
 	})
 }

@@ -149,44 +149,123 @@ func (a *analyzer) diskutilEffects(args []string) {
 	}
 }
 
+type findReach int
+
+const (
+	findNone findReach = iota
+	findSome
+	findAll
+)
+
+type findExpr struct {
+	args, roots []string
+	unsafe      bool
+	deletes     bool
+}
+
 var findArity = map[string]int{
 	"-name": 1, "-iname": 1, "-path": 1, "-ipath": 1, "-regex": 1, "-iregex": 1, "-newer": 1, "-empty": 0,
 	"-type": 1, "-maxdepth": 1, "-mindepth": 1, "-mtime": 1, "-mmin": 1, "-atime": 1, "-ctime": 1, "-size": 1,
-	"-user": 1, "-group": 1, "-perm": 1, "-depth": 0, "-xdev": 0, "-mount": 0, "-a": 0, "-and": 0,
-	"-print": 0, "-print0": 0, "(": 0, ")": 0, "-delete": 0,
+	"-user": 1, "-group": 1, "-perm": 1, "-depth": 0, "-xdev": 0, "-mount": 0,
+	"-print": 0, "-print0": 0, "-ls": 0, "-printf": 1, "-prune": 0, "-delete": 0,
 }
 
 func findFilters(roots, args []string) bool {
-	filtered, deletes := false, false
-	for i := 0; i < len(args); i++ {
-		test := args[i]
-		count, known := findArity[test]
-		if !known || i+count >= len(args) {
-			return false
-		}
-		value := ""
-		if count == 1 {
-			i++
-			value = args[i]
-		}
-		switch test {
-		case "-delete":
-			if !filtered {
-				return false
-			}
-			deletes = true
-		case "-empty":
-			filtered = true
-		case "-name", "-iname", "-newer":
-			filtered = filtered || narrows(globPattern(value), value, test == "-iname", []string{""})
-		case "-path", "-ipath":
-			filtered = filtered || narrows(globPattern(value), value, test == "-ipath", pathPrefixes(roots))
-		case "-regex", "-iregex":
-			plain := strings.ReplaceAll(value, `\.`, "")
-			filtered = filtered || !strings.ContainsAny(plain, `\|(){}`) && narrows(value, value, test == "-iregex", pathPrefixes(roots))
-		}
+	p := findExpr{args: args, roots: roots}
+	p.list(findAll)
+	return p.deletes && !p.unsafe && len(p.args) == 0
+}
+
+func (p *findExpr) next(words ...string) bool {
+	if len(p.args) == 0 || !slices.Contains(words, p.args[0]) {
+		return false
 	}
-	return deletes
+	p.args = p.args[1:]
+	return true
+}
+
+func (p *findExpr) list(in findReach) (yes, no findReach) {
+	yes, no = p.or(in)
+	for p.next(",") {
+		yes, no = p.or(in)
+	}
+	return yes, no
+}
+
+func (p *findExpr) or(in findReach) (yes, no findReach) {
+	yes, no = p.and(in)
+	for p.next("-o", "-or") {
+		var more findReach
+		more, no = p.and(no)
+		yes = max(yes, more)
+	}
+	return yes, no
+}
+
+func (p *findExpr) and(in findReach) (yes, no findReach) {
+	yes, no = p.term(in)
+	for !p.unsafe && len(p.args) > 0 && !slices.Contains([]string{"-o", "-or", ",", ")"}, p.args[0]) {
+		p.next("-a", "-and")
+		var less findReach
+		yes, less = p.term(yes)
+		no = max(no, less)
+	}
+	return yes, no
+}
+
+func (p *findExpr) term(in findReach) (yes, no findReach) {
+	switch {
+	case p.next("!", "-not"):
+		yes, no = p.term(in)
+		return no, yes
+	case p.next("("):
+		yes, no = p.list(in)
+		p.unsafe = p.unsafe || !p.next(")")
+		return yes, no
+	case p.next("-exec", "-execdir", "-ok", "-okdir"):
+		end := slices.IndexFunc(p.args, func(s string) bool { return s == ";" || s == "+" })
+		p.unsafe = p.unsafe || end < 0
+		p.args = p.args[end+1:]
+		return in, in
+	}
+	if len(p.args) == 0 {
+		p.unsafe = true
+		return in, in
+	}
+	test := p.args[0]
+	count, known := findArity[test]
+	if !known || len(p.args) <= count {
+		p.unsafe = true
+		return in, in
+	}
+	value := ""
+	if count == 1 {
+		value = p.args[1]
+	}
+	p.args = p.args[1+count:]
+	if test == "-delete" {
+		p.deletes = true
+		p.unsafe = p.unsafe || in == findAll
+	}
+	if p.restricts(test, value) {
+		return min(in, findSome), in
+	}
+	return in, in
+}
+
+func (p *findExpr) restricts(test, value string) bool {
+	switch test {
+	case "-empty":
+		return true
+	case "-name", "-iname", "-newer":
+		return narrows(globPattern(value), value, test == "-iname", []string{""})
+	case "-path", "-ipath":
+		return narrows(globPattern(value), value, test == "-ipath", pathPrefixes(p.roots))
+	case "-regex", "-iregex":
+		plain := strings.ReplaceAll(value, `\.`, "")
+		return !strings.ContainsAny(plain, `\|(){}`) && narrows(value, value, test == "-iregex", pathPrefixes(p.roots))
+	}
+	return false
 }
 
 func pathPrefixes(roots []string) []string {

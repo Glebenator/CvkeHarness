@@ -587,7 +587,7 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 				a.add(sp.SettingNetworkAccess, "package registry read", "")
 			}
 			if _, known := packageOptions[key]; !known {
-				if verb, certain := packageVerb(key, args); !certain || verb != "" && verb != targets[0] {
+				if verb, certain := packageVerb(key, args); !certain || verb != "" && verb != first {
 					a.result.facts.unclear = "it is not clear what " + key + " would do"
 				}
 			}
