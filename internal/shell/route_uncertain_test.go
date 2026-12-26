@@ -94,3 +94,27 @@ func TestRouteGlobBelongsToItsOperand(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteGitFolder(t *testing.T) {
+	checkRoutes(t, map[Route][]string{
+		RouteReview: {
+			"git -C ../other diff --output=changes.patch", "git -C .. -C other diff --output changes.patch", "git -C \"$X\" diff --output=changes.patch",
+			"git -C ../other log > ../other/a",
+		},
+		RouteSandbox: {
+			"git -C sub diff --output=changes.patch", "git -C ../other diff > changes.patch", "git diff -C --output=changes.patch",
+			"git -C ../other diff --output=/Users/u/proj/changes.patch",
+		},
+	})
+	for command, want := range map[string]string{
+		"git -C ../other diff --output=changes.patch":    "/Users/u/other/changes.patch",
+		"git -C .. -C other diff --output changes.patch": "/Users/u/other/changes.patch",
+		"git -C ../other diff > changes.patch":           "/Users/u/proj/changes.patch",
+		"cd sub && git -C ../../other diff --output=x":   "/Users/u/other/x",
+	} {
+		a := AssessShellCommand(command, policyFor(t, sp.ProfileAuto), routeOptions())
+		if got := targetsOf(a, sp.SettingFileOverwrite); len(got) != 1 || got[0] != want {
+			t.Errorf("%q writes %v, want %s", command, got, want)
+		}
+	}
+}

@@ -376,7 +376,7 @@ func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 	savedRemote := a.remoteShell
 	defer func() { a.remoteShell = savedRemote }()
 	a.remoteShell = remote
-	here := dirState{a.opts.Dir, !a.dirUnknown}
+	here := a.here()
 	dirs := a.dirMap(file)
 	at := func(n syntax.Node, f func()) {
 		state, ok := dirs[n]

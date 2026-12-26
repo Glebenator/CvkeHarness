@@ -19,6 +19,15 @@ type dirState struct {
 	known bool
 }
 
+func (a *analyzer) here() dirState { return dirState{a.opts.Dir, !a.dirUnknown} }
+
+func (s dirState) join(name string) dirState {
+	if strings.Contains(name, dynMark) {
+		return dirState{dir: s.dir}
+	}
+	return dirState{cleanTarget(s.dir, name, false), s.known || filepath.IsAbs(name)}
+}
+
 type dirWalk struct {
 	a      *analyzer
 	states map[syntax.Node]dirState
@@ -28,7 +37,7 @@ type dirWalk struct {
 }
 
 func (a *analyzer) dirMap(file *syntax.File) map[syntax.Node]dirState {
-	states, _ := a.followDirs(file, dirState{a.opts.Dir, !a.dirUnknown}, 0)
+	states, _ := a.followDirs(file, a.here(), 0)
 	return states
 }
 

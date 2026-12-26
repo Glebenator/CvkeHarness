@@ -886,12 +886,13 @@ func (a *analyzer) gitEffects(args []string, remote bool) {
 	for _, v := range optionTargets(args, "-C", "--directory") {
 		a.inspectPath(v, remote)
 	}
-	hasOutput := false
-	for _, v := range optionTargets(args, "-o", "--output") {
-		hasOutput = true
-		a.writeEffect("Git output file", v, remote)
-	}
-	mutates := hasOutput
+	outputs := optionTargets(args, "-o", "--output")
+	a.inDir(a.gitFolder(args), func() {
+		for _, v := range outputs {
+			a.writeEffect("Git output file", v, remote)
+		}
+	})
+	mutates := len(outputs) != 0
 	readVerb := false
 	for _, arg := range args {
 		switch arg {

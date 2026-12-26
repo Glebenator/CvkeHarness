@@ -307,6 +307,17 @@ func gitChanges(args []string) bool {
 	return true
 }
 
+func (a *analyzer) gitFolder(args []string) dirState {
+	folder := a.here()
+	opts, _, _ := scanOptions(gitGlobalOptions, args)
+	for _, o := range opts {
+		if o.name == "C" && o.value != "" {
+			folder = folder.join(o.value)
+		}
+	}
+	return folder
+}
+
 func gitLists(args, display []string) bool {
 	opts, operands := scanPermuted(gitListOptions, args)
 	filtered := hasOption(opts, gitListFilters...)
