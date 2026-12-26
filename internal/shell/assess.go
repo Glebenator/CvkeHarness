@@ -209,6 +209,7 @@ type analyzer struct {
 	work               int
 	stdin              stdinInfo
 	guessing           bool
+	globbed            map[string]string
 	writing            bool
 	writeOnlyCall      bool
 	vars               map[string]string
@@ -610,8 +611,9 @@ func plainRedirectedCall(stmt *syntax.Stmt) bool {
 }
 
 func (a *analyzer) call(call *syntax.CallExpr, remote bool, depth int, in stdinInfo) (Stage, bool, bool) {
-	savedVars, savedIn := a.vars, a.stdin
-	defer func() { a.vars, a.stdin = savedVars, savedIn }()
+	savedVars, savedIn, savedGlobbed := a.vars, a.stdin, a.globbed
+	defer func() { a.vars, a.stdin, a.globbed = savedVars, savedIn, savedGlobbed }()
+	a.globbed = make(map[string]string)
 	a.stdin = in
 	if len(call.Assigns) != 0 {
 		a.vars = maps.Clone(a.vars)
@@ -797,9 +799,6 @@ func (a *analyzer) expand(w decodedWord, allow bool, remote bool) ([]string, boo
 	}
 	matches = slices.Clone(matches)
 	slices.Sort(matches)
-	if path.Base(filepath.ToSlash(w.text)) == "*" {
-		a.result.facts.expanded(a.opts.Dir, w.text, matches)
-	}
 	for i, match := range matches {
 		if strings.HasPrefix(match, "-") {
 			matches[i] = "./" + match
@@ -807,6 +806,9 @@ func (a *analyzer) expand(w decodedWord, allow bool, remote bool) ([]string, boo
 		if !displayable(match) {
 			a.block("glob result contains hidden bytes")
 			return []string{w.text}, false
+		}
+		if a.globbed != nil && path.Base(filepath.ToSlash(w.text)) == "*" {
+			a.globbed[matches[i]] = w.text
 		}
 	}
 	return matches, true

@@ -206,6 +206,9 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	}
 	target := cleanTarget(a.opts.Dir, shown(value), remote)
 	a.add(setting, detail, a.displayTarget(shown(value), remote))
+	if folder, ok := a.globbed[value]; ok && setting == sp.SettingFileDelete {
+		a.possible(setting, detail, cleanTarget(a.opts.Dir, folder, remote))
+	}
 	if setting != sp.SettingReadCommands && a.floating(shown(value), remote) {
 		a.unknown(unstableMutationEffect)
 	}

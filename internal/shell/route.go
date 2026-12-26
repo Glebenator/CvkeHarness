@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/glebenator/cvkeharness/internal/secrets"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -27,7 +26,7 @@ const (
 type routeFacts struct {
 	goos, dir     string
 	guessed       map[sp.Effect]bool
-	folders       map[string]string
+	possible      []sp.Effect
 	gitChange     bool
 	runsHelper    bool
 	unresolved    bool
@@ -44,12 +43,10 @@ func (f *routeFacts) guess(e sp.Effect) {
 	f.guessed[e] = true
 }
 
-func (f *routeFacts) expanded(dir, pattern string, matches []string) {
-	if f.folders == nil {
-		f.folders = make(map[string]string)
-	}
-	for _, match := range matches {
-		f.folders[secrets.Mask(cleanTarget(dir, match, false))] = cleanTarget(dir, pattern, false)
+func (a *analyzer) possible(setting, detail, target string) {
+	e := sp.Effect{Setting: setting, Detail: detail, Target: target}
+	if !slices.Contains(a.result.facts.possible, e) {
+		a.result.facts.possible = append(a.result.facts.possible, e)
 	}
 }
 
@@ -60,7 +57,7 @@ func (a Assessment) Route(home, dir string) (Route, string) {
 	if a.facts.formatsDisk {
 		return RouteBlocked, diskErasureReason
 	}
-	if reason := Disaster(append(slices.Clone(a.Effects), a.wholeFolders()...), home, dir); reason != "" {
+	if reason := Disaster(append(slices.Clone(a.Effects), a.facts.possible...), home, dir); reason != "" {
 		return RouteBlocked, reason
 	}
 	if a.localRead() {
@@ -76,17 +73,6 @@ func (a Assessment) Route(home, dir string) (Route, string) {
 		return RouteReview, "this folder is too broad for the project sandbox"
 	}
 	return RouteSandbox, "it can run in the project sandbox"
-}
-
-func (a Assessment) wholeFolders() []sp.Effect {
-	var out []sp.Effect
-	for _, e := range a.Effects {
-		if folder, ok := a.facts.folders[e.Target]; ok && e.Setting == sp.SettingFileDelete {
-			e.Target = folder
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 func (a Assessment) localRead() bool {

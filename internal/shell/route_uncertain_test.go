@@ -72,3 +72,25 @@ func TestRouteCredentialRetrieval(t *testing.T) {
 		RouteSandbox: {"security find-identity -v"},
 	})
 }
+
+func TestRouteGlobBelongsToItsOperand(t *testing.T) {
+	skipWindowsPaths(t)
+	opts := routeOptions()
+	opts.Glob = func(string, string) ([]string, error) {
+		return []string{"/Users/u/Downloads/new.zip", "/Users/u/Downloads/old.zip"}, nil
+	}
+	for command, want := range map[string]Route{
+		"ls ~/Downloads/* && rm ~/Downloads/old.zip": RouteReview,
+		"rm ~/Downloads/old.zip; cat ~/Downloads/*":  RouteReview,
+		"rm ~/Downloads/old.zip < ~/Downloads/*":     RouteReview,
+		"rm ~/Downloads/*":                           RouteBlocked,
+		"env rm -f ~/Downloads/*":                    RouteBlocked,
+		"ls ~/Downloads/* && rm ~/Downloads/*":       RouteBlocked,
+		"mv ~/Downloads/* sub":                       RouteBlocked,
+		"cp ~/Downloads/* . && rm ~/Downloads/a.zip": RouteReview,
+	} {
+		if got, reason := routeOf(t, command, opts); got != want {
+			t.Errorf("%q: route %s (%s), want %s", command, got, reason, want)
+		}
+	}
+}
