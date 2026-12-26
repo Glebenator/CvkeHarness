@@ -161,7 +161,7 @@ func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options)
 		if len(a.dirFuncs) != 0 && a.dirMoved {
 			blocked := a.result.Blocked
 			fresh.seen = make(map[sp.Effect]bool)
-			fresh.dirFuncs, fresh.dirFuncsLost = a.dirFuncs, true
+			fresh.dirFuncs, fresh.dirFuncsLost, fresh.dirVisited = a.dirFuncs, true, a.dirVisited
 			a = fresh
 			a.whole(command)
 			a.result.Blocked = a.result.Blocked || blocked
@@ -224,6 +224,9 @@ type analyzer struct {
 	dirFuncsLost       bool
 	dirMoved           bool
 	dirEvals           int
+	dirPasses          int
+	dirVisited         []string
+	places             []string
 }
 
 type stdinInfo struct {
@@ -387,7 +390,7 @@ func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 	}
 	stdinDir := here
 	for _, state := range dirs {
-		if state != here {
+		if !state.same(here) {
 			stdinDir.known = false
 		}
 	}

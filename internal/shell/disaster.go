@@ -152,8 +152,7 @@ func (a *analyzer) diskutilEffects(args []string) {
 type findReach int
 
 const (
-	findNone findReach = iota
-	findSome
+	findSome findReach = iota
 	findAll
 )
 

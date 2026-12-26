@@ -156,3 +156,32 @@ func TestRouteFindBranches(t *testing.T) {
 		},
 	})
 }
+
+func TestRoutePossibleFolders(t *testing.T) {
+	checkRoutes(t, map[Route][]string{
+		RouteBlocked: {
+			"cd ~; rm -rf *", "cd ~\nrm -rf *", "cd ~/Documents; find . -delete", "cd ~/Documents\nfind . -delete", "cd ..; rm -rf *",
+			"cd ~ || exit 1; rm -rf *", "cd ~; cd Documents; rm -rf *", "cd ~; cd \"$X\"; rm -rf *", "cd ~; sh -c 'rm -rf *'", "(cd ~; rm -rf *)",
+			"if cd ~; then rm -rf *; fi", "if true; then cd ~; fi; rm -rf *", "for i in 1; do cd ~; done; rm -rf *",
+			"f() { cd ~; }; f; rm -rf *", "f() { rm -rf *; }; cd ~; f", "pushd ~; rm -rf *", "eval 'cd ~'; rm -rf *",
+			"cd ~; env -C Documents find . -delete", "cd ~; rm -rf Documents", "cd ~; cat .cvkeharness/config.yaml", "cd ~; find . -name '*.pyc' -delete",
+			"cd build; find . -delete", "while true; do cd ..; done; rm -rf *",
+		},
+		RouteReview: {
+			"cd \"$X\"; rm -rf *", "cd \"$X\" && rm -rf *", "cd \"$X\" && find . -delete", "cd sub; rm -rf *", "cd ~; rm notes.txt", "cd /tmp; rm -rf *",
+			"cd build || exit 1; find . -delete", "(cd ~); cd sub; rm -rf *", "cd ~ && ls; rm notes.txt",
+		},
+		RouteSandbox: {"(cd ~ && ls); rm -rf *", "(cd ~; ls); rm a"},
+	})
+}
+
+func TestRoutePossibleFoldersInDeepProject(t *testing.T) {
+	skipWindowsPaths(t)
+	opts := routeOptions()
+	opts.Dir = "/Users/u/a/b/proj"
+	for _, command := range []string{"for i in 1 2 3; do cd ..; done; rm -rf *", "while cd ..; do ls; done; rm -rf *"} {
+		if got, reason := routeOf(t, command, opts); got != RouteBlocked {
+			t.Errorf("%q: route %s (%s), want blocked", command, got, reason)
+		}
+	}
+}

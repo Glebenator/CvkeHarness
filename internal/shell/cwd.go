@@ -12,20 +12,57 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-const maxDirEvals = 32
+const (
+	maxDirEvals  = 32
+	maxDirPlaces = 64
+	maxDirPasses = 64
+)
 
 type dirState struct {
 	dir   string
 	known bool
+	maybe []string
+	ended bool
 }
 
-func (a *analyzer) here() dirState { return dirState{a.opts.Dir, !a.dirUnknown} }
+func (s dirState) same(t dirState) bool { return s.dir == t.dir && s.known == t.known }
+
+func (s dirState) places() []string {
+	switch {
+	case s.ended:
+		return nil
+	case s.known:
+		return []string{s.dir}
+	}
+	return s.maybe
+}
+
+func (s dirState) including(places ...[]string) dirState {
+	s.maybe = nil
+	for _, place := range slices.Concat(places...) {
+		if len(s.maybe) < maxDirPlaces && !slices.Contains(s.maybe, place) {
+			s.maybe = append(s.maybe, place)
+		}
+	}
+	return s
+}
+
+func (a *analyzer) here() dirState {
+	return dirState{dir: a.opts.Dir, known: !a.dirUnknown, maybe: a.places}
+}
 
 func (s dirState) join(name string) dirState {
 	if strings.Contains(name, dynMark) {
 		return dirState{dir: s.dir}
 	}
-	return dirState{cleanTarget(s.dir, fileOperand(name), false), s.known || filepath.IsAbs(name)}
+	name = fileOperand(name)
+	next := dirState{dir: cleanTarget(s.dir, name, false), known: s.known || filepath.IsAbs(name)}
+	if !next.known {
+		for _, place := range s.places() {
+			next.maybe = append(next.maybe, cleanTarget(place, name, false))
+		}
+	}
+	return next
 }
 
 type dirWalk struct {
@@ -42,9 +79,9 @@ func (a *analyzer) dirMap(file *syntax.File) map[syntax.Node]dirState {
 }
 
 func (a *analyzer) inDir(state dirState, f func()) {
-	savedDir, savedUnknown := a.opts.Dir, a.dirUnknown
-	defer func() { a.opts.Dir, a.dirUnknown = savedDir, savedUnknown }()
-	a.opts.Dir, a.dirUnknown = state.dir, !state.known
+	savedDir, savedUnknown, savedPlaces := a.opts.Dir, a.dirUnknown, a.places
+	defer func() { a.opts.Dir, a.dirUnknown, a.places = savedDir, savedUnknown, savedPlaces }()
+	a.opts.Dir, a.dirUnknown, a.places = state.dir, !state.known, state.places()
 	f()
 }
 
@@ -64,7 +101,7 @@ func (a *analyzer) followDirs(file *syntax.File, in dirState, depth int) (map[sy
 	})
 	start := in
 	if a.dirFuncsLost {
-		start = w.lost
+		start = w.lost.including(in.places(), a.dirVisited)
 	}
 	w.scoped = true
 	for _, body := range bodies {
@@ -100,15 +137,23 @@ func (a *analyzer) noteDirVariables(n syntax.Node) {
 }
 
 func (w *dirWalk) join(x, y dirState) dirState {
-	if x == y {
-		return x
+	out := w.lost
+	if x.same(y) {
+		out = x
 	}
-	return w.lost
+	out = out.including(x.places(), y.places())
+	out.ended = x.ended && y.ended
+	return out
 }
 
-func (w *dirWalk) lose(in dirState) (dirState, dirState) {
-	w.a.dirMoved = w.a.dirMoved || in != w.lost
-	return w.lost, w.lost
+func (w *dirWalk) lose(in dirState, more ...string) (dirState, dirState) {
+	_, after := w.unsettled(in, more)
+	return after, after
+}
+
+func (w *dirWalk) unsettled(in dirState, dests []string) (ok, after dirState) {
+	w.a.dirMoved = w.a.dirMoved || !in.same(w.lost)
+	return w.lost.including(dests), w.lost.including(dests, in.places())
 }
 
 func (w *dirWalk) stmts(list []*syntax.Stmt, in dirState) (ok, after dirState) {
@@ -172,7 +217,8 @@ func (w *dirWalk) command(cmd syntax.Command, in dirState) (ok, after dirState) 
 			return okY, w.join(after, afterY)
 		}
 		_, afterY := w.stmt(n.Y, after)
-		after = w.join(after, afterY)
+		after = w.join(after, afterY).including(ok.places(), afterY.places())
+		after.ended = ok.ended && afterY.ended
 		return after, after
 	case *syntax.Subshell:
 		w.stmts(n.Stmts, in)
@@ -234,11 +280,19 @@ func (w *dirWalk) scope(f func() dirState) dirState {
 func (w *dirWalk) loop(in dirState, body func(dirState) dirState) (dirState, dirState) {
 	after := w.scope(func() dirState {
 		end := body(in)
-		if end != in {
-			body(w.lost)
-			return w.lost
+		state := w.join(in, end)
+		if in.same(end) && len(state.places()) == len(in.places()) {
+			return in
 		}
-		return in
+		for {
+			count := len(state.maybe)
+			end = body(state)
+			state = state.including(state.places(), end.places())
+			w.a.dirPasses++
+			if len(state.maybe) == count || w.a.dirPasses > maxDirPasses {
+				return state
+			}
+		}
 	})
 	return after, after
 }
@@ -269,14 +323,20 @@ func (w *dirWalk) call(call *syntax.CallExpr, in dirState) (ok, after dirState) 
 		}
 		if functions && w.a.dirFuncs[name.text] {
 			if w.a.dirFuncsLost {
-				return w.lose(in)
+				return w.lose(in, w.a.dirVisited...)
 			}
 			return in, in
 		}
 		switch name.text {
 		case "cd", "chdir":
 			return w.cd(args, in)
-		case "pushd", "popd", "source", ".":
+		case "exit":
+			in.ended = in.ended || len(args) <= 1
+			return in, in
+		case "pushd":
+			dests, _ := w.destinations(args, in)
+			return w.lose(in, dests...)
+		case "popd", "source", ".":
 			return w.lose(in)
 		case "eval":
 			return w.eval(args, in)
@@ -325,26 +385,42 @@ func (w *dirWalk) eval(args []*syntax.Word, in dirState) (ok, after dirState) {
 	if err != nil {
 		return w.lose(in)
 	}
-	if _, after := w.a.followDirs(file, in, w.depth+1); after != in {
-		return w.lose(in)
+	_, after = w.a.followDirs(file, in, w.depth+1)
+	if !after.same(in) {
+		return w.lose(in, after.places()...)
 	}
-	return in, in
+	after = w.join(in, after)
+	return after, after
 }
 
 func (w *dirWalk) cd(args []*syntax.Word, in dirState) (ok, after dirState) {
-	dir, found := w.destination(args, in)
-	if !found || w.a.remoteShell {
-		return w.lose(in)
+	dests, found := w.destinations(args, in)
+	if !found || w.scoped && !in.same(dirState{dir: dests[0], known: true}) {
+		return w.unsettled(in, dests)
 	}
-	dest := dirState{dir, true}
-	if dest == in {
+	dest := dirState{dir: dests[0], known: true}
+	if dest.same(in) {
 		return in, in
 	}
-	if w.scoped {
-		return w.lose(in)
-	}
 	w.a.dirMoved = true
-	return dest, w.lost
+	return dest, w.lost.including(dests, in.places())
+}
+
+func (w *dirWalk) destinations(args []*syntax.Word, in dirState) (dests []string, found bool) {
+	if w.a.remoteShell {
+		return nil, false
+	}
+	if dir, ok := w.destination(args, in); ok {
+		dests, found = []string{dir}, true
+	} else if !in.known {
+		for _, place := range in.places() {
+			if dir, ok := w.destination(args, dirState{dir: place, known: true}); ok {
+				dests = append(dests, dir)
+			}
+		}
+	}
+	w.a.dirVisited = dirState{}.including(w.a.dirVisited, dests).maybe
+	return dests, found
 }
 
 func (w *dirWalk) destination(args []*syntax.Word, in dirState) (string, bool) {

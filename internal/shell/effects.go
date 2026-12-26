@@ -211,6 +211,7 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	}
 	if setting != sp.SettingReadCommands && a.floating(shown(value), remote) {
 		a.unknown(unstableMutationEffect)
+		a.possibleTargets(setting, detail, shown(value), remote)
 	}
 	a.writing = filesystemChange(setting)
 	if a.writing && !remote && leavesThroughLink(a.opts.Dir, shown(value)) {
@@ -257,6 +258,7 @@ func (a *analyzer) inspectPath(value string, remote bool) {
 		}
 		a.result.pathUse[operand] |= use
 	}
+	a.possibleTargets(sp.SettingReadCommands, "possible path", value, remote)
 	display := a.displayTarget(value, remote)
 	if secrets.Confusable(value) {
 		a.add(sp.SettingUnknownCommands, "path contains characters that a case-insensitive filesystem may fold to a different name", display)

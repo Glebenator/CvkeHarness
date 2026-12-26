@@ -352,7 +352,7 @@ func (a *analyzer) withDir(dir string, remote bool, f func()) {
 	if strings.Contains(dir, dynMark) {
 		a.unknown("working directory is only known at run time")
 		a.dirMoved = true
-		a.inDir(dirState{dir: a.opts.Dir}, f)
+		a.inDir(a.here().join(dir), f)
 		return
 	}
 	if strings.HasPrefix(dir, "~/") && a.opts.Home != "" {
@@ -361,7 +361,7 @@ func (a *analyzer) withDir(dir string, remote bool, f func()) {
 	dir = fileOperand(dir)
 	a.dirMoved = true
 	a.pathEffect(sp.SettingReadCommands, "working directory of the wrapped command", dir, remote)
-	a.inDir(dirState{cleanTarget(a.opts.Dir, dir, false), !a.floating(dir, false)}, f)
+	a.inDir(a.here().join(dir), f)
 }
 
 func (a *analyzer) xargsEffects(opts []option, rest []string, remote bool, depth int) {

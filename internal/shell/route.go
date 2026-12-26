@@ -50,6 +50,15 @@ func (a *analyzer) possible(setting, detail, target string) {
 	}
 }
 
+func (a *analyzer) possibleTargets(setting, detail, value string, remote bool) {
+	if remote || !a.floating(value, false) {
+		return
+	}
+	for _, place := range a.places {
+		a.possible(setting, detail, cleanTarget(place, value, false))
+	}
+}
+
 func (a Assessment) Route(home, dir string) (Route, string) {
 	if a.Blocked {
 		return RouteBlocked, "the command cannot be classified safely"
