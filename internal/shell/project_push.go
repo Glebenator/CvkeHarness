@@ -4,9 +4,13 @@ package shell
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -57,7 +61,7 @@ func (engine *Engine) PushURLs() (PushURLs, error) {
 	return engine.pushURLs(ctx, engine.Options.Dir)
 }
 
-func (engine *Engine) pushURLs(ctx context.Context, folder string) (PushURLs, error) {
+func (engine *Engine) pushURLs(ctx context.Context, folder string, settings ...[2]string) (PushURLs, error) {
 	folder, err := filepath.EvalSymlinks(folder)
 	if err != nil {
 		return PushURLs{}, err
@@ -66,7 +70,7 @@ func (engine *Engine) pushURLs(ctx context.Context, folder string) (PushURLs, er
 	if found.Root == "" {
 		return found, nil
 	}
-	text, code, err := engine.git(ctx, folder, found.Root, true, nil, "remote", "-v")
+	text, code, err := engine.git(ctx, folder, found.Root, true, settings, "remote", "-v")
 	if err != nil || code != 0 {
 		return PushURLs{}, errors.Join(err, fmt.Errorf("git remote exited with status %d", code))
 	}
@@ -97,41 +101,74 @@ func (engine *Engine) defaultRemote(ctx context.Context, folder string, now Push
 	return "origin", nil
 }
 
-func (x *Execution) PushTargets(recorded PushURLs) []PushTarget {
-	f := x.assessment.facts
-	if len(f.pushes) == 0 {
-		return nil
+func (engine *Engine) unnamedPushURLs(ctx context.Context, folder, url string) ([]string, error) {
+	name := "cvkeharness-" + strings.ToLower(rand.Text())
+	found, err := engine.pushURLs(ctx, folder, [2]string{"remote." + name + ".url", url})
+	if err == nil && len(found.Remotes[name]) == 0 {
+		err = errors.New("git did not show the push URL")
 	}
+	return found.Remotes[name], err
+}
+
+type pushState struct {
+	target PushTarget
+	root   string
+}
+
+func (x *Execution) loadPushes() {
+	f := x.assessment.facts
 	ctx, cancel := context.WithTimeout(context.Background(), gitCheckTimeout)
 	defer cancel()
-	out := make([]PushTarget, len(f.pushes))
+	x.pushes = make([]pushState, len(f.pushes))
 	for i, push := range f.pushes {
-		out[i] = PushTarget{Remote: shown(push.remote)}
 		if push.unclear || f.changesRemotes || f.setsVariable {
-			out[i].Problem = "the command itself changes which repository or settings Git uses"
+			x.pushes[i].target = PushTarget{Remote: shown(push.remote), Problem: "the command itself changes which repository or settings Git uses"}
 			continue
 		}
-		now, err := x.engine.pushURLs(ctx, push.folder.dir)
-		if err == nil && now.Root != "" && push.remote == "" {
-			out[i].Remote, err = x.engine.defaultRemote(ctx, push.folder.dir, now)
+		x.pushes[i] = x.engine.pushState(ctx, push)
+	}
+}
+
+func (engine *Engine) pushState(ctx context.Context, push gitPush) pushState {
+	remote := push.remote
+	now, err := engine.pushURLs(ctx, push.folder.dir)
+	if err == nil && now.Root == "" {
+		return pushState{target: PushTarget{Remote: remote, Problem: "the folder is not in a Git repository"}}
+	}
+	if err == nil && remote == "" {
+		remote, err = engine.defaultRemote(ctx, push.folder.dir, now)
+	}
+	urls, named := now.Remotes[remote]
+	if err == nil && !named {
+		urls, err = engine.unnamedPushURLs(ctx, push.folder.dir, remote)
+	}
+	switch {
+	case err != nil:
+		return pushState{target: PushTarget{Remote: push.remote, Problem: "Git could not read it"}, root: now.Root}
+	case !named:
+		remote = ""
+	}
+	return pushState{target: PushTarget{Remote: remote, URLs: urls}, root: now.Root}
+}
+
+func (x *Execution) PushTargets(recorded PushURLs) []PushTarget {
+	var out []PushTarget
+	for _, push := range x.pushes {
+		target := push.target
+		target.URLs = slices.Clone(target.URLs)
+		if target.Problem == "" && target.Remote != "" && push.root == recorded.Root {
+			target.Recorded = recorded.Remotes[target.Remote]
 		}
-		switch {
-		case err != nil:
-			out[i].Problem = "Git could not read it"
-			continue
-		case now.Root == "":
-			out[i].Problem = "the folder is not in a Git repository"
-			continue
-		}
-		urls, named := now.Remotes[out[i].Remote]
-		if !named {
-			urls = []string{out[i].Remote}
-			out[i].Remote = ""
-		}
-		out[i].URLs = urls
-		if named && now.Root == recorded.Root {
-			out[i].Recorded = recorded.Remotes[out[i].Remote]
-		}
+		out = append(out, target)
+	}
+	return out
+}
+
+func (x *Execution) boundPushes() []string {
+	var out []string
+	for _, push := range x.pushes {
+		hash := sha256.Sum256(fmt.Appendf(nil, "%q %q %q %q", push.root, push.target.Remote, push.target.URLs, push.target.Problem))
+		out = append(out, hex.EncodeToString(hash[:]))
 	}
 	return out
 }

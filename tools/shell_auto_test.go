@@ -310,3 +310,22 @@ func TestSessionCacheFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestChangedRemoteRefusesApprovedPush(t *testing.T) {
+	f := newAutoShell(t, func(dir string) {
+		projectGit(t, dir, "init", "-q", "-b", "main")
+		projectGit(t, dir, "remote", "add", "origin", filepath.Join(dir, "first.git"))
+	})
+	args := shellCall(t, "git push origin main", "")
+	scope, err := f.tool.GrantScope(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.auth.MintGrant(t.Context(), scope, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	projectGit(t, f.dir, "remote", "set-url", "origin", filepath.Join(f.dir, "second.git"))
+	if _, err := f.tool.Run(t.Context(), args); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Errorf("a push to another place ran: %v", err)
+	}
+}

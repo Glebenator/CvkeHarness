@@ -99,6 +99,7 @@ func (x *Execution) settle() error {
 	}
 	if x.route != RouteRead {
 		x.loadScripts()
+		x.loadPushes()
 	}
 	if x.route != RouteSandbox && x.route != RouteReview {
 		return nil
@@ -141,12 +142,17 @@ func (x *Execution) projectRootAllowed(dir string) bool {
 }
 
 func (x *Execution) projectWriteRoots() []string {
-	roots := []string{x.engine.Options.Dir}
+	var roots []string
 	add := func(dir string) {
-		if info, err := os.Stat(dir); err == nil && info.IsDir() && x.projectRootAllowed(dir) {
-			roots = append(roots, dir)
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil || !x.projectRootAllowed(real) {
+			return
+		}
+		if info, err := os.Lstat(real); err == nil && info.IsDir() {
+			roots = append(roots, real)
 		}
 	}
+	add(x.engine.Options.Dir)
 	if x.engine.CacheDir != "" {
 		add(x.engine.CacheDir)
 	}
@@ -160,8 +166,9 @@ func (x *Execution) projectWriteRoots() []string {
 
 func (x *Execution) boundRoots() []string {
 	roots := slices.Clone(x.writeRoots)
+	cache, err := filepath.EvalSymlinks(x.engine.CacheDir)
 	for i, root := range roots {
-		if i > 0 && root == x.engine.CacheDir {
+		if i > 0 && err == nil && root == cache {
 			roots[i] = sessionCache
 		}
 	}

@@ -39,17 +39,37 @@ var interpreterGrammars = map[string]interpreterGrammar{
 	"perl":   {valueOptions("IeEMm"), []string{"e", "E"}},
 }
 
+var awkGrammar = optGrammar{value: "fFvEileW", optional: "dDLop", long: map[string]optKind{"file": optValue, "exec": optValue,
+	"include": optValue, "field-separator": optValue, "assign": optValue, "load": optValue, "source": optValue}}
+
 func (a *analyzer) interpretedScript(key string, args []string) {
-	if strings.HasPrefix(key, "python") {
-		key = "python"
-	}
-	g, ok := interpreterGrammars[key]
-	if !ok {
+	var opts []option
+	var names []string
+	switch key {
+	case "awk", "gawk", "mawk", "nawk":
+		opts, _, _ = scanOptions(awkGrammar, args)
+		names = []string{"f", "E", "i", "--file", "--exec", "--include"}
+	case "sed", "gsed":
+		opts, _ = scanPermuted(sedOptions, args)
+		names = []string{"f", "--file"}
+	default:
+		if strings.HasPrefix(key, "python") {
+			key = "python"
+		}
+		g, ok := interpreterGrammars[key]
+		if !ok {
+			return
+		}
+		opts, start, _ := scanOptions(g.options, args)
+		if start < len(args) && args[start] != "-" && !hasOption(opts, g.inline...) {
+			a.noteScript(args[start])
+		}
 		return
 	}
-	opts, start, _ := scanOptions(g.options, args)
-	if start < len(args) && !hasOption(opts, g.inline...) {
-		a.noteScript(args[start])
+	for _, o := range opts {
+		if slices.Contains(names, o.name) && o.value != "-" {
+			a.noteScript(o.value)
+		}
 	}
 }
 

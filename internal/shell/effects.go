@@ -693,9 +693,9 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			break
 		}
 		a.unknown("unclassified command or options for " + key)
+		a.interpretedScript(key, args)
 		if key == "sed" || key == "awk" || key == "perl" || key == "ruby" || key == "node" || strings.HasPrefix(key, "python") {
 			a.add(sp.SettingScriptExecution, key+" interpreter", "")
-			a.interpretedScript(key, args)
 			for _, marker := range []string{"os.remove", "os.unlink", "shutil.rmtree", "fs.unlink", "fs.rmSync", "unlink("} {
 				if strings.Contains(strings.Join(args, " "), marker) {
 					a.add(sp.SettingFileDelete, "script includes deletion primitive", "")
