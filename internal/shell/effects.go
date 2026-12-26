@@ -536,6 +536,16 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		a.unknown("dd requires operator review")
 	case "mount", "umount", "mkfs", "wipefs", "fdisk", "parted":
 		a.add(sp.SettingRawDeviceAccess, key+" device operation", first)
+	case "diskutil":
+		a.diskutilEffects(args)
+	case "mail", "mailx", "sendmail":
+		a.messageEffects(key, args)
+	case "gh", "glab":
+		a.add(sp.SettingNetworkAccess, key+" contacts a code host", "")
+		a.add(sp.SettingRemoteMutation, key+" may change or publish remote data", "")
+	case "osascript":
+		a.add(sp.SettingScriptExecution, key+" interpreter", "")
+		a.add(sp.SettingRemoteMutation, "osascript can control other applications", "")
 	case "chmod", "chown", "chgrp", "setfacl", "dscl", "useradd", "userdel", "usermod":
 		a.pathEffects(sp.SettingPrivilegeEscalation, key+" permission or identity change", files, remote)
 	case "systemctl", "journalctl", "service", "launchctl":
