@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -14,8 +15,48 @@ var ErrNotFound = errors.New("proc: executable not found in trusted PATH")
 
 func TrustedPath() []string { return append([]string(nil), trustedPath()...) }
 
-func trustedPathEnv() string {
-	return strings.Join(trustedPath(), string(os.PathListSeparator))
+func trustedPathEnv(more ...string) string {
+	return strings.Join(append(TrustedPath(), more...), string(os.PathListSeparator))
+}
+
+func UserToolPath(pathEnv, project string) []string {
+	var out []string
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		dir = filepath.Clean(dir)
+		if slices.Contains(out, dir) || slices.Contains(trustedPath(), dir) {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(real)
+		if err != nil || !info.IsDir() || !ownerOnly(info) || holds(project, dir) || holds(project, real) {
+			continue
+		}
+		out = append(out, dir)
+	}
+	return out
+}
+
+func holds(root, name string) bool {
+	info, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	for {
+		if at, err := os.Stat(name); err == nil && os.SameFile(info, at) {
+			return true
+		}
+		parent := filepath.Dir(name)
+		if parent == name {
+			return false
+		}
+		name = parent
+	}
 }
 
 type Resolved struct {

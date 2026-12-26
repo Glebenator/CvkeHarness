@@ -151,6 +151,7 @@ type EnvOptions struct {
 	Scrub       []string
 	TempDir     string
 	TempRoot    string
+	UserPath    []string
 	LookupEnv   func(string) (string, bool)
 }
 
@@ -208,7 +209,7 @@ func Env(tier Tier, opts EnvOptions) (*Environment, error) {
 		seen[key] = true
 		env.Vars = append(env.Vars, k+"="+v)
 	}
-	add("PATH", trustedPathEnv())
+	add("PATH", trustedPathEnv(opts.UserPath...))
 	for _, k := range tempVars {
 		add(k, env.TempDir)
 	}

@@ -155,6 +155,11 @@ func rootOnly(fi fs.FileInfo) bool {
 	return ok && st.Uid == 0 && fi.Mode().Perm()&0o022 == 0
 }
 
+func ownerOnly(fi fs.FileInfo) bool {
+	uid, ok := ownerUID(fi)
+	return ok && (uid == 0 || uid == os.Getuid()) && fi.Mode().Perm()&0o022 == 0
+}
+
 func ownerUID(fi fs.FileInfo) (int, bool) {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {

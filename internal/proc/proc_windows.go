@@ -200,6 +200,8 @@ func isExecutable(path string) bool {
 
 func systemOwned(string) bool { return false }
 
+func ownerOnly(fs.FileInfo) bool { return false }
+
 func checkCallerTempDir(dir string) error {
 	fi, err := os.Lstat(dir)
 	if err != nil {

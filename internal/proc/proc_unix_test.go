@@ -780,3 +780,50 @@ func TestSudoPasswordIsCleanError(t *testing.T) {
 		t.Fatalf("stage = %+v stderr %q", res.Stages[0], res.Stderr)
 	}
 }
+
+func TestUserToolPath(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	folder := func(name string, mode os.FileMode) string {
+		t.Helper()
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	link := func(target, name string) string {
+		t.Helper()
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(root, name)
+	}
+	inProject := folder("project/bin", 0o755)
+	second, first := folder("b-second", 0o755), folder("a-first", 0o700)
+	linked := link(first, "linked")
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entries := []string{
+		"", ".", "relative/bin", filepath.Join(root, "missing"), project, inProject, link(inProject, "into-project"),
+		filepath.Join(link(project, "alias"), "bin"), folder("world", 0o777), folder("group", 0o775), folder("sticky", 0o777|os.ModeSticky),
+		file, second, "/usr/bin", first, second + "/", linked,
+	}
+	got := UserToolPath(strings.Join(entries, ":"), project)
+	if want := []string{second, first, linked}; !slices.Equal(got, want) {
+		t.Fatalf("UserToolPath = %q, want %q", got, want)
+	}
+	env, err := Env(TierA, EnvOptions{TempRoot: t.TempDir(), UserPath: got})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Cleanup()
+	if path := envMap(env.Vars)["PATH"]; path != trustedPathEnv()+":"+strings.Join(got, ":") {
+		t.Fatalf("PATH = %q", path)
+	}
+}
