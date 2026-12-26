@@ -787,7 +787,11 @@ func (a *analyzer) findEffects(args []string, remote bool, depth int) {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-delete":
-			a.pathEffects(sp.SettingFileDelete, "find deletes matching paths", roots, remote)
+			detail := "find deletes matching paths"
+			if findFilters(roots, args) {
+				detail = filteredDeleteEffect
+			}
+			a.pathEffects(sp.SettingFileDelete, detail, roots, remote)
 		case "-fprint", "-fprint0", "-fprintf", "-fls":
 			if i+1 < len(args) {
 				a.writeEffect("find writes a result file", args[i+1], remote)

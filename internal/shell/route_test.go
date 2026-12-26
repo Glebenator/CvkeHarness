@@ -32,7 +32,7 @@ func TestRoute(t *testing.T) {
 			"dd if=/dev/zero of=/dev/disk0", "cat ~/.cvkeharness/config.yaml",
 			"ls && rm -rf ~", "sudo rm -rf /", "sh -c 'rm -rf ~'", "rm -rf \"$HOME\"", "rm -rf \"$HOME/$X\"", "rm -rf ~/.*",
 			"rm -rf /users/u", "rm -rf ~/documents/", "rm -rf /Users", "rm -rf /Users/*", "rm -rf /usr", "rm -rf /private/var",
-			"rm -rf ../proj/", "rm -rf \"$PWD\"", "find . -name '*.pyc' -delete", "rm -rf ~/{Documents,x}", "rm -rf ~/D*",
+			"rm -rf ../proj/", "rm -rf \"$PWD\"", "rm -rf ~/{Documents,x}", "rm -rf ~/D*",
 			"echo x > /dev/disk0", "echo x > ~", "mkfs -t ext4 /dev/sda1", "mkfs.ext4 disk.img", "newfs_apfs disk2", "wipefs -a x",
 			"diskutil quiet erasevolume free x disk2s1", "diskutil apfs deleteContainer disk2", "diskutil zeroDisk disk2",
 			"diskutil secureErase 0 disk2", "diskutil partitionDisk disk2 1 GPT", "touch ~/.CVKEHARNESS/x", "ls ~/.cvkeharness",
@@ -253,5 +253,32 @@ func TestRouteHandsWorkToAnotherProgram(t *testing.T) {
 			"launchctl bootout gui/501/x", "launchctl load x.plist", "launchctl submit -l x -- /bin/ls",
 		},
 		RoutePerson: {"at now", "echo ls | at now"},
+	})
+}
+
+func TestRouteFilteredFind(t *testing.T) {
+	checkRoutes(t, map[Route][]string{
+		RouteSandbox: {
+			"find . -name '*.pyc' -delete", "find -name '*.pyc' -delete", "find . -type f -iname '*.TMP' -print -delete",
+			"find . -path './build/*' -delete", "find . -ipath '*/cache/*' -delete", "find \"$PWD\" -path '*/build/*' -delete",
+			"find . -regex '.*\\.o' -delete", "find . -iregex '.*/tmp/.*' -delete", "find . -type d -empty -delete",
+			"find . -newer go.mod -delete", "find . \\( -name '*.[oa]' \\) -delete", "find . -name '*' -name '*.o' -delete",
+		},
+		RouteBlocked: {
+			"find . -delete", "find . -type f -delete", "find . -mtime +1 -delete",
+			"find . -name '*' -delete", "find . -name '*.*' -delete", "find . -name '.*' -delete", "find . -name '**' -delete",
+			"find . -name '?*' -delete", "find . -name '[!x]*' -delete", "find . -name \"$X\" -delete", "find . -newer '*' -delete",
+			"find . -path './*' -delete", "find ./ -path './/*' -delete", "find . -path '*/*' -delete",
+			"find /Users/u/proj -path '/Users/u/proj/*' -delete", "find /Users/u/proj -ipath '/users/*' -delete",
+			"find . -regex '.*' -delete", "find . -regex './.*' -delete",
+			"find . -regex '\\(.*\\)' -delete", "find . -regex '.*\\|x' -delete",
+			"find . -delete -name '*.pyc'", "find . -name '*.pyc' -o -delete", "find . -name a -delete -o -delete",
+			"find . ! -name '*.pyc' -delete", "find . -not -name '*.pyc' -delete", "find . -name a , -delete",
+			"find . -printf -name -printf x -delete",
+			"find ~ -name '*.pyc' -delete", "find /Users -name x -delete", "find ~/Documents -name '*.pyc' -delete",
+			"find / -name x -delete", "find /etc -name x -delete", "find .. -empty -delete", "find . ~ -name '*.pyc' -delete",
+			"find . -name '*.pyc' -delete; find . -delete",
+		},
+		RouteReview: {"find ../other -name '*.pyc' -delete", "find ~/Documents/old -delete"},
 	})
 }

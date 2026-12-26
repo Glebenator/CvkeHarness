@@ -5,6 +5,7 @@ package shell
 import (
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -12,13 +13,14 @@ import (
 )
 
 const (
-	diskEraseEffect    = "diskutil erases a disk or volume"
-	outputWriteEffect  = "output redirection may overwrite"
-	harnessFolder      = ".cvkeharness"
-	harnessResolved    = "path resolves into ~/" + harnessFolder
-	diskErasureReason  = "it would erase a disk or volume"
-	harnessReason      = "it touches the harness's own files in ~/" + harnessFolder
-	wipesFolderMessage = "it would delete, move or overwrite "
+	diskEraseEffect      = "diskutil erases a disk or volume"
+	outputWriteEffect    = "output redirection may overwrite"
+	filteredDeleteEffect = "find deletes only paths that match a filter"
+	harnessFolder        = ".cvkeharness"
+	harnessResolved      = "path resolves into ~/" + harnessFolder
+	diskErasureReason    = "it would erase a disk or volume"
+	harnessReason        = "it touches the harness's own files in ~/" + harnessFolder
+	wipesFolderMessage   = "it would delete, move or overwrite "
 )
 
 var (
@@ -79,7 +81,7 @@ func wipedFolder(e sp.Effect, target, home, dir string) string {
 	if name := vitalFolder(target, home); name != "" {
 		return name
 	}
-	if filepath.IsAbs(dir) && (pathKey(target) == pathKey(dir) || deletes && keyUnder(dir, target)) {
+	if e.Detail != filteredDeleteEffect && filepath.IsAbs(dir) && (pathKey(target) == pathKey(dir) || deletes && keyUnder(dir, target)) {
 		return "the project folder"
 	}
 	parent, base := path.Split(pathKey(target))
@@ -136,4 +138,106 @@ func (a *analyzer) diskutilEffects(args []string) {
 	default:
 		a.add(sp.SettingRawDeviceAccess, "diskutil device operation", "")
 	}
+}
+
+var findArity = map[string]int{
+	"-name": 1, "-iname": 1, "-path": 1, "-ipath": 1, "-regex": 1, "-iregex": 1, "-newer": 1, "-empty": 0,
+	"-type": 1, "-maxdepth": 1, "-mindepth": 1, "-mtime": 1, "-mmin": 1, "-atime": 1, "-ctime": 1, "-size": 1,
+	"-user": 1, "-group": 1, "-perm": 1, "-depth": 0, "-xdev": 0, "-mount": 0, "-a": 0, "-and": 0,
+	"-print": 0, "-print0": 0, "(": 0, ")": 0, "-delete": 0,
+}
+
+func findFilters(roots, args []string) bool {
+	filtered, deletes := false, false
+	for i := 0; i < len(args); i++ {
+		test := args[i]
+		count, known := findArity[test]
+		if !known || i+count >= len(args) {
+			return false
+		}
+		value := ""
+		if count == 1 {
+			i++
+			value = args[i]
+		}
+		switch test {
+		case "-delete":
+			if !filtered {
+				return false
+			}
+			deletes = true
+		case "-empty":
+			filtered = true
+		case "-name", "-iname", "-newer":
+			filtered = filtered || narrows(globPattern(value), value, test == "-iname", []string{""})
+		case "-path", "-ipath":
+			filtered = filtered || narrows(globPattern(value), value, test == "-ipath", pathPrefixes(roots))
+		case "-regex", "-iregex":
+			plain := strings.ReplaceAll(value, `\.`, "")
+			filtered = filtered || !strings.ContainsAny(plain, `\|(){}`) && narrows(value, value, test == "-iregex", pathPrefixes(roots))
+		}
+	}
+	return deletes
+}
+
+func pathPrefixes(roots []string) []string {
+	var out []string
+	for _, root := range roots {
+		out = append(out, root+"/", strings.TrimRight(root, "/")+"/", root+"/zqxj/")
+	}
+	return out
+}
+
+func narrows(pattern, value string, fold bool, prefixes []string) bool {
+	if value == "" || strings.Contains(value, dynMark) {
+		return false
+	}
+	flags := "(?s)"
+	if fold {
+		flags = "(?si)"
+	}
+	re, err := regexp.Compile(flags + "^(?:" + pattern + ")$")
+	if err != nil {
+		return false
+	}
+	for _, prefix := range prefixes {
+		for _, name := range []string{"zqxj", ".zqxj", "zqxj.kqvz"} {
+			if re.MatchString(prefix + name) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func globPattern(glob string) string {
+	var b strings.Builder
+	for i := 0; i < len(glob); i++ {
+		switch c := glob[i]; c {
+		case '*':
+			b.WriteString(".*")
+		case '?':
+			b.WriteByte('.')
+		case '[':
+			end := strings.IndexByte(glob[min(i+2, len(glob)):], ']')
+			if end < 0 {
+				b.WriteString(`\[`)
+				continue
+			}
+			class := glob[i+1 : i+2+end]
+			if class[0] == '!' {
+				class = "^" + class[1:]
+			}
+			b.WriteString("[" + class + "]")
+			i += 2 + end
+		case '\\':
+			if i+1 < len(glob) {
+				i++
+			}
+			b.WriteString(regexp.QuoteMeta(glob[i : i+1]))
+		default:
+			b.WriteString(regexp.QuoteMeta(glob[i : i+1]))
+		}
+	}
+	return b.String()
 }
