@@ -115,7 +115,7 @@ func (a *analyzer) lookup(name string) (string, bool) {
 	case "HOME":
 		return a.opts.Home, a.opts.Home != ""
 	case "PWD":
-		return a.opts.Dir, a.opts.Dir != ""
+		return a.opts.Dir, a.opts.Dir != "" && !a.dirUnknown
 	}
 	return "", false
 }

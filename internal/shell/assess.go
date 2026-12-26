@@ -87,9 +87,12 @@ type pathUse uint8
 const (
 	pathRead pathUse = 1 << iota
 	pathWrite
+	pathFloating
 )
 
-func (a Assessment) writeOnly(operand string) bool { return a.pathUse[operand] == pathWrite }
+func (a Assessment) writeOnly(operand string) bool {
+	return a.pathUse[operand]&^pathFloating == pathWrite
+}
 
 func (a Assessment) Executables() []string { return slices.Clone(a.executables) }
 
@@ -136,6 +139,7 @@ func benignUnconfinedReadDetail(detail string) bool {
 
 func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options) Assessment {
 	a := analyzer{opts: opts.cleaned(), policy: policy, seen: make(map[sp.Effect]bool)}
+	a.startDir = a.opts.Dir
 	a.result.Host = "localhost"
 	if a.opts.GOOS == "" {
 		a.opts.GOOS = runtime.GOOS
@@ -193,6 +197,14 @@ type analyzer struct {
 	vars               map[string]string
 	stableTopLevelCall bool
 	topLevelCommand    string
+	startDir           string
+	dirUnknown         bool
+	remoteShell        bool
+	homeChanged        bool
+	cdPathChanged      bool
+	dirFuncs           map[string]bool
+	dirFuncsMove       bool
+	dirEvals           int
 }
 
 type stdinInfo struct {
@@ -329,7 +341,26 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 
 func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 	calls map[*syntax.CallExpr]Stage, redirs map[*syntax.Redirect]Redirect, sshStages map[*syntax.CallExpr]bool) bool {
-	inputs := a.stdinMap(file)
+	savedRemote := a.remoteShell
+	defer func() { a.remoteShell = savedRemote }()
+	a.remoteShell = remote
+	here := dirState{a.opts.Dir, !a.dirUnknown}
+	dirs := a.dirMap(file)
+	at := func(n syntax.Node, f func()) {
+		state, ok := dirs[n]
+		if !ok {
+			state = here
+		}
+		a.inDir(state, f)
+	}
+	stdinDir := here
+	for _, state := range dirs {
+		if state != here {
+			stdinDir.known = false
+		}
+	}
+	var inputs map[*syntax.CallExpr]stdinInfo
+	a.inDir(stdinDir, func() { inputs = a.stdinMap(file) })
 	ok := true
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch n := n.(type) {
@@ -342,18 +373,21 @@ func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 					return false
 				}
 			}
-			stage, safe, ssh := a.call(n, remote, depth, inputs[n])
+			var stage Stage
+			var safe, ssh bool
+			at(n, func() { stage, safe, ssh = a.call(n, remote, depth, inputs[n]) })
 			if safe && primary {
 				calls[n] = stage
 				sshStages[n] = ssh
 			}
 		case *syntax.Redirect:
-			r := a.redirect(n, remote)
+			var r Redirect
+			at(n, func() { r = a.redirect(n, remote) })
 			if primary {
 				redirs[n] = r
 			}
 		case *syntax.Assign:
-			a.assignment(n, remote)
+			at(n, func() { a.assignment(n, remote) })
 		}
 		return true
 	})
@@ -713,6 +747,10 @@ func (a *analyzer) expand(w decodedWord, allow bool, remote bool) ([]string, boo
 	}
 	if err != nil || len(matches) > maxExpandedArgs {
 		a.unknown("glob expansion failed or exceeded its limit")
+		return []string{w.text}, false
+	}
+	if a.floating(w.text, false) {
+		a.unknown("glob expansion depends on a folder that is only known at run time")
 		return []string{w.text}, false
 	}
 	if len(matches) == 0 {

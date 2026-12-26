@@ -87,7 +87,7 @@ func (x *Execution) checkPaths() []string {
 		}
 		changed := slices.ContainsFunc(a.Effects, func(e sp.Effect) bool {
 			return e.Target == secrets.Mask(lexical) && filesystemChange(e.Setting)
-		})
+		}) || a.pathUse[p]&pathFloating != 0
 		if protectCritical && CriticalMutation(real, opts.Home) && !CriticalMutation(lexical, opts.Home) && changed {
 			x.addRuntimeEffect(sp.SettingUnknownCommands, criticalResolutionEffect, p)
 		}

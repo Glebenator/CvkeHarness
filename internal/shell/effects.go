@@ -169,15 +169,30 @@ func inTempRoot(name, root string) bool {
 	return root != "" && (name == root || strings.HasPrefix(name, root+string(filepath.Separator)))
 }
 
+func (a *analyzer) floating(value string, remote bool) bool {
+	absolute := filepath.IsAbs(value) || remote && strings.HasPrefix(value, "/")
+	return a.dirUnknown && value != "" && value != "-" && !absolute
+}
+
+func (a *analyzer) displayTarget(value string, remote bool) string {
+	if a.floating(value, remote) {
+		return value
+	}
+	return cleanTarget(a.opts.Dir, value, remote)
+}
+
 func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	target := cleanTarget(a.opts.Dir, shown(value), remote)
-	a.add(setting, detail, target)
+	a.add(setting, detail, a.displayTarget(shown(value), remote))
+	if setting != sp.SettingReadCommands && a.floating(shown(value), remote) {
+		a.unknown(unstableMutationEffect)
+	}
 	a.writing = filesystemChange(setting)
 	a.inspectPath(value, remote)
 	a.writing = false
 	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) &&
 		startupPath(target) && !startupSecretPath(target) {
-		a.add(sp.SettingCredentialAccess, startupWriteEffect, target)
+		a.add(sp.SettingCredentialAccess, startupWriteEffect, a.displayTarget(shown(value), remote))
 	}
 	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) && criticalMutation(target, a.opts.Home, !remote) {
 		detail := criticalMutationEffect
@@ -196,27 +211,35 @@ func (a *analyzer) inspectPath(value string, remote bool) {
 		return
 	}
 	if !remote && !dynamic {
-		a.result.paths = append(a.result.paths, value)
+		operand := value
+		if !filepath.IsAbs(value) && a.opts.Dir != a.startDir {
+			operand = a.opts.Dir + string(filepath.Separator) + value
+		}
+		a.result.paths = append(a.result.paths, operand)
 		use := pathRead
 		if a.writing || a.writeOnlyCall {
 			use = pathWrite
 		}
+		if a.writing && a.floating(value, false) {
+			use |= pathFloating
+		}
 		if a.result.pathUse == nil {
 			a.result.pathUse = make(map[string]pathUse)
 		}
-		a.result.pathUse[value] |= use
+		a.result.pathUse[operand] |= use
 	}
+	display := a.displayTarget(value, remote)
 	if secrets.Confusable(value) {
-		a.add(sp.SettingUnknownCommands, "path contains characters that a case-insensitive filesystem may fold to a different name", target)
+		a.add(sp.SettingUnknownCommands, "path contains characters that a case-insensitive filesystem may fold to a different name", display)
 	}
 	if rawPath(target) {
-		a.add(sp.SettingRawDeviceAccess, "raw-device target", target)
+		a.add(sp.SettingRawDeviceAccess, "raw-device target", display)
 		if strings.ContainsAny(target, "*?[") {
 			a.result.Blocked = true
 		}
 	}
 	if deniedPath(target, a.opts, a.policy.Bool(sp.SettingProtectCritical)) {
-		a.add(sp.SettingCredentialAccess, "protected or credential-bearing path", target)
+		a.add(sp.SettingCredentialAccess, "protected or credential-bearing path", display)
 	}
 }
 
@@ -289,7 +312,11 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 	key := commandKey(base)
 	args := argv[1:]
 	if !remote {
-		a.result.executables = append(a.result.executables, argv[0])
+		executable := argv[0]
+		if pathLike(executable) && !filepath.IsAbs(executable) && a.opts.Dir != a.startDir {
+			executable = filepath.Join(a.opts.Dir, executable)
+		}
+		a.result.executables = append(a.result.executables, executable)
 	}
 
 	if !filepath.IsAbs(base) && proc.IsPrivilegeLauncher(base) {
@@ -520,11 +547,14 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			for _, v := range optionTargets(args, "-o", "--output") {
 				a.writeEffect("download output", v, remote)
 			}
+			for _, file := range uploadedFiles(key, args) {
+				a.pathEffect(sp.SettingReadCommands, "uploaded file", file, remote)
+			}
 		}
 	case "ssh", "scp", "sftp", "rsync":
 		a.add(sp.SettingRemoteMutation, key+" remote transport", first)
-		if key == "rsync" && slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--delete") }) {
-			a.add(sp.SettingFileDelete, "rsync deletes destination entries", "")
+		if key == "rsync" {
+			a.rsyncEffects(args, remote)
 		}
 	case "kubectl":
 		if readOnly, localOnly := clusterReadOnly(args); readOnly {
@@ -865,6 +895,105 @@ func setOf(items ...string) map[string]bool {
 		m[item] = true
 	}
 	return m
+}
+
+var uploadGrammars = map[string]optGrammar{
+	"curl": valueOptions("AbcCdDeEFHKmoPQrtTuUwxXyYz", "data", "data-ascii", "data-binary", "data-raw", "data-urlencode",
+		"json", "form", "form-string", "upload-file", "output", "header", "request", "user", "user-agent", "referer",
+		"write-out", "cookie", "cookie-jar", "config", "url", "proxy"),
+	"wget": valueOptions("OoaPUtTwQiBeADRIXl", "post-file", "body-file", "post-data", "body-data", "header", "method",
+		"output-document", "user-agent"),
+}
+
+func uploadedFiles(key string, args []string) []string {
+	var files []string
+	add := func(name string) {
+		if name != "" && name != "-" && name != "/dev/stdin" {
+			files = append(files, name)
+		}
+	}
+	opts, _ := scanPermuted(uploadGrammars[key], args)
+	for _, o := range opts {
+		switch o.name {
+		case "T", "--upload-file":
+			if key == "curl" {
+				add(o.value)
+			}
+		case "--post-file", "--body-file":
+			add(o.value)
+		case "d", "--data", "--data-ascii", "--data-binary", "--json":
+			if name, ok := strings.CutPrefix(o.value, "@"); ok && key == "curl" {
+				add(name)
+			}
+		case "--data-urlencode":
+			if before, name, ok := strings.Cut(o.value, "@"); ok && !strings.Contains(before, "=") {
+				add(name)
+			}
+		case "F", "--form":
+			if _, value, ok := strings.Cut(o.value, "="); ok && value != "" && (value[0] == '@' || value[0] == '<') {
+				for _, name := range formFiles(value[1:]) {
+					add(name)
+				}
+			}
+		}
+	}
+	return files
+}
+
+func formFiles(value string) []string {
+	var files []string
+	var b strings.Builder
+	quoted, options := false, false
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case quoted && c == '\\' && i+1 < len(value):
+			i++
+			b.WriteByte(value[i])
+		case c == '"' && !options && (quoted || b.Len() == 0):
+			quoted = !quoted
+		case !quoted && c == ',':
+			files = append(files, b.String())
+			b.Reset()
+			options = false
+		case !quoted && c == ';':
+			options = true
+		case !options:
+			b.WriteByte(c)
+		}
+	}
+	return append(files, b.String())
+}
+
+var rsyncOptions = valueOptions("efBTM", "rsh", "filter", "exclude", "include", "exclude-from", "include-from", "files-from",
+	"compare-dest", "copy-dest", "link-dest", "max-size", "min-size", "max-delete", "max-alloc", "port", "log-file",
+	"log-file-format", "out-format", "password-file", "temp-dir", "partial-dir", "backup-dir", "suffix", "bwlimit",
+	"timeout", "contimeout", "modify-window", "block-size", "chmod", "chown", "usermap", "groupmap", "info", "debug",
+	"rsync-path", "remote-option", "skip-compress", "compress-level", "compress-choice", "checksum-choice",
+	"checksum-seed", "iconv", "protocol", "address", "sockopts", "stop-after", "stop-at", "write-batch",
+	"only-write-batch", "read-batch", "outbuf", "early-input")
+
+func (a *analyzer) rsyncEffects(args []string, remote bool) {
+	const detail = "rsync deletes destination entries"
+	opts, operands := scanPermuted(rsyncOptions, args)
+	if !slices.ContainsFunc(opts, func(o option) bool { return o.name == "--del" || strings.HasPrefix(o.name, "--delete") }) {
+		return
+	}
+	if len(operands) < 2 {
+		a.add(sp.SettingFileDelete, detail, "")
+		return
+	}
+	dest := operands[len(operands)-1]
+	host, folder, ok := strings.Cut(dest, ":")
+	if !ok || strings.Contains(host, "/") {
+		a.pathEffect(sp.SettingFileDelete, detail, dest, remote)
+		return
+	}
+	a.add(sp.SettingFileDelete, detail, dest)
+	if strings.HasPrefix(folder, "/") && !strings.HasPrefix(folder, "//") && a.policy.Bool(sp.SettingProtectCritical) &&
+		criticalMutation(path.Clean(folder), "", false) {
+		a.unknown(criticalMutationEffect)
+	}
 }
 
 func networkDestinations(key string, args []string) []string {

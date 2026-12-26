@@ -29,7 +29,8 @@ func (a *analyzer) ssh(args []string, depth int) bool {
 
 	remoteArgs := args[i+1:]
 	before := len(a.result.Effects)
-	plan := a.source(strings.Join(remoteArgs, " "), true, depth+1)
+	var plan *Plan
+	a.inDir(dirState{a.opts.Dir, true}, func() { plan = a.source(strings.Join(remoteArgs, " "), true, depth+1) })
 	if safe && validHost && len(remoteArgs) == 1 && plan != nil &&
 		len(plan.Stages) == 1 && len(plan.Stages[0].Redirects) == 0 &&
 		len(a.result.Effects) == before && depth == 0 {
