@@ -90,8 +90,9 @@ type Provider interface {
 type Binding string
 
 const (
-	Primary Binding = "primary"
-	Fast    Binding = "fast"
+	Primary  Binding = "primary"
+	Fast     Binding = "fast"
+	Reviewer Binding = "reviewer"
 )
 
 type Model struct {
@@ -100,6 +101,7 @@ type Model struct {
 }
 
 type Bindings struct {
-	Primary Model
-	Fast    Model
+	Primary  Model
+	Fast     Model
+	Reviewer Model
 }

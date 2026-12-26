@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/glebenator/cvkeharness/internal/reviewpolicy"
 	"github.com/glebenator/cvkeharness/provider"
 	"github.com/glebenator/cvkeharness/securitypolicy"
 )
@@ -535,5 +536,130 @@ func TestAnthropicConnection(t *testing.T) {
 	c.Models.Primary = ModelBinding{Connection: "main", Model: "fixture"}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReviewerFallsBack(t *testing.T) {
+	primary := ModelBinding{Connection: "main", Model: "big"}
+	fast := ModelBinding{Connection: "main", Model: "small"}
+	reviewer := ModelBinding{Connection: "other", Model: "judge"}
+	for name, tc := range map[string]struct {
+		models   ModelsConfig
+		want     ModelBinding
+		fallback bool
+	}{
+		"own binding":              {ModelsConfig{Primary: primary, Fast: fast, Reviewer: reviewer}, reviewer, false},
+		"unset uses fast":          {ModelsConfig{Primary: primary, Fast: fast}, fast, true},
+		"both unset uses primary":  {ModelsConfig{Primary: primary}, primary, true},
+		"own binding without fast": {ModelsConfig{Primary: primary, Reviewer: reviewer}, reviewer, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := reviewerConfig(tc.models)
+			got, err := cfg.ResolveModel(provider.Reviewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Slot != provider.Reviewer || got.ConnectionID != tc.want.Connection || got.ModelID != tc.want.Model || got.Fallback != tc.fallback {
+				t.Fatalf("resolved %+v, want %+v (fallback %v)", got, tc.want, tc.fallback)
+			}
+			bindings, err := cfg.BuildProviderBindings(context.Background(), func(_ context.Context, id string, _ Connection) (provider.Provider, error) {
+				return stubProvider{name: id}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bindings.Reviewer.ID != tc.want.Model || bindings.Reviewer.Provider.Name() != tc.want.Connection {
+				t.Fatalf("binding = %+v, want %+v", bindings.Reviewer, tc.want)
+			}
+		})
+	}
+}
+
+func reviewerConfig(models ModelsConfig) *Config {
+	cfg := DefaultConfig()
+	cfg.Connections = map[string]Connection{
+		"main":  {Provider: "openai", APIKey: "env://CVKE_UNUSED_REVIEWER_KEY"},
+		"other": {Provider: "ollama"},
+	}
+	cfg.Models = models
+	return cfg
+}
+
+func TestReviewerBindingSurvivesSave(t *testing.T) {
+	dir := writeSecureConfig(t, minimalValidYAML)
+	cfg := reviewerConfig(ModelsConfig{
+		Primary:  ModelBinding{Connection: "main", Model: "big"},
+		Reviewer: ModelBinding{Connection: " other ", Model: " judge "},
+	})
+	if err := cfg.SaveToDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadFromDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (ModelBinding{Connection: "other", Model: "judge"}); loaded.Models.Reviewer != want {
+		t.Fatalf("reviewer = %+v, want %+v", loaded.Models.Reviewer, want)
+	}
+}
+
+func TestReviewerBindingIsValidated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reviewer ModelBinding
+		want     string
+	}{
+		"missing model":      {ModelBinding{Connection: "main"}, "models.reviewer.model"},
+		"unknown connection": {ModelBinding{Connection: "absent", Model: "judge"}, "models.reviewer.connection"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := reviewerConfig(ModelsConfig{Primary: ModelBinding{Connection: "main", Model: "big"}, Reviewer: tc.reviewer})
+			for check, err := range map[string]error{"Validate": cfg.Validate(), "CheckReady": cfg.CheckReady()} {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("%s = %v, want %q", check, err, tc.want)
+				}
+			}
+		})
+	}
+	cfg := reviewerConfig(ModelsConfig{
+		Primary:  ModelBinding{Connection: "main", Model: "big"},
+		Fast:     ModelBinding{Connection: "main", Model: "small"},
+		Reviewer: ModelBinding{Connection: "keyless", Model: "judge"},
+	})
+	cfg.Connections["keyless"] = Connection{Provider: "anthropic"}
+	if err := cfg.CheckReady(); err == nil || !strings.Contains(err.Error(), "connections.keyless.api_key") {
+		t.Fatalf("CheckReady = %v", err)
+	}
+}
+
+func TestReviewerModelChangesAutoPolicyHash(t *testing.T) {
+	hash := func(profile securitypolicy.Profile, models ModelsConfig) string {
+		cfg := reviewerConfig(models)
+		cfg.Security.Profile = profile
+		return mustPolicy(t, cfg).Hash
+	}
+	primary := ModelBinding{Connection: "main", Model: "big"}
+	inherited := ModelsConfig{Primary: primary}
+	explicit := ModelsConfig{Primary: primary, Reviewer: primary}
+	changed := ModelsConfig{Primary: primary, Reviewer: ModelBinding{Connection: "main", Model: "judge"}}
+	moved := ModelsConfig{Primary: primary, Reviewer: ModelBinding{Connection: "other", Model: "big"}}
+
+	auto := hash(securitypolicy.ProfileAuto, inherited)
+	bare, err := securitypolicy.Resolve(&securitypolicy.Selection{Version: securitypolicy.SchemaVersion, Profile: securitypolicy.ProfileAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := bare.WithReviewer("main/big/" + reviewpolicy.Version).Hash; auto != want {
+		t.Errorf("auto hash = %s, want %s", auto, want)
+	}
+	if hash(securitypolicy.ProfileAuto, explicit) != auto {
+		t.Error("naming the inherited model changed the auto hash")
+	}
+	for name, models := range map[string]ModelsConfig{"model": changed, "connection": moved} {
+		if hash(securitypolicy.ProfileAuto, models) == auto {
+			t.Errorf("reviewer %s change kept the auto hash", name)
+		}
+		if hash(securitypolicy.ProfileReasonable, models) != hash(securitypolicy.ProfileReasonable, inherited) {
+			t.Errorf("reviewer %s change altered the reasonable hash", name)
+		}
 	}
 }

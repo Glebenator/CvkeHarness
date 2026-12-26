@@ -34,7 +34,9 @@ connections: {}
 
 # Primary runs the agent. Set its connection name and provider's model ID.
 # Fast handles quick tasks and writes advice on approvals with llm_advisor.
-# If Fast is unset, it uses Primary. Uncomment the bindings and remove the {}.
+# If Fast is unset, it uses Primary. Reviewer checks actions in the auto
+# profile; a model from a different family than Primary works best. If
+# Reviewer is unset, it uses Fast. Uncomment the bindings and remove the {}.
 models: {}
 #  primary:
 #    connection: main
@@ -42,6 +44,9 @@ models: {}
 #  fast:
 #    connection: main
 #    model: your-fast-model
+#  reviewer:
+#    connection: anthropic
+#    model: your-reviewer-model
 
 # Reasonable allows routine reads and asks before potentially risky actions.
 # Auto runs project work in a sandbox without asking; a second model reviews

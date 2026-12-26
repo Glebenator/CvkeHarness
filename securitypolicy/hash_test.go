@@ -149,3 +149,29 @@ func TestComposeListsAndMemoryWriteAreOptInHashInputs(t *testing.T) {
 		t.Fatal("memory.write override did not change the policy and hash")
 	}
 }
+
+func TestReviewerChangesAutoHash(t *testing.T) {
+	resolve := func(profile Profile) EffectivePolicy {
+		return mustResolve(t, &Selection{Version: SchemaVersion, Profile: profile})
+	}
+	auto := resolve(ProfileAuto)
+	seen := map[string]string{auto.Hash: "no reviewer"}
+	for _, identity := range []string{"main/judge/aaaaaaaaaaaa", "main/other/aaaaaaaaaaaa", "main/judge/bbbbbbbbbbbb"} {
+		got := auto.WithReviewer(identity).Hash
+		if prior, dup := seen[got]; dup {
+			t.Errorf("%s has the same hash as %s", identity, prior)
+		}
+		if again := auto.WithReviewer(identity).Hash; again != got {
+			t.Errorf("%s hash is unstable", identity)
+		}
+		seen[got] = identity
+	}
+	for _, profile := range profileOrder {
+		if profile == ProfileAuto {
+			continue
+		}
+		if p := resolve(profile); p.WithReviewer("main/judge/aaaaaaaaaaaa").Hash != p.Hash {
+			t.Errorf("%s hash depends on the reviewer", profile)
+		}
+	}
+}

@@ -67,13 +67,24 @@ func (p EffectivePolicy) WithUntrustedRoots(roots []string) EffectivePolicy {
 	roots = slices.Clone(roots)
 	slices.Sort(roots)
 	p.untrustedRoots = slices.Compact(roots)
+	p.Hash = chainHash("cvkeharness/taint.untrusted_roots/v1", p.Hash, p.untrustedRoots...)
+	return p
+}
+
+func (p EffectivePolicy) WithReviewer(identity string) EffectivePolicy {
+	if p.AutoReview() {
+		p.Hash = chainHash("cvkeharness/reviewer/v1", p.Hash, identity)
+	}
+	return p
+}
+
+func chainHash(domain, previous string, values ...string) string {
 	h := sha256.New()
-	for _, value := range append([]string{"cvkeharness/taint.untrusted_roots/v1", p.Hash}, p.untrustedRoots...) {
+	for _, value := range append([]string{domain, previous}, values...) {
 		writeLen(h, len(value))
 		h.Write([]byte(value))
 	}
-	p.Hash = hex.EncodeToString(h.Sum(nil))
-	return p
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (p EffectivePolicy) UntrustedRoots() []string { return slices.Clone(p.untrustedRoots) }

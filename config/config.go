@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/reviewpolicy"
 	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/targetid"
@@ -54,8 +55,9 @@ func (b ModelBinding) IsZero() bool {
 }
 
 type ModelsConfig struct {
-	Primary ModelBinding `yaml:"primary,omitempty"`
-	Fast    ModelBinding `yaml:"fast,omitempty"`
+	Primary  ModelBinding `yaml:"primary,omitempty"`
+	Fast     ModelBinding `yaml:"fast,omitempty"`
+	Reviewer ModelBinding `yaml:"reviewer,omitempty"`
 }
 
 type ToolsConfig struct {
@@ -361,6 +363,8 @@ func (c *Config) Normalize() {
 	c.Models.Primary.Model = strings.TrimSpace(c.Models.Primary.Model)
 	c.Models.Fast.Connection = strings.TrimSpace(c.Models.Fast.Connection)
 	c.Models.Fast.Model = strings.TrimSpace(c.Models.Fast.Model)
+	c.Models.Reviewer.Connection = strings.TrimSpace(c.Models.Reviewer.Connection)
+	c.Models.Reviewer.Model = strings.TrimSpace(c.Models.Reviewer.Model)
 	c.Tools.TavilyAPIKey = SecretRef(strings.TrimSpace(string(c.Tools.TavilyAPIKey)))
 
 	if len(c.EnvPassthrough) > 0 {
@@ -447,14 +451,15 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("%s: tools.tavily_api_key is invalid: %w", loc, err)
 	}
 
-	if len(c.Connections) > 0 || !c.Models.Primary.IsZero() || !c.Models.Fast.IsZero() {
+	if len(c.Connections) > 0 || !c.Models.Primary.IsZero() || !c.Models.Fast.IsZero() || !c.Models.Reviewer.IsZero() {
 		if err := c.validateModelBinding(loc, "models.primary", c.Models.Primary, true); err != nil {
 			return err
 		}
-		if !c.Models.Fast.IsZero() {
-			if err := c.validateModelBinding(loc, "models.fast", c.Models.Fast, false); err != nil {
-				return err
-			}
+		if err := c.validateModelBinding(loc, "models.fast", c.Models.Fast, false); err != nil {
+			return err
+		}
+		if err := c.validateModelBinding(loc, "models.reviewer", c.Models.Reviewer, false); err != nil {
+			return err
 		}
 	}
 
@@ -501,7 +506,9 @@ func (c *Config) EffectiveSecurity() (securitypolicy.EffectivePolicy, error) {
 	if err != nil {
 		return securitypolicy.EffectivePolicy{}, err
 	}
-	return policy.WithUntrustedRoots(roots), nil
+	reviewer, _ := c.reviewerBinding()
+	identity := reviewer.Connection + "/" + reviewer.Model + "/" + reviewpolicy.Version
+	return policy.WithUntrustedRoots(roots).WithReviewer(identity), nil
 }
 
 func (c *Config) untrustedRoots() ([]string, error) {
@@ -523,7 +530,12 @@ func (c *Config) CheckReady() error {
 		return err
 	}
 	if !c.Models.Fast.IsZero() {
-		return c.checkReadyBinding("models.fast", c.Models.Fast)
+		if err := c.checkReadyBinding("models.fast", c.Models.Fast); err != nil {
+			return err
+		}
+	}
+	if !c.Models.Reviewer.IsZero() {
+		return c.checkReadyBinding("models.reviewer", c.Models.Reviewer)
 	}
 	return nil
 }
@@ -588,8 +600,22 @@ func (c *Config) ResolveModel(slot provider.Binding) (ResolvedModel, error) {
 			return c.resolveSlot(provider.Fast, c.Models.Primary, true)
 		}
 		return c.resolveSlot(provider.Fast, c.Models.Fast, false)
+	case provider.Reviewer:
+		binding, fallback := c.reviewerBinding()
+		return c.resolveSlot(provider.Reviewer, binding, fallback)
 	default:
-		return ResolvedModel{}, fmt.Errorf("unknown model binding %q (expected %q or %q)", slot, provider.Primary, provider.Fast)
+		return ResolvedModel{}, fmt.Errorf("unknown model binding %q (expected %q, %q or %q)", slot, provider.Primary, provider.Fast, provider.Reviewer)
+	}
+}
+
+func (c *Config) reviewerBinding() (binding ModelBinding, fallback bool) {
+	switch {
+	case !c.Models.Reviewer.IsZero():
+		return c.Models.Reviewer, false
+	case !c.Models.Fast.IsZero():
+		return c.Models.Fast, true
+	default:
+		return c.Models.Primary, true
 	}
 }
 
@@ -625,8 +651,12 @@ func (c *Config) BuildProviderBindings(
 	if err != nil {
 		return provider.Bindings{}, err
 	}
+	reviewerRes, err := c.ResolveModel(provider.Reviewer)
+	if err != nil {
+		return provider.Bindings{}, err
+	}
 
-	built := make(map[string]provider.Provider, 2)
+	built := make(map[string]provider.Provider, 3)
 	getProvider := func(res ResolvedModel) (provider.Provider, error) {
 		if p, ok := built[res.ConnectionID]; ok {
 			return p, nil
@@ -647,9 +677,14 @@ func (c *Config) BuildProviderBindings(
 	if err != nil {
 		return provider.Bindings{}, err
 	}
+	reviewerProv, err := getProvider(reviewerRes)
+	if err != nil {
+		return provider.Bindings{}, err
+	}
 	return provider.Bindings{
-		Primary: provider.Model{Provider: primaryProv, ID: primaryRes.ModelID},
-		Fast:    provider.Model{Provider: fastProv, ID: fastRes.ModelID},
+		Primary:  provider.Model{Provider: primaryProv, ID: primaryRes.ModelID},
+		Fast:     provider.Model{Provider: fastProv, ID: fastRes.ModelID},
+		Reviewer: provider.Model{Provider: reviewerProv, ID: reviewerRes.ModelID},
 	}, nil
 }
 
