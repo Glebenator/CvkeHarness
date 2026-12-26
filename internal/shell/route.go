@@ -3,6 +3,9 @@
 package shell
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,6 +34,7 @@ type routeFacts struct {
 	setsVariable  bool
 	globalPackage bool
 	formatsDisk   bool
+	unclear       string
 }
 
 func (f *routeFacts) guess(e sp.Effect) {
@@ -113,6 +117,9 @@ func (a Assessment) reviewReason(dir string) string {
 	if a.facts.gitChange {
 		return "it changes a Git repository"
 	}
+	if a.facts.unclear != "" {
+		return a.facts.unclear
+	}
 	for _, e := range a.Concrete() {
 		switch {
 		case filesystemChange(e.Setting):
@@ -135,11 +142,47 @@ func (a Assessment) inProject(target, dir string) bool {
 	if !filepath.IsAbs(target) || !filepath.IsAbs(dir) || strings.ContainsAny(target, "*?[") {
 		return false
 	}
-	if a.within(target, dir) {
+	target, ok := realPath(target)
+	if !ok {
+		return false
+	}
+	if root, ok := realPath(dir); ok && a.within(target, root) {
 		return true
 	}
-	lexical, real := privateTempRoot()
-	return lexical != "" && (a.within(target, lexical) || a.within(target, real))
+	_, temp := privateTempRoot()
+	return temp != "" && a.within(target, temp)
+}
+
+func realPath(name string) (string, bool) {
+	name = filepath.Clean(name)
+	for rest := ""; ; {
+		real, err := filepath.EvalSymlinks(name)
+		if err == nil {
+			return filepath.Join(real, rest), true
+		}
+		parent := filepath.Dir(name)
+		if !errors.Is(err, fs.ErrNotExist) || parent == name {
+			return "", false
+		}
+		if _, err := os.Lstat(name); err == nil {
+			return "", false
+		}
+		name, rest = parent, filepath.Join(filepath.Base(name), rest)
+	}
+}
+
+func leavesThroughLink(dir, value string) bool {
+	if !filepath.IsAbs(value) {
+		value = dir + string(filepath.Separator) + value
+	}
+	parts := strings.Split(filepath.ToSlash(value), "/")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if parts[i] == ".." {
+			prefix := filepath.FromSlash(strings.Join(parts[:i+1], "/"))
+			return !sameFolder(prefix, filepath.Clean(prefix))
+		}
+	}
+	return false
 }
 
 func (a Assessment) within(target, root string) bool {
@@ -182,7 +225,7 @@ func (a Assessment) Concrete() []sp.Effect {
 var confinablePackages = []string{"npm", "pnpm", "yarn", "cargo", "pip", "pip3"}
 
 func (a Assessment) NetworkConfinable() bool {
-	if a.Blocked || a.localPrivilege || a.facts.gitChange || a.facts.globalPackage {
+	if a.Blocked || a.localPrivilege || a.facts.gitChange || a.facts.globalPackage || a.facts.unclear != "" {
 		return false
 	}
 	return !slices.ContainsFunc(a.Concrete(), func(e sp.Effect) bool {

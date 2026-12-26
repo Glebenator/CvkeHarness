@@ -210,6 +210,9 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 		a.unknown(unstableMutationEffect)
 	}
 	a.writing = filesystemChange(setting)
+	if a.writing && !remote && leavesThroughLink(a.opts.Dir, shown(value)) {
+		a.result.facts.unclear = "a link in the path may lead outside the project"
+	}
 	a.inspectPath(value, remote)
 	a.writing = false
 	if target != "" && setting != sp.SettingReadCommands && a.policy.Bool(sp.SettingProtectCritical) &&

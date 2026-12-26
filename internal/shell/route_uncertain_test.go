@@ -1,0 +1,61 @@
+// Tests routes for uncertain folders, credentials, links, find filters, globs and option values.
+
+package shell
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/glebenator/cvkeharness/internal/protected"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+func linkedProject(t *testing.T) Options {
+	t.Helper()
+	skipWindowsPaths(t)
+	home := t.TempDir()
+	proj := filepath.Join(home, "proj")
+	for _, dir := range []string{"proj/sub", "sibling/deep", "Documents"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"out": "../sibling", "in": "sub", "gone": "../missing", "up": ".."} {
+		if err := os.Symlink(target, filepath.Join(proj, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(proj, filepath.Join(home, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", filepath.Join(home, "sibling", "deep"))
+	return Options{Dir: proj, Home: home, Protected: protected.New(home), GOOS: "linux"}
+}
+
+func TestRouteFollowsLinks(t *testing.T) {
+	opts := linkedProject(t)
+	for want, commands := range map[Route][]string{
+		RouteReview: {
+			"echo hello > out/file.txt", "rm out/file.txt", "mkdir -p out/new/dir", "echo x > gone", "echo x > gone/a", "echo x > sub/../out/a",
+			"echo x > out/../a", "cd out && touch a", "npm install && touch out/a",
+		},
+		RouteSandbox: {"echo hello > file.txt", "rm in/a", "mkdir -p new/dir", "echo x > sub/../a", "echo x > ../alias/a"},
+		RouteBlocked: {"rm -rf up/Documents", "find up/Documents -delete"},
+	} {
+		for _, command := range commands {
+			a := AssessShellCommand(command, policyFor(t, sp.ProfileAuto), opts)
+			got, reason := a.Route(opts.Home, opts.Dir)
+			if got != want {
+				t.Errorf("%q: route %s (%s), want %s", command, got, reason, want)
+			}
+			if want == RouteReview && a.NetworkConfinable() {
+				t.Errorf("%q is network confinable", command)
+			}
+		}
+	}
+	opts.Dir = filepath.Join(opts.Home, "alias")
+	if got, reason := routeOf(t, "echo x > file.txt", opts); got != RouteSandbox {
+		t.Errorf("project opened through a link: %s (%s)", got, reason)
+	}
+}

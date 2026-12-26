@@ -51,21 +51,30 @@ func Disaster(effects []sp.Effect, home, dir string) string {
 		if !filepath.IsAbs(target) {
 			continue
 		}
-		target = filepath.Clean(target)
-		if harness != "" && keyUnder(target, harness) {
-			return harnessReason
-		}
-		if !filesystemChange(e.Setting) {
-			continue
-		}
-		if rawPath(target) && !deviceStream(target) {
-			return diskErasureReason
-		}
-		if name := wipedFolder(e, target, home, dir); name != "" {
-			return wipesFolderMessage + name
+		for _, target := range spellings(filepath.Clean(target)) {
+			if harness != "" && keyUnder(target, harness) {
+				return harnessReason
+			}
+			if !filesystemChange(e.Setting) {
+				continue
+			}
+			if rawPath(target) && !deviceStream(target) {
+				return diskErasureReason
+			}
+			if name := wipedFolder(e, target, home, dir); name != "" {
+				return wipesFolderMessage + name
+			}
 		}
 	}
 	return ""
+}
+
+func spellings(target string) []string {
+	parent, ok := realPath(filepath.Dir(target))
+	if !ok {
+		return []string{target}
+	}
+	return []string{target, filepath.Join(parent, filepath.Base(target))}
 }
 
 func deviceStream(target string) bool {
