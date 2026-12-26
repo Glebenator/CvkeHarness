@@ -124,9 +124,10 @@ func runAgent(c *cobra.Command, args []string, o runOptions) error {
 		return usageError("give the prompt as an argument or with --file, not both")
 	}
 	var prompt string
+	origin := agent.OriginPiped
 	switch {
 	case len(args) == 1:
-		prompt = args[0]
+		prompt, origin = args[0], agent.OriginTyped
 	case o.file != "":
 		data, err := readCapped(o.file)
 		if err != nil {
@@ -179,7 +180,7 @@ func runAgent(c *cobra.Command, args []string, o runOptions) error {
 	signal.Notify(sig, os.Interrupt)
 	defer signal.Stop(sig)
 	if !repl {
-		err := sess.runTurn(ctx, prompt, sig, r)
+		err := sess.runTurn(agent.WithOrigin(ctx, origin), prompt, sig, r)
 		r.finish()
 		sess.reportAuditFailures(r)
 		return turnError(err, o.maxSteps)
@@ -327,7 +328,7 @@ func runREPL(ctx context.Context, s *session, in io.Reader, out io.Writer, sig <
 		case line == "":
 			continue
 		}
-		err := s.runTurn(ctx, line, sig, r)
+		err := s.runTurn(agent.WithOrigin(ctx, agent.OriginTyped), line, sig, r)
 		r.finish()
 		s.reportAuditFailures(r)
 		if errors.Is(err, errExit) {

@@ -443,7 +443,7 @@ type tuiTurns struct{ s *session }
 func (t tuiTurns) Run(ctx context.Context, prompt string) (agent.TurnResult, error) {
 	t.s.turns.Add(1)
 	defer t.s.turns.Done()
-	return t.s.agent.Run(ctx, prompt)
+	return t.s.agent.Run(agent.WithOrigin(ctx, agent.OriginTyped), prompt)
 }
 
 func (t tuiTurns) Taint() []approval.TaintSource { return t.s.agent.Taint() }

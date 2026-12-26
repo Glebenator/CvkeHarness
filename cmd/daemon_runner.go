@@ -106,6 +106,7 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 				notice(msg)
 			}
 		}
+		ctx = agent.WithOrigin(ctx, agent.OriginScheduled)
 		var result agent.TurnResult
 		if observation == nil {
 			result, err = s.agent.Run(ctx, claim.Job.Prompt)

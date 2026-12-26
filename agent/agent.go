@@ -92,14 +92,15 @@ type TurnResult struct {
 }
 
 type Agent struct {
-	opts     Options
-	mu       sync.Mutex
-	messages []provider.Message
-	specs    []provider.ToolSpec
-	taint    taintRecord
-	replay   replayCursor
-	dump     *os.File
-	dumpMu   sync.Mutex
+	opts       Options
+	mu         sync.Mutex
+	messages   []provider.Message
+	specs      []provider.ToolSpec
+	taint      taintRecord
+	transcript transcript
+	replay     replayCursor
+	dump       *os.File
+	dumpMu     sync.Mutex
 }
 
 func New(opts Options) (*Agent, error) {
@@ -256,6 +257,7 @@ func (a *Agent) run(ctx context.Context, userText string, probe *probeObservatio
 	defer a.mu.Unlock()
 	ctx = tools.WithOutcomeAuditWarning(ctx, func(warning string) { a.emit(Event{Kind: EventNotice, Text: warning}) })
 	var res TurnResult
+	a.transcript.addUser(userText, OriginFrom(ctx))
 	content := secrets.Mask(userText)
 	if probe != nil {
 		a.taint.add(probeTaintSource, a.opts.Now())

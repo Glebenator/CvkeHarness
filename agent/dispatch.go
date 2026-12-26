@@ -50,16 +50,19 @@ func (a *Agent) dispatch(ctx context.Context, call provider.ToolCall) (string, e
 	ev := &ToolEvent{CallID: oneLine(call.ID, 128), Name: oneLine(call.Name, 64)}
 	tool, ok := a.opts.Registry.Get(call.Name)
 	if !ok {
+		a.transcript.addCall(call.Name, string(call.Arguments))
 		a.emitTool(EventToolStarted, ev)
 		a.audit(ctx, authority.AuditToolDenied, call.Name, "", "refused", "unknown tool")
 		return a.finish(ev, ToolError, fmt.Sprintf("unknown tool %q; available tools: %s", ev.Name, strings.Join(a.opts.Registry.Names(), ", "))), nil
 	}
 	args, err := normalizeArgs(call.Arguments)
 	if err != nil {
+		a.transcript.addCall(tool.Name(), string(call.Arguments))
 		a.emitTool(EventToolStarted, ev)
 		return a.finish(ev, ToolError, "invalid arguments: "+err.Error()), nil
 	}
 	display := describeArgs(args)
+	a.transcript.addCall(tool.Name(), display)
 	ev.Summary = oneLine(display, 200)
 	if journal, ok := a.opts.Broker.(approvedActionJournal); ok {
 		key, err := a.nextApprovedActionKey(ctx, tool.Name(), args)
@@ -341,6 +344,9 @@ func (a *Agent) revoke(ctx context.Context, grantID string) {
 }
 
 func (a *Agent) emitTool(kind EventKind, ev *ToolEvent) {
+	if kind == EventToolFinished {
+		a.transcript.finishCall(ev.Status)
+	}
 	c := *ev
 	a.emit(Event{Kind: kind, Tool: &c})
 }
@@ -635,6 +641,7 @@ func (a *Agent) finish(ev *ToolEvent, status ToolStatus, detail string) string {
 
 func (a *Agent) synthetic(call provider.ToolCall, status ToolStatus, detail string) string {
 	ev := &ToolEvent{CallID: oneLine(call.ID, 128), Name: oneLine(call.Name, 64)}
+	a.transcript.addCall(call.Name, string(call.Arguments))
 	if args, err := normalizeArgs(call.Arguments); err == nil {
 		ev.Summary = oneLine(describeArgs(args), 200)
 	}
