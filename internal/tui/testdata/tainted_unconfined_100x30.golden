@@ -1,7 +1,21 @@
-[prod-db-01 · PROD] [extra_strict] warning: Not set up
-[SANDBOX: UNCONFINED] [TAINTED (2): web_fetch:status.example.com]
-[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                                     gpt-5
- ▲ Sandbox unavailable (UNCONFINED): Landlock unavailable; reads require approval
+ prod-db-01 [Production] | Sandbox: off | Profile: Extra strict | warning: tainted (2) | Not set up
+  [1 Chat]  2 Approvals  3 Jobs  4 Config                                                     gpt-5 
+--========------------------------------------------------------------------------------------------
+  warning: Sandbox unavailable (UNCONFINED): Landlock unavailable; reads require
+           approval
+
+
+
+                CvkeHarness
+
+                Quick starts    Choose a draft or type below                1–5 of 7
+                  Project map    Structure, build and tests                /project 
+                  Containers     Health, restarts, errors                   /docker 
+                  Host health    Load, RAM, failed services                 /health 
+                  Service logs   Failures and likely causes                   /logs 
+                  Change plan    Impact, checks, rollback                     /plan 
+
+                Changes require approval
 
 
 
@@ -10,21 +24,7 @@
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
-│› Ask something… (Enter to send, Ctrl+J for newline)                                              │
-│                                                                                                  │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
-Enter send · Ctrl+J newline · PgUp/Dn scroll · Ctrl+P/N tools · Ctrl+E expand · F1 help
+ +------------------------------------------------------------------------------------------------+
+ | › Ask something... (/ for commands)                                                            |
+ +------------------------------------------------------------------------------------------------+
+ ↑↓ Choose | Enter Draft | ←→ Tabs | / Commands | ? Help

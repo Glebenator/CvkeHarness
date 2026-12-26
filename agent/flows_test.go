@@ -70,7 +70,7 @@ func TestAskApprovedMintsAndConsumesOnce(t *testing.T) {
 		t.Fatalf("broker requests: %d", len(reqs))
 	}
 	req := reqs[0]
-	if req.Card.Action != "file_read" || req.Card.Tier != approval.Tier2 || req.Card.Confined ||
+	if req.Card.Action != "file_read" || req.Card.Tier != approval.Tier1 || req.Card.Confined ||
 		len(req.Card.Effects) == 0 || req.Card.Target.Host != "localhost" || req.GrantDigest == "" || req.ID == "" {
 		t.Fatalf("approval request: %+v", req)
 	}

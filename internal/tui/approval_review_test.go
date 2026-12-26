@@ -57,7 +57,7 @@ func TestApprovalModalHeavyTaintStaysReviewable(t *testing.T) {
 	s, got := openCard(t, clk, req, 80, 24)
 	frame := s.View()
 	assertFrameBounds(t, frame, 80, 24)
-	for _, want := range []string{"Target: prod-db-01", "Reversibility: Irreversible", "Why Tier 2:", "(+7 more)]", "Type to confirm: postgres-primary", "Scroll to the end to enable confirmation"} {
+	for _, want := range []string{"Target", "prod-db-01", "Reversibility", "Irreversible", "Why high-risk", "(+7 more)]", "Type to confirm: postgres-primary", "Read to the end to confirm"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("frame lacks %q:\n%s", want, frame)
 		}
@@ -97,8 +97,8 @@ func TestApprovalModalHeavyTaintStaysReviewable(t *testing.T) {
 		return strings.Join(mapKeys(seen), "\n")
 	}
 	all := scrollAll()
-	wants := []string{"Targets (2, highest risk first):", "Command:", "docker compose -f /srv/db/compose.yml", "Changes:", "recreate postgres-primary", "Binds: deadbeef0123", "Tainted by (8):",
-		"+5 more (press Ctrl+T to expand)"}
+	wants := []string{"Targets (2, highest risk first)", "Command", "docker compose -f /srv/db/compose.yml", "Changes", "recreate container postgres-primary", "binds deadbeef0123", "Tainted by (8)",
+		"+5 more · Ctrl+T to expand"}
 	for i := range 3 {
 		wants = append(wants, fmt.Sprintf("source-%d-", i))
 	}
@@ -118,7 +118,7 @@ func TestApprovalModalHeavyTaintStaysReviewable(t *testing.T) {
 			t.Errorf("expanded list never showed %q", w)
 		}
 	}
-	if f := s.View(); strings.Contains(f, "to enable confirmation") {
+	if f := s.View(); strings.Contains(f, "Read to the end to confirm") || strings.Contains(f, "not shown yet") {
 		t.Fatalf("confirmation still disabled after scrolling the whole body:\n%s", f)
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -159,11 +159,11 @@ func TestApprovalModalLowerRankedDestructiveTargetIsListed(t *testing.T) {
 	s, _ := openCard(t, clk, req, 80, 24)
 	frame := s.View()
 	for _, want := range []string{
-		"Type to confirm: docs.python.org (+1 other target — scroll to review)",
-		"Targets (2, highest risk first):",
+		"Type to confirm: docs.python.org (+1 other target, scroll to review)",
+		"Targets (2, highest risk first)",
 		"1. docs.python.org (re-type)",
 		"2. /srv/data",
-		"Action: shell — Fetch docs and clean data",
+		"shell · Fetch docs and clean data",
 	} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("frame lacks %q:\n%s", want, frame)
@@ -214,7 +214,7 @@ func TestApprovalModalTooSmallNamesWorkingSize(t *testing.T) {
 	req := sampleTier2Req(clk.Now())
 	s, _ := openCard(t, clk, req, 80, 10)
 	frame := s.View()
-	m := regexp.MustCompile(`need at least (\d+)×(\d+)`).FindStringSubmatch(frame)
+	m := regexp.MustCompile(`at least (\d+)×(\d+)`).FindStringSubmatch(frame)
 	if m == nil {
 		t.Fatalf("banner does not name a size:\n%s", frame)
 	}
@@ -254,7 +254,7 @@ func TestTier2ModalRejectsPastedConfirmation(t *testing.T) {
 	salient := approval.SalientTarget(req.Card)
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(salient), Paste: true})
 	frame := s.View()
-	if strings.Contains(frame, "> "+salient) || !strings.Contains(frame, "Pasting is disabled here — type the name.") {
+	if strings.Contains(frame, "› "+salient) || !strings.Contains(frame, "Pasting is off here. Type the name.") {
 		t.Fatalf("pasted confirmation was accepted or refused silently:\n%s", frame)
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -264,7 +264,7 @@ func TestTier2ModalRejectsPastedConfirmation(t *testing.T) {
 	lines := strings.Split(frame, "\n")
 	for i, l := range lines {
 		if strings.Contains(l, "Type to confirm: "+salient) {
-			if i == 0 || !strings.Contains(lines[i-1], "Action: compose_manage") {
+			if i == 0 || !strings.Contains(lines[i-1], "compose_manage") {
 				t.Fatalf("action not shown beside the confirmation:\n%s", frame)
 			}
 		}
@@ -284,8 +284,8 @@ func TestApprovalModalNarrowFooterKeepsCancel(t *testing.T) {
 	frame := s.View()
 	assertFrameBounds(t, frame, 60, 40)
 	lines := strings.Split(frame, "\n")
-	if footer := lines[len(lines)-1]; !strings.Contains(footer, "Esc cancel turn") {
-		t.Fatalf("footer lacks unclipped %q: %q", "Esc cancel turn", footer)
+	if footer := lines[len(lines)-1]; !strings.Contains(footer, "Esc Cancel turn") {
+		t.Fatalf("footer lacks unclipped %q: %q", "Esc Cancel turn", footer)
 	}
 	if strings.Contains(frame, "c…") {
 		t.Fatalf("a hint was clipped mid-word:\n%s", frame)
@@ -305,10 +305,62 @@ func TestApprovalModalNeverClipsItsPromptWhileReviewing(t *testing.T) {
 				if strings.Contains(frame, "Terminal too small") {
 					continue
 				}
-				if !strings.Contains(frame, "╚") || !strings.Contains(frame, "> _") {
+				if !strings.Contains(frame, "╚") || !strings.Contains(frame, "› _") {
 					t.Fatalf("%dx%d after %v: prompt or border clipped:\n%s", w, h, k, frame)
 				}
 			}
 		}
+	}
+}
+
+func TestApprovalModalCleanLocalHeaderAndNoDuplicateAction(t *testing.T) {
+	clk := newFakeClock()
+	req := approval.Request{
+		ID: "req-local-read",
+		Card: approval.EffectCard{
+			Action:            "shell",
+			Summary:           "UNCONFINED read via /bin/sh",
+			Command:           "docker --version; docker ps -a",
+			Target:            approval.Target{Host: "dev-laptop.local"},
+			Reversibility:     approval.Reversible,
+			ReversibilityNote: "Read-only — runs unconfined",
+			Tier:              approval.Tier1,
+		},
+		Reason: `Unknown commands: ask (llm_advisor profile) — "runs unconfined (not a sandboxed read)"`,
+	}
+	s, _ := openCard(t, clk, req, 100, 30)
+	frame := s.View()
+	if strings.Contains(frame, "unknown env") || strings.Contains(frame, "(unverified)") {
+		t.Fatalf("local host header should omit unknown env/unverified noise:\n%s", frame)
+	}
+	if !strings.Contains(frame, "Target") || !strings.Contains(frame, "dev-laptop.local") {
+		t.Fatalf("missing clean host target:\n%s", frame)
+	}
+	if count := strings.Count(frame, "shell · UNCONFINED read via /bin/sh"); count != 1 {
+		t.Fatalf("Action line appeared %d times, want 1:\n%s", count, frame)
+	}
+
+	singleTier2 := approval.Request{
+		ID: "req-single-t2",
+		Card: approval.EffectCard{
+			Action:        "shell",
+			Summary:       "UNCONFINED shell execution via /bin/sh",
+			Command:       "rm notes.txt",
+			Target:        approval.Target{Host: "dev-laptop.local"},
+			Reversibility: approval.ReversibilityUnknown,
+			Changes:       []approval.Change{{Kind: approval.ChangeFile, Subject: "./notes.txt", Action: "delete"}},
+			Tier:          approval.Tier2,
+		},
+	}
+	s2, _ := openCard(t, clk, singleTier2, 100, 30)
+	frame2 := s2.View()
+	if strings.Count(frame2, "shell · UNCONFINED shell execution via /bin/sh") != 1 {
+		t.Fatalf("Tier 2 Action line duplicated:\n%s", frame2)
+	}
+	if strings.Contains(frame2, "1. ./notes.txt (re-type)") {
+		t.Fatalf("single-target Tier 2 card should not repeat Target block already shown in prompt:\n%s", frame2)
+	}
+	if !strings.Contains(frame2, "Type to confirm: ./notes.txt") {
+		t.Fatalf("missing confirmation target:\n%s", frame2)
 	}
 }

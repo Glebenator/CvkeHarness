@@ -52,6 +52,7 @@ var readRules = map[string]readRule{
 	"tr":       {short: "cdsC", skip: -2, min: 1, max: 2},
 	"printf":   {skip: -2, min: 1},
 	"echo":     {short: "n", skip: -2},
+	"which":    {short: "as", skip: -2, min: 1},
 }
 
 func flags(names ...string) map[string]flagValue {

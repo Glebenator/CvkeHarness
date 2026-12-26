@@ -5,7 +5,7 @@ Target:        ops-box · unknown env (unverified)
 Reversibility: Cannot be undone automatically
 Undo:          Update ffffffffffff back to the Before line to restore it. Runs of the new command
                that already happened are not undone.
-Why Tier 2:    cannot be undone automatically
+Why Tier 2:    scheduled change
 Targets:       nightly-backup (re-type), ffffffffffff
 Action:        system_cron_manage — Replace a command in your crontab, run daily at 03:30. cron runs
                it as you UNATTENDED and UNCONFINED, with no further approval, until it is removed.

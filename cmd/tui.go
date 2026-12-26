@@ -13,6 +13,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
 	"github.com/glebenator/cvkeharness/agent"
@@ -83,7 +84,11 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	}
 
 	plain := tui.PlainEnvironment()
-	theme := tui.NewTheme(plain, nil)
+	var renderer *lipgloss.Renderer
+	if !plain {
+		renderer = lipgloss.NewRenderer(out)
+	}
+	theme := tui.NewTheme(plain, renderer)
 	dark := true
 	if fin, ok := in.(*os.File); ok && !plain {
 		if fout, ok := out.(*os.File); ok {
@@ -410,6 +415,7 @@ var openTUISessionForConfig = func(ctx context.Context, cfg *config.Config, o tu
 	}
 	live := s.auth.Policy()
 	status := tui.StatusInfo{
+		WorkDir: s.workDir, AutoChanges: live.RunsAllowedChanges(),
 		Target: s.target, Sandbox: s.sandbox, SandboxMode: s.mode,
 		Taint: s.agent.Taint(), Profile: live.Profile, PolicyHash: live.Hash, Model: s.model,
 	}

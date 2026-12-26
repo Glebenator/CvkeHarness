@@ -1,16 +1,19 @@
-[web-01 · STAGING] [SBX: SEATBELT] [TAINT: CLEAN] [reasonable] ● Working
-1 Chat · 2 Approvals · 3 Jobs · 4 Config                           claude-sonnet
+ web-01 · Staging   ● Sandbox on   Profile Reasonable                 ● Working 
+  1 Chat   2 Approvals   3 Jobs   4 Config                     ◆ claude-sonnet  
+──────────────────────────────────━━━━━━━━──────────────────────────────────────
   Config › Connection
   Connect a model
 
-  ▸ OpenAI API
-    API key, or any OpenAI-compatible gateway
+  ▸ OpenAI API                                                                  
+    API key, or any OpenAI-compatible gateway                                   
     Anthropic API                                   ● Key found in environment
     API key from the Anthropic console
     OpenRouter
     One API key for many providers
     LM Studio                                           ● Running on port 1234
     Local server on this machine. No key.
+    Ollama
+    Local models on port 11434. No key.
 
      Continue 
 
@@ -18,7 +21,4 @@
 
 
 
-
-
-
-↑↓ Choose · Enter Continue · Esc Back
+ ↑↓ Choose  Enter Continue  Esc Back                                            

@@ -5,7 +5,7 @@ Target:        debian-lab · unknown env (unverified)
 Reversibility: Cannot be undone automatically
 Undo:          Snapshot unavailable. Remove newly installed packages, reinstall prior versions from
                a trusted archive, and restore configuration or data from backup.
-Why Tier 2:    destructive delete, cannot be undone automatically
+Why Tier 2:    destructive delete, privilege escalation
 Targets:       apt/nginx (re-type)
 Action:        package_manage — Remove 1 package with apt (0 install, 0 upgrade, 1 remove). Package
                changes are not automatically reversible. systemd-inhibit is not available: shutdown

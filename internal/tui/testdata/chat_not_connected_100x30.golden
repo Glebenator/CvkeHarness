@@ -1,21 +1,20 @@
-[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable] ○ Not set up
-1 Chat · 2 Approvals · 3 Jobs · 4 Config
-
-
-
-
-    ◖ ◗
-
-    Not connected
-    Chat needs a model. Use an API key or a local LM Studio server. Approvals, Jobs and Config
-    work without one.
-
-     Connect a model    Edit config.yaml instead
+ web-01 · Staging   ● Sandbox on   Profile Reasonable                                  ○ Not set up 
+  1 Chat   2 Approvals   3 Jobs   4 Config
+──━━━━━━────────────────────────────────────────────────────────────────────────────────────────────
 
 
 
 
 
+                     ▰▰  CvkeHarness
+                         Work with projects, services and hosts
+
+                     Connect a model to start
+                     Use local Ollama, LM Studio or an API key. Approvals, Jobs
+                     and Config work offline.
+
+                     ▸ Connect a model                                   Enter 
+                       Edit config.yaml
 
 
 
@@ -23,8 +22,9 @@
 
 
 
-╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│› Connect a model to start chatting                                                               │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-Enter Connect a model · e Edit config.yaml · Tab Next tab · F1 Help
+
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ › Connect a model to start chatting                                                            │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+  Enter  Connect a model   e  Edit config.yaml   ↑↓  Choose   ←→  Tabs   ?  Help                    

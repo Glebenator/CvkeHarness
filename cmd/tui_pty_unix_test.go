@@ -95,7 +95,7 @@ func quitTUI(t *testing.T, s *ptySession) {
 func TestTUIStartsWithNoConfig(t *testing.T) {
 	home, cfgDir := ptyHome(t)
 	s := startTUIOnPTY(t, home)
-	s.waitFor("Not connected", 1)
+	s.waitFor("Connect a model to start", 1)
 	s.waitFor("Connect a model", 1)
 	quitTUI(t, s)
 	if _, err := os.Stat(config.PathIn(cfgDir)); !os.IsNotExist(err) {
@@ -139,7 +139,7 @@ models:
 `)
 	s := startTUIOnPTY(t, home)
 	s.waitFor("[1 Chat]", 1)
-	if s.waitForAny("Enter to send", "Can't connect") == "Enter to send" {
+	if s.waitForAny("Ask something...", "Can't connect") == "Ask something..." {
 		s.send("hi")
 		s.send(ptyEnter)
 		s.waitFor("codex login", 1)
@@ -187,7 +187,7 @@ func TestTUIRepairAndSend(t *testing.T) {
 
 	start := time.Now()
 	s := startTUIOnPTY(t, home)
-	s.waitFor("Not connected", 1)
+	s.waitFor("Connect a model to start", 1)
 	s.send(ptyEnter)
 	s.waitFor("Config > Connection", 1)
 	s.waitFor("LM Studio", 1)
@@ -211,7 +211,7 @@ func TestTUIRepairAndSend(t *testing.T) {
 	s.send(ptyEnter)
 	s.waitFor("Saved. Chat is ready.", 1)
 	s.send("1")
-	s.waitFor("Enter to send", 1)
+	s.waitFor("Ask something...", 1)
 	s.send("hi")
 	s.send(ptyEnter)
 	s.waitFor("answer-one", 1)
@@ -232,4 +232,31 @@ func TestTUIRepairAndSend(t *testing.T) {
 	if conn.Provider != "lmstudio" || conn.BaseURL != srv.URL+"/v1" || saved.Models.Primary.Model != "pty-local-model" {
 		t.Fatalf("saved connection = %+v, models = %+v", conn, saved.Models)
 	}
+}
+
+// Exercise raw CSI sequences through Bubble Tea, without a running Ollama server.
+func TestTUIArrowsOnPTY(t *testing.T) {
+	home, dir := ptyHome(t)
+	writePTYConfig(t, dir, `version: 2
+connections:
+  local:
+    provider: ollama
+models:
+  primary:
+    connection: local
+    model: lab:latest
+`)
+	s := startTUIOnPTY(t, home)
+	s.waitFor("Quick starts", 1)
+	s.send("\x1b[C")
+	s.waitFor("[2 Approvals]", 1)
+	s.send("\x1b[D")
+	s.waitFor("[1 Chat]", 2)
+	s.send(ptyDown + ptyDown)
+	s.waitFor("> Containers", 1)
+	s.send(ptyEnter)
+	s.waitFor("Inspect Docker containers", 1)
+	s.send("\x1b[D" + "x")
+	s.waitFor("changesx.", 1)
+	quitTUI(t, s)
 }

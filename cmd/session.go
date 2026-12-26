@@ -18,6 +18,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/connection"
 	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
@@ -55,7 +56,7 @@ type session struct {
 	sandbox        sandbox.Status
 	mode           config.SandboxMode
 	policy         sp.EffectivePolicy
-	model          string
+	model, workDir string
 	notices        []string
 	turns          sync.WaitGroup
 	auditLost      uint64
@@ -190,6 +191,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	if err != nil {
 		return nil, err
 	}
+	s.workDir = workDir
 	s.target = approval.Target{Host: host, Environment: env, Verified: s.targetVerified}
 	s.sandbox, s.mode = runner.Status(), cfg.EffectiveSandboxMode(o.unattended)
 	s.policy, s.model = policy, bindings.Primary.ID
@@ -302,11 +304,15 @@ func providerFactory(auth authority.Authority) func(context.Context, string, con
 				base = "https://openrouter.ai/api/v1"
 			}
 			return provider.NewOpenAI(provider.OpenAIConfig{Name: "openrouter", BaseURL: base, APIKey: key}), nil
-		case "lmstudio":
-			if base == "" {
-				base = "http://localhost:1234/v1"
+		case "lmstudio", "ollama":
+			if strings.TrimSpace(base) == "" {
+				local, ok := connection.ProviderByID(conn.Provider)
+				if !ok || local.DefaultBaseURL == "" {
+					return nil, fmt.Errorf("no local endpoint for %q", conn.Provider)
+				}
+				base = local.DefaultBaseURL
 			}
-			return provider.NewOpenAI(provider.OpenAIConfig{Name: "lmstudio", BaseURL: base, APIKey: key, AllowMissingDone: true}), nil
+			return provider.NewOpenAI(provider.OpenAIConfig{Name: conn.Provider, BaseURL: base, APIKey: key, AllowMissingDone: conn.Provider == "lmstudio"}), nil
 		case "anthropic":
 			return provider.NewAnthropic(provider.AnthropicConfig{BaseURL: base, APIKey: key}), nil
 		case config.ProviderCodex:
@@ -319,7 +325,7 @@ func providerFactory(auth authority.Authority) func(context.Context, string, con
 				return config.LoadCodexLogin(path)
 			}}), nil
 		default:
-			return nil, fmt.Errorf("connection %q: provider %q is not supported by \"cvkeharness run\"; use an anthropic, openai, openrouter, lmstudio or codex connection", id, conn.Provider)
+			return nil, fmt.Errorf("connection %q: provider %q is not supported by \"cvkeharness run\"; use an anthropic, openai, openrouter, lmstudio, ollama or codex connection", id, conn.Provider)
 		}
 	}
 }

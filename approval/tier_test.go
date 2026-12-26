@@ -173,23 +173,62 @@ func TestMinimumTier(t *testing.T) {
 			want: Tier2,
 		},
 		{
-			name: "unknown reversibility mutation forces Tier2",
+			name: "non-destructive unknown reversibility mutation on dev is Tier1",
 			card: EffectCard{
 				Action:        "shell",
 				Target:        Target{Host: "dev-1", Environment: "dev"},
 				Effects:       []securitypolicy.Effect{{Setting: securitypolicy.SettingFileOverwrite}},
 				Reversibility: ReversibilityUnknown,
 			},
+			want: Tier1,
+		},
+		{
+			name: "privilege escalation without reversibility forces Tier2",
+			card: EffectCard{
+				Action:  "shell",
+				Target:  Target{Host: "dev-1", Environment: "dev"},
+				Effects: []securitypolicy.Effect{{Setting: securitypolicy.SettingPrivilegeEscalation}},
+			},
 			want: Tier2,
 		},
 		{
-			name: "unconfined read with unknown reversibility is Tier2",
+			name: "credential access forces Tier2",
+			card: EffectCard{
+				Action:        "shell",
+				Target:        Target{Host: "dev-1", Environment: "dev"},
+				Effects:       []securitypolicy.Effect{{Setting: securitypolicy.SettingCredentialAccess}},
+				Reversibility: Reversible,
+			},
+			want: Tier2,
+		},
+		{
+			name: "scheduled change forces Tier2",
+			card: EffectCard{
+				Action:        "shell",
+				Target:        Target{Host: "dev-1", Environment: "dev"},
+				Effects:       []securitypolicy.Effect{{Setting: securitypolicy.SettingScheduledChanges}},
+				Reversibility: Reversible,
+			},
+			want: Tier2,
+		},
+		{
+			name: "unrecoverable critical system path mutation forces Tier2",
+			card: EffectCard{
+				Action:  "shell",
+				Target:  Target{Host: "dev-1", Environment: "dev"},
+				Changes: []Change{{Kind: ChangeFile, Subject: "/etc/hosts", Action: "overwrite"}},
+				Effects: []securitypolicy.Effect{{Setting: securitypolicy.SettingFileOverwrite, Target: "/etc/hosts"}},
+			},
+			want: Tier2,
+		},
+		{
+			name: "unconfined read with unknown reversibility is Tier1",
 			card: EffectCard{
 				Action:  "file_read",
 				Target:  Target{Host: "localhost", Environment: "dev"},
 				Effects: []securitypolicy.Effect{{Setting: securitypolicy.SettingReadCommands}},
 			},
-			want: Tier2,
+			want: Tier1,
 		},
 		{
 			name: "unconfined reversible read is Tier1, not Tier0",
@@ -250,7 +289,7 @@ func TestMinimumTier(t *testing.T) {
 				Target:   Target{Host: "web-01", Environment: "staging"},
 				Effects:  []securitypolicy.Effect{{Setting: securitypolicy.SettingRemoteRead}},
 			},
-			want: Tier2,
+			want: Tier1,
 		},
 		{
 			name: "confined read on PROD is Tier2",

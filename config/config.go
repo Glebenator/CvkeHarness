@@ -547,7 +547,7 @@ func (c *Config) checkReadyBinding(field string, binding ModelBinding) error {
 	return nil
 }
 
-func KeylessProvider(provider string) bool { return provider == "lmstudio" }
+func KeylessProvider(provider string) bool { return provider == "lmstudio" || provider == "ollama" }
 
 func (c *Config) EffectiveSandboxMode(unattended bool) SandboxMode {
 	if unattended {
@@ -736,7 +736,7 @@ func (c *Config) validateModelBinding(loc, field string, b ModelBinding, require
 
 func supportedProvider(kind string) bool {
 	switch kind {
-	case "openrouter", "openai", "lmstudio", "anthropic", ProviderCodex:
+	case "openrouter", "openai", "lmstudio", "ollama", "anthropic", ProviderCodex:
 		return true
 	default:
 		return false
@@ -746,7 +746,7 @@ func supportedProvider(kind string) bool {
 func validateConnection(loc, id string, conn Connection) error {
 	prefix := fmt.Sprintf("%s: connections.%s", loc, id)
 	if !supportedProvider(conn.Provider) {
-		return fmt.Errorf("%s.provider: unsupported provider %q (supported: openrouter, openai, lmstudio, anthropic, codex)", prefix, conn.Provider)
+		return fmt.Errorf("%s.provider: unsupported provider %q (supported: openrouter, openai, lmstudio, ollama, anthropic, codex)", prefix, conn.Provider)
 	}
 	if conn.Provider == ProviderCodex {
 		if !conn.APIKey.IsZero() {

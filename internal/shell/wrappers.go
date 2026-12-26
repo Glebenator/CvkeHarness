@@ -157,13 +157,17 @@ func (a *analyzer) wrapperEffects(key string, args []string, remote bool, depth 
 	if !ok {
 		return false
 	}
-	a.unknown(key + " wraps a command")
 	if key == "nice" && len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' &&
 		strings.Trim(strings.TrimLeft(args[0], "-+"), "0123456789") == "" {
 		args = args[1:]
 	}
 	opts, i, _ := scanOptions(g, args)
 	rest := args[i:]
+	if key == "command" && hasOption(opts, "v", "V") {
+		a.add(sp.SettingReadCommands, "command lookup", "")
+		return true
+	}
+	a.unknown(key + " wraps a command")
 	switch key {
 	case "env":
 		a.envEffects(opts, rest, remote, depth)

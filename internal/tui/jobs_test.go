@@ -122,16 +122,22 @@ func TestJobsEmptyStatesAndDaemonNotRunning(t *testing.T) {
 	s, _ := newJobsTestShell(clk, b, 100, 30)
 	frame := s.View()
 	for _, want := range []string{
-		"scheduler daemon is not running",
+		"Scheduler daemon is not running",
 		"cvkeharness daemon run",
 		"No scheduled jobs",
 		"cvkeharness jobs add",
-		"No blocked approvals",
-		"Recovery is not configured",
 	} {
 		if !strings.Contains(frame, want) {
-			t.Fatalf("empty Jobs view missing %q:\n%s", want, frame)
+			t.Fatalf("empty Scheduled Jobs view missing %q:\n%s", want, frame)
 		}
+	}
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
+	if f := s.View(); !strings.Contains(f, "No blocked approvals") {
+		t.Fatalf("empty Blocked Jobs view missing empty copy:\n%s", f)
+	}
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
+	if f := s.View(); !strings.Contains(f, "Recovery is off.") {
+		t.Fatalf("empty Recovery Jobs view missing empty copy:\n%s", f)
 	}
 }
 
@@ -139,18 +145,21 @@ func TestJobsHelpTextWrapsAt80Columns(t *testing.T) {
 	clk := newFakeClock()
 	b := &fakeJobsBackend{snap: tui.JobsSnapshot{DaemonRunning: false, RecoveryConfigured: false}}
 	s, _ := newJobsTestShell(clk, b, 80, 30)
-	frame := s.View()
-	if strings.Contains(frame, "…") {
-		t.Fatalf("Jobs view clipped text at 80 columns:\n%s", frame)
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
+	blockedFrame := s.View()
+	if strings.Contains(blockedFrame, "…") {
+		t.Fatalf("Jobs Blocked view clipped text at 80 columns:\n%s", blockedFrame)
 	}
-	joined := strings.Join(strings.Fields(frame), " ")
-	for _, want := range []string{
-		"When an unattended job needs confirmation, it appears here.",
-		"Add a recovery: section with authorized roots in config.yaml to enable it.",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("help text %q not shown in full:\n%s", want, frame)
-		}
+	if !strings.Contains(flat(blockedFrame), "When an unattended job needs confirmation, it shows up here.") {
+		t.Fatalf("Blocked help text not shown in full:\n%s", blockedFrame)
+	}
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
+	recFrame := s.View()
+	if strings.Contains(recFrame, "…") {
+		t.Fatalf("Jobs Recovery view clipped text at 80 columns:\n%s", recFrame)
+	}
+	if !strings.Contains(flat(recFrame), "Add a recovery: section with authorized roots to config.yaml to turn it on.") {
+		t.Fatalf("Recovery help text not shown in full:\n%s", recFrame)
 	}
 }
 
@@ -177,8 +186,8 @@ func TestJobsPauseResumeAndRunNowConfirmation(t *testing.T) {
 	}}
 	s, _ := newJobsTestShell(clk, b, 100, 30)
 	frame := s.View()
-	for _, want := range []string{"nightly-disk-check", "Every 15m", "in 15m", "abcdef012345 (current)", "Pins: current", "shell,file_read",
-		"/usr/bin/systemctl is-active --quiet nginx · expect exit 0 · timeout 5s", "probe healthy (exit 0) · 1m ago", "1/3 runs · 1200/50000 tokens"} {
+	for _, want := range []string{"nightly-disk-check", "Every 15m", "in 15m", "abcdef012345 · current", "shell, file_read",
+		"/usr/bin/systemctl is-active --quiet nginx · expect exit 0 · timeout 5s", "probe healthy (exit 0) · 1m ago", "1/3 runs · 1.2k/50k tokens"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("Jobs view missing %q:\n%s", want, frame)
 		}
@@ -229,11 +238,14 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 	if badge := s.Approvals().Badge(); badge != "1" {
 		t.Fatalf("Approvals badge = %q, want 1", badge)
 	}
-	if !strings.Contains(s.View(), "2 Approvals (1)") || !strings.Contains(s.View(), "prod-db-upgrade") {
-		t.Fatalf("expected badge and blocked item:\n%s", s.View())
+	if !strings.Contains(s.View(), "2 Approvals (1)") {
+		t.Fatalf("expected approval badge on tab bar:\n%s", s.View())
 	}
 
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
+	if !strings.Contains(s.View(), "prod-db-upgrade") {
+		t.Fatalf("expected blocked item on Blocked sub-tab:\n%s", s.View())
+	}
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 	if !s.HasModal() {
 		t.Fatal("expected Effect Card modal")
@@ -247,7 +259,7 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 		t.Fatalf("Tier 2 approved without exact salient target (calls=%d)", len(b.decideCalls))
 	}
 
-	sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlU})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyCtrlW})
 	sendRunes(s, salient)
 	reviewWholeCard(t, s)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
@@ -273,11 +285,11 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 			},
 		}}
 		s2, _ := newJobsTestShell(clk, b2, 100, 30)
-		frame := s2.View()
-		if !strings.Contains(frame, "[EXPIRED]") || !strings.Contains(frame, "[POLICY CHANGED]") {
-			t.Fatalf("expected EXPIRED and POLICY CHANGED badges:\n%s", frame)
-		}
 		sendKey(s2, tea.KeyMsg{Type: tea.KeyRight})
+		frame := s2.View()
+		if !strings.Contains(frame, "Expired") || !strings.Contains(frame, "Policy changed") {
+			t.Fatalf("expected Expired and Policy changed badges:\n%s", frame)
+		}
 		sendKey(s2, tea.KeyMsg{Type: tea.KeyEnter})
 		_ = s2.View()
 		clk.Advance(tui.DefaultInputGuard)
@@ -290,8 +302,8 @@ func TestJobsBlockedWorkTier2BadgeAndExpiredPolicyGuards(t *testing.T) {
 		sendKey(s2, tea.KeyMsg{Type: tea.KeyEnter})
 		_ = s2.View()
 		clk.Advance(tui.DefaultInputGuard)
-		if !strings.Contains(s2.View(), "CANNOT APPROVE") {
-			t.Fatalf("expected CANNOT APPROVE banner for policy-changed entry:\n%s", s2.View())
+		if !strings.Contains(s2.View(), "Can't approve:") {
+			t.Fatalf("expected Can't approve banner for policy-changed entry:\n%s", s2.View())
 		}
 		sendKey(s2, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 		if !s2.HasModal() {
@@ -449,18 +461,18 @@ func TestJobsRecoveryInspectAndApprovalGatedRecover(t *testing.T) {
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRight})
 
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
-	if !s.HasModal() {
-		t.Fatal("expected recovery inspect modal")
+	if !s.HasInline() || s.HasModal() {
+		t.Fatalf("expected inline recovery inspect view (inline=%v modal=%v)", s.HasInline(), s.HasModal())
 	}
 	inspectFrame := s.View()
 	for _, want := range []string{"/etc/nginx/conf.d/app.conf", "111122223333", "512 B", "aaaa55556666", "640 B"} {
 		if !strings.Contains(inspectFrame, want) {
-			t.Fatalf("inspect modal missing %q:\n%s", want, inspectFrame)
+			t.Fatalf("inspect view missing %q:\n%s", want, inspectFrame)
 		}
 	}
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEsc})
-	if s.HasModal() {
-		t.Fatal("inspect modal should close on Esc")
+	if s.HasInline() {
+		t.Fatal("inspect view should close on Esc")
 	}
 
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
@@ -468,7 +480,7 @@ func TestJobsRecoveryInspectAndApprovalGatedRecover(t *testing.T) {
 		t.Fatalf("R must open approval modal without running recover (hasModal=%v calls=%d)", s.HasModal(), b.recoverCalls)
 	}
 	modalFrame := s.View()
-	if !strings.Contains(modalFrame, "APPROVAL REQUIRED") && !strings.Contains(modalFrame, "HIGH-RISK") {
+	if !strings.Contains(modalFrame, "Approve once") && !strings.Contains(modalFrame, "High-risk") {
 		t.Fatalf("expected Effect Card modal on R:\n%s", modalFrame)
 	}
 	clk.Advance(tui.DefaultInputGuard)
@@ -645,7 +657,7 @@ func TestJobsStoreBackendReportsIdleDaemonPinsProbeAndDrift(t *testing.T) {
 	clk := newFakeClock()
 	s, _ := newJobsTestShell(clk, backend(strict, strictPol), 100, 30)
 	frame := s.View()
-	for _, want := range []string{"Scheduler daemon active", "[needs repin]", "Pins: needs repin (policy hash mismatch)", "/usr/bin/true · expect exit 0", "0/3 runs"} {
+	for _, want := range []string{"Scheduler daemon running", "Needs repin", "outdated, needs repin", "/usr/bin/true · expect exit 0", "0/3 runs"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("Jobs view missing %q:\n%s", want, frame)
 		}
@@ -772,7 +784,7 @@ func TestJobsPollsAfterConnectionSavedAttachesBackend(t *testing.T) {
 	_, cmd := s.Update(tui.ConnectionSavedMsg{Config: &config.Config{}})
 	driveCmd(s, cmd)
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
-	if frame := s.View(); !strings.Contains(frame, "3 lease(s)") {
+	if frame := s.View(); !strings.Contains(frame, "3 active leases") {
 		t.Fatalf("Jobs view never polled the attached backend:\n%s", frame)
 	}
 }

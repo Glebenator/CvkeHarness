@@ -67,7 +67,7 @@ func waitBrokerMsg(t *testing.T, broker *tui.Broker) tea.Msg {
 func sendRunes(s *tui.Shell, text string) {
 	for _, r := range text {
 		if r == ' ' {
-			s.Update(tea.KeyMsg{Type: tea.KeySpace})
+			s.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
 		} else {
 			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 		}
@@ -77,10 +77,11 @@ func sendRunes(s *tui.Shell, text string) {
 func reviewWholeCard(t *testing.T, s *tui.Shell) {
 	t.Helper()
 	for range 200 {
-		if !strings.Contains(s.View(), "to enable confirmation") {
+		v := s.View()
+		if !strings.Contains(v, "Read to the end to confirm") && !strings.Contains(v, "not shown yet") {
 			return
 		}
-		s.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+		s.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
 	}
 	t.Fatalf("card never reported fully reviewed:\n%s", s.View())
 }
@@ -255,7 +256,7 @@ func TestTier1ApproveRejectAndTypeAheadGuard(t *testing.T) {
 		}
 
 		frame := s.View()
-		if !strings.Contains(frame, "Approve once") || !strings.Contains(frame, "[web-01 · STAGING]") {
+		if !strings.Contains(frame, "Approval needed") || !strings.Contains(frame, "web-01 · Staging") {
 			t.Fatalf("expected Tier 1 modal with persistent status bar:\n%s", frame)
 		}
 
@@ -274,8 +275,8 @@ func TestTier1ApproveRejectAndTypeAheadGuard(t *testing.T) {
 		if res.err != nil || res.dec.Outcome != approval.Approved || res.dec.Tier != approval.Tier1 || res.dec.Channel != "tui" {
 			t.Fatalf("Decide = (%+v, %v), want Approved Tier1 tui", res.dec, res.err)
 		}
-		if !strings.Contains(s.View(), "approved once") {
-			t.Fatalf("expected inline 'approved once' outcome in chat:\n%s", s.View())
+		if !strings.Contains(s.View(), "Approved once:") {
+			t.Fatalf("expected inline 'Approved once:' outcome in chat:\n%s", s.View())
 		}
 	})
 
@@ -310,8 +311,8 @@ func TestTier1ApproveRejectAndTypeAheadGuard(t *testing.T) {
 			if dec.Outcome != approval.Rejected {
 				t.Fatalf("%s: Outcome = %q, want rejected", tc.name, dec.Outcome)
 			}
-			if !strings.Contains(s.View(), "rejected") {
-				t.Fatalf("expected inline 'rejected' outcome in chat:\n%s", s.View())
+			if !strings.Contains(s.View(), "Rejected:") {
+				t.Fatalf("expected inline 'Rejected:' outcome in chat:\n%s", s.View())
 			}
 		})
 	}
@@ -359,7 +360,7 @@ func TestTier2SalientTargetMatchingAndRefusal(t *testing.T) {
 		{"prefix", wantTarget[:len(wantTarget)-1], true},
 	}
 	for _, a := range attempts {
-		s.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+		s.Update(tea.KeyMsg{Type: tea.KeyCtrlW})
 		sendRunes(s, a.text)
 		if a.enter {
 			s.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -373,15 +374,15 @@ func TestTier2SalientTargetMatchingAndRefusal(t *testing.T) {
 		default:
 		}
 		frame := s.View()
-		if !strings.Contains(frame, "[does not match yet]") {
-			t.Fatalf("%s: expected '[does not match yet]' feedback:\n%s", a.label, frame)
+		if strings.Contains(frame, "ok: matches") {
+			t.Fatalf("%s: should not show match feedback:\n%s", a.label, frame)
 		}
 	}
 
-	s.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	s.Update(tea.KeyMsg{Type: tea.KeyCtrlW})
 	sendRunes(s, wantTarget)
-	if frame := s.View(); !strings.Contains(frame, "[matches]") {
-		t.Fatalf("exact target did not show [matches]:\n%s", frame)
+	if frame := s.View(); !strings.Contains(frame, "ok: matches") {
+		t.Fatalf("exact target did not show ok: matches:\n%s", frame)
 	}
 	reviewWholeCard(t, s)
 	s.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -420,8 +421,8 @@ func TestTier2NoAcceptableTargetCannotApprove(t *testing.T) {
 
 	s.Update(waitBrokerMsg(t, broker))
 	frame := s.View()
-	if !strings.Contains(frame, "Approval disabled") {
-		t.Fatalf("expected Approval disabled message:\n%s", frame)
+	if !strings.Contains(frame, "Approval is off:") {
+		t.Fatalf("expected Approval is off message:\n%s", frame)
 	}
 	clk.Advance(tui.DefaultInputGuard)
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
@@ -455,16 +456,16 @@ func TestExpiryWhileOpenCannotApprove(t *testing.T) {
 	clk.Advance(6 * time.Second)
 
 	expiredFrame := s.View()
-	if !strings.Contains(expiredFrame, "EXPIRED") {
-		t.Fatalf("expected EXPIRED indicator on open modal:\n%s", expiredFrame)
+	if !strings.Contains(expiredFrame, "Expired") {
+		t.Fatalf("expected Expired indicator on open modal:\n%s", expiredFrame)
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	dec := <-resCh
 	if dec.Outcome != approval.Rejected || !strings.Contains(dec.Note, "expired") {
 		t.Fatalf("expired Decide = %+v, want Rejected (expired)", dec)
 	}
-	if !strings.Contains(s.View(), "expired") {
-		t.Fatalf("expected inline 'expired' outcome in chat:\n%s", s.View())
+	if !strings.Contains(s.View(), "Expired:") {
+		t.Fatalf("expected inline 'Expired:' outcome in chat:\n%s", s.View())
 	}
 }
 
@@ -988,7 +989,7 @@ func TestEndToEndAgentApprovalApprovedAndRejected(t *testing.T) {
 			if !strings.Contains(modalFrame, "restart_nginx") {
 				t.Fatalf("modal missing action:\n%s", modalFrame)
 			}
-			if chatFrame := s.Chat().View(100, 24); !strings.Contains(chatFrame, "▲ Approval (restart_nginx): waiting for approval") {
+			if chatFrame := s.Chat().View(100, 24); !strings.Contains(chatFrame, "Waiting for approval: restart_nginx") {
 				t.Fatalf("chat missing inline waiting line:\n%s", chatFrame)
 			}
 			clk.Advance(tui.DefaultInputGuard)
@@ -1007,14 +1008,14 @@ func TestEndToEndAgentApprovalApprovedAndRejected(t *testing.T) {
 				if tool.runs.Load() != 1 || auth.minted.Load() != 1 || auth.consumed.Load() != 1 {
 					t.Fatalf("approved turn: runs=%d minted=%d consumed=%d, want 1/1/1", tool.runs.Load(), auth.minted.Load(), auth.consumed.Load())
 				}
-				if !strings.Contains(frame, "approved once") || !strings.Contains(frame, finalReply) {
+				if !strings.Contains(frame, "Approved once:") || !strings.Contains(frame, finalReply) {
 					t.Fatalf("approved frame missing outcome/reply:\n%s", frame)
 				}
 			} else {
 				if tool.runs.Load() != 0 || auth.minted.Load() != 0 || auth.consumed.Load() != 0 {
 					t.Fatalf("rejected turn: runs=%d minted=%d consumed=%d, want 0/0/0", tool.runs.Load(), auth.minted.Load(), auth.consumed.Load())
 				}
-				if !strings.Contains(frame, "rejected") || !strings.Contains(frame, finalReply) {
+				if !strings.Contains(frame, "Rejected:") || !strings.Contains(frame, finalReply) {
 					t.Fatalf("rejected frame missing outcome/reply:\n%s", frame)
 				}
 			}

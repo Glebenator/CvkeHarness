@@ -101,6 +101,7 @@ func TestRunRedirects(t *testing.T) {
 		{"none", nil, false, "out", "err"},
 		{"2>&1", [][]Redirect{{StderrToStdout}}, false, "outerr", ""},
 		{">/dev/null", [][]Redirect{{StdoutToNull}}, false, "", "err"},
+		{"2>/dev/null", [][]Redirect{{StderrToNull}}, false, "out", ""},
 		{">/dev/null 2>&1", [][]Redirect{{StdoutToNull, StderrToStdout}}, false, "", ""},
 		{"2>&1 >/dev/null", [][]Redirect{{StderrToStdout, StdoutToNull}}, false, "err", ""},
 		{"2>&1 | cat", [][]Redirect{{StderrToStdout}}, true, "outerr", ""},

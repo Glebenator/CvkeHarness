@@ -172,7 +172,8 @@ func TestShellToolReviewAndAuthorityHandoff(t *testing.T) {
 		t.Fatalf("auto read: %+v %v", out, err)
 	}
 	review, err := f.tool.Preflight(compound)
-	if err != nil || !review.NeedsApproval || review.Card.Confined || review.Card.Tier != approval.Tier2 ||
+	if err != nil || !review.NeedsApproval || review.Card.Confined || review.Card.Tier != approval.Tier1 ||
+		review.Card.Reversibility != approval.Reversible ||
 		!strings.Contains(review.Card.Summary, "via ") || review.Interpreter == "" {
 		t.Fatalf("compound card: %+v %v", review, err)
 	}
@@ -501,21 +502,68 @@ func TestShellToolWrappedLauncherRefusal(t *testing.T) {
 
 func TestShellToolOperationSubjects(t *testing.T) {
 	f := newShellFixture(t, config.SandboxPreferred, false, nil)
-	for _, tc := range []struct{ command, subject, salient string }{
-		{"systemctl restart nginx", "nginx", "nginx"},
-		{"brew upgrade jq", "jq", "localhost"},
-		{"apt-get install -y curl", "curl", "curl"},
-		{"docker restart web", "web", "web"},
-		{"docker rm web", "web", "web"},
-		{"docker compose up -d api", "api", "api"},
-		{"kubectl rollout restart deployment/web", "deployment/web", "deployment/web"},
+	for _, tc := range []struct {
+		command, subject, salient string
+		tier                      approval.Tier
+	}{
+		{"systemctl restart nginx", "nginx", "nginx", approval.Tier1},
+		{"brew upgrade jq", "jq", "localhost", approval.Tier1},
+		{"apt-get install -y curl", "curl", "curl", approval.Tier1},
+		{"docker restart web", "web", "web", approval.Tier1},
+		{"docker rm web", "web", "web", approval.Tier2},
+		{"docker compose up -d api", "api", "api", approval.Tier1},
+		{"kubectl rollout restart deployment/web", "deployment/web", "deployment/web", approval.Tier1},
 	} {
 		args, _ := json.Marshal(map[string]string{"command": tc.command})
 		review, _ := f.tool.Preflight(args)
 		card := review.Card
 		if len(card.Changes) == 0 || card.Changes[0].Subject != tc.subject || card.SalientTarget != tc.salient ||
-			card.Tier != approval.Tier2 || approval.SalientTarget(card) != tc.salient {
-			t.Errorf("%q: %+v", tc.command, card)
+			card.Tier != tc.tier || approval.SalientTarget(card) != tc.salient {
+			t.Errorf("%q: %+v (want tier %v)", tc.command, card, tc.tier)
+		}
+	}
+}
+
+func TestShellToolReadOnlyUnconfinedCommandsAreTier1(t *testing.T) {
+	f := newShellFixture(t, config.SandboxRequired, true, nil)
+	readOnlyCmds := []string{
+		"if command -v docker >/dev/null 2>&1; then docker --version; docker ps -a; else printf 'docker CLI not found\\n'; fi",
+		"docker --version",
+		"docker ps -a",
+		"docker compose ps",
+		"systemctl status nginx",
+		"journalctl -n 20",
+		"brew list",
+		"kubectl get pods",
+		"git status",
+	}
+	for _, command := range readOnlyCmds {
+		args, _ := json.Marshal(map[string]string{"command": command})
+		review, err := f.tool.Preflight(args)
+		if err != nil {
+			t.Fatalf("%q: preflight error: %v", command, err)
+		}
+		card := review.Card
+		if !review.NeedsApproval || card.Tier != approval.Tier1 || card.Reversibility != approval.Reversible || len(card.Changes) != 0 {
+			t.Errorf("%q: got tier=%v rev=%q changes=%v, want Tier1 Reversible with no changes", command, card.Tier, card.Reversibility, card.Changes)
+		}
+	}
+	highRiskCmds := []string{
+		"rm notes.txt",
+		"docker rm web",
+		"docker system prune -f",
+		"chmod 600 notes.txt",
+		"crontab -l",
+		"printf hi > /etc/hosts",
+	}
+	for _, command := range highRiskCmds {
+		args, _ := json.Marshal(map[string]string{"command": command})
+		review, err := f.tool.Preflight(args)
+		if err != nil {
+			t.Fatalf("%q: preflight error: %v", command, err)
+		}
+		if review.Card.Tier != approval.Tier2 {
+			t.Errorf("%q: got tier=%v, want Tier2 (effects=%+v changes=%+v)", command, review.Card.Tier, review.Card.Effects, review.Card.Changes)
 		}
 	}
 }

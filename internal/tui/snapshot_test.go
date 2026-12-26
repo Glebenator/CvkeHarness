@@ -367,7 +367,7 @@ func TestResizeSequenceNeverOverflowsWidth(t *testing.T) {
 		},
 		{
 			name: "chat_not_connected",
-			want: "Not connected",
+			want: "Connect a model to start",
 			build: func(t *testing.T, th tui.Theme) *tui.Shell {
 				st := defaultStatus()
 				st.Model = ""
@@ -561,7 +561,7 @@ func TestToolRowKeepsStatusWhenClipped(t *testing.T) {
 	frame := s.View()
 	for _, line := range strings.Split(frame, "\n") {
 		if strings.Contains(line, "shell") {
-			if !strings.Contains(line, "▸ [+] ✗ refused · shell") {
+			if !strings.Contains(line, "▸ ✗") || !strings.Contains(line, "· refused") {
 				t.Fatalf("tool row hides its status: %q", line)
 			}
 			return

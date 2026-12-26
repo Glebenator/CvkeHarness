@@ -54,11 +54,12 @@ func TestSubsetAcrossProfiles(t *testing.T) {
 		"ls -la", "cat './a b' | wc -l", "grep -in -e needle -- ./file", "ps aux",
 		"uname --kernel-release", "date -u '+%F'", "find . -name '*.go' -print",
 		"printf '%s' \"a'b\"", "head -n 5 ~/file", "cat ./*.none", "ls >/dev/null 2>&1",
+		"ls 2>/dev/null", "which ls",
 		"ls |\n wc -l", "printf '%s' 'a\nb'",
 	}
 	escalated := []string{
 		"ls && pwd", "ls || pwd", "ls; pwd", "ls;", "ls\npwd", "cd /tmp && ls",
-		"ls > out", "ls >> out", "ls >&out", "ls 2>/dev/null", "cat < in", "cat <<EOF\na\nEOF", "cat <<< input",
+		"ls > out", "ls >> out", "ls >&out", "cat < in", "cat <<EOF\na\nEOF", "cat <<< input",
 		"(ls)", "echo $(ls)", "echo `ls`", "cat <(ls)", "cat >(ls)", "cat \"$HOME/file\"",
 		"cat $1", "cat ${HOME}", "printf '%s' $((1 + 2))", "cat ${1:-out}", "cat a{b,c}",
 		"cat a{1..3}", "ls # comment", "# comment\nls", "ls &", "FOO=bar ls", "FOO=bar",
@@ -400,7 +401,7 @@ func TestOperationEffectTargets(t *testing.T) {
 		{"launchctl kickstart -k gui/501/com.example.agent", sp.SettingServiceChanges, []string{"gui/501/com.example.agent"}},
 		{"launchctl bootstrap gui/501 /tmp/com.example.plist", sp.SettingServiceChanges, []string{"/tmp/com.example.plist"}},
 		{"service nginx restart", sp.SettingServiceChanges, []string{"nginx"}},
-		{"service --status-all", sp.SettingServiceChanges, []string{""}},
+		{"service nginx reload", sp.SettingServiceChanges, []string{"nginx"}},
 		{"apt-get install -y curl", sp.SettingPackageChanges, []string{"curl"}},
 		{"apt update", sp.SettingPackageChanges, []string{""}},
 		{"dnf --releasever 41 upgrade ripgrep jq", sp.SettingPackageChanges, []string{"ripgrep", "jq"}},
@@ -484,6 +485,74 @@ func TestNetworkCommandsNameTheirDestination(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.hosts) {
 			t.Errorf("%q: network targets %q, want %q", tc.command, got, tc.hosts)
+		}
+	}
+}
+
+func TestReadOnlyCLISubcommands(t *testing.T) {
+	opts := assessmentOptions(t)
+	p := policyFor(t, sp.ProfileReasonable)
+	readOnly := []string{
+		"command -v docker",
+		"command -V git",
+		"if command -v docker >/dev/null 2>&1; then docker --version; docker ps -a; else printf 'docker CLI not found\\n'; fi",
+		"docker --version",
+		"docker ps -a",
+		"docker images",
+		"docker container ls",
+		"docker logs web",
+		"docker compose ps",
+		"podman ps",
+		"systemctl status nginx",
+		"systemctl list-units",
+		"journalctl -n 20",
+		"service nginx status",
+		"service --status-all",
+		"launchctl list",
+		"brew list",
+		"brew --version",
+		"apt list --installed",
+		"pip list",
+		"npm list",
+		"cargo tree",
+		"kubectl get pods",
+		"kubectl describe pod web",
+		"kubectl logs web",
+		"kubectl version --client",
+		"git status",
+		"git diff",
+	}
+	for _, command := range readOnly {
+		a := AssessShellCommand(command, p, opts)
+		if !a.ReadOnly() {
+			t.Errorf("%q: ReadOnly() = false, effects = %+v", command, a.Effects)
+		}
+		for _, e := range a.Effects {
+			switch e.Setting {
+			case sp.SettingContainerChanges, sp.SettingServiceChanges, sp.SettingPackageChanges, sp.SettingCloudChanges, sp.SettingFileDelete:
+				t.Errorf("%q: unexpectedly emitted mutating effect %+v", command, e)
+			}
+		}
+	}
+	mutating := []string{
+		"command rm -f foo",
+		"docker run alpine",
+		"docker rm web",
+		"docker system prune -f",
+		"docker exec web sh",
+		"systemctl restart nginx",
+		"journalctl --vacuum-time=1d",
+		"brew upgrade jq",
+		"apt update",
+		"npm version patch",
+		"kubectl delete pod web",
+		"kubectl apply -f app.yaml",
+		"git commit -m msg",
+	}
+	for _, command := range mutating {
+		a := AssessShellCommand(command, p, opts)
+		if a.ReadOnly() {
+			t.Errorf("%q: ReadOnly() = true for mutating command, effects = %+v", command, a.Effects)
 		}
 	}
 }

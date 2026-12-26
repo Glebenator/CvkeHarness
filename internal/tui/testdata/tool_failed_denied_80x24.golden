@@ -1,13 +1,11 @@
-[web-01 · STAGING] [SBX: SEATBELT] [TAINT: CLEAN] [reasonable] ok: Working
-[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                         claude-sonnet
- You
-   Inspect service and clean root
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  [1 Chat]  2 Approvals  3 Jobs  4 Config                         claude-sonnet 
+--========----------------------------------------------------------------------
+  You
+    Inspect service and clean root
 
- ▸ [+] ✗ failed · shell (confined): systemctl status nginx · exit status 1 · 3…
-   [+] ✗ denied by policy · shell (UNCONFINED): rm -rf /etc/nginx · filesystem…
-
-
-
+  ▸ ✗  shell  systemctl status ng… · failed: exit status 1  confined · 3 lines
+  ▸ ✗  shell  rm -rf /etc/nginx · denied by policy                  unconfined
 
 
 
@@ -17,8 +15,10 @@
 
 
 
-┌──────────────────────────────────────────────────────────────────────────────┐
-│› Ask something… (Enter to send, Ctrl+J for newline)                          │
-│                                                                              │
-└──────────────────────────────────────────────────────────────────────────────┘
-Enter send · Ctrl+J newline · PgUp/Dn scroll · Ctrl+P/N tools · Ctrl+E expand
+
+
+
+ +----------------------------------------------------------------------------+
+ | › Ask something... (/ for commands)                                        |
+ +----------------------------------------------------------------------------+
+ ↑↓ History | ←→ Tabs | Esc Browse | / Commands | ? Help

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/glebenator/cvkeharness/internal/httputil"
 	"github.com/glebenator/cvkeharness/internal/secrets"
 )
 
@@ -44,6 +46,25 @@ func mustProvider(t *testing.T, id string) Provider {
 		t.Fatalf("ProviderByID(%q) not found", id)
 	}
 	return p
+}
+
+type ollamaTransport struct{ t *testing.T }
+
+func (r ollamaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet || req.URL.String() != "http://localhost:11434/v1/models" || req.Header.Get("Authorization") != "" {
+		r.t.Errorf("unexpected Ollama request to %s or authorization leaked", req.URL)
+	}
+	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"lab:latest"}]}`))}, nil
+}
+
+func TestOllamaModelList(t *testing.T) {
+	old := checkClient
+	t.Cleanup(func() { checkClient = old })
+	checkClient = httputil.New(httputil.Options{Transport: ollamaTransport{t}})
+	got := Check(context.Background(), mustProvider(t, "ollama"), "", "unused")
+	if got.State != KeyWorks || !slices.Equal(got.Models, []string{"lab:latest"}) {
+		t.Fatalf("Ollama models = %+v", got)
+	}
 }
 
 func TestCheckOpenAIWorks(t *testing.T) {

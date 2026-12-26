@@ -1,15 +1,13 @@
-[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable] ok: Working
-[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
- You
-   Check files in /etc/nginx
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  [1 Chat]  2 Approvals  3 Jobs  4 Config                                             claude-sonnet 
+--========------------------------------------------------------------------------------------------
+  You
+    Check files in /etc/nginx
 
- ▸ [+] ✓ · shell (confined): ls -la /etc/nginx · 42 lines
+  ▸ ✓  shell  ls -la /etc/nginx                                                confined · 42 lines
 
- Assistant
-   Found 42 entries in /etc/nginx.
-
-
-
+  Assistant
+    Found 42 entries in /etc/nginx.
 
 
 
@@ -23,8 +21,10 @@
 
 
 
-┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
-│› Ask something… (Enter to send, Ctrl+J for newline)                                              │
-│                                                                                                  │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
-Enter send · Ctrl+J newline · PgUp/Dn scroll · Ctrl+P/N tools · Ctrl+E expand · F1 help
+
+
+
+ +------------------------------------------------------------------------------------------------+
+ | › Ask something... (/ for commands)                                                            |
+ +------------------------------------------------------------------------------------------------+
+ ↑↓ History | ←→ Tabs | Esc Browse | / Commands | ? Help

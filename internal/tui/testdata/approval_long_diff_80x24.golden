@@ -1,24 +1,24 @@
-[web-01 · STAGING] [SBX: SEATBELT] [TAINT: CLEAN] [reasonable] ok: Working
-[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                         claude-sonnet
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ APPROVAL REQUIRED — Approve once (Tier 1)                           15m left │
-│ Target: web-01 · staging (VERIFIED)                                          │
-│ Reversibility: Recoverable (snapshotted / journaled for rollback)            │
-│ ─────────────────────── lines 1-12/71 · ↑↓/PgUp/PgDn ─────────────────────── │
-│ Action: file_write — Update nginx upstream headers                           │
-│ Reason: filesystem.write requires approval                                   │
-│ Changes:                                                                     │
-│   1. [file] modify /etc/nginx/conf.d/app.conf                                │
-│      30 old headers → 30 new headers                                         │
-│      diff:                                                                   │
-│      │ --- a/etc/nginx/conf.d/app.conf                                       │
-│      │ +++ b/etc/nginx/conf.d/app.conf                                       │
-│      │ @@ -1,30 +1,30 @@                                                     │
-│      │ -    proxy_set_header X-Old-01 old-01;                                │
-│      │ +    proxy_set_header X-New-01 new-01;                                │
-│      │ -    proxy_set_header X-Old-02 old-02;                                │
-│ ──────────────────────────────────────────────────────────────────────────── │
-│ Action: file_write — Update nginx upstream headers                           │
-│ Press [a] to approve once · any other key rejects · Esc cancels turn         │
-└──────────────────────────────────────────────────────────────────────────────┘
-a approve once · r/n reject · Esc cancel turn · ↑↓/PgUp/Dn scroll
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  [1 Chat]  2 Approvals  3 Jobs  4 Config                         claude-sonnet 
+--========----------------------------------------------------------------------
+ +----------------------------------------------------------------------------+
+ | Approval needed · approve once                                    15m left |
+ | Target         web-01 · Staging (verified)                                 |
+ | Reversibility  Recoverable (snapshotted / journaled for rollback)          |
+ | --------------------- lines 1-12/73 · ↑↓ / Ctrl+U·D ---------------------- |
+ | Action         file_write · Update nginx upstream headers                  |
+ | Reason         filesystem.write requires approval                          |
+ |                                                                            |
+ | Changes                                                                    |
+ |   1. modify file /etc/nginx/conf.d/app.conf                                |
+ |      30 old headers → 30 new headers                                       |
+ |      --- a/etc/nginx/conf.d/app.conf                                       |
+ |      +++ b/etc/nginx/conf.d/app.conf                                       |
+ |      @@ -1,30 +1,30 @@                                                     |
+ |      -    proxy_set_header X-Old-01 old-01;                                |
+ |      +    proxy_set_header X-New-01 new-01;                                |
+ |      -    proxy_set_header X-Old-02 old-02;                                |
+ | -------------------------------------------------------------------------- |
+ | a approves once · r / n rejects · Esc cancels the turn                     |
+ +----------------------------------------------------------------------------+
+ a Approve once | r Reject | Esc Cancel turn | ↑↓ Scroll | Ctrl+E Effects

@@ -104,7 +104,7 @@ func Check(ctx context.Context, p Provider, baseURL, key string) CheckResult {
 		rawBase = cmp.Or(strings.TrimSpace(baseURL), checkEndpoints["openai"])
 	case "anthropic", "openrouter":
 		rawBase = checkEndpoints[p.ID]
-	case "lmstudio":
+	case "lmstudio", "ollama":
 		rawBase = cmp.Or(strings.TrimSpace(baseURL), p.DefaultBaseURL)
 	default:
 		return CheckResult{State: SavedNotChecked, Detail: c.detail("no key check for this provider")}

@@ -39,7 +39,7 @@ func TestTabSwitchingAndInputCapture(t *testing.T) {
 	if s.ActiveView() != tui.ViewApprovals {
 		t.Fatalf("after '2': view = %s, want approvals", s.ActiveView())
 	}
-	if !strings.Contains(s.View(), "No approvals pending.") {
+	if !strings.Contains(s.View(), "No approvals pending") {
 		t.Fatalf("expected empty approvals text on Approvals tab:\n%s", s.View())
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyTab})
@@ -81,37 +81,39 @@ func TestTabSwitchingAndInputCapture(t *testing.T) {
 	}
 }
 
-func TestHelpModalAndCustomModalLayer(t *testing.T) {
+func TestHelpInlineViewAndCustomModalLayer(t *testing.T) {
 	th := plainTheme()
-	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 90, Height: 26})
+	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 90, Height: 42})
 
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
-	if !s.HasModal() {
-		t.Fatal("expected help modal open after '?'")
+	if !s.HasInline() || s.HasModal() {
+		t.Fatalf("expected inline help view open after '?' (inline=%v modal=%v)", s.HasInline(), s.HasModal())
 	}
 	frame := s.View()
-	if !strings.Contains(frame, "Keyboard shortcuts") {
-		t.Fatalf("help modal content missing:\n%s", frame)
+	if !strings.Contains(frame, "Keyboard shortcuts") || !strings.Contains(frame, "Navigation") || !strings.Contains(frame, "Jobs & Config") {
+		t.Fatalf("help view content missing:\n%s", frame)
 	}
-	if strings.Contains(frame, "↑↓ scroll") {
-		t.Fatalf("non-overflowing help modal should not show scroll cue:\n%s", frame)
+	for _, banned := range []string{"PgUp", "PgDn", "Home", "End", "F1", "Alt+1"} {
+		if strings.Contains(frame, banned) {
+			t.Fatalf("help view advertised non-MacBook shortcut %q:\n%s", banned, frame)
+		}
 	}
-	if !strings.Contains(frame, "[web-01 · STAGING]") || !strings.Contains(frame, "[SANDBOX: SEATBELT]") {
-		t.Fatalf("top status bar missing while modal open:\n%s", frame)
+	if !strings.Contains(frame, "web-01 · Staging") || !strings.Contains(frame, "Sandbox: on") {
+		t.Fatalf("top status bar missing while inline help open:\n%s", frame)
 	}
 	s.Update(tui.AgentEventsMsg{Events: []agent.Event{{
 		Kind: agent.EventToolFinished,
 		Tool: &agent.ToolEvent{CallID: "c1", Name: "web_fetch", Status: agent.ToolOK, Lines: 5, Taint: "web_fetch:example.com"},
 	}}})
 	if len(s.Status().Taint) != 1 || s.Status().Taint[0].Label != "web_fetch:example.com" {
-		t.Fatalf("expected taint updated while modal open; got %+v", s.Status().Taint)
+		t.Fatalf("expected taint updated while inline view open; got %+v", s.Status().Taint)
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if s.HasModal() {
-		t.Fatal("expected help modal closed after Esc")
+	if s.HasInline() {
+		t.Fatal("expected inline help closed after Esc")
 	}
 
-	s.Update(tui.OpenModalMsg{Modal: tui.NewHelpModal(th)})
+	s.Update(tui.OpenModalMsg{Modal: tui.NewConfirmModal("Confirm test?", []string{"Body"}, "Confirm", th, nil)})
 	if !s.HasModal() {
 		t.Fatal("OpenModalMsg did not open modal")
 	}
@@ -121,24 +123,26 @@ func TestHelpModalAndCustomModalLayer(t *testing.T) {
 	}
 }
 
-func TestHelpModalAt40ColumnsDoesNotClipDescriptions(t *testing.T) {
+func TestHelpViewAt40ColumnsDoesNotClipDescriptions(t *testing.T) {
 	for name, th := range map[string]tui.Theme{"plain": plainTheme(), "color": colorTheme(true)} {
 		t.Run(name, func(t *testing.T) {
-			frame := tui.NewHelpModal(th).View(40, 40)
-			assertFrameBounds(t, frame, 40, 40)
+			frame := tui.NewHelpView(th).View(40, 100)
+			assertFrameBounds(t, frame, 40, 100)
 			plain := ansi.Strip(frame)
 			if strings.Contains(plain, "…") {
-				t.Fatalf("HelpModal clipped text at 40 columns:\n%s", plain)
+				t.Fatalf("HelpView clipped text at 40 columns:\n%s", plain)
 			}
-			collapsed := flat(strings.ReplaceAll(plain, "│", " "))
+			collapsed := flat(plain)
 			for _, want := range []string{
-				"c / /connect",
-				"Connect a model (/connect in Chat)",
-				"r / v / p",
-				"Config: refresh, check helpers, profile",
+				"Navigation",
+				"Chat",
+				"Approvals & Effect Cards",
+				"Jobs & Config",
+				"Open Config › Connection from Approvals, Jobs, or Config",
+				"Config: change security profile inline",
 			} {
 				if !strings.Contains(collapsed, want) {
-					t.Fatalf("HelpModal at 40 columns missing %q:\n%s", want, plain)
+					t.Fatalf("HelpView at 40 columns missing %q:\n%s", want, plain)
 				}
 			}
 		})
@@ -149,101 +153,63 @@ func firstHelpBodyLine(t *testing.T, frame string) string {
 	t.Helper()
 	lines := strings.Split(ansi.Strip(frame), "\n")
 	for i, line := range lines {
-		if strings.Contains(line, "Keyboard shortcuts") {
-			for j := i + 1; j < len(lines); j++ {
-				inner := strings.TrimRight(lines[j], " ")
-				inner = strings.TrimPrefix(inner, "│")
-				inner = strings.TrimSuffix(inner, "│")
-				inner = strings.TrimPrefix(inner, "  ")
-				if strings.TrimSpace(inner) == "" {
-					continue
-				}
-				return inner
-			}
+		if strings.Contains(line, "Keyboard shortcuts") && i+2 < len(lines) {
+			return strings.TrimSpace(lines[i+2])
 		}
 	}
-	t.Fatalf("could not find Help modal body in frame:\n%s", ansi.Strip(frame))
+	t.Fatalf("could not find Help body in frame:\n%s", ansi.Strip(frame))
 	return ""
 }
 
-func isHelpEntryStart(line string) bool {
-	if strings.HasPrefix(line, " ") {
-		return false
-	}
-	keys := []string{
-		"Enter",
-		"Ctrl+J / Alt+Enter",
-		"Esc / Ctrl+C",
-		"Tab / Shift+Tab",
-		"1–4 / Alt+1–4",
-		"←/→ or s",
-		"p / x / i / R",
-		"c / /connect",
-		"r / v / p",
-		"PgUp / PgDn",
-		"End / Ctrl+G",
-		"[ / ] or Ctrl+P/N",
-		"e / Ctrl+E",
-		"/clear · /exit",
-		"F1 or ?",
-	}
-	for _, k := range keys {
-		if strings.HasPrefix(line, k) {
-			return true
-		}
-	}
-	return false
-}
-
-func TestHelpModalScrollingAt40x18(t *testing.T) {
+func TestHelpViewScrollingAt40x18(t *testing.T) {
 	for name, th := range map[string]tui.Theme{"plain": plainTheme(), "color": colorTheme(true)} {
 		t.Run(name, func(t *testing.T) {
 			s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 40, Height: 18})
 			defer s.Close()
 
 			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
-			if !s.HasModal() {
-				t.Fatal("expected help modal open after '?'")
+			if !s.HasInline() {
+				t.Fatal("expected inline help view open after '?'")
 			}
 
 			frame := s.View()
 			assertFrameBounds(t, frame, 40, 18)
 			plain := ansi.Strip(frame)
-			if !strings.Contains(plain, "↑↓ scroll") {
-				t.Fatalf("overflowing Help modal missing scroll cue at 40x18:\n%s", plain)
+			if !strings.Contains(plain, "↑↓ Scroll") {
+				t.Fatalf("Help view missing scroll hint at 40x18:\n%s", plain)
 			}
 			topLine := firstHelpBodyLine(t, frame)
-			if !strings.HasPrefix(topLine, "Enter") {
-				t.Fatalf("initial first body line = %q, want Enter entry\n%s", topLine, plain)
+			if topLine != "Navigation" {
+				t.Fatalf("initial first body line = %q, want Navigation\n%s", topLine, plain)
 			}
 
 			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 			frame = s.View()
 			assertFrameBounds(t, frame, 40, 18)
 			afterJ := firstHelpBodyLine(t, frame)
-			if !isHelpEntryStart(afterJ) || afterJ == topLine {
-				t.Fatalf("after j, first body line = %q (want next entry start)\n%s", afterJ, ansi.Strip(frame))
+			if afterJ == topLine {
+				t.Fatalf("after j, first body line did not advance: %q\n%s", afterJ, ansi.Strip(frame))
 			}
 
-			s.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+			s.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
 			frame = s.View()
 			assertFrameBounds(t, frame, 40, 18)
-			afterPgDn := firstHelpBodyLine(t, frame)
-			if !isHelpEntryStart(afterPgDn) || afterPgDn == afterJ {
-				t.Fatalf("after PgDn, first body line = %q (want an entry start, not a continuation line)\n%s", afterPgDn, ansi.Strip(frame))
+			afterCtrlD := firstHelpBodyLine(t, frame)
+			if afterCtrlD == afterJ {
+				t.Fatalf("after Ctrl+D, first body line did not advance: %q\n%s", afterCtrlD, ansi.Strip(frame))
 			}
 
-			s.Update(tea.KeyMsg{Type: tea.KeyHome})
+			s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
 			frame = s.View()
 			assertFrameBounds(t, frame, 40, 18)
-			afterHome := firstHelpBodyLine(t, frame)
-			if !strings.HasPrefix(afterHome, "Enter") {
-				t.Fatalf("after Home, first body line = %q, want Enter entry\n%s", afterHome, ansi.Strip(frame))
+			afterTop := firstHelpBodyLine(t, frame)
+			if afterTop != "Navigation" {
+				t.Fatalf("after g, first body line = %q, want Navigation\n%s", afterTop, ansi.Strip(frame))
 			}
 
 			s.Update(tea.KeyMsg{Type: tea.KeyEsc})
-			if s.HasModal() {
-				t.Fatal("expected Esc to close Help modal")
+			if s.HasInline() {
+				t.Fatal("expected Esc to close inline Help view")
 			}
 		})
 	}
@@ -253,9 +219,10 @@ func TestQuitAndClearCommands(t *testing.T) {
 	th := plainTheme()
 	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 80, Height: 24})
 
+	s.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
 	if cmd == nil || cmd() != tea.Quit() {
-		t.Fatal("expected 'q' on empty input to quit")
+		t.Fatal("expected 'q' in browse mode to quit")
 	}
 
 	s = tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 80, Height: 24})
@@ -302,7 +269,7 @@ func TestToolNavigationAndExpandCollapse(t *testing.T) {
 		t.Fatal("expected selected tool expanded after 'e'")
 	}
 	frame := s.View()
-	if !strings.Contains(frame, "Confinement:") || !strings.Contains(frame, "320 bytes, 8 lines") {
+	if !strings.Contains(frame, "Confinement") || !strings.Contains(frame, "320 bytes · 8 lines") {
 		t.Fatalf("expanded tool details missing:\n%s", frame)
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
@@ -648,7 +615,7 @@ func TestEndToEndAgentTurnInShell(t *testing.T) {
 			Model:   "fake-primary",
 		},
 		Theme:  &th,
-		Width:  100,
+		Width:  120,
 		Height: 30,
 	})
 	defer s.Close()
@@ -664,16 +631,18 @@ func TestEndToEndAgentTurnInShell(t *testing.T) {
 	drainUntilDone(t, s, bridge)
 
 	frame := ansi.Strip(s.View())
-	assertFrameBounds(t, frame, 100, 30)
+	assertFrameBounds(t, frame, 120, 30)
 	for _, want := range []string{
-		"[lab-01 · LAB]",
-		"TAINTED (1)",
+		"lab-01 · Lab",
+		"warning: tainted",
 		"ok: Working",
 		"read_logs",
 		"restart_svc",
 		"rejected",
 		"Logs showed 3 lines; restart was skipped pending approval.",
-		"tokens 300 in / 50 out",
+		"Tokens",
+		"300",
+		"50",
 	} {
 		if !strings.Contains(frame, want) {
 			t.Errorf("e2e frame missing %q:\n%s", want, frame)
@@ -684,8 +653,102 @@ func TestEndToEndAgentTurnInShell(t *testing.T) {
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
-	if !strings.Contains(s.View(), "Outcome:") {
+	if !strings.Contains(s.View(), "Outcome") {
 		t.Fatalf("expected expanded tool details:\n%s", s.View())
 	}
 	_ = os.RemoveAll(tmp)
+}
+
+func TestChatSlashCommandPaletteAndWideRail(t *testing.T) {
+	th := colorTheme(true)
+	st := defaultStatus()
+	st.PolicyHash = "c8a54ba392b2abcdef"
+	s := tui.New(tui.Options{Status: st, Theme: &th, Width: 120, Height: 30})
+	defer s.Close()
+
+	wide := ansi.Strip(s.View())
+	assertFrameBounds(t, wide, 120, 30)
+	for _, want := range []string{"Session", "web-01", "Activity", "Tokens", "c8a54ba392b2"} {
+		if !strings.Contains(wide, want) {
+			t.Fatalf("wide chat (120 cols) missing right context rail item %q:\n%s", want, wide)
+		}
+	}
+
+	s.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	narrow := ansi.Strip(s.View())
+	assertFrameBounds(t, narrow, 100, 30)
+	if strings.Contains(narrow, "Activity") || strings.Contains(narrow, "Tokens") {
+		t.Fatalf("right context rail should drop below 116 cols:\n%s", narrow)
+	}
+
+	// Open inline slash command palette.
+	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	pal := ansi.Strip(s.View())
+	for _, want := range []string{"Commands", "1 of 14", "/connect", "/help", "/clear"} {
+		if !strings.Contains(pal, want) {
+			t.Fatalf("slash palette missing %q:\n%s", want, pal)
+		}
+	}
+
+	// Filter to /help and run with Enter -> opens inline Help view.
+	sendRunes(s, "hel")
+	filtered := ansi.Strip(s.View())
+	if !strings.Contains(filtered, "1 of 1") || !strings.Contains(filtered, "/help") {
+		t.Fatalf("filtered slash palette unexpected:\n%s", filtered)
+	}
+	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	if !s.HasInline() || !strings.Contains(ansi.Strip(s.View()), "Keyboard shortcuts") {
+		t.Fatalf("/help from slash palette did not open inline Help:\n%s", ansi.Strip(s.View()))
+	}
+	s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if s.HasInline() {
+		t.Fatal("Esc did not close inline Help")
+	}
+
+	// Esc dismisses slash palette while keeping input intact.
+	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	if !strings.Contains(ansi.Strip(s.View()), "Commands") {
+		t.Fatalf("slash palette did not reopen:\n%s", ansi.Strip(s.View()))
+	}
+	s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if strings.Contains(ansi.Strip(s.View()), "1 of 14") {
+		t.Fatalf("Esc did not dismiss slash palette:\n%s", ansi.Strip(s.View()))
+	}
+}
+
+func TestApprovalsSelectedCardPreviewAtWideWidth(t *testing.T) {
+	clk := newFakeClock()
+	th := colorTheme(true)
+	req := sampleTier1Req(clk.Now())
+	src := &staticSource{items: []tui.PendingApproval{{
+		ID:      req.ID,
+		Source:  "scheduler",
+		Request: req,
+	}}}
+
+	s := tui.New(tui.Options{
+		Status:          defaultStatus(),
+		ApprovalSources: []tui.ApprovalSource{src},
+		Theme:           &th,
+		Now:             clk.Now,
+		Width:           104,
+		Height:          28,
+	})
+	defer s.Close()
+	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+
+	wide := ansi.Strip(s.View())
+	assertFrameBounds(t, wide, 104, 28)
+	for _, want := range []string{"Approve once", "systemctl restart nginx", "↵ Enter opens"} {
+		if !strings.Contains(wide, want) {
+			t.Fatalf("wide Approvals view missing preview item %q:\n%s", want, wide)
+		}
+	}
+
+	s.Update(tea.WindowSizeMsg{Width: 84, Height: 24})
+	narrow := ansi.Strip(s.View())
+	assertFrameBounds(t, narrow, 84, 24)
+	if strings.Contains(narrow, "↵ Enter opens") {
+		t.Fatalf("Approvals preview panel should hide below 100 cols:\n%s", narrow)
+	}
 }

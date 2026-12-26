@@ -1,15 +1,15 @@
-// Defines View and Modal interfaces, navigation messages, ConfirmModal, PlaceholderView, and
-// HelpModal.
+// Defines View, InlineView, and Modal interfaces, navigation messages, ConfirmModal,
+// PlaceholderView, and the inline Keyboard Shortcuts HelpView.
 
 package tui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -37,6 +37,15 @@ type View interface {
 	CapturesInput() bool
 }
 
+// InlineView takes over the Shell body (below tabs, above footer) until closed,
+// used for non-confirmation reference views such as Help and Recovery Inspect.
+type InlineView interface {
+	Title() string
+	Update(tea.Msg) (InlineView, bool, tea.Cmd)
+	View(width, height int) string
+	Hints() []KeyHint
+}
+
 type Modal interface {
 	Title() string
 	Update(tea.Msg) (Modal, bool, tea.Cmd)
@@ -47,6 +56,12 @@ type Modal interface {
 type OpenModalMsg struct{ Modal Modal }
 
 type CloseModalMsg struct{}
+
+type OpenInlineMsg struct{ View InlineView }
+
+type CloseInlineMsg struct{}
+
+type OpenHelpMsg struct{}
 
 type SwitchViewMsg struct{ ID ViewID }
 
@@ -82,25 +97,35 @@ func (g *modalGuard) ready() bool {
 	return g.shown && g.clock().Sub(g.shownAt) >= d
 }
 
+var confirmKVRe = regexp.MustCompile(`^(\S+ {2,})(.+)$`)
+
 type ConfirmModal struct {
 	modalGuard
-	title, confirmLabel string
-	lines               []string
-	theme               Theme
-	onConfirm           func() tea.Cmd
-	clipped             bool
+	title, confirmLabel    string
+	lines                  []string
+	theme                  Theme
+	onConfirm              func() tea.Cmd
+	clipped                bool
+	danger, cancelSelected bool
 }
 
 func NewConfirmModal(title string, lines []string, confirmLabel string, theme Theme, onConfirm func() tea.Cmd) *ConfirmModal {
 	if confirmLabel == "" {
-		confirmLabel = "confirm"
+		confirmLabel = "Confirm"
 	}
 	return &ConfirmModal{title: title, lines: lines, confirmLabel: confirmLabel, theme: theme, onConfirm: onConfirm}
 }
 
 func (m *ConfirmModal) Title() string { return m.title }
 func (m *ConfirmModal) Hints() []KeyHint {
-	return []KeyHint{{Key: "y/Enter", Label: m.confirmLabel}, {Key: "n/Esc", Label: "cancel"}}
+	if m.clipped {
+		return []KeyHint{{Key: "n", Label: "Cancel"}}
+	}
+	label := capFirst(m.confirmLabel)
+	if m.cancelSelected {
+		label = "Cancel"
+	}
+	return []KeyHint{{"←→", "Choose"}, {"Enter", label}, {"Esc", "Cancel"}}
 }
 
 func (m *ConfirmModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
@@ -109,7 +134,13 @@ func (m *ConfirmModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
 		return m, false, nil
 	}
 	switch k.String() {
+	case "left", "right", "up", "down":
+		m.cancelSelected = k.Type == tea.KeyRight || k.Type == tea.KeyDown
+		return m, false, nil
 	case "y", "Y", "enter":
+		if k.Type == tea.KeyEnter && m.cancelSelected {
+			return m, true, nil
+		}
 		if m.clipped {
 			return m, false, nil
 		}
@@ -129,33 +160,85 @@ func (m *ConfirmModal) View(maxWidth, maxHeight int) string {
 	if maxWidth <= 0 || maxHeight <= 0 {
 		return ""
 	}
-	innerW := min(max(24, maxWidth-6), 72)
-	rows := []string{m.theme.Accent.Render(clipDisplay(SafeLine(m.title), innerW)), ""}
+	th := m.theme
+	cw := max(16, min(maxWidth-8, 68))
+	rows := [][]cellSpan{
+		{span(clipDisplay(SafeLine(m.title), cw), th.Bold)},
+		nil,
+	}
 	for _, raw := range m.lines {
-		if raw == "" {
-			rows = append(rows, "")
+		safe := SafeLine(raw)
+		if safe == "" {
+			rows = append(rows, nil)
 			continue
 		}
-		for _, wl := range wrapPlain(SafeLine(raw), innerW) {
-			rows = append(rows, m.theme.Body.Render(wl))
+		if match := confirmKVRe.FindStringSubmatch(safe); match != nil {
+			label := strings.TrimRight(match[1], " ")
+			rows = append(rows, kvSpans(th, "", label, ansi.StringWidth(match[1]), match[2], th.Body, cw, kvOpts{})...)
+		} else if strings.HasPrefix(safe, " ") {
+			trimmed := strings.TrimLeft(safe, " ")
+			ind := safe[:len(safe)-len(trimmed)]
+			for _, wl := range wrapPlain(trimmed, max(8, cw-ansi.StringWidth(ind))) {
+				rows = append(rows, []cellSpan{spanPlain(ind), span(wl, th.Body)})
+			}
+		} else {
+			for _, wl := range wrapPlain(safe, cw) {
+				rows = append(rows, []cellSpan{span(wl, th.Body)})
+			}
 		}
 	}
-	prompt := []string{""}
-	for _, l := range wrapPlain("Press [y] or Enter to "+SafeLine(m.confirmLabel)+" · [n] or Esc to cancel", innerW) {
-		prompt = append(prompt, m.theme.Accent.Render(l))
+	label := capFirst(SafeLine(m.confirmLabel))
+	primary, cancel := btnSpan(th, label, m.danger), span("Cancel", th.Muted)
+	if m.cancelSelected {
+		primary, cancel = span(label, th.Muted), btnSpan(th, "Cancel", false)
+	}
+	prompt := [][]cellSpan{
+		nil,
+		{primary, spanPlain("   "), cancel},
+		{
+			span("y", th.Key), span(" confirms · ", th.Muted),
+			span("n", th.Key), span(" or ", th.Muted), span("Esc", th.Key), span(" cancels", th.Muted),
+		},
 	}
 	m.clipped = false
-	if avail := maxHeight - 4; len(rows)+len(prompt) > avail {
+	avail := maxHeight - 4
+	if len(rows)+len(prompt) > avail {
 		m.clipped = true
-		keep := max(0, avail-len(prompt)-1)
-		rows = append(rows[:min(keep, len(rows))], m.theme.WarnBold.Render(clipDisplay(fmt.Sprintf("… %d more line(s) — enlarge the terminal to confirm", len(rows)-min(keep, len(rows))), innerW)))
-		prompt = []string{m.theme.Muted.Render(clipDisplay("[n] or Esc to cancel", innerW))}
+		keep := max(0, avail-3)
+		kept := min(keep, len(rows))
+		hidden := len(rows) - kept
+		rows = rows[:kept]
+		warnPrefix := "▲ "
+		if th.Plain {
+			warnPrefix = "warning: "
+		}
+		unit := "lines"
+		if hidden == 1 {
+			unit = "line"
+		}
+		warnMsg := fmt.Sprintf("%s%d more %s. Enlarge the terminal to confirm.", warnPrefix, hidden, unit)
+		warnRows := wrapSpanRows("", th.WarnBold, warnMsg, cw)
+		if len(warnRows) > 0 {
+			rows = append(rows, warnRows[0])
+		}
+		prompt = [][]cellSpan{{
+			span("n", th.Key), span(" or ", th.Muted), span("Esc", th.Key), span(" cancels", th.Muted),
+		}}
 	}
 	rows = append(rows, prompt...)
 	if fit := max(1, maxHeight-4); len(rows) > fit {
 		rows = rows[len(rows)-fit:]
 	}
-	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, innerW+4)).Render(strings.Join(rows, "\n")), maxWidth)
+	clipped := make([][]cellSpan, len(rows))
+	for i, r := range rows {
+		clipped[i] = clipSpans(r, cw)
+	}
+	box := renderSpanBox(th, clipped, cw, boxRounded, th.AccentBorder, 2, 1, th.Surface)
+	lines := make([]string, len(box))
+	for i, r := range box {
+		lines[i] = clampFrame(renderSpans(th, clampSpans(r, maxWidth)), maxWidth)
+	}
+	return strings.Join(lines, "\n")
 }
 
 type PlaceholderView struct {
@@ -175,186 +258,195 @@ func (p *PlaceholderView) Init() tea.Cmd                  { return nil }
 func (p *PlaceholderView) CapturesInput() bool            { return false }
 func (p *PlaceholderView) Update(tea.Msg) (View, tea.Cmd) { return p, nil }
 func (p *PlaceholderView) Hints() []KeyHint {
-	return []KeyHint{{Key: "1-4/Tab", Label: "views"}, {Key: "F1", Label: "help"}, {Key: "q", Label: "quit"}}
+	return []KeyHint{{Key: "1-4", Label: "Tabs"}, {Key: "?", Label: "Help"}, {Key: "q", Label: "Quit"}}
 }
 
 func (p *PlaceholderView) View(width, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
-	lines := wrapPlain(SafeLine(p.message), max(1, width-2))
-	var b strings.Builder
+	lines := wrapPlain(SafeLine(p.message), max(1, width-4))
+	var out []string
 	if height > 2 {
-		b.WriteByte('\n')
+		out = append(out, "")
 	}
-	for i, line := range lines {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(" " + p.theme.Muted.Render(line))
+	for _, line := range lines {
+		out = append(out, "  "+p.theme.Muted.Render(line))
 	}
-	return clampFrame(b.String(), width)
+	return clampFrame(strings.Join(out, "\n"), width)
 }
 
-var helpEntries = [][2]string{
-	{"Enter", "Send message"},
-	{"Ctrl+J / Alt+Enter", "Insert newline"},
-	{"Esc / Ctrl+C", "Cancel running turn (Esc in Chat; 2nd Ctrl+C quits)"},
-	{"Tab / Shift+Tab", "Switch views"},
-	{"1–4 / Alt+1–4", "Jump to Chat, Approvals, Jobs, Config"},
-	{"←/→ or s", "Switch section in Jobs view"},
-	{"p / x / i / R", "Jobs: pause, run now, inspect, recover"},
-	{"c / /connect", "Connect a model (/connect in Chat)"},
-	{"r / v / p", "Config: refresh, check helpers, profile"},
-	{"PgUp / PgDn", "Scroll transcript (pauses follow)"},
-	{"End / Ctrl+G", "Jump to bottom and resume follow"},
-	{"[ / ] or Ctrl+P/N", "Select previous / next tool call"},
-	{"e / Ctrl+E", "Expand or collapse selected tool call"},
-	{"/clear · /exit", "Clear transcript; quit (q when idle)"},
-	{"F1 or ?", "Toggle help (? outside input)"},
+type helpSection struct {
+	title   string
+	entries [][2]string
 }
 
-type HelpModal struct {
+var helpSections = []helpSection{
+	{
+		title: "Navigation",
+		entries: [][2]string{
+			{"1-4", "Jump to Chat, Approvals, Jobs, or Config (when not typing)"},
+			{"← / →", "Switch tabs and Jobs sections"},
+			{"Tab / Shift+Tab", "Switch tabs even while typing"},
+			{"↑ / ↓  (or j / k)", "Move selection or scroll a line"},
+			{"Ctrl+U / Ctrl+D", "Scroll half a page up or down"},
+			{"g / G", "Jump to top or bottom (when not typing)"},
+			{"?", "Toggle this keyboard reference (or /help in Chat)"},
+			{"q", "Quit outside the composer"},
+			{"Ctrl+C", "Cancel turn or quit when idle"},
+		},
+	},
+	{
+		title: "Chat",
+		entries: [][2]string{
+			{"↑ / ↓", "Choose draft or recall prompt"},
+			{"Enter", "Load draft, send or run command"},
+			{"Shift+Enter / Ctrl+J", "Insert a newline in the prompt"},
+			{"/", "Open inline command palette above the composer"},
+			{"[ / ]  (or Ctrl+P/N)", "Select previous or next tool call"},
+			{"e  (or Ctrl+E)", "Toggle selected tool details"},
+			{"Esc", "Cancel running turn, close palette, or focus transcript"},
+			{"i", "Return to composer"},
+			{"m", "Toggle Markdown source in color"},
+			{"p / n", "Browse Markdown blocks and links"},
+			{"Enter / ← →", "Fold code or section / pan table"},
+			{"y / o", "Copy code or URL / open web link"},
+			{"Ctrl+G", "Jump to bottom and resume follow"},
+			{"Ctrl+B", "Toggle sidebar with empty draft"},
+		},
+	},
+	{
+		title: "Approvals & Effect Cards",
+		entries: [][2]string{
+			{"Enter / Space", "Open selected Effect Card"},
+			{"↑ / ↓  ·  Ctrl+U/D", "Scroll card details (Tier 2 requires reading to the end)"},
+			{"Ctrl+E / Ctrl+T", "Expand or collapse effects list / taint sources"},
+			{"a / r  (Tier 1)", "Approve once / reject action"},
+			{"Type name + Enter", "Confirm high-risk Tier 2 action (Ctrl+R rejects)"},
+			{"Esc", "Close card or cancel running turn"},
+		},
+	},
+	{
+		title: "Jobs & Config",
+		entries: [][2]string{
+			{"↑ / ↓  + Enter", "Config settings or job actions"},
+			{"p / x", "Jobs: pause or resume job / queue immediate run"},
+			{"i / R", "Recovery: inspect manifest / start restore"},
+			{"c", "Open Config › Connection from Approvals, Jobs, or Config"},
+			{"r / v / d", "Config: refresh doctor / check secret helpers / toggle passing checks"},
+			{"p", "Config: change security profile inline"},
+		},
+	},
+}
+
+// HelpView is a full-body inline Keyboard Shortcuts reference (replaces the old floating modal).
+type HelpView struct {
 	theme     Theme
 	scroll    int
 	maxScroll int
-	pageStep  int
-	overflows bool
+	bodyH     int
 }
 
-func NewHelpModal(theme Theme) *HelpModal { return &HelpModal{theme: theme} }
+func NewHelpView(theme Theme) *HelpView { return &HelpView{theme: theme} }
 
-func (h *HelpModal) Title() string { return "Keyboard shortcuts" }
-func (h *HelpModal) Hints() []KeyHint {
-	if h.overflows {
-		return []KeyHint{{Key: "↑↓", Label: "scroll"}, {Key: "Esc / F1", Label: "Close help"}}
+func (h *HelpView) Title() string { return "Keyboard shortcuts" }
+
+func (h *HelpView) Hints() []KeyHint {
+	return []KeyHint{
+		{Key: "↑↓", Label: "Scroll"},
+		{Key: "Ctrl+U/D", Label: "Half page"},
+		{Key: "Esc", Label: "Close"},
 	}
-	return []KeyHint{{Key: "Esc / F1", Label: "Close help"}}
 }
 
-func (h *HelpModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
-	if k, ok := msg.(tea.KeyMsg); ok {
-		step := h.pageStep
-		if step <= 0 {
-			step = 4
-		}
-		switch k.String() {
-		case "esc", "?", "f1", "q", "enter", "ctrl+c":
-			return h, true, nil
-		case "up", "k":
-			h.scroll = max(0, h.scroll-1)
-		case "down", "j":
-			if h.overflows {
-				h.scroll = min(h.maxScroll, h.scroll+1)
-			} else {
-				h.scroll++
-			}
-		case "pgup":
-			h.scroll = max(0, h.scroll-step)
-		case "pgdown":
-			if h.overflows {
-				h.scroll = min(h.maxScroll, h.scroll+step)
-			} else {
-				h.scroll += step
-			}
-		case "home":
-			h.scroll = 0
-		}
+func (h *HelpView) Update(msg tea.Msg) (InlineView, bool, tea.Cmd) {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return h, false, nil
+	}
+	half := max(1, h.bodyH/2)
+	if half == 0 {
+		half = 5
+	}
+	switch k.String() {
+	case "up", "k":
+		h.scroll = max(0, h.scroll-1)
+	case "down", "j":
+		h.scroll = min(h.maxScroll, h.scroll+1)
+	case "ctrl+u", "pgup":
+		h.scroll = max(0, h.scroll-half)
+	case "ctrl+d", "pgdown", " ":
+		h.scroll = min(h.maxScroll, h.scroll+half)
+	case "g", "home":
+		h.scroll = 0
+	case "G", "end":
+		h.scroll = h.maxScroll
+	case "esc", "?", "q", "f1", "ctrl+/", "ctrl+_":
+		return h, true, nil
 	}
 	return h, false, nil
 }
 
-func (h *HelpModal) View(maxWidth, maxHeight int) string {
-	innerW := min(max(24, maxWidth-6), 60)
-	rows := []string{h.theme.Accent.Render(h.Title()), ""}
-	blocks := make([][]string, len(helpEntries))
-	totalBody := 0
-	for i, e := range helpEntries {
-		blocks[i] = helpEntryRows(h.theme, e[0], e[1], innerW)
-		totalBody += len(blocks[i])
+func (h *HelpView) View(width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
 	}
-	if maxHeight > 6 {
-		bodyVis := max(1, maxHeight-6)
-		if totalBody > bodyVis {
-			h.overflows = true
-			maxScroll := len(blocks) - 1
-			used := len(blocks[maxScroll])
-			for maxScroll > 0 && used+len(blocks[maxScroll-1]) <= bodyVis {
-				maxScroll--
-				used += len(blocks[maxScroll])
+	th := h.theme
+	const keyW = 22
+	stacked := width < 64
+	w := max(8, width-2)
+
+	var body [][]cellSpan
+	for si, sec := range helpSections {
+		if si > 0 {
+			body = append(body, nil)
+		}
+		body = append(body, []cellSpan{spanPlain("  "), span(sec.title, th.MutedBold)})
+		for _, e := range sec.entries {
+			k, d := e[0], e[1]
+			if stacked {
+				body = append(body, []cellSpan{spanPlain("    "), span(k, th.Key)})
+				body = append(body, wrapSpanRows("      ", th.Body, d, w)...)
+				continue
 			}
-			h.maxScroll = maxScroll
-			h.scroll = min(max(0, h.scroll), maxScroll)
-			var vis []string
-			shown := 0
-			for i := h.scroll; i < len(blocks); i++ {
-				if len(vis) > 0 && len(vis)+len(blocks[i]) > bodyVis {
-					break
-				}
-				vis = append(vis, blocks[i]...)
-				shown++
-				if len(vis) >= bodyVis {
-					break
+			headIndent := "    " + strings.Repeat(" ", keyW)
+			wrapped := wrapPlain(d, max(12, w-ansi.StringWidth(headIndent)))
+			for i, l := range wrapped {
+				if i == 0 {
+					body = append(body, []cellSpan{spanPlain("    "), span(padTo(clipDisplay(k, keyW-2), keyW), th.Key), span(l, th.Body)})
+				} else {
+					body = append(body, []cellSpan{spanPlain(headIndent), span(l, th.Body)})
 				}
 			}
-			if len(vis) > bodyVis {
-				vis = vis[:bodyVis]
-			}
-			h.pageStep = max(1, shown)
-			rows = append(rows, vis...)
-		} else {
-			h.overflows, h.scroll, h.maxScroll, h.pageStep = false, 0, 0, len(blocks)
-			for _, b := range blocks {
-				rows = append(rows, b...)
-			}
-		}
-	} else {
-		h.overflows, h.scroll, h.maxScroll, h.pageStep = false, 0, 0, len(blocks)
-		for _, b := range blocks {
-			rows = append(rows, b...)
 		}
 	}
-	return clampFrame(h.theme.ModalBorder.Width(min(maxWidth-2, innerW+4)).Render(strings.Join(rows, "\n")), maxWidth)
-}
 
-func helpEntryRows(th Theme, key, desc string, innerW int) []string {
-	if innerW >= 60 {
-		keyStr := th.Accent.Render(clipDisplay(key, 18))
-		pad := max(1, 20-lipgloss.Width(keyStr))
-		return []string{keyStr + strings.Repeat(" ", pad) + th.Body.Render(clipDisplay(desc, max(8, innerW-20)))}
-	}
-	kw := ansi.StringWidth(key)
-	if kw+2+ansi.StringWidth(desc) <= innerW {
-		return []string{th.Accent.Render(key) + "  " + th.Body.Render(desc)}
-	}
-	keyStr := th.Accent.Render(clipDisplay(key, innerW))
-	if rem := innerW - kw - 2; rem >= 8 {
-		if first, rest := splitFirstLine(desc, rem); first != "" {
-			rows := []string{keyStr + "  " + th.Body.Render(first)}
-			if rest != "" {
-				rows = append(rows, wrapRows("  ", th.Body, rest, innerW)...)
-			}
-			return rows
-		}
-	}
-	rows := []string{keyStr}
-	return append(rows, wrapRows("  ", th.Body, desc, innerW)...)
-}
+	bodyH := max(1, height-2)
+	h.maxScroll = max(0, len(body)-bodyH)
+	h.bodyH = bodyH
+	h.scroll = min(max(0, h.scroll), h.maxScroll)
 
-func splitFirstLine(s string, width int) (first, rest string) {
-	words := strings.Fields(s)
-	if len(words) == 0 || ansi.StringWidth(words[0]) > width {
-		return "", s
+	var right []cellSpan
+	if h.maxScroll > 0 {
+		right = append(right,
+			span(fmt.Sprintf("%d-%d of %d", h.scroll+1, min(len(body), h.scroll+bodyH), len(body)), th.Subtle),
+			span(" · ", th.Subtle),
+		)
 	}
-	n := 1
-	used := ansi.StringWidth(words[0])
-	for n < len(words) {
-		w := ansi.StringWidth(words[n])
-		if used+1+w > width {
-			break
-		}
-		used += 1 + w
-		n++
+	right = append(right, span("Esc or ? to close", th.Muted), spanPlain("  "))
+
+	head := [][]cellSpan{
+		lrSpans([]cellSpan{spanPlain("  "), span("Keyboard shortcuts", th.Bold)}, right, width),
+		ruleSpans(th, width, 2),
 	}
-	return strings.Join(words[:n], " "), strings.Join(words[n:], " ")
+	vis := body[h.scroll:min(len(body), h.scroll+bodyH)]
+	all := make([][]cellSpan, 0, height)
+	all = append(all, head...)
+	all = append(all, vis...)
+	all = fitSpanHeight(all, height)
+	lines := make([]string, len(all))
+	for i, r := range all {
+		lines[i] = clampFrame(renderSpans(th, clampSpans(r, width)), width)
+	}
+	return strings.Join(lines, "\n")
 }

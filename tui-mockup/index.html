@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CvkeHarness TUI Simulator &amp; Design Workbench</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="workbench">
+    <!-- Top Workbench Bar -->
+    <header class="wb-topbar">
+      <div class="wb-brand">
+        <span class="wb-logo">◖ ◗</span>
+        <span class="wb-title">CvkeHarness TUI Redesign</span>
+        <span class="wb-subtitle">My Design Language · MacBook HMI</span>
+      </div>
+
+      <div class="wb-controls">
+        <div class="wb-group" role="group" aria-label="Terminal size">
+          <span class="wb-group-label">Size</span>
+          <button type="button" class="wb-btn" data-size="60x20">60×20</button>
+          <button type="button" class="wb-btn" data-size="80x24">80×24</button>
+          <button type="button" class="wb-btn active" data-size="100x30">100×30</button>
+          <button type="button" class="wb-btn" data-size="120x36">120×36</button>
+        </div>
+
+        <div class="wb-group" role="group" aria-label="Theme">
+          <span class="wb-group-label">Theme</span>
+          <button type="button" class="wb-btn active" data-theme-btn="dark">Dark</button>
+          <button type="button" class="wb-btn" data-theme-btn="light">Light</button>
+          <button type="button" class="wb-btn" data-theme-btn="plain">Plain (NO_COLOR)</button>
+        </div>
+
+        <button type="button" id="btn-grid" class="wb-btn wb-btn-standalone" title="Toggle column/row cell ruler">Cell Grid</button>
+        <button type="button" id="btn-export-go" class="wb-btn wb-btn-standalone" title="Export CSS tokens as Go lipgloss.AdaptiveColor">Export Go Theme</button>
+        <button type="button" id="btn-inspector" class="wb-btn wb-btn-standalone active" title="Toggle state inspector">Inspector</button>
+      </div>
+    </header>
+
+    <!-- Scenario Presets Strip -->
+    <nav class="wb-scenarios" id="wb-scenarios" aria-label="Scenario presets">
+      <span class="wb-scenarios-label">Scenarios</span>
+    </nav>
+
+    <!-- Main Stage + Collapsible Inspector -->
+    <div class="wb-main">
+      <main class="wb-stage">
+        <div class="term-window focused" id="term-window" data-grid="off">
+          <div class="term-titlebar">
+            <div class="term-dots" aria-hidden="true">
+              <span class="term-dot red"></span>
+              <span class="term-dot yellow"></span>
+              <span class="term-dot green"></span>
+            </div>
+            <div class="term-titlebar-text" id="term-title-text">cvkeharness tui · 100×30 (dark)</div>
+            <div class="term-focus-badge" id="term-focus-badge">Keyboard active</div>
+          </div>
+
+          <div class="term-body-wrap">
+            <div class="term-col-ruler" id="term-col-ruler" aria-hidden="true"></div>
+            <div class="term-row-wrap">
+              <div class="term-row-ruler" id="term-row-ruler" aria-hidden="true"></div>
+              <div class="term-screen" id="term-screen" tabindex="0" role="application" aria-label="Simulated CvkeHarness TUI"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-hint">
+          <span><kbd>1</kbd>–<kbd>4</kbd> / <kbd>Tab</kbd> tabs</span>
+          <span><kbd>↑</kbd><kbd>↓</kbd> / <kbd>Ctrl+U</kbd> <kbd>Ctrl+D</kbd> scroll</span>
+          <span><kbd>/</kbd> commands</span>
+          <span><kbd>[</kbd><kbd>]</kbd> + <kbd>e</kbd> tools</span>
+          <span><kbd>?</kbd> help</span>
+        </div>
+      </main>
+
+      <!-- Right State & Event Simulator Sidebar -->
+      <aside class="wb-sidebar" id="wb-sidebar">
+        <section class="sb-section">
+          <div class="sb-heading"><span>Terminal Geometry</span></div>
+          <div class="sb-row">
+            <label for="sb-cols">Cols × Rows</label>
+            <div class="sb-dims">
+              <input id="sb-cols" class="sb-input" type="number" min="40" max="180" value="100">
+              <span>×</span>
+              <input id="sb-rows" class="sb-input" type="number" min="14" max="60" value="30">
+            </div>
+          </div>
+          <div class="sb-row">
+            <label for="sb-fontsize">Font size</label>
+            <input id="sb-fontsize" type="range" min="10" max="18" value="13" style="flex:1; max-width: 172px;">
+          </div>
+        </section>
+
+        <section class="sb-section">
+          <div class="sb-heading"><span>Live Status Bar State</span></div>
+          <div class="sb-row">
+            <label for="sb-target">Target</label>
+            <select id="sb-target" class="sb-select">
+              <option value="staging">web-01 · Staging</option>
+              <option value="prod">prod-db-01 · Production</option>
+              <option value="unverified">MacBook · unverified</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="sb-sandbox">Sandbox</label>
+            <select id="sb-sandbox" class="sb-select">
+              <option value="seatbelt">Seatbelt (on)</option>
+              <option value="landlock">Landlock (on)</option>
+              <option value="unconfined">Sandbox off</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="sb-taint">Taint</label>
+            <select id="sb-taint" class="sb-select">
+              <option value="clean">Clean</option>
+              <option value="one">Tainted (1 source)</option>
+              <option value="many">Tainted (5 sources)</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="sb-profile">Profile</label>
+            <select id="sb-profile" class="sb-select">
+              <option value="extra_strict">Extra strict</option>
+              <option value="reasonable">Reasonable</option>
+              <option value="llm_advisor">LLM advisor</option>
+              <option value="less_strict">Less strict</option>
+              <option value="minimal">Minimal</option>
+              <option value="blocked">Session blocked</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="sb-conn">Connection</label>
+            <select id="sb-conn" class="sb-select">
+              <option value="Working">Working</option>
+              <option value="NotSetUp">Not set up</option>
+              <option value="SavedNotChecked">Saved, not checked</option>
+              <option value="Checking">Checking</option>
+              <option value="KeyWorks">Key works</option>
+              <option value="Rejected">Rejected</option>
+              <option value="Unreachable">Not reachable</option>
+              <option value="Broken">Can't connect</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="sb-daemon">Daemon</label>
+            <select id="sb-daemon" class="sb-select">
+              <option value="stopped">Stopped (warning)</option>
+              <option value="running">Running (active)</option>
+            </select>
+          </div>
+        </section>
+
+        <section class="sb-section">
+          <div class="sb-heading"><span>Simulate Events</span></div>
+          <div class="sb-actions">
+            <button type="button" id="act-stream" class="sb-action-btn full">▶ Stream Simulated Agent Turn</button>
+            <button type="button" id="act-tier1" class="sb-action-btn">+ Tier 1 Modal</button>
+            <button type="button" id="act-tier2" class="sb-action-btn danger">+ Tier 2 PROD</button>
+            <button type="button" id="act-profile" class="sb-action-btn">Inline Profile List</button>
+            <button type="button" id="act-help" class="sb-action-btn">Inline Help (?)</button>
+            <button type="button" id="act-close-modals" class="sb-action-btn full">Dismiss All Modals</button>
+          </div>
+        </section>
+
+        <section class="sb-section">
+          <div class="sb-heading"><span>Preview States</span></div>
+          <div class="sb-row">
+            <label for="pv-chat">Chat</label>
+            <select id="pv-chat" class="sb-select" data-preview="chat">
+              <option value="">Choose a state...</option>
+              <option value="tool_outcomes">All tool outcomes</option>
+              <option value="cancelling">Cancelling turn</option>
+              <option value="hold">Waiting for save (hold)</option>
+              <option value="new_output">Scrolled up · new output</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="pv-approval">Effect Card</label>
+            <select id="pv-approval" class="sb-select" data-preview="approval">
+              <option value="">Choose a state...</option>
+              <option value="no_salient">No re-type target</option>
+              <option value="suspicious_env">Suspicious env label</option>
+              <option value="local">Local target · one-sided changes</option>
+              <option value="via">Via prefix · one-sided changes</option>
+              <option value="many_taint">6 taint sources</option>
+              <option value="long_reasons">Long Why Tier 2 (overflow)</option>
+              <option value="expired">Expired</option>
+              <option value="blocked">Blocked (policy changed)</option>
+              <option value="confirm_clipped">Profile confirm · overrides</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="pv-conn">Connection</label>
+            <select id="pv-conn" class="sb-select" data-preview="conn">
+              <option value="">Choose a state...</option>
+              <option value="providers_problem">Providers · problem banner</option>
+              <option value="providers_unprobed">Providers · LM Studio unprobed</option>
+              <option value="edit_problem">Edit · validation problem</option>
+              <option value="saving">Saving…</option>
+              <option value="saved_ok">Saved · Chat is ready</option>
+              <option value="rejected">Key rejected</option>
+              <option value="unreachable">Saved, not checked</option>
+              <option value="conflict">Changed on disk</option>
+              <option value="save_error">Save error + backup</option>
+              <option value="models_loading">Models loading</option>
+              <option value="models_failed">Models failed</option>
+              <option value="models_typeonly">Legacy Codex (type only)</option>
+              <option value="key_continue">API key · no Primary</option>
+              <option value="long_values">Long values (wrap)</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="pv-save">Next save</label>
+            <select id="pv-save" class="sb-select">
+              <option value="ok">Key works</option>
+              <option value="unreachable">Unreachable</option>
+              <option value="unchecked">Saved, not checked</option>
+              <option value="rejected">Rejected</option>
+              <option value="conflict">Conflict</option>
+              <option value="error">Write error</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="pv-jobs">Jobs</label>
+            <select id="pv-jobs" class="sb-select" data-preview="jobs">
+              <option value="">Choose a state...</option>
+              <option value="loading">Loading scheduler…</option>
+              <option value="no_backend">State store unavailable</option>
+              <option value="unavailable">Scheduler unavailable</option>
+              <option value="load_error">Load error</option>
+              <option value="recovery_off">Recovery not configured</option>
+              <option value="breaker_open">Breaker OPEN · bad probe</option>
+              <option value="many">Many blocked + recovery</option>
+            </select>
+          </div>
+          <div class="sb-row">
+            <label for="pv-config">Config</label>
+            <select id="pv-config" class="sb-select" data-preview="config">
+              <option value="">Choose a state...</option>
+              <option value="config_error">Config error</option>
+              <option value="doctor_loading">Doctor running</option>
+              <option value="doctor_never">Doctor never run</option>
+              <option value="memory_long">Long Memory row</option>
+            </select>
+          </div>
+        </section>
+
+        <section class="sb-section">
+          <div class="sb-heading"><span>Active Lip Gloss Tokens</span></div>
+          <div class="sb-swatches" id="sb-swatches"></div>
+        </section>
+
+        <section class="sb-section">
+          <div class="sb-heading"><span>Event Log</span></div>
+          <div class="sb-log" id="sb-log">Ready. Click inside the terminal to type.</div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Go Theme Export Modal -->
+  <div class="wb-dialog-backdrop" id="export-dialog" role="dialog" aria-modal="true" aria-label="Export Go Theme">
+    <div class="wb-dialog">
+      <h3>Export to Go (<code>internal/tui/styles.go</code>)</h3>
+      <pre id="export-code"></pre>
+      <div class="wb-dialog-footer">
+        <button type="button" id="export-copy" class="wb-btn wb-btn-standalone active">Copy Go Snippet</button>
+        <button type="button" id="export-close" class="wb-btn wb-btn-standalone">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="tui_render.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,4 +1,5 @@
-// Implements the Jobs, Runs & Recovery tab, recovery modal, and SQLite-backed JobsBackend.
+// Implements the Jobs, Runs & Recovery tab with sub-tabs, breaker meter, manifest preview,
+// inline Recovery Inspect view, and SQLite-backed JobsBackend.
 
 package tui
 
@@ -7,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
@@ -184,6 +188,9 @@ func (v *JobsView) pollCmd() tea.Cmd {
 }
 
 func (v *JobsView) PendingApprovals() []PendingApproval {
+	if v.schedulerErr != "" {
+		return nil
+	}
 	out := make([]PendingApproval, len(v.snap.Blocked))
 	for i, b := range v.snap.Blocked {
 		out[i] = v.pendingForBlocked(b)
@@ -197,7 +204,7 @@ func (v *JobsView) pendingForBlocked(b BlockedItem) PendingApproval {
 		src = "job:" + name
 	}
 	if b.PolicyChanged {
-		reason = fallback(SafeLine(strings.TrimSpace(b.PolicyReason)), "security policy changed — run job again for a fresh review")
+		reason = fallback(SafeLine(strings.TrimSpace(b.PolicyReason)), "security policy changed. Run the job again for a fresh review")
 	}
 	id, backend, ctx := b.Approval.Request.ID, v.backend, v.ctx
 	return PendingApproval{
@@ -219,17 +226,35 @@ func (v *JobsView) pendingForBlocked(b BlockedItem) PendingApproval {
 	}
 }
 
-func (v *JobsView) Hints() []KeyHint {
-	h := []KeyHint{{"←→/s", "section"}, {"↑↓/jk", "select"}}
-	switch v.section {
-	case sectionJobs:
-		h = append(h, KeyHint{"p", "pause/resume"}, KeyHint{"x", "run now"})
-	case sectionBlocked:
-		h = append(h, KeyHint{"Enter", "review card"})
-	case sectionRecovery:
-		h = append(h, KeyHint{"i/Enter", "inspect"}, KeyHint{"R", "recover"})
+func (v *JobsView) summary() string {
+	switch {
+	case v.loadErr != "" || v.schedulerErr != "":
+		return "Unavailable"
+	case !v.loaded:
+		return ""
+	case !v.snap.DaemonRunning:
+		return "Daemon stopped"
+	default:
+		return fmt.Sprintf("%d jobs · %d queued", len(v.snap.Jobs), v.snap.QueueDepth)
 	}
-	return append(h, KeyHint{"r", "refresh"}, KeyHint{"F1", "help"})
+}
+
+func (v *JobsView) Hints() []KeyHint {
+	h := []KeyHint{{"←→", "Navigate"}}
+	switch {
+	case v.section == sectionJobs && len(v.snap.Jobs) > 0:
+		v.clampSelection()
+		action := "Resume"
+		if v.snap.Jobs[v.sel[0]].Enabled {
+			action = "Pause"
+		}
+		h = append(h, KeyHint{"↑↓", "Select"}, KeyHint{"Enter", "Run job now"}, KeyHint{"p", action})
+	case v.section == sectionBlocked && len(v.snap.Blocked) > 0:
+		h = append(h, KeyHint{"↑↓", "Select"}, KeyHint{"Enter", "Open card"})
+	case v.section == sectionRecovery && len(v.snap.Recovery) > 0:
+		h = append(h, KeyHint{"↑↓", "Select"}, KeyHint{"Enter", "Inspect"}, KeyHint{"R", "Restore"})
+	}
+	return append(h, KeyHint{"r", "Refresh"}, KeyHint{"?", "Help"})
 }
 
 func (v *JobsView) Update(msg tea.Msg) (View, tea.Cmd) {
@@ -285,7 +310,16 @@ func (v *JobsView) update(msg tea.Msg) (View, tea.Cmd) {
 			return v, nil
 		}
 		if !m.recover {
-			return v, func() tea.Msg { return OpenModalMsg{Modal: &RecoveryInspectModal{op: m.op, theme: v.theme}} }
+			op := m.op
+			inspect := &RecoveryInspectView{
+				op:    op,
+				theme: v.theme,
+				onRecover: func() tea.Cmd {
+					p := v.pendingForRecovery(op)
+					return func() tea.Msg { return OpenApprovalMsg{Pending: p} }
+				},
+			}
+			return v, func() tea.Msg { return OpenInlineMsg{View: inspect} }
 		}
 		p := v.pendingForRecovery(m.op)
 		return v, func() tea.Msg { return OpenApprovalMsg{Pending: p} }
@@ -329,8 +363,13 @@ func (v *JobsView) handleKey(ks string) (View, tea.Cmd) {
 				}
 			}
 			if ks == "x" || ks == "enter" {
-				lines := []string{"Queue an immediate run for job: " + name, "Schedule: " + formatSchedulePlain(job.Schedule), "Prompt: " + cardLine(job.Prompt, 140)}
-				modal := NewConfirmModal("Run job now?", lines, "run now", v.theme, func() tea.Cmd {
+				lines := []string{
+					"Queues an immediate run of " + name + ". The schedule stays as it is.",
+					"",
+					"Schedule  " + formatSchedulePlain(job.Schedule),
+					"Prompt    " + cardLine(job.Prompt, 140),
+				}
+				modal := NewConfirmModal("Run job now?", lines, "Run job now", v.theme, func() tea.Cmd {
 					return func() tea.Msg {
 						runID, err := b.RunNow(ctx, job.ID)
 						if err != nil {
@@ -394,218 +433,579 @@ func (v *JobsView) clampSelection() {
 	v.sel[2] = clampIdx(v.sel[2], len(v.snap.Recovery))
 }
 
-func (v *JobsView) View(width, height int) string {
-	if width <= 0 || height <= 0 {
-		return ""
+func breakerMeterSpans(th Theme, b *scheduler.BreakerState) []cellSpan {
+	runsRatio := float64(b.LLMRuns) / float64(max(1, b.Limits.RunsPerHour))
+	tokRatio := float64(b.Tokens) / float64(max(1, b.Limits.TokensPerHour))
+	ratio := max(runsRatio, tokRatio)
+	const total = 10
+	cells := int(math.Round(ratio * total))
+	if b.OpenUntil != nil {
+		cells = total
 	}
-	w, now := max(1, width-2), v.nowFn()
-	var rows []string
-	switch {
-	case v.schedulerErr != "":
-		rows = append(rows, wrapRows(" ", v.theme.Err, "Scheduler unavailable: "+v.schedulerErr, w)...)
-	case v.loaded && !v.snap.DaemonRunning:
-		rows = append(rows, wrapRows(" ", v.theme.WarnBold, "The scheduler daemon is not running — start it with `cvkeharness daemon run`", w)...)
-	case v.loaded:
-		rows = append(rows, " "+v.theme.OK.Render(clipDisplay(fmt.Sprintf("Scheduler daemon active · %d lease(s) · %d queued", v.snap.ActiveLeases, v.snap.QueueDepth), w)))
-	case v.backend == nil:
-		rows = append(rows, " "+v.theme.Muted.Render(clipDisplay("Jobs, Runs & Recovery — state store unavailable", w)))
-	default:
-		rows = append(rows, " "+v.theme.Muted.Render("Loading scheduler state…"))
+	cells = min(max(0, cells), total)
+	barSt := th.OK
+	if b.OpenUntil != nil {
+		barSt = th.ErrBold
+	} else if ratio >= 0.75 {
+		barSt = th.WarnBold
 	}
-	if v.loadErr != "" {
-		rows = append(rows, wrapRows(" ", v.theme.Err, "Load error: "+v.loadErr, w)...)
-	}
-	if v.notice != "" {
-		st := v.theme.Accent
-		if strings.HasPrefix(v.notice, "Error:") {
-			st = v.theme.Err
+	var out []cellSpan
+	if th.Plain {
+		out = append(out, span("["+strings.Repeat("#", cells)+strings.Repeat("-", total-cells)+"] ", th.Body))
+	} else {
+		if cells > 0 {
+			out = append(out, span(strings.Repeat("━", cells), barSt))
 		}
-		rows = append(rows, wrapRows(" ", st, v.notice, w)...)
-	}
-
-	secHead := func(sec jobsSection, title, hint string) string {
-		marker, st := "  ", v.theme.Bold
-		if v.section == sec {
-			marker, st = "▪ ", v.theme.Accent
+		if total-cells > 0 {
+			out = append(out, span(strings.Repeat("─", total-cells), th.Border))
 		}
-		return " " + st.Render(clipDisplay(marker+title+"  ("+hint+")", w))
+		out = append(out, spanPlain("  "))
 	}
-
-	rows = append(rows, secHead(sectionJobs, fmt.Sprintf("Scheduled jobs (%d)", len(v.snap.Jobs)), "add via cvkeharness jobs add"))
-	if len(v.snap.Jobs) == 0 && v.schedulerErr == "" {
-		rows = append(rows, wrapRows("   ", v.theme.Muted, "No scheduled jobs. Create one with `cvkeharness jobs add --name ... --schedule \"every 15m\" --prompt ...`", w)...)
-	} else if v.schedulerErr == "" {
-		n := min(len(v.snap.Jobs), max(2, height/4))
-		start := windowStart(v.sel[0], n, len(v.snap.Jobs))
-		for i := start; i < min(len(v.snap.Jobs), start+n); i++ {
-			j, sel := v.snap.Jobs[i], v.section == sectionJobs && i == v.sel[0]
-			state := displayJobState(j.Job)
-			line := fmt.Sprintf("%s%s [%s] · %s · next %s · last %s", selPtr(sel), fallback(SafeLine(j.Name), shortID(j.ID)), formatJobStatus(state), formatSchedulePlain(j.Schedule), formatNextRun(j.NextRunAt, now), formatLastRun(j.LastRun))
-			st := v.theme.Body
-			if sel {
-				st = v.theme.Selected
-			} else if state == string(scheduler.WaitingApproval) || state == "needs_repin" {
-				st = v.theme.Warn
-			} else if j.State == string(scheduler.Failed) {
-				st = v.theme.Err
-			}
-			rows = append(rows, " "+st.Render(clipDisplay(line, w)))
-		}
-		rows = append(rows, v.renderJobDetail(v.snap.Jobs[v.sel[0]], w)...)
-	}
-
-	rows = append(rows, secHead(sectionBlocked, fmt.Sprintf("Blocked work (%d)", len(v.snap.Blocked)), "Enter opens Effect Card"))
-	if len(v.snap.Blocked) == 0 && v.schedulerErr == "" {
-		rows = append(rows, wrapRows("   ", v.theme.Muted, "No blocked approvals. When an unattended job needs confirmation, it appears here.", w)...)
-	} else if v.schedulerErr == "" {
-		n := min(len(v.snap.Blocked), max(2, height/5))
-		start := windowStart(v.sel[1], n, len(v.snap.Blocked))
-		for i := start; i < min(len(v.snap.Blocked), start+n); i++ {
-			b, sel := v.snap.Blocked[i], v.section == sectionBlocked && i == v.sel[1]
-			meta := inspectCard(b.Approval.Request.Card)
-			tierTag, flag := map[bool]string{true: "TIER 2", false: "Tier 1"}[meta.tier == approval.Tier2], ""
-			if b.PolicyChanged {
-				flag = " [POLICY CHANGED]"
-			} else if !b.Approval.Request.ExpiresAt.IsZero() && !now.Before(b.Approval.Request.ExpiresAt) {
-				flag = " [EXPIRED]"
-			}
-			line := fmt.Sprintf("%s[%s] %s — %s · age %s · %s%s", selPtr(sel), tierTag, fallback(SafeLine(b.JobName), shortID(b.Approval.JobID)), fallback(cardLine(b.Approval.Request.Card.Summary, 48), cardLine(b.Approval.Request.Card.Action, 32)), formatRelativeAge(b.CreatedAt, now), formatExpiry(b.Approval.Request.ExpiresAt, now), flag)
-			st := v.theme.Body
-			if sel {
-				st = v.theme.Selected
-			} else if flag != "" || meta.tier == approval.Tier2 {
-				st = v.theme.ErrBold
-			}
-			rows = append(rows, " "+st.Render(clipDisplay(line, w)))
-		}
-	}
-
-	rows = append(rows, secHead(sectionRecovery, fmt.Sprintf("Recovery (%d)", len(v.snap.Recovery)), "i inspect · R recover"))
-	switch {
-	case v.loaded && !v.snap.RecoveryConfigured:
-		rows = append(rows, wrapRows("   ", v.theme.Muted, fallback(SafeLine(v.snap.RecoveryNote), "Recovery is not configured. Add a recovery: section with authorized roots in config.yaml to enable it."), w)...)
-	case len(v.snap.Recovery) == 0:
-		rows = append(rows, "   "+v.theme.Muted.Render(clipDisplay("No recovery operations recorded yet.", w-2)))
-	default:
-		n := min(len(v.snap.Recovery), max(2, height-len(rows)))
-		start := windowStart(v.sel[2], n, len(v.snap.Recovery))
-		for i := start; i < min(len(v.snap.Recovery), start+n); i++ {
-			r, sel := v.snap.Recovery[i], v.section == sectionRecovery && i == v.sel[2]
-			line := fmt.Sprintf("%s%s [%s] · %s · %d path(s)", selPtr(sel), shortID(r.Record.ID), SafeLine(r.Record.Status), formatRelativeAge(r.Record.UpdatedAt, now), r.PathCount)
-			st := v.theme.Body
-			if sel {
-				st = v.theme.Selected
-			}
-			rows = append(rows, " "+st.Render(clipDisplay(line, w)))
-		}
-	}
-	return clampFrame(strings.Join(rows[:min(len(rows), height)], "\n"), width)
-}
-
-func (v *JobsView) renderJobDetail(j JobItem, w int) []string {
-	var out []string
-	add := func(label, val string) {
-		if val != "" {
-			out = append(out, "   "+v.theme.Muted.Render(label+": ")+v.theme.Body.Render(clipDisplay(val, max(8, w-len(label)-5))))
-		}
-	}
-	add("Prompt", cardLine(j.Prompt, 140))
-	if j.PinnedPolicyHash != nil && strings.TrimSpace(*j.PinnedPolicyHash) != "" {
-		pin := shortID(*j.PinnedPolicyHash)
-		if v.snap.CurrentPolicyHash != "" {
-			pin += map[bool]string{true: " (current)", false: " (outdated — needs repin)"}[*j.PinnedPolicyHash == v.snap.CurrentPolicyHash]
-		}
-		add("Pinned policy", pin)
-	}
-	if j.PinStatus != "" {
-		add("Pins", SafeLine(string(j.PinStatus)))
-	}
-	if j.ToolAllowlist != nil {
-		add("Pinned tools", SafeLine(strings.TrimSpace(*j.ToolAllowlist)))
-	}
-	switch {
-	case j.Probe != nil:
-		add("Probe", formatProbe(*j.Probe))
-	case j.ProbeSpec != nil:
-		add("Probe", "unreadable probe pin — repin the job")
-	}
-	if p := j.LastProbe; p != nil {
-		last := SafeLine(p.Health.Summary())
-		if p.ExitCode != nil {
-			last += fmt.Sprintf(" (exit %d)", *p.ExitCode)
-		}
-		add("Last probe", last+" · "+formatRelativeAge(p.At, v.nowFn()))
-	}
-	if b := j.Breaker; b != nil {
-		breaker := fmt.Sprintf("%d/%d runs · %d/%d tokens this UTC hour", b.LLMRuns, b.Limits.RunsPerHour, b.Tokens, b.Limits.TokensPerHour)
-		if b.OpenUntil != nil {
-			breaker += " · OPEN until " + b.OpenUntil.UTC().Format("15:04 UTC")
-		}
-		add("Breaker", breaker)
-	}
-	if j.LastRun != nil {
-		add("Last summary", cardLine(j.LastRun.Summary, 140))
+	out = append(out,
+		span(fmt.Sprintf("%d/%d runs", b.LLMRuns, b.Limits.RunsPerHour), th.Body),
+		span(" · ", th.Subtle),
+		span(fmt.Sprintf("%s/%s tokens", fmtK(b.Tokens), fmtK(b.Limits.TokensPerHour)), th.Muted),
+	)
+	if b.OpenUntil != nil {
+		out = append(out, spanPlain("  "), chipSpan(th, "Open until "+b.OpenUntil.UTC().Format("15:04 UTC"), chipDanger))
 	}
 	return out
 }
 
-type RecoveryInspectModal struct {
-	op     recovery.Operation
-	theme  Theme
-	scroll int
+func jobChipSpan(th Theme, j scheduler.Job) cellSpan {
+	if !j.Enabled {
+		return chipSpan(th, "Paused", chipMuted)
+	}
+	st := displayJobState(j)
+	switch st {
+	case string(scheduler.WaitingApproval):
+		return chipSpan(th, "Waiting", chipWarn)
+	case "needs_repin":
+		return chipSpan(th, "Needs repin", chipWarn)
+	case string(scheduler.Failed):
+		return chipSpan(th, "Failed", chipDanger)
+	case string(scheduler.Running):
+		return chipSpan(th, "Running", chipOK)
+	}
+	return chipSpan(th, capFirst(fallback(SafeLine(st), "idle")), chipMuted)
 }
 
-func (m *RecoveryInspectModal) Title() string { return "Recovery Operation " + shortID(m.op.ID) }
-func (m *RecoveryInspectModal) Hints() []KeyHint {
-	return []KeyHint{{"↑↓/jk", "scroll"}, {"Esc/Enter", "close"}}
+func recoveryChipSpan(th Theme, status string) cellSpan {
+	switch status {
+	case recovery.Committed, recovery.Recovered:
+		return chipSpan(th, capFirst(status), chipOK)
+	case recovery.Unknown:
+		return chipSpan(th, "Outcome unknown", chipWarn)
+	case "failed", recovery.RecoveryFailed, recovery.PreparationFailed, recovery.ValidationFailed:
+		return chipSpan(th, capFirst(strings.ReplaceAll(SafeLine(status), "_", " ")), chipDanger)
+	}
+	return chipSpan(th, capFirst(strings.ReplaceAll(SafeLine(status), "_", " ")), chipMuted)
 }
-func (m *RecoveryInspectModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
-	if k, ok := msg.(tea.KeyMsg); ok {
-		switch k.String() {
-		case "up", "k":
-			m.scroll = max(0, m.scroll-1)
-		case "down", "j":
-			m.scroll++
-		case "esc", "enter", "q", "i", "ctrl+c":
-			return m, true, nil
+
+func fpDisplay(fp recovery.Fingerprint) string {
+	if !fp.Exists {
+		return "absent"
+	}
+	return fmt.Sprintf("%s (%d B)", fallback(shortID(fp.SHA256), "no digest"), fp.Bytes)
+}
+
+func (v *JobsView) View(width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	th := v.theme
+	now := v.nowFn()
+	unavailable := v.schedulerErr != ""
+
+	bannerRows := func(icon, text string, danger bool) [][]cellSpan {
+		bg := th.WarnSubtle
+		iconSt, textSt := th.BannerWarnIcon, th.BannerWarn
+		mark := icon + " "
+		if danger {
+			bg = th.ErrSubtle
+			iconSt, textSt = th.BannerDangerIcon, th.BannerDanger
 		}
+		if th.Plain {
+			if danger {
+				mark = "error: "
+			} else {
+				mark = "warning: "
+			}
+		}
+		ind := " " + strings.Repeat(" ", ansi.StringWidth(mark))
+		wrapped := wrapPlain(text, max(12, width-ansi.StringWidth(ind)-1))
+		out := make([][]cellSpan, len(wrapped))
+		for i, l := range wrapped {
+			var row []cellSpan
+			if i == 0 {
+				row = []cellSpan{spanPlain(" "), spanBg(mark, iconSt), spanBg(l, textSt)}
+			} else {
+				row = []cellSpan{spanPlain(ind), spanBg(l, textSt)}
+			}
+			out[i] = fillRowSpans(th, row, width, bg)
+		}
+		return out
+	}
+
+	var rows [][]cellSpan
+	switch {
+	case unavailable:
+		rows = append(rows, bannerRows("✗", "Scheduler unavailable: "+v.schedulerErr, true)...)
+	case v.loaded && !v.snap.DaemonRunning:
+		rows = append(rows, bannerRows("▲", "Scheduler daemon is not running. Start with: cvkeharness daemon run", false)...)
+	case v.loaded:
+		mark := "● "
+		if th.Plain {
+			mark = "ok: "
+		}
+		leaseWord := "leases"
+		if v.snap.ActiveLeases == 1 {
+			leaseWord = "lease"
+		}
+		rows = append(rows, clipSpans([]cellSpan{
+			spanPlain("  "),
+			span(mark, th.OK),
+			span(fmt.Sprintf("Scheduler daemon running · %d active %s · %d queued", v.snap.ActiveLeases, leaseWord, v.snap.QueueDepth), th.Muted),
+		}, width))
+	case v.backend == nil:
+		rows = append(rows, clipSpans([]cellSpan{spanPlain("  "), span("State store unavailable. Jobs, runs and recovery need it.", th.Muted)}, width))
+	default:
+		rows = append(rows, []cellSpan{spanPlain("  "), span("Loading scheduler state…", th.Muted)})
+	}
+	if v.loadErr != "" {
+		p := "✗ "
+		if th.Plain {
+			p = "error: "
+		}
+		rows = append(rows, wrapSpanRows("  ", th.Err, p+"Load error: "+v.loadErr, width-2)...)
+	}
+	if v.notice != "" {
+		isErr := strings.HasPrefix(v.notice, "Error:")
+		mark, markSt, bodySt := "✓ ", th.OK, th.Body
+		if isErr {
+			mark, markSt, bodySt = "✗ ", th.Err, th.Err
+		}
+		if th.Plain {
+			if isErr {
+				mark = "error: "
+			} else {
+				mark = "ok: "
+			}
+		}
+		txt := strings.TrimSpace(strings.TrimPrefix(v.notice, "Error:"))
+		rows = append(rows, clipSpans([]cellSpan{spanPlain("  "), span(mark, markSt), span(txt, bodySt)}, width))
+	}
+	rows = append(rows, nil)
+
+	// Sub-tabs with integrated heavy underline rail.
+	secs := []struct {
+		label string
+		count int
+	}{
+		{"Scheduled", len(v.snap.Jobs)},
+		{"Blocked", len(v.snap.Blocked)},
+		{"Recovery", len(v.snap.Recovery)},
+	}
+	tabRow := []cellSpan{spanPlain("  ")}
+	subStart, subLen := 2, 0
+	for i, sec := range secs {
+		active := int(v.section) == i
+		if i > 0 {
+			tabRow = append(tabRow, spanPlain("   "))
+		}
+		stCol := spansWidth(tabRow)
+		if th.Plain {
+			txt := fmt.Sprintf("%s (%d)", sec.label, sec.count)
+			if active {
+				tabRow = append(tabRow, span("["+txt+"]", th.Body))
+				subStart, subLen = stCol, ansi.StringWidth(txt)+2
+			} else {
+				tabRow = append(tabRow, span(txt, th.Body))
+			}
+		} else {
+			lblSt, cntSt := th.Muted, th.Subtle
+			if active {
+				lblSt, cntSt = th.Bold, th.Accent
+			}
+			tabRow = append(tabRow, span(sec.label, lblSt), span(fmt.Sprintf(" %d", sec.count), cntSt))
+			if active {
+				subStart, subLen = stCol, spansWidth(tabRow)-stCol
+			}
+		}
+	}
+	rows = append(rows, clipSpans(tabRow, width))
+	rows = append(rows, railRuleSpans(th, width, subStart, subLen, 2))
+
+	bodyH := max(0, height-len(rows))
+	var body [][]cellSpan
+
+	if unavailable {
+		body = append(body, wrapSpanRows("  ", th.Muted, "Jobs can't load until the scheduler is available.", width-2)...)
+	} else {
+		switch v.section {
+		case sectionJobs:
+			body = v.renderScheduledSection(width, bodyH, now)
+		case sectionBlocked:
+			body = v.renderBlockedSection(width, bodyH, now)
+		case sectionRecovery:
+			body = v.renderRecoverySection(width, bodyH, now)
+		}
+	}
+
+	all := append(rows, fitSpanHeight(body, bodyH)...)
+	all = fitSpanHeight(all, height)
+	lines := make([]string, len(all))
+	for i, r := range all {
+		lines[i] = clampFrame(renderSpans(th, clampSpans(r, width)), width)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (v *JobsView) renderScheduledSection(cols, bodyH int, now time.Time) [][]cellSpan {
+	th := v.theme
+	if len(v.snap.Jobs) == 0 {
+		return wrapSpanRows("  ", th.Muted, `No scheduled jobs. Add one with: cvkeharness jobs add --name ... --schedule "every 15m" --prompt ...`, cols-2)
+	}
+	selIdx := clampIdx(v.sel[0], len(v.snap.Jobs))
+	v.sel[0] = selIdx
+
+	maxNameW := 8
+	maxSchedW := 8
+	for _, j := range v.snap.Jobs {
+		if w := ansi.StringWidth(fallback(SafeLine(j.Name), shortID(j.ID))); w > maxNameW {
+			maxNameW = w
+		}
+		if w := ansi.StringWidth(formatSchedulePlain(j.Schedule)); w > maxSchedW {
+			maxSchedW = w
+		}
+	}
+	nameW := min(24, maxNameW) + 2
+	showSched := cols >= 80
+	schedW := min(18, maxSchedW) + 2
+	maxList := max(2, min(len(v.snap.Jobs), max(1, bodyH/3)))
+	start := windowStart(selIdx, maxList, len(v.snap.Jobs))
+
+	var body [][]cellSpan
+	for i := start; i < min(len(v.snap.Jobs), start+maxList); i++ {
+		job := v.snap.Jobs[i]
+		isSel := i == selIdx
+		ch := jobChipSpan(th, job.Job)
+		name := fallback(SafeLine(job.Name), shortID(job.ID))
+		left := []cellSpan{
+			spanPlain("  "),
+			ptrSpan(th, isSel),
+			span(padTo(clipDisplay(name, nameW-2), nameW), th.Body),
+			ch,
+			spanPlain(strings.Repeat(" ", max(1, 14-ansi.StringWidth(ch.text)))),
+		}
+		if showSched {
+			sched := formatSchedulePlain(job.Schedule)
+			left = append(left, span(padTo(clipDisplay(sched, schedW-2), schedW), th.Muted))
+		}
+		nextTxt := "paused"
+		if job.Enabled {
+			nextTxt = "next " + formatNextRun(job.NextRunAt, now)
+		}
+		row := lrSpans(left, []cellSpan{span(nextTxt, th.Muted), spanPlain("  ")}, cols)
+		if isSel && !th.Plain {
+			row = selRowSpans(th, row, cols)
+		}
+		body = append(body, row)
+	}
+	if len(v.snap.Jobs) > maxList {
+		body = append(body, []cellSpan{spanPlain("    "), span(fmt.Sprintf("%d-%d of %d", start+1, min(len(v.snap.Jobs), start+maxList), len(v.snap.Jobs)), th.Subtle)})
+	}
+
+	cur := v.snap.Jobs[selIdx]
+	if th.Plain {
+		body = append(body, ruleSpans(th, cols, 2))
+	} else {
+		body = append(body, nil)
+	}
+
+	var det [][]cellSpan
+	curName := fallback(SafeLine(cur.Name), shortID(cur.ID))
+	det = append(det, lrSpans(
+		[]cellSpan{spanPlain("  "), span(curName, th.Bold)},
+		[]cellSpan{span(formatSchedulePlain(cur.Schedule)+" · last "+formatLastRun(cur.LastRun), th.Muted), spanPlain("  ")},
+		cols-2,
+	))
+	maxLines := 1
+	if bodyH >= 20 {
+		maxLines = 2
+	}
+	w := cols - 4
+	addDet := func(label, val string, st lipgloss.Style) {
+		if val == "" {
+			return
+		}
+		det = append(det, kvSpans(th, "    ", label, 14, val, st, w, kvOpts{maxLines: maxLines})...)
+	}
+	addDet("Prompt", cardLine(cur.Prompt, 140), th.Body)
+	if cur.PinnedPolicyHash != nil && strings.TrimSpace(*cur.PinnedPolicyHash) != "" {
+		current := v.snap.CurrentPolicyHash == "" || *cur.PinnedPolicyHash == v.snap.CurrentPolicyHash
+		suffix, st := " · current", th.Body
+		if !current {
+			suffix, st = " · outdated, needs repin", th.Warn
+		}
+		addDet("Policy pin", shortID(*cur.PinnedPolicyHash)+suffix, st)
+	}
+	if cur.ToolAllowlist != nil {
+		parts := strings.Split(SafeLine(strings.TrimSpace(*cur.ToolAllowlist)), ",")
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+		addDet("Tools", strings.Join(parts, ", "), th.Body)
+	}
+	switch {
+	case cur.Probe != nil:
+		addDet("Probe", formatProbe(*cur.Probe), th.Body)
+	case cur.ProbeSpec != nil:
+		prefix := "▲ "
+		if th.Plain {
+			prefix = "warning: "
+		}
+		addDet("Probe", prefix+"Unreadable probe pin. Repin the job.", th.Warn)
+	}
+	if p := cur.LastProbe; p != nil {
+		last := SafeLine(p.Health.Summary())
+		if p.ExitCode != nil {
+			last += fmt.Sprintf(" (exit %d)", *p.ExitCode)
+		}
+		addDet("Last probe", last+" · "+formatRelativeAge(p.At, now), th.Muted)
+	}
+	if cur.Breaker != nil {
+		det = append(det, kvSpans(th, "    ", "Breaker", 14, "", th.Body, w, kvOpts{valueSpans: breakerMeterSpans(th, cur.Breaker)})...)
+	}
+	if cur.LastRun != nil {
+		addDet("Last summary", cardLine(cur.LastRun.Summary, 140), th.Body)
+	}
+	body = append(body, panelizeSpans(th, det, cols)...)
+	return body
+}
+
+func (v *JobsView) renderBlockedSection(cols, bodyH int, now time.Time) [][]cellSpan {
+	th := v.theme
+	if len(v.snap.Blocked) == 0 {
+		return wrapSpanRows("  ", th.Muted, "No blocked approvals. When an unattended job needs confirmation, it shows up here.", cols-2)
+	}
+	selIdx := clampIdx(v.sel[1], len(v.snap.Blocked))
+	v.sel[1] = selIdx
+	maxItems := max(1, (bodyH+1)/3)
+	start := windowStart(selIdx, maxItems, len(v.snap.Blocked))
+	end := min(len(v.snap.Blocked), start+maxItems)
+
+	var body [][]cellSpan
+	for i := start; i < end; i++ {
+		b := v.snap.Blocked[i]
+		card := b.Approval.Request.Card
+		meta := inspectCard(card)
+		var right cellSpan
+		hasRight := false
+		if b.PolicyChanged {
+			right, hasRight = span("Policy changed", th.WarnBold), true
+		} else {
+			right, hasRight = approvalRightSpan(th, "", b.Approval.Request.ExpiresAt, now)
+		}
+		metaParts := append([]string{"asked " + formatRelativeAge(b.CreatedAt, now)}, approvalTargetMeta(card)...)
+		jobTitle := fallback(SafeLine(b.JobName), shortID(b.Approval.JobID))
+		title := joinNonEmpty(" · ", jobTitle, fallback(cardLine(card.Summary, 48), cardLine(card.Action, 32)))
+		if i > start {
+			body = append(body, nil)
+		}
+		body = append(body, twoLineApprovalSpans(th, i == selIdx, meta.tier, title, right, hasRight, strings.Join(metaParts, " · "), cols)...)
+	}
+	if len(v.snap.Blocked) > maxItems && len(body) < bodyH {
+		body = append(body, []cellSpan{spanPlain("    "), span(fmt.Sprintf("%d-%d of %d", start+1, end, len(v.snap.Blocked)), th.Subtle)})
+	}
+	return body
+}
+
+func (v *JobsView) renderRecoverySection(cols, bodyH int, now time.Time) [][]cellSpan {
+	th := v.theme
+	if v.loaded && !v.snap.RecoveryConfigured {
+		return wrapSpanRows("  ", th.Muted, fallback(SafeLine(v.snap.RecoveryNote), "Recovery is off. Add a recovery: section with authorized roots to config.yaml to turn it on."), cols-2)
+	}
+	if len(v.snap.Recovery) == 0 {
+		return [][]cellSpan{{spanPlain("  "), span("No recovery operations recorded yet.", th.Muted)}}
+	}
+	selIdx := clampIdx(v.sel[2], len(v.snap.Recovery))
+	v.sel[2] = selIdx
+	maxList := max(2, min(len(v.snap.Recovery), max(1, bodyH/3)))
+	start := windowStart(selIdx, maxList, len(v.snap.Recovery))
+
+	var body [][]cellSpan
+	for i := start; i < min(len(v.snap.Recovery), start+maxList); i++ {
+		r := v.snap.Recovery[i]
+		isSel := i == selIdx
+		ch := recoveryChipSpan(th, r.Record.Status)
+		pathsTxt := fmt.Sprintf("%d paths", r.PathCount)
+		if r.PathCount == 1 {
+			pathsTxt = "1 path"
+		}
+		left := []cellSpan{
+			spanPlain("  "),
+			ptrSpan(th, isSel),
+			span(padTo(shortID(r.Record.ID), 14), th.Body),
+			ch,
+			spanPlain(strings.Repeat(" ", max(1, 18-ansi.StringWidth(ch.text)))),
+			span(pathsTxt, th.Muted),
+		}
+		row := lrSpans(left, []cellSpan{span(formatRelativeAge(r.Record.UpdatedAt, now), th.Muted), spanPlain("  ")}, cols)
+		if isSel && !th.Plain {
+			row = selRowSpans(th, row, cols)
+		}
+		body = append(body, row)
+	}
+	if len(v.snap.Recovery) > maxList {
+		body = append(body, []cellSpan{spanPlain("    "), span(fmt.Sprintf("%d-%d of %d", start+1, min(len(v.snap.Recovery), start+maxList), len(v.snap.Recovery)), th.Subtle)})
+	}
+
+	op := v.snap.Recovery[selIdx]
+	if th.Plain {
+		body = append(body, ruleSpans(th, cols, 2))
+	} else {
+		body = append(body, nil)
+	}
+
+	var det [][]cellSpan
+	det = append(det, lrSpans(
+		[]cellSpan{spanPlain("  "), span("Manifest "+shortID(op.Record.ID), th.Bold)},
+		[]cellSpan{span("i Inspect all · R Restore", th.Muted), spanPlain("  ")},
+		cols-2,
+	))
+	w := cols - 4
+	det = append(det, kvSpans(th, "    ", "Digest", 14, shortID(op.Record.Digest), th.Body, w, kvOpts{maxLines: 1})...)
+	if !op.Record.UpdatedAt.IsZero() {
+		det = append(det, kvSpans(th, "    ", "Updated", 14, op.Record.UpdatedAt.UTC().Format(time.RFC3339), th.Muted, w, kvOpts{maxLines: 1})...)
+	}
+	if prob := SafeLine(strings.TrimSpace(op.Record.Problem)); prob != "" {
+		det = append(det, kvSpans(th, "    ", "Problem", 14, prob, th.Err, w, kvOpts{maxLines: 2})...)
+	}
+	var manifest recovery.Manifest
+	if len(op.Record.Manifest) > 0 {
+		_ = json.Unmarshal(op.Record.Manifest, &manifest)
+	}
+	for _, en := range manifest.Entries {
+		det = append(det,
+			clipSpans([]cellSpan{spanPlain("    "), span(padTo(fallback(SafeLine(en.Action), "change"), 14), th.Muted), span(cardLine(en.Path, maxCardLine), th.Body)}, cols),
+			clipSpans([]cellSpan{spanPlain(strings.Repeat(" ", 18)), span(fpDisplay(en.Before)+" → "+fpDisplay(en.After), th.Muted)}, cols),
+		)
+	}
+	body = append(body, panelizeSpans(th, det, cols)...)
+	return body
+}
+
+// RecoveryInspectView renders a full-body inline manifest inspector for a recovery operation.
+type RecoveryInspectView struct {
+	op        recovery.Operation
+	theme     Theme
+	scroll    int
+	maxScroll int
+	bodyH     int
+	onRecover func() tea.Cmd
+}
+
+func (m *RecoveryInspectView) Title() string { return "Recovery operation " + shortID(m.op.ID) }
+
+func (m *RecoveryInspectView) Hints() []KeyHint {
+	return []KeyHint{{"↑↓", "Scroll"}, {"R", "Restore"}, {"Esc", "Back"}}
+}
+
+func (m *RecoveryInspectView) Update(msg tea.Msg) (InlineView, bool, tea.Cmd) {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return m, false, nil
+	}
+	half := max(1, m.bodyH/2)
+	if half == 0 {
+		half = 5
+	}
+	switch k.String() {
+	case "up", "k":
+		m.scroll = max(0, m.scroll-1)
+	case "down", "j":
+		m.scroll = min(m.maxScroll, m.scroll+1)
+	case "ctrl+u", "pgup":
+		m.scroll = max(0, m.scroll-half)
+	case "ctrl+d", "pgdown", " ":
+		m.scroll = min(m.maxScroll, m.scroll+half)
+	case "g", "home":
+		m.scroll = 0
+	case "G", "end":
+		m.scroll = m.maxScroll
+	case "R":
+		var cmd tea.Cmd
+		if m.onRecover != nil {
+			cmd = m.onRecover()
+		}
+		return m, true, cmd
+	case "esc", "enter", "q", "i":
+		return m, true, nil
 	}
 	return m, false, nil
 }
-func (m *RecoveryInspectModal) View(maxWidth, maxHeight int) string {
-	if maxWidth <= 0 || maxHeight <= 0 {
+
+func (m *RecoveryInspectView) View(width, height int) string {
+	if width <= 0 || height <= 0 {
 		return ""
 	}
-	w := min(max(28, maxWidth-6), 84)
-	rows := []string{
-		m.theme.Accent.Render(clipDisplay(SafeLine(m.Title()), w)),
-		m.theme.Body.Render(clipDisplay(fmt.Sprintf("Status: %s · Digest: %s", SafeLine(m.op.Status), shortID(m.op.Digest)), w)),
+	th := m.theme
+	sep := "›"
+	if th.Plain {
+		sep = ">"
 	}
+	head := [][]cellSpan{
+		{spanPlain("  "), span("Jobs "+sep+" Recovery", th.Muted)},
+		lrSpans([]cellSpan{spanPlain("  "), span("Recovery operation "+shortID(m.op.ID), th.Bold)}, []cellSpan{span("Esc to go back", th.Muted), spanPlain("  ")}, width),
+		nil,
+	}
+	w := max(12, width-2)
+	var body [][]cellSpan
+	statusLabelW := 13
+	if th.Plain {
+		statusLabelW = 14
+	}
+	body = append(body, kvSpans(th, "  ", "Status", statusLabelW, "", th.Body, w, kvOpts{valueSpans: []cellSpan{recoveryChipSpan(th, m.op.Status)}})...)
+	body = append(body, kvSpans(th, "  ", "Digest", 14, SafeLine(m.op.Digest), th.Body, w, kvOpts{})...)
 	if !m.op.UpdatedAt.IsZero() {
-		rows = append(rows, m.theme.Muted.Render("Updated: "+m.op.UpdatedAt.UTC().Format(time.RFC3339)))
+		body = append(body, kvSpans(th, "  ", "Updated", 14, m.op.UpdatedAt.UTC().Format(time.RFC3339), th.Body, w, kvOpts{})...)
 	}
 	if prob := SafeLine(strings.TrimSpace(m.op.Problem)); prob != "" {
-		rows = append(rows, m.theme.Err.Render(clipDisplay("Problem: "+prob, w)))
+		body = append(body, kvSpans(th, "  ", "Problem", 14, prob, th.Err, w, kvOpts{})...)
 	}
-	rows = append(rows, "", m.theme.Bold.Render(fmt.Sprintf("Manifest entries (%d) — digests & sizes only:", len(m.op.Plan.Entries))))
-	fpStr := func(fp recovery.Fingerprint) string {
-		if !fp.Exists {
-			return "absent"
-		}
-		return fmt.Sprintf("%s (%d B)", fallback(shortID(fp.SHA256), "no-digest"), fp.Bytes)
-	}
+	body = append(body, nil)
+	body = append(body, []cellSpan{
+		spanPlain("  "),
+		span(fmt.Sprintf("Manifest entries (%d)", len(m.op.Plan.Entries)), th.MutedBold),
+		span(" · digests and sizes only", th.Muted),
+	})
 	for _, en := range m.op.Plan.Entries {
-		rows = append(rows,
-			m.theme.Body.Render(clipDisplay(fmt.Sprintf("  [%s] %s", fallback(SafeLine(en.Action), "change"), cardLine(en.Path, w-12)), w)),
-			m.theme.Muted.Render(clipDisplay(fmt.Sprintf("    before: %s  →  after: %s", fpStr(en.Before), fpStr(en.After)), w)),
-		)
+		body = append(body, clipSpans([]cellSpan{
+			spanPlain("    "),
+			span(padTo(fallback(SafeLine(en.Action), "change"), 10), th.Muted),
+			span(cardLine(en.Path, maxCardLine), th.Body),
+		}, width))
+		body = append(body, kvSpans(th, strings.Repeat(" ", 14), "Before", 8, fpDisplay(en.Before), th.Muted, w, kvOpts{})...)
+		body = append(body, kvSpans(th, strings.Repeat(" ", 14), "After", 8, fpDisplay(en.After), th.Muted, w, kvOpts{})...)
 	}
 	if len(m.op.Plan.Entries) == 0 {
-		rows = append(rows, m.theme.Muted.Render("  (no file entries)"))
+		body = append(body, []cellSpan{spanPlain("    "), span("No file entries.", th.Muted)})
 	}
-	vis := max(4, maxHeight-4)
-	m.scroll = min(max(0, m.scroll), max(0, len(rows)-vis))
-	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, w+4)).Render(strings.Join(rows[m.scroll:min(len(rows), m.scroll+vis)], "\n")), maxWidth)
+
+	bodyH := max(1, height-len(head))
+	m.maxScroll = max(0, len(body)-bodyH)
+	m.bodyH = bodyH
+	m.scroll = min(max(0, m.scroll), m.maxScroll)
+
+	vis := body[m.scroll:min(len(body), m.scroll+bodyH)]
+	all := append(head, vis...)
+	all = fitSpanHeight(all, height)
+	lines := make([]string, len(all))
+	for i, r := range all {
+		lines[i] = clampFrame(renderSpans(th, clampSpans(r, width)), width)
+	}
+	return strings.Join(lines, "\n")
 }
 
 type StoreJobsOptions struct {
@@ -872,7 +1272,7 @@ func formatLastRun(r *scheduler.Run) string {
 }
 func formatRelativeAge(t, now time.Time) string {
 	if t.IsZero() {
-		return "—"
+		return "unknown"
 	}
 	if d := now.Sub(t).Round(time.Second); d < 0 {
 		return "just now"
@@ -897,7 +1297,7 @@ func formatCompactDur(d time.Duration) string {
 	case d < time.Hour:
 		return fmt.Sprintf("%dm", int(d/time.Minute))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh%dm", int(d/time.Hour), int((d%time.Hour)/time.Minute))
+		return fmt.Sprintf("%dh %dm", int(d/time.Hour), int((d%time.Hour)/time.Minute))
 	}
 	return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
 }

@@ -11,6 +11,7 @@ import (
 
 func (s *Shell) ActiveView() ViewID { return s.activeView }
 func (s *Shell) HasModal() bool     { return len(s.modals) > 0 }
+func (s *Shell) HasInline() bool    { return s.inline != nil }
 
 func (c *ChatView) Following() bool    { return c.follow }
 func (c *ChatView) HasNewOutput() bool { return c.hasNewOutput }

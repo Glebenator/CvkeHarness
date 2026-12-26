@@ -274,25 +274,11 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, reso
 	if review.Interpreter != "" {
 		via = " via " + review.Interpreter
 	}
-	switch {
-	case err != nil:
-		card.Summary = "Shell execution refused"
-	case confined && review.NeedsApproval:
-		card.Summary = "Confined shell read (policy requires approval)"
-	case confined:
-		card.Summary = "Confined shell read"
-	case a.Host != "localhost":
-		card.Summary = "UNCONFINED shell execution on " + card.Target.Host + via
-	default:
-		card.Summary = "UNCONFINED shell execution" + via
-	}
-	readOnly := len(a.Effects) != 0
+	readOnly := a.ReadOnly()
 	for _, effect := range a.Effects {
 		kind, action := changeFromEffect(effect)
-		if effect.Setting != sp.SettingReadCommands && effect.Setting != sp.SettingRemoteRead {
-			readOnly = false
-		}
 		if action != "" {
+			readOnly = false
 			change := approval.Change{Kind: kind, Subject: t.subject(effect, kind, a.Host, card.Target.Host), Action: action}
 			if real, ok := resolved[effect.Target]; ok && kind == approval.ChangeFile && a.Host == "localhost" {
 				change.Via, change.Subject = change.Subject, shortPath(real, t.engine.Options.Dir)
@@ -300,8 +286,27 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, reso
 			card.Changes = append(card.Changes, change)
 		}
 	}
+	switch {
+	case err != nil:
+		card.Summary = "Shell execution refused"
+	case confined && review.NeedsApproval:
+		card.Summary = "Confined shell read (policy requires approval)"
+	case confined:
+		card.Summary = "Confined shell read"
+	case readOnly && a.Host != "localhost":
+		card.Summary = "UNCONFINED read on " + card.Target.Host + via
+	case readOnly:
+		card.Summary = "UNCONFINED read" + via
+	case a.Host != "localhost":
+		card.Summary = "UNCONFINED shell execution on " + card.Target.Host + via
+	default:
+		card.Summary = "UNCONFINED shell execution" + via
+	}
 	if readOnly {
 		card.Reversibility = approval.Reversible
+		if !confined {
+			card.ReversibilityNote = "Read-only — runs unconfined"
+		}
 	}
 	if a.Host == "localhost" {
 		card.Effects = slices.Clone(a.Effects)

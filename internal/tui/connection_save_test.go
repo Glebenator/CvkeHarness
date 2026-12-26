@@ -90,6 +90,21 @@ func (r *saveRig) frame() string { return frameOf(r.s) }
 
 func flat(frame string) string { return strings.Join(strings.Fields(frame), " ") }
 
+func selectLMStudio(s *tui.Shell) {
+	focusTop(s)
+	sendKey(s, keyEnter)
+	for range connection.Providers() {
+		sendKey(s, keyUp)
+	}
+	for _, provider := range connection.Providers() {
+		if provider.ID == "lmstudio" {
+			break
+		}
+		sendKey(s, keyDown)
+	}
+	sendKey(s, keyEnter)
+}
+
 func pickPrimary(s *tui.Shell, rowsBefore int, model string) {
 	focusTop(s)
 	for range rowsBefore {
@@ -312,12 +327,7 @@ func TestConnectionSaveKeepsOtherConnections(t *testing.T) {
 		t.Fatalf("primary = %+v", loaded.Models.Primary)
 	}
 
-	focusTop(r.s)
-	sendKey(r.s, keyEnter)
-	for range 3 {
-		sendKey(r.s, keyDown)
-	}
-	sendKey(r.s, keyEnter)
+	selectLMStudio(r.s)
 	pickPrimary(r.s, 2, "qwen-coder")
 	pressSave(r.s)
 	loaded, err = config.LoadFromDir(cfgDir)
@@ -495,12 +505,13 @@ func TestChatStateGoldens(t *testing.T) {
 					t.Fatalf("plain theme emitted ANSI escapes:\n%q", raw)
 				}
 				frame := ansi.Strip(raw)
+				flatFrame := flat(frame)
 				wants := []string{"Can't connect: API key: ANTHROPIC_API_KEY isn't set in this process", "Fix connection", "29 days", "Fix the connection to send"}
 				if sc.block.Kind == tui.ChatNotConnected {
-					wants = []string{"Not connected", "Chat needs a model. Use an API key or a local LM Studio server.", "Connect a model", "Edit config.yaml instead", "Connect a model to start chatting", "Enter Connect a model"}
+					wants = []string{"Connect a model to start", "Use local Ollama, LM Studio or an API key.", "Connect a model", "Edit config.yaml", "Connect a model to start chatting", "Enter Connect a model"}
 				}
 				for _, want := range wants {
-					if !strings.Contains(frame, want) {
+					if !strings.Contains(flatFrame, want) {
 						t.Fatalf("%s lacks %q:\n%s", name, want, frame)
 					}
 				}
@@ -743,12 +754,7 @@ func TestConnectionSaveRepairIgnoresPathsInsideValues(t *testing.T) {
 	if l := lineWith(r.frame(), "Fast model        "); !strings.Contains(l, "Same as primary model") {
 		t.Fatalf("Fast row = %q", l)
 	}
-	focusTop(r.s)
-	sendKey(r.s, keyEnter)
-	for range 4 {
-		sendKey(r.s, keyDown)
-	}
-	sendKey(r.s, keyEnter)
+	selectLMStudio(r.s)
 	pickPrimary(r.s, 2, "qwen-coder")
 	pressSave(r.s)
 	loaded, err := config.LoadFromDir(cfgDir)
@@ -852,12 +858,7 @@ func TestConnectionSaveRepairKeepsHealthyPrimary(t *testing.T) {
 			writeRawConfig(t, cfgDir, c.yaml)
 			r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{}, plainTheme(), 100, 30)
 			r.open()
-			focusTop(r.s)
-			sendKey(r.s, keyEnter)
-			for range 4 {
-				sendKey(r.s, keyDown)
-			}
-			sendKey(r.s, keyEnter)
+			selectLMStudio(r.s)
 			if !strings.Contains(lineWith(r.frame(), "Provider          "), "LM Studio") {
 				t.Fatalf("provider not switched:\n%s", r.frame())
 			}
@@ -1052,9 +1053,9 @@ func TestEditConfigInsteadShowsNote(t *testing.T) {
 func TestStatusBarPlainBadgeForEveryState(t *testing.T) {
 	st := defaultStatus()
 	for state, want := range map[connection.State]string{
-		connection.NotSetUp:        "warning: Not set up",
+		connection.NotSetUp:        "Not set up",
 		connection.SavedNotChecked: "warning: Saved, not checked",
-		connection.Checking:        "warning: Checking",
+		connection.Checking:        "Checking",
 		connection.KeyWorks:        "ok: Key works",
 		connection.Rejected:        "error: Rejected",
 		connection.Unreachable:     "warning: Not reachable",
@@ -1063,8 +1064,8 @@ func TestStatusBarPlainBadgeForEveryState(t *testing.T) {
 	} {
 		st.Conn = state
 		bar := tui.RenderStatusBar(st, plainTheme(), 140)
-		if !strings.HasSuffix(bar, "] "+want) {
-			t.Errorf("plain status for %v = %q, want it to end with %q", state, bar, want)
+		if !strings.HasSuffix(bar, " | "+want) {
+			t.Errorf("plain status for %v = %q, want it to end with %q", state, bar, " | "+want)
 		}
 	}
 }
@@ -1230,11 +1231,11 @@ func TestEscOnConnectionPageDuringTurnGoesToThePage(t *testing.T) {
 	sendKey(r.s, keyDown)
 	sendKey(r.s, keyDown)
 	sendKey(r.s, keyEnter)
-	if !strings.Contains(r.frame(), "Enter Use model") {
+	if !strings.Contains(flat(r.frame()), "Enter Use model") {
 		t.Fatalf("Primary list did not open:\n%s", r.frame())
 	}
 	r.s.Update(keyEsc)
-	if frame := r.frame(); strings.Contains(frame, "Enter Use model") || !strings.Contains(frame, "Config › Connection") {
+	if frame := r.frame(); strings.Contains(flat(frame), "Enter Use model") || !strings.Contains(frame, "Config › Connection") {
 		t.Fatalf("Esc did not close the Primary list:\n%s", frame)
 	}
 	r.s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}, Alt: true})

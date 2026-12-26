@@ -9,7 +9,7 @@ Each approval mints a single-use HMAC-signed grant bound to the exact tool, argu
 | Tier | Prompt | When it applies |
 | :--- | :--- | :--- |
 | **Tier 0** | None (auto-allowed) | Verified read-only action (`Confined` or `DryRun`), all effects are `commands.read`, no changes (unless `DryRun`), non-PROD target, untainted session, and not irreversible. |
-| **Tier 1** | Press `a` once (any other key rejects) | Reversible or recoverable mutations on non-PROD targets in a clean (untainted) session. |
+| **Tier 1** | Press `a` once (any other key rejects) | Unconfined reads and routine non-destructive mutations on non-PROD targets in a clean (untainted) session. |
 | **Tier 2** | Re-type exact salient target + Enter | High-risk actions triggered by any Tier 2 rule below. |
 
 The tier comes from the card, never from the profile: a call the policy `allow`s but that is not a verified read is approved at the same tier as an `ask` (see [security-profiles.md](security-profiles.md)), and an unattended run queues it.
@@ -25,8 +25,9 @@ An Effect Card escalates to **Tier 2** whenever any of these conditions is true:
 3. **Tainted session** (the session has read untrusted content; see [SECURITY.md](../SECURITY.md#taint-and-the-taint-lock)).
 4. **Destructive delete** (`filesystem.delete`, `remote.database_destructive`, `system.raw_devices`, or a destructive change action).
 5. **Stateful change** (changes marked stateful, such as database or volume-backed container operations).
-6. **Irreversible or unknown reversibility.**
-7. **Tool-forced Tier 2** (such as `system_cron_manage` `add`/`update`/`remove`, or digest-bound `recovery_manage` / `recovery_fleet` operations whose salient target is `op-<8hex>` or `batch-<8hex>`).
+6. **Privilege escalation, credential access, scheduled persistence, or unrecoverable critical system-path mutations** (`system.privilege_escalation` without reversibility/snapshot, `data.credential_access`, `autonomy.scheduled_changes`, or unrecoverable changes touching system roots like `/etc`, `/usr`, `/`, `~`).
+7. **Explicitly irreversible or unclassified actions** (`Reversibility: Irreversible`, or a card with no classified effects or changes).
+8. **Tool-forced Tier 2** (such as `system_cron_manage` `add`/`update`/`remove`, or digest-bound `recovery_manage` / `recovery_fleet` operations whose salient target is `op-<8hex>` or `batch-<8hex>`).
 
 ## Real Effect Card examples
 

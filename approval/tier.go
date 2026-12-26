@@ -28,7 +28,16 @@ func MinimumTier(card EffectCard) Tier {
 	if hasStatefulChange(card) {
 		return Tier2
 	}
-	if card.Reversibility != Reversible && card.Reversibility != Recoverable {
+	if hasHighRiskEffect(card) {
+		return Tier2
+	}
+	if hasCriticalPathMutation(card) {
+		return Tier2
+	}
+	if len(card.Effects) == 0 && len(card.Changes) == 0 && card.Reversibility == ReversibilityUnknown {
+		return Tier2
+	}
+	if card.Reversibility == Irreversible {
 		return Tier2
 	}
 	return Tier1
@@ -248,12 +257,23 @@ func Tier2Reasons(card EffectCard) []string {
 		if hasStatefulChange(card) {
 			reasons = append(reasons, "stateful change")
 		}
-		switch card.Reversibility {
-		case Reversible, Recoverable:
-		case Irreversible:
+		if hasPrivilegeEscalation(card) {
+			reasons = append(reasons, "privilege escalation")
+		}
+		if hasEffectSetting(card, securitypolicy.SettingCredentialAccess) {
+			reasons = append(reasons, "credential access")
+		}
+		if hasEffectSetting(card, securitypolicy.SettingScheduledChanges) {
+			reasons = append(reasons, "scheduled change")
+		}
+		if hasCriticalPathMutation(card) {
+			reasons = append(reasons, "critical system path")
+		}
+		if len(card.Effects) == 0 && len(card.Changes) == 0 && card.Reversibility == ReversibilityUnknown {
+			reasons = append(reasons, "unclassified action")
+		}
+		if card.Reversibility == Irreversible {
 			reasons = append(reasons, "irreversible action")
-		default:
-			reasons = append(reasons, "cannot be undone automatically")
 		}
 	}
 	if len(reasons) == 0 && card.Tier >= Tier2 {
@@ -341,6 +361,40 @@ func isDestructiveChangeAction(action string) bool {
 func hasStatefulChange(card EffectCard) bool {
 	for _, ch := range card.Changes {
 		if ch.Stateful {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEffectSetting(card EffectCard, setting string) bool {
+	for _, eff := range card.Effects {
+		if eff.Setting == setting {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPrivilegeEscalation(card EffectCard) bool {
+	if card.Reversibility == Reversible || card.Reversibility == Recoverable {
+		return false
+	}
+	return hasEffectSetting(card, securitypolicy.SettingPrivilegeEscalation)
+}
+
+func hasHighRiskEffect(card EffectCard) bool {
+	return hasPrivilegeEscalation(card) ||
+		hasEffectSetting(card, securitypolicy.SettingCredentialAccess) ||
+		hasEffectSetting(card, securitypolicy.SettingScheduledChanges)
+}
+
+func hasCriticalPathMutation(card EffectCard) bool {
+	if card.DryRun || card.Reversibility == Reversible || card.Reversibility == Recoverable {
+		return false
+	}
+	for _, ch := range card.Changes {
+		if RiskRank(ch.Subject, ch.Kind == ChangeRemote) == RankSystemPath {
 			return true
 		}
 	}

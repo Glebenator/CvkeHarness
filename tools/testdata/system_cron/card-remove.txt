@@ -5,7 +5,7 @@ Target:        ops-box · unknown env (unverified)
 Reversibility: Reversible (can be undone directly)
 Undo:          Add the Before line (also returned in the result) again to restore future runs. Runs
                missed while it was absent do not happen.
-Why Tier 2:    destructive delete
+Why Tier 2:    destructive delete, scheduled change
 Targets:       nightly-backup (re-type), ffffffffffff
 Action:        system_cron_manage — Remove scheduled command nightly-backup from your crontab (it
                ran daily at 03:00). The crontab sets PATH (non-default).

@@ -328,6 +328,8 @@ func (x *Execution) Run(ctx context.Context, approve Approver) (Output, error) {
 			switch r {
 			case StdoutNull:
 				redirects[i] = append(redirects[i], proc.StdoutToNull)
+			case StderrNull:
+				redirects[i] = append(redirects[i], proc.StderrToNull)
 			case StderrToStdout:
 				redirects[i] = append(redirects[i], proc.StderrToStdout)
 			default:

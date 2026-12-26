@@ -1,9 +1,10 @@
-[web-01 · STAGING] [SBX: SEATBELT] [TAINT: CLEAN] [reasonable] ● Working
-1 Chat · 2 Approvals · 3 Jobs · 4 Config                           claude-sonnet
+ web-01 · Staging   ● Sandbox on   Profile Reasonable                 ● Working 
+  1 Chat   2 Approvals   3 Jobs   4 Config                     ◆ claude-sonnet  
+──────────────────────────────────━━━━━━━━──────────────────────────────────────
   Config › Connection › Anthropic API
   API key
 
-  ▸ ◉ Paste key             •••••••••••••••••••••••••••••••▏ 
+  ▸ ◉ Paste key              •••••••••••••••••••••••••••••••▏                   
                             Kept in ~/.cvkeharness/keys, never in config.yaml.
     ○ Environment variable  ANTHROPIC_API_KEY        ● Not set in this process
                             Variables exported after the TUI started aren't
@@ -20,5 +21,4 @@
 
 
 
-
-↑↓ Choose · Enter Save changes · Esc Back
+ ↑↓ Choose  Enter Save changes  Esc Back                                        

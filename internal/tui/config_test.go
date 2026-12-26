@@ -111,12 +111,12 @@ func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 	frame := s.View()
 	for _, want := range []string{
 		"Settings",
-		"edit this file, then press r",
+		"config.yaml",
 		"Fast uses Primary",
 		"env://OPENROUTER_API_KEY",
-		"reasonable",
-		"1 problem(s)",
-		"[FAIL]",
+		"Reasonable",
+		"1 problem",
+		"error:",
 		"Next: Fix example setting.",
 		"Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers.",
 	} {
@@ -138,7 +138,7 @@ func TestConfigDoctorViewOptInSecretVerifyAndProblemState(t *testing.T) {
 		t.Fatalf("pressing 'v' did not run secret helper verification (calls=%d)", resolveCalls.Load())
 	}
 	vFrame := s.View()
-	if !strings.Contains(vFrame, "Ran secret helpers too.") || strings.Contains(vFrame, rawSecret) {
+	if !strings.Contains(vFrame, "Also ran the exec:// and keychain:// helpers.") || strings.Contains(vFrame, rawSecret) {
 		t.Fatalf("after 'v', unexpected frame:\n%s", vFrame)
 	}
 }
@@ -166,15 +166,16 @@ func TestConfigProfileChangeRequiresConfirmationAndSaves(t *testing.T) {
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
 
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
-	if !s.HasModal() || !strings.Contains(s.View(), "Select Security Profile") {
-		t.Fatalf("expected profile picker modal:\n%s", s.View())
+	if s.HasModal() || !strings.Contains(s.View(), "p Close") || !strings.Contains(s.View(), "Extra strict") {
+		t.Fatalf("expected inline profile picker:\n%s", s.View())
 	}
 	sendKey(s, tea.KeyMsg{Type: tea.KeyUp})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
 
 	confirmFrame := s.View()
-	for _, want := range []string{"Change security profile?", "The policy hash changes", "2 scheduled job(s) are pinned", "jobs repin", "policy ack"} {
-		if !strings.Contains(confirmFrame, want) {
+	confirmFlat := flat(confirmFrame)
+	for _, want := range []string{"Change security profile?", "The policy hash changes", "2 scheduled jobs are pinned", "jobs repin", "policy ack"} {
+		if !strings.Contains(confirmFlat, want) {
 			t.Fatalf("confirmation modal missing %q:\n%s", want, confirmFrame)
 		}
 	}
@@ -347,22 +348,22 @@ func TestConfigProfileChangeBlocksUntilRefreshThenSavesSecondChange(t *testing.T
 	if postSaveCmd == nil {
 		t.Fatal("profile save completion returned nil refresh cmd")
 	}
-	if !strings.Contains(s.View(), "Saved security profile extra_strict") {
+	if !strings.Contains(s.View(), "Saved security profile Extra strict") {
 		t.Fatalf("expected save notice before refresh:\n%s", s.View())
 	}
 
 	_, pCmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	driveCmd(s, pCmd)
-	if s.HasModal() {
-		t.Fatalf("pressing p before refresh opened modal:\n%s", s.View())
+	if s.HasModal() || strings.Contains(s.View(), "p Close") {
+		t.Fatalf("pressing p before refresh opened picker:\n%s", s.View())
 	}
 
 	driveCmd(s, postSaveCmd)
 	clk.Advance(time.Second)
 
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
-	if !s.HasModal() || !strings.Contains(s.View(), "Select Security Profile") {
-		t.Fatalf("expected profile picker after refresh:\n%s", s.View())
+	if s.HasModal() || !strings.Contains(s.View(), "p Close") || !strings.Contains(s.View(), "LLM advisor") {
+		t.Fatalf("expected inline profile picker after refresh:\n%s", s.View())
 	}
 	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyDown})
@@ -375,7 +376,7 @@ func TestConfigProfileChangeBlocksUntilRefreshThenSavesSecondChange(t *testing.T
 	if strings.Contains(frame, config.ErrConfigChanged.Error()) || strings.Contains(frame, "Error:") {
 		t.Fatalf("unexpected error on second profile change:\n%s", frame)
 	}
-	if !strings.Contains(frame, "Saved security profile llm_advisor") {
+	if !strings.Contains(frame, "Saved security profile LLM advisor") {
 		t.Fatalf("expected second save notice:\n%s", frame)
 	}
 	loaded, err := config.LoadFromDir(cfgDir)
@@ -457,13 +458,16 @@ func TestConfigDoctorGoldenSnapshots(t *testing.T) {
 func openProfileConfirm(t *testing.T, s *tui.Shell) string {
 	t.Helper()
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
-	if !s.HasModal() {
-		t.Fatalf("profile picker did not open:\n%s", s.View())
+	if s.HasModal() || !strings.Contains(s.View(), "p Close") {
+		t.Fatalf("inline profile picker did not open:\n%s", s.View())
 	}
 	for range len(sp.Profiles()) {
 		sendKey(s, tea.KeyMsg{Type: tea.KeyUp})
 	}
 	sendKey(s, tea.KeyMsg{Type: tea.KeyEnter})
+	if !s.HasModal() {
+		t.Fatalf("profile confirmation modal did not open:\n%s", s.View())
+	}
 	return s.View()
 }
 
@@ -482,8 +486,9 @@ func TestConfigProfileChangeClearsOverrides(t *testing.T) {
 	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Now: clk.Now, Width: 100, Height: 40})
 	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
 	frame := openProfileConfirm(t, s)
+	frameFlat := flat(frame)
 	for _, want := range []string{"Custom overrides that will be cleared (1):", sp.SettingFileDelete + ": allow", "repin", "policy ack"} {
-		if !strings.Contains(frame, want) {
+		if !strings.Contains(frameFlat, want) {
 			t.Fatalf("confirmation lacks %q:\n%s", want, frame)
 		}
 	}
@@ -565,7 +570,7 @@ func TestConfigReloadRebuildFailureBlocksChat(t *testing.T) {
 	_, rebuild := s.Update(tui.ConfigReloadedMsg{Config: &config.Config{}, Policy: sp.EffectivePolicy{Profile: sp.ProfileExtraStrict}})
 	driveCmd(s, rebuild)
 	frame := s.View()
-	if !strings.Contains(frame, "[SESSION BLOCKED]") || !strings.Contains(frame, "error: Can't connect") || strings.Contains(frame, "extra_strict") {
+	if !strings.Contains(frame, "error: session blocked") || !strings.Contains(frame, "error: Can't connect") || strings.Contains(frame, "Extra strict") {
 		t.Fatalf("status after a failed rebuild:\n%s", frame)
 	}
 	if b := s.Chat().Block(); b.Kind != tui.ChatBroken || b.Cause != "authority: database is locked" {
@@ -635,7 +640,7 @@ func TestConfirmModalNeverHidesPrompt(t *testing.T) {
 	s.Update(tui.OpenModalMsg{Modal: tui.NewConfirmModal("Change?", lines, "save", th, func() tea.Cmd { confirmed = true; return nil })})
 	frame := s.View()
 	assertFrameBounds(t, frame, 80, 20)
-	if !strings.Contains(frame, "enlarge the terminal to confirm") || !strings.Contains(frame, "Esc to cancel") {
+	if !strings.Contains(frame, "Enlarge the terminal to confirm.") || !strings.Contains(frame, "Esc cancels") {
 		t.Fatalf("clipped dialog lacks its notice or cancel prompt:\n%s", frame)
 	}
 	clk.Advance(tui.DefaultInputGuard)
@@ -676,18 +681,18 @@ func TestF1OpensHelpWhileDrafting(t *testing.T) {
 	th := plainTheme()
 	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 100, Height: 30})
 	sendRunes(s, "why?")
-	if s.HasModal() {
+	if s.HasInline() || s.HasModal() {
 		t.Fatal("? in a draft opened help")
 	}
-	if frame := s.View(); !strings.Contains(frame, "why?") || !strings.Contains(frame, "F1 help") {
-		t.Fatalf("draft or F1 hint missing:\n%s", frame)
+	if frame := s.View(); !strings.Contains(frame, "why?") || !strings.Contains(frame, "/help Help") {
+		t.Fatalf("draft or /help hint missing:\n%s", frame)
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyF1})
-	if !s.HasModal() || !strings.Contains(s.View(), "Keyboard shortcuts") {
-		t.Fatalf("F1 did not open help while drafting:\n%s", s.View())
+	if !s.HasInline() || !strings.Contains(s.View(), "Keyboard shortcuts") {
+		t.Fatalf("F1 did not open inline help while drafting:\n%s", s.View())
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyF1})
-	if s.HasModal() {
+	if s.HasInline() {
 		t.Fatal("F1 did not close help")
 	}
 }
@@ -774,7 +779,7 @@ func TestConfigViewDefaultRefreshResolvesEnv(t *testing.T) {
 	frame := cv.View(100, 40)
 	for _, want := range []string{
 		"Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers.",
-		"1 problem(s)",
+		"1 problem",
 		"not set",
 	} {
 		if !strings.Contains(frame, want) {
@@ -842,7 +847,7 @@ func configFrameAt(t *testing.T, target *config.TargetConfig, th tui.Theme, w, h
 }
 
 func TestConfigShowsMemoryOff(t *testing.T) {
-	const want = "Memory: off · Enroll a target to turn it on (cvkeharness memory targets add)"
+	const want = "Memory Off. Enroll a target to turn it on: cvkeharness memory targets add"
 	for name, th := range map[string]tui.Theme{"plain": plainTheme(), "color": colorTheme(true)} {
 		for _, sz := range [][2]int{{80, 24}, {100, 30}} {
 			t.Run(fmt.Sprintf("%s_%dx%d", name, sz[0], sz[1]), func(t *testing.T) {
@@ -860,7 +865,7 @@ func TestConfigShowsMemoryOff(t *testing.T) {
 
 func TestConfigShowsMemoryOn(t *testing.T) {
 	frame := configFrameAt(t, &config.TargetConfig{ID: "web-01", Environment: "staging"}, plainTheme(), 80, 24)
-	if l := lineWith(frame, "Memory:"); strings.TrimSpace(l) != "Memory: on · web-01 (staging)" {
+	if l := lineWith(frame, "Memory"); !strings.Contains(l, "On · web-01 (staging)") {
 		t.Fatalf("Memory row = %q:\n%s", l, frame)
 	}
 	if strings.Contains(frame, "Enroll a target") {
@@ -915,7 +920,7 @@ models:
 	collapsed := flat(frame)
 	for _, want := range []string{
 		"Config error: Base URL:",
-		"[FAIL] Config file: Base URL:",
+		"error: Config file: Base URL:",
 	} {
 		if !strings.Contains(collapsed, want) {
 			t.Fatalf("Config frame missing %q:\n%s", want, frame)
@@ -991,5 +996,54 @@ func TestConfigAndConnectionBannerPreserveDottedValues(t *testing.T) {
 				t.Fatalf("Connection banner rewrote quoted dotted value to Config file:\n%s", ansi.Strip(s.View()))
 			}
 		})
+	}
+}
+
+func TestConfigDoctorPassingChecksToggle(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-v1-toggle-test-0123456789")
+	writeSampleV2Config(t, cfgDir, sp.ProfileReasonable, false)
+	th := colorTheme(true)
+	cv := tui.NewConfigView(tui.ConfigOptions{
+		Theme:     th,
+		ConfigDir: cfgDir,
+		HomeDir:   home,
+		RunDoctor: func(context.Context, bool) doctor.Report {
+			return doctor.Report{
+				Platform: "darwin/arm64",
+				Summary:  doctor.Summary{OK: 2, Warnings: 1, Problems: 1},
+				Checks: []doctor.Check{
+					{Group: "Config", ID: "ok.1", Name: "Config syntax", Status: doctor.StatusOK, Message: "valid"},
+					{Group: "State", ID: "warn.1", Name: "Scheduler daemon", Status: doctor.StatusWarning, Message: "not running"},
+					{Group: "Sandbox", ID: "prob.1", Name: "Sandbox binary", Status: doctor.StatusProblem, Message: "missing helper"},
+					{Group: "Config", ID: "ok.2", Name: "Permissions", Status: doctor.StatusOK, Message: "0600"},
+				},
+			}
+		},
+	})
+	s := tui.New(tui.Options{Status: defaultStatus(), Views: map[tui.ViewID]tui.View{tui.ViewConfig: cv}, Theme: &th, Width: 100, Height: 35})
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	collapsed := ansi.Strip(s.View())
+	probIdx := strings.Index(collapsed, "Sandbox binary")
+	warnIdx := strings.Index(collapsed, "Scheduler daemon")
+	if probIdx < 0 || warnIdx < 0 || probIdx > warnIdx {
+		t.Fatalf("expected problems before warnings:\n%s", collapsed)
+	}
+	if !strings.Contains(collapsed, "2 checks passed") || !strings.Contains(collapsed, "d to show all") {
+		t.Fatalf("expected collapsed passing summary row:\n%s", collapsed)
+	}
+	if strings.Contains(collapsed, "Config syntax") {
+		t.Fatalf("passing check should be hidden while collapsed:\n%s", collapsed)
+	}
+
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	expanded := ansi.Strip(s.View())
+	if !strings.Contains(expanded, "Config syntax") || !strings.Contains(expanded, "Permissions") || !strings.Contains(expanded, "d to hide") {
+		t.Fatalf("expected passing checks shown after pressing d:\n%s", expanded)
+	}
+
+	sendKey(s, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if strings.Contains(ansi.Strip(s.View()), "Config syntax") {
+		t.Fatalf("expected passing checks hidden after second d:\n%s", ansi.Strip(s.View()))
 	}
 }

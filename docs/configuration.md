@@ -25,9 +25,9 @@ cvkeharness config show   # Validate and print config with secrets masked
 | :--- | :--- | :--- | :--- |
 | `version` | int | *(required: `2`)* | Configuration schema version. Must be `2`. |
 | `connections.<id>.name` | string | *(optional)* | Human-readable display label for the connection. |
-| `connections.<id>.provider` | string | *(required)* | Provider driver: `openai`, `openrouter`, `anthropic`, `lmstudio`, or `codex` (your ChatGPT subscription through the Codex CLI login; see below). Any other value is refused when the config loads. |
-| `connections.<id>.base_url` | string | Provider default | Optional API base URL override. Accepts `http://` or `https://` with a host and without embedded credentials. Defaults: OpenRouter `https://openrouter.ai/api/v1`, LM Studio `http://localhost:1234/v1`. |
-| `connections.<id>.api_key` | SecretRef | `""` | Credential reference (`env://`, `file://`, `exec://`, `keychain://`). Required to start an agent using `openai`, `openrouter`, or `anthropic`. Optional for `lmstudio`. Refused for `codex`. |
+| `connections.<id>.provider` | string | *(required)* | Provider driver: `openai`, `openrouter`, `anthropic`, `lmstudio`, `ollama`, or `codex` (your ChatGPT subscription through the Codex CLI login; see below). Any other value is refused when the config loads. |
+| `connections.<id>.base_url` | string | Provider default | Optional API base URL override. Accepts `http://` or `https://` with a host and without embedded credentials. Defaults: OpenRouter `https://openrouter.ai/api/v1`, LM Studio `http://localhost:1234/v1`, Ollama `http://localhost:11434/v1`. |
+| `connections.<id>.api_key` | SecretRef | `""` | Credential reference (`env://`, `file://`, `exec://`, `keychain://`). Required to start an agent using `openai`, `openrouter`, or `anthropic`. Optional for `lmstudio` and `ollama`. Refused for `codex`. |
 | `models.primary.connection` | string | *(required for agent sessions)* | Key under `connections:` used by the main agent loop. |
 | `models.primary.model` | string | *(required for agent sessions)* | Provider model identifier for the main agent loop. |
 | `models.fast.connection` | string | `models.primary.connection` | Connection for the optional Fast model (used by `llm_advisor` approval notes). Set both Fast fields or omit the entire binding to inherit Primary. |
@@ -51,6 +51,27 @@ cvkeharness config show   # Validate and print config with secrets masked
 | `recovery` | object | `nil` (disabled) | Operator-configured recovery roots, impact budgets, NGINX `services`, Btrfs `snapshots`, `ssh_services`, and `fleet`. See [recovery.md](recovery.md). |
 
 LM Studio streaming responses may end after a complete chunk with a finish reason and omit the final `[DONE]` marker. CvkeHarness accepts that form only for the LM Studio provider.
+
+### Local Ollama
+
+Choose **Ollama** in the Connection page to list models through the server’s OpenAI-compatible endpoint. Use an installed model with tool calling. The model list only verifies access to the server. Try a host health check to verify tool use.
+
+```yaml
+version: 2
+connections:
+  local:
+    provider: ollama
+    base_url: http://localhost:11434/v1
+models:
+  primary:
+    connection: local
+    model: replace-with-your-installed-model-tag
+security:
+  version: 2
+  profile: reasonable
+```
+
+The endpoint runs on the machine where CvkeHarness runs. If you use a separate inference host, set the Base URL to its trusted endpoint, including `/v1`. Prompts and tool results go to that endpoint. The model server location does not change which host CvkeHarness operates on.
 
 ## Secret references (`secret_ref`)
 

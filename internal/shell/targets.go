@@ -2,7 +2,10 @@
 
 package shell
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 const maxOperationTargets = 16
 
@@ -81,6 +84,203 @@ func serviceTargets(command string, args []string) []string {
 		return optionTargets(args, "-u", "--unit")
 	}
 	return nil
+}
+
+func serviceReadOnly(command string, args []string) bool {
+	if len(args) > 0 && slices.ContainsFunc(args, func(s string) bool { return strings.Contains(s, dynMark) }) {
+		return false
+	}
+	switch command {
+	case "journalctl":
+		for _, arg := range args {
+			switch {
+			case arg == "--rotate", arg == "--flush", arg == "--sync", arg == "--relinquish-var",
+				arg == "--smart-relinquish-var", arg == "--setup-keys", arg == "--update-catalog",
+				strings.HasPrefix(arg, "--vacuum"):
+				return false
+			}
+		}
+		return true
+	case "systemctl":
+		opts, operands := scanPermuted(systemctlOptions, args)
+		if hasOption(opts, "H", "--host", "M", "--machine") {
+			return false
+		}
+		if len(operands) == 0 {
+			return hasOption(opts, "h", "--help", "--version")
+		}
+		switch operands[0] {
+		case "status", "show", "cat", "list-units", "list-unit-files", "list-sockets", "list-timers",
+			"list-dependencies", "list-jobs", "list-machines", "is-active", "is-enabled", "is-failed",
+			"is-system-running", "get-default", "help":
+			return true
+		}
+	case "service":
+		if len(args) == 1 && args[0] == "--status-all" {
+			return true
+		}
+		return len(args) >= 2 && !strings.HasPrefix(args[0], "-") && args[1] == "status"
+	case "launchctl":
+		operands := looseOperands(args)
+		if len(operands) == 0 {
+			return slices.ContainsFunc(args, func(s string) bool { return s == "-h" || s == "--help" || s == "--version" })
+		}
+		switch operands[0] {
+		case "list", "print", "print-disabled", "blame", "version", "help", "procinfo", "dumpstate":
+			return true
+		}
+	}
+	return false
+}
+
+func packageReadOnly(command string, args []string) (readOnly, network bool) {
+	if len(args) == 0 || slices.ContainsFunc(args, func(s string) bool { return strings.Contains(s, dynMark) }) {
+		return false, false
+	}
+	if len(args) == 1 {
+		switch args[0] {
+		case "--version", "-V", "-v", "--help", "-h", "help":
+			return true, false
+		case "version":
+			if command != "npm" && command != "pnpm" && command != "yarn" {
+				return true, false
+			}
+		}
+	}
+	var operands []string
+	if grammar, ok := packageOptions[command]; ok {
+		_, operands = scanPermuted(grammar, args)
+	} else {
+		operands = looseOperands(args)
+	}
+	if len(operands) == 0 {
+		for _, arg := range args {
+			if arg == "--version" || arg == "--help" || arg == "-h" {
+				return true, false
+			}
+			if command == "brew" && (arg == "--prefix" || arg == "--cellar" || arg == "--repository") {
+				return true, false
+			}
+		}
+		return false, false
+	}
+	verb := operands[0]
+	switch command {
+	case "brew":
+		switch verb {
+		case "list", "ls", "info", "deps", "uses", "leaves", "config", "doctor", "desc", "help":
+			return true, false
+		case "search", "outdated":
+			return true, true
+		}
+	case "apt", "apt-get":
+		switch verb {
+		case "list", "show", "depends", "rdepends", "policy", "search":
+			return true, false
+		}
+	case "dnf", "yum":
+		switch verb {
+		case "list", "info", "search", "provides", "repolist", "deplist", "repoquery", "needs-restarting":
+			return true, false
+		case "check-update":
+			return true, true
+		}
+	case "apk":
+		switch verb {
+		case "info", "list", "version", "policy", "search", "dot":
+			return true, false
+		}
+	case "pip", "pip3":
+		switch verb {
+		case "list", "show", "freeze", "check", "inspect", "debug":
+			return true, false
+		}
+	case "npm", "pnpm", "yarn":
+		switch verb {
+		case "list", "ls", "why", "explain", "root", "prefix", "bin":
+			return true, false
+		case "view", "info", "outdated", "search":
+			return true, true
+		}
+	case "gem":
+		switch verb {
+		case "list", "info", "which", "environment", "contents", "dependency":
+			return true, false
+		}
+	case "cargo":
+		switch verb {
+		case "metadata", "tree", "pkgid", "locate-project", "read-manifest":
+			return true, false
+		}
+	}
+	return false, false
+}
+
+func containerReadOnly(args []string) (readOnly, remoteDaemon bool) {
+	if slices.ContainsFunc(args, func(s string) bool { return strings.Contains(s, dynMark) }) {
+		return false, false
+	}
+	opts, start, _ := scanOptions(dockerGlobalOptions, args)
+	remoteDaemon = hasOption(opts, "H", "--host", "c", "--context")
+	rest := args[start:]
+	if len(rest) == 0 {
+		return hasOption(opts, "v", "--version", "h", "--help"), remoteDaemon
+	}
+	switch rest[0] {
+	case "version", "info", "ps", "images", "logs", "inspect", "stats", "top", "port", "diff", "history", "events", "help":
+		return true, remoteDaemon
+	case "container", "image", "volume", "network", "node", "service", "stack", "plugin", "builder", "context", "system":
+		if len(rest) < 2 {
+			return false, remoteDaemon
+		}
+		switch rest[1] {
+		case "ls", "list", "ps", "inspect", "logs", "top", "port", "stats", "diff", "history", "df", "info", "version", "events", "show", "services", "help", "--help":
+			return true, remoteDaemon
+		}
+	case "compose":
+		_, subStart, _ := scanOptions(composeOptions, rest[1:])
+		sub := rest[1+subStart:]
+		if len(sub) == 0 {
+			return false, remoteDaemon
+		}
+		switch sub[0] {
+		case "ps", "ls", "logs", "images", "top", "port", "version", "events", "config", "help", "--help":
+			return true, remoteDaemon
+		}
+	}
+	return false, remoteDaemon
+}
+
+func clusterReadOnly(args []string) (readOnly, localOnly bool) {
+	if slices.ContainsFunc(args, func(s string) bool { return strings.Contains(s, dynMark) }) {
+		return false, false
+	}
+	for i, arg := range args {
+		if arg == "--" {
+			args = args[:i]
+			break
+		}
+	}
+	opts, operands := scanPermuted(kubectlOptions, args)
+	if len(operands) == 0 {
+		return hasOption(opts, "h", "--help", "--version"), true
+	}
+	switch operands[0] {
+	case "version":
+		client := hasOption(opts, "--client")
+		return true, client
+	case "get", "describe", "logs", "top", "explain", "api-resources", "api-versions", "cluster-info", "diff", "help":
+		return true, false
+	case "rollout":
+		if len(operands) > 1 && (operands[1] == "status" || operands[1] == "history") {
+			return true, false
+		}
+	case "auth":
+		if len(operands) > 1 && operands[1] == "can-i" {
+			return true, false
+		}
+	}
+	return false, false
 }
 
 func firstTarget(operands []string) []string {

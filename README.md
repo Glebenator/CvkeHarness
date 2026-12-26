@@ -31,7 +31,13 @@ Launch the terminal UI:
 cvkeharness tui
 ```
 
-`cvkeharness tui` opens **Chat**. With no config yet, press `Enter` in Chat (or press `c` from Approvals, Jobs, or Config, or type `/connect` in Chat) to open **Config › Connection** and connect a model. Choose a provider, supply an API key (paste into a private file under `~/.cvkeharness/keys/`, use an environment variable, or point to an owner-only file), choose models, and save — setup checks the key before saving.
+Press `Enter` in **Chat** to open **Config › Connection**. Use `↑` and `↓` to choose a provider and `Enter` to open a field. For a local setup, select **Ollama** or **LM Studio**, choose a tool-capable model installed on that server, then select **Save changes**. For an API provider, supply the key through the protected key field, an environment variable or a private file.
+
+Return to **Chat** with `1`. Use `↑` and `↓` to choose a draft, press `Enter` to edit the request, then press `Enter` again to send it. Try `/project` to explore a codebase, `/plan` to prepare a change or `/docker` to inspect container health. The drafts ask the model to make no changes. The active policy governs every tool call.
+
+Chat renders Markdown as replies arrive. In colour mode, press `Esc` after a reply and use `n` or `p` to browse sections, code, wide tables and links. Press `Enter` to fold a section or code block, `y` to copy code or a URL, or `m` to toggle [Markdown source](docs/tui.md#reading-markdown-replies). Press `i` to resume typing.
+
+Use `←` and `→` to navigate between tabs and Jobs sections. While typing, these keys move the cursor and `Tab` changes tabs. See the [terminal guide](docs/tui.md) for history, tool details and approval controls.
 
 Or initialize `~/.cvkeharness/config.yaml` from the CLI:
 
@@ -56,7 +62,7 @@ security:
   profile: reasonable
 ```
 
-Supported providers: `openai` (and OpenAI-compatible gateways), `openrouter`, `anthropic`, `lmstudio` (local, no key), and `codex` (existing ChatGPT subscription through the Codex CLI login; `provider: codex` with no `api_key`; run `codex login` first). See [docs/configuration.md](docs/configuration.md).
+Supported providers: `openai` (and OpenAI-compatible gateways), `openrouter`, `anthropic`, `ollama` and `lmstudio` (local, no key), and `codex` (existing ChatGPT subscription through the Codex CLI login; `provider: codex` with no `api_key`; run `codex login` first). See [docs/configuration.md](docs/configuration.md).
 
 Verify the sandbox, permissions, policy hash, and secret references:
 

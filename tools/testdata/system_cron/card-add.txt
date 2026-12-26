@@ -5,7 +5,7 @@ Target:        ops-box · unknown env (unverified)
 Reversibility: Cannot be undone automatically
 Undo:          Remove entry id 3bbd6642581e to stop future runs. Removing it does not undo runs that
                already happened.
-Why Tier 2:    cannot be undone automatically
+Why Tier 2:    scheduled change
 Targets:       disk-report (re-type), /tmp/disk-report.txt
 Action:        system_cron_manage — Add to your crontab, run every 15 minutes. cron runs it as you
                UNATTENDED and UNCONFINED, with no further approval, until it is removed. Tier 2: the

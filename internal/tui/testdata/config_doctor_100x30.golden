@@ -1,30 +1,30 @@
-[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable] ok: Working
-1 Chat · 2 Approvals · 3 Jobs · [4 Config]                                             claude-sonnet
- Settings
-   Config file: ~/.cvkeharness/config.yaml (edit this file, then press r)
-   Models: Primary: openrouter / anthropic/claude-sonnet-4.6 · Fast/Advisor: Fast uses Primary
-   Connections: openrouter (openrouter · env://OPENROUTER_API_KEY)
-   Security: reasonable · hash c8a54ba392b2 — Allows routine reads; asks before changing files or…
-   Sandbox: interactive: preferred (asks before unconfined reads), unattended: required (blocks u…
-   Memory: on · web-01 (staging)
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  1 Chat  2 Approvals  3 Jobs  [4 Config]                                             claude-sonnet 
+-------------------------------==========-----------------------------------------------------------
 
- Doctor (darwin/arm64) — 12 ok, 0 warning(s), 0 problem(s)
-   Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers.
-   Sandbox
-     [OK]   Mechanism: seatbelt (darwin 25.5.0) — Tier A confinement active
-     [OK]   Sandbox mode: interactive: preferred (config), unattended: required (always)
-     [OK]   Privileges & sockets: not root, not in docker group, no reachable container sockets
-     [OK]   Tier A caveat: ps, top and lsof cannot run in Tier A (setuid binaries and other
-            processes' task information are blocked); run them as approved Tier B commands
-     [OK]   Scheduled service checks: launchctl cannot run under the macOS sandbox, so
-            service_inspect is refused in scheduled jobs (unattended runs require the sandbox);
-            interactive runs ask before running it unconfined
-     [OK]   Container TCP API: nothing listening on localhost ports 2375 or 2376
-   Configuration & State
-     [OK]   Config directory: ~/.cvkeharness (owner-only 0700)
-     [OK]   Config file: ~/.cvkeharness/config.yaml (owner-only 0600, schema v2)
-     [OK]   State files: state.db (0600)
-   Security Policy
-     [OK]   Effective policy: reasonable (policy_hash:
-            c8a54ba392b2fc0169c8db4b75df9056827a89fcdec319535dd7e61e6d57d361)
-c Connection · r Refresh · v Check helpers · p Profile · ↑↓ Scroll · F1 Help
+  Settings ------------------------------------------------------------ ~/.cvkeharness/config.yaml  
+
+  Primary model     openrouter / anthropic/claude-sonnet-4.6
+  Fast model        Fast uses Primary
+> Connection        openrouter · env://OPENROUTER_API_KEY                                 c Edit  
+  Security profile  Reasonable · policy c8a54ba392b2                                    p Change  
+                    Allows routine reads; asks before changing files or the system.
+  Sandbox           Interactive: preferred (asks before unconfined reads) · Unattended: required
+                    (blocks unconfined reads)
+  Memory            On · web-01 (staging)
+
+  ------------------------------------------------------------------------------------------------
+  Doctor (darwin/arm64)  ·  12 passed                                        r Refresh · v Helpers  
+  Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers.
+
+    ▸ ok: 12 checks passed  (d to show all)
+
+
+
+
+
+
+
+
+
+ ↑↓ Move | Enter Connection | ←→ Tabs | r Refresh | ? Help

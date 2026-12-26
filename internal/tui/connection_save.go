@@ -559,88 +559,93 @@ func (p *ConnectionPage) activateAction() tea.Cmd {
 	return nil
 }
 
-func (p *ConnectionPage) resultMark(tone connection.Tone) string {
+func (p *ConnectionPage) resultMarkSpan(tone connection.Tone) cellSpan {
 	if p.theme.Plain {
-		return plainTonePrefix(tone)
+		return span(plainTonePrefix(tone), p.theme.Body)
 	}
 	switch tone {
 	case connection.ToneOK:
-		return p.theme.OK.Render("✓") + " "
+		return span("✓ ", p.theme.OK)
 	case connection.ToneWarn:
-		return p.theme.Warn.Render("▲") + " "
+		return span("▲ ", p.theme.Warn)
 	case connection.ToneDanger:
-		return p.theme.Err.Render("✗") + " "
+		return span("✗ ", p.theme.Err)
 	}
-	return ""
+	return spanPlain("")
 }
 
-func (p *ConnectionPage) resultLines() (mark, text, action string) {
+func (p *ConnectionPage) resultSpans() (mark cellSpan, text string, action []cellSpan) {
 	if p.saving {
-		return p.resultMark(connection.ToneMuted), p.theme.Muted.Render("Checking the key and saving…"), ""
+		return p.resultMarkSpan(connection.ToneMuted), "Checking the key and saving…", nil
 	}
 	r := p.result
 	if r.text == "" {
-		return "", "", ""
+		return cellSpan{}, "", nil
 	}
 	switch {
 	case r.goChat:
-		action = p.theme.Accent.Render("1") + " " + p.theme.Body.Render("Go to chat")
+		action = []cellSpan{span("1", p.theme.Key), span(" Go to chat", p.theme.AccentPlain)}
 	case r.action != "":
-		action = p.markInline(p.mode == modeEdit && p.focus == rowAction) + p.theme.Accent.Render(r.action)
+		action = []cellSpan{p.markInlineSpan(p.mode == modeEdit && p.focus == rowAction), span(r.action, p.theme.AccentPlain)}
 	}
-	return p.resultMark(r.tone), p.resultStyle().Render(r.text), action
+	return p.resultMarkSpan(r.tone), r.text, action
 }
 
-func (p *ConnectionPage) buttonRows(line, right string, w int) []string {
-	mark, text, action := p.resultLines()
+func (p *ConnectionPage) buttonSpanRows(line, right []cellSpan, w int) [][]cellSpan {
+	mark, text, action := p.resultSpans()
 	if text == "" {
-		return withRight(line, right, "    ", w)
+		return withRightSpans(line, right, "    ", w)
 	}
-	inline := line + "   " + mark + text
-	if action != "" {
-		inline += "   " + action
+	st := p.resultStyle()
+	inline := make([]cellSpan, 0, len(line)+4+len(action))
+	inline = append(inline, line...)
+	inline = append(inline, spanPlain("   "), mark, span(text, st))
+	if len(action) > 0 {
+		inline = append(inline, spanPlain("   "))
+		inline = append(inline, action...)
 	}
-	var rows []string
-	if right == "" && ansi.StringWidth(inline)+2 <= w {
-		rows = []string{inline}
+	var rows [][]cellSpan
+	if len(right) == 0 && spansWidth(inline)+2 <= w {
+		rows = [][]cellSpan{inline}
 	} else {
-		rows = withRight(line, right, "    ", w)
-		markW := ansi.StringWidth(mark)
+		rows = withRightSpans(line, right, "    ", w)
+		markW := ansi.StringWidth(mark.text)
 		cont := "    " + strings.Repeat(" ", markW)
-		for i, l := range wrapPlain(ansi.Strip(text), max(8, w-2-len(cont))) {
+		for i, l := range wrapPlain(text, max(8, w-2-len(cont))) {
 			if i == 0 {
-				rows = append(rows, "    "+mark+p.resultStyle().Render(l))
+				rows = append(rows, []cellSpan{spanPlain("    "), mark, span(l, st)})
 			} else {
-				rows = append(rows, cont+p.resultStyle().Render(l))
+				rows = append(rows, []cellSpan{spanPlain(cont), span(l, st)})
 			}
 		}
-		if action != "" {
-			if last := rows[len(rows)-1]; ansi.StringWidth(last)+3+ansi.StringWidth(action)+2 <= w {
-				rows[len(rows)-1] = last + "   " + action
+		if len(action) > 0 {
+			last := rows[len(rows)-1]
+			if spansWidth(last)+3+spansWidth(action)+2 <= w {
+				rows[len(rows)-1] = append(append(last, spanPlain("   ")), action...)
 			} else {
-				rows = append(rows, cont+action)
+				rows = append(rows, append([]cellSpan{spanPlain(cont)}, action...))
 			}
 		}
 	}
 	if p.result.warn != "" && !p.saving {
-		rows = append(rows, p.markedRows(connection.ToneWarn, p.theme.Body, p.result.warn, w)...)
+		rows = append(rows, p.markedSpanRows(connection.ToneWarn, p.theme.Body, p.result.warn, w)...)
 	}
 	if p.result.note != "" && !p.saving {
-		rows = append(rows, wrapRows("    ", p.theme.Muted, p.result.note, w-2)...)
+		rows = append(rows, wrapSpanRows("    ", p.theme.Muted, p.result.note, w-2)...)
 	}
 	return rows
 }
 
-func (p *ConnectionPage) markedRows(tone connection.Tone, st lipgloss.Style, text string, w int) []string {
-	mark := p.resultMark(tone)
-	cont := "    " + strings.Repeat(" ", ansi.StringWidth(mark))
+func (p *ConnectionPage) markedSpanRows(tone connection.Tone, st lipgloss.Style, text string, w int) [][]cellSpan {
+	mark := p.resultMarkSpan(tone)
+	cont := "    " + strings.Repeat(" ", ansi.StringWidth(mark.text))
 	lines := wrapPlain(text, max(8, w-2-len(cont)))
-	out := make([]string, len(lines))
+	out := make([][]cellSpan, len(lines))
 	for i, l := range lines {
 		if i == 0 {
-			out[i] = "    " + mark + st.Render(l)
+			out[i] = []cellSpan{spanPlain("    "), mark, span(l, st)}
 		} else {
-			out[i] = cont + st.Render(l)
+			out[i] = []cellSpan{spanPlain(cont), span(l, st)}
 		}
 	}
 	return out

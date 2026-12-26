@@ -51,6 +51,15 @@ var catalog = []Provider{
 		Keyless:         true,
 		EditableBaseURL: true,
 	},
+	{
+		ID:              "ollama",
+		Label:           "Ollama",
+		Description:     "Local models on port 11434. No key.",
+		DefaultBaseURL:  "http://localhost:11434/v1",
+		HintModel:       "model:tag",
+		Keyless:         true,
+		EditableBaseURL: true,
+	},
 }
 
 var legacyCodexProvider = Provider{

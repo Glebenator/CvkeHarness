@@ -176,6 +176,7 @@ type Redirect uint8
 
 const (
 	StdoutToNull Redirect = iota + 1
+	StderrToNull
 	StderrToStdout
 )
 
@@ -208,7 +209,7 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 	for _, list := range opts.Redirects {
 		for _, r := range list {
 			switch r {
-			case StdoutToNull:
+			case StdoutToNull, StderrToNull:
 				needNull = true
 			case StderrToStdout:
 			default:
@@ -279,6 +280,8 @@ func Run(ctx context.Context, opts Options, cmds ...*exec.Cmd) (*Result, error) 
 				switch r {
 				case StdoutToNull:
 					out = null
+				case StderrToNull:
+					errw = null
 				case StderrToStdout:
 					errw = out
 				}

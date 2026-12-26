@@ -50,6 +50,7 @@ type Redirect string
 
 const (
 	StdoutNull     Redirect = "stdout-null"
+	StderrNull     Redirect = "stderr-null"
 	StderrToStdout Redirect = "stderr-to-stdout"
 )
 
@@ -91,6 +92,47 @@ const (
 func (a Assessment) writeOnly(operand string) bool { return a.pathUse[operand] == pathWrite }
 
 func (a Assessment) Executables() []string { return slices.Clone(a.executables) }
+
+// ReadOnly reports whether every classified effect of the command is read-only
+// (possibly running unconfined outside the direct-exec sandbox).
+func (a Assessment) ReadOnly() bool {
+	if len(a.Effects) == 0 {
+		return false
+	}
+	hasRead := false
+	for _, e := range a.Effects {
+		switch e.Setting {
+		case sp.SettingReadCommands, sp.SettingRemoteRead:
+			hasRead = true
+		case sp.SettingNetworkAccess:
+			if e.Detail != "remote control-plane read" && e.Detail != "package registry read" {
+				return false
+			}
+		case sp.SettingUnknownCommands:
+			if !benignUnconfinedReadDetail(e.Detail) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return hasRead
+}
+
+func benignUnconfinedReadDetail(detail string) bool {
+	switch detail {
+	case nonDirectEffect,
+		"statement separators, comments or line continuations require approval",
+		"ps cannot run in the macOS sandbox; approve to run it unconfined",
+		"rg searches directories recursively and honours ignore files; use the file_search tool for recursive search",
+		"Git verb or options are outside the hermetic read subset",
+		"find predicates are outside the read subset",
+		"SSH reads require a single local SSH invocation":
+		return true
+	default:
+		return false
+	}
+}
 
 func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options) Assessment {
 	a := analyzer{opts: opts.cleaned(), policy: policy, seen: make(map[sp.Effect]bool)}
@@ -600,7 +642,7 @@ func (a *analyzer) redirect(r *syntax.Redirect, remote bool) Redirect {
 		case r.Op == syntax.RdrOut && w.text == "/dev/null" && (n == "" || n == "1"):
 			return StdoutNull
 		case r.Op == syntax.RdrOut && w.text == "/dev/null" && n == "2":
-			return ""
+			return StderrNull
 		}
 	}
 	values, _ := a.expand(w, true, remote)

@@ -1,10 +1,11 @@
-[web-01 · STAGING] [SBX: SEATBELT] [TAINT: CLEAN] [reasonable] ok: Working
-1 Chat · 2 Approvals · 3 Jobs · [4 Config]                         claude-sonnet
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  1 Chat  2 Approvals  3 Jobs  [4 Config]                         claude-sonnet 
+-------------------------------==========---------------------------------------
   Config > Connection
   Connection
 
     Provider          Anthropic API
-  > API key           •••••••••••••••••••••••••••  warning: Checked when saved
+  > API key           ••••••••••••••••••••••••••••••••      Checked when saved
     Primary model     claude-sonnet-4-20250514
     Fast model        claude-haiku-4-5
     Security profile  Reasonable                              Change in Config
@@ -20,5 +21,4 @@
 
 
 
-
-↑↓ Move · Enter Edit · Esc Back
+ ↑↓ Move | Enter Edit | Esc Back

@@ -108,15 +108,16 @@ func TestFileFieldAcceptsKeyLookingPaths(t *testing.T) {
 		if fieldSecretLike(path, fieldFile) {
 			t.Errorf("File field refuses %q", path)
 		}
+		var cursor fieldCursor
 		typed := ""
 		for _, r := range path {
-			if _, refused := guardedEdit(&typed, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}, 1024, fieldFile); refused != refusedNone {
+			if _, refused := cursor.edit(&typed, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}, 1024, fieldFile); refused != refusedNone {
 				t.Errorf("typing %q was refused at %q", path, typed)
 				break
 			}
 		}
 		pasted := ""
-		if _, refused := guardedEdit(&pasted, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(path), Paste: true}, 1024, fieldFile); refused != refusedNone || pasted != path {
+		if _, refused := cursor.edit(&pasted, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(path), Paste: true}, 1024, fieldFile); refused != refusedNone || pasted != path {
 			t.Errorf("pasting %q gave %q (refusal %v)", path, pasted, refused)
 		}
 	}

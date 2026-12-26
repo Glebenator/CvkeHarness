@@ -51,7 +51,7 @@ func TestTUIStartsOnASilentTerminal(t *testing.T) {
 	}
 	setupCmdHome(t)
 	s := startPTY(t, []string{"TERM=xterm-256color", "NO_COLOR", "COLORFGBG", tuiNoHostProbesEnv + "=1"}, "tui")
-	s.waitFor("Not connected", 1)
+	s.waitFor("Connect a model to start", 1)
 	if n := strings.Count(s.output(), backgroundQuery); n != 1 {
 		t.Fatalf("tui sent %d background queries, want 1: %q", n, s.output())
 	}

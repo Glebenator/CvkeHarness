@@ -1,13 +1,14 @@
-[web-01 · STAGING] [SANDBOX: SEATBELT] [TAINT: CLEAN] [PROFILE: reasonable] ● Working
-1 Chat · 2 Approvals · 3 Jobs · 4 Config                                               claude-sonnet
+ web-01 · Staging   ● Sandbox on   Profile Reasonable                                     ● Working 
+  1 Chat   2 Approvals   3 Jobs   4 Config                                         ◆ claude-sonnet  
+──────────────────────────────────━━━━━━━━──────────────────────────────────────────────────────────
 
   Config › Connection
   Connection
 
     Provider          Anthropic API
     API key           ANTHROPIC_API_KEY                                      ● Set in this process
-  ▸ Primary model     sonnet-4▏                                                      2 of 9 models
-                      ▸ sonnet-4
+  ▸ Primary model      sonnet-4▏                                                     2 of 9 models
+                      ▸ sonnet-4                                                                    
                         claude-sonnet-4-20250514
                         claude-sonnet-4-5
                       Not listed? Type the full model ID and press Enter.
@@ -26,5 +27,4 @@
 
 
 
-
-↑↓ Choose · Enter Use model · Esc Cancel
+  ↑↓  Choose   Enter  Use model   Esc  Cancel                                                       

@@ -1,4 +1,4 @@
-// Implements the top-level Bubble Tea Shell managing tabs, status chrome, modals, and agent turns.
+// Implements the top-level Bubble Tea Shell managing tabs, status chrome, inline views, modals, and agent turns.
 
 package tui
 
@@ -11,7 +11,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/glebenator/cvkeharness/agent"
@@ -64,6 +63,7 @@ type Shell struct {
 	viewOrder           []ViewID
 	activeView          ViewID
 	chat                *ChatView
+	inline              InlineView
 	modals              []Modal
 	width, height       int
 	running, cancelling bool
@@ -135,11 +135,12 @@ func New(opts Options) *Shell {
 		views: map[ViewID]View{
 			ViewChat:      chat,
 			ViewApprovals: approvals,
-			ViewJobs:      NewPlaceholderView(ViewJobs, "Jobs", "Jobs, Runs & Recovery — scheduled jobs and recovery view arrives in a later build.", theme),
-			ViewConfig:    NewPlaceholderView(ViewConfig, "Config", "Config & Doctor — settings and live diagnostics view arrives in a later build.", theme),
+			ViewJobs:      NewPlaceholderView(ViewJobs, "Jobs", "Jobs, Runs & Recovery. Scheduled jobs and recovery view arrives in a later build.", theme),
+			ViewConfig:    NewPlaceholderView(ViewConfig, "Config", "Config & Doctor. Settings and live diagnostics view arrives in a later build.", theme),
 		},
 	}
 	s.chat.configPath = defaultConfigPathDisplay()
+	s.chat.now = nowFn
 	for _, v := range opts.Views {
 		s.SetView(v)
 	}
@@ -186,6 +187,14 @@ func (s *Shell) PushModal(m Modal) {
 		}
 		s.modals = append(s.modals, m)
 	}
+}
+
+func (s *Shell) toggleHelp() {
+	if _, ok := s.inline.(*HelpView); ok {
+		s.inline = nil
+		return
+	}
+	s.inline = NewHelpView(s.theme)
 }
 
 func (s *Shell) holding() bool {
@@ -285,7 +294,7 @@ func (s *Shell) applyRebuilt(m sessionRebuiltMsg) tea.Cmd {
 			s.chat.AppendNotice(n)
 		}
 		if m.req.why != "" {
-			s.chat.AppendNotice(fmt.Sprintf("%s: profile %s (policy %s) is now enforced.", m.req.why, SafeLine(string(m.res.Status.Profile)), fallback(shortID(m.res.Status.PolicyHash), "unknown")))
+			s.chat.AppendNotice(fmt.Sprintf("%s: %s (policy %s) is now enforced.", m.req.why, profileTitle(m.res.Status.Profile), fallback(shortID(m.res.Status.PolicyHash), "unknown")))
 		}
 		if m.res.Apply != nil {
 			cmds = append(cmds, runLater(m.res.Apply()))
@@ -314,6 +323,7 @@ func (s *Shell) applySavedConnection(m ConnectionSavedMsg) tea.Cmd {
 		s.sessionHash = m.Hash
 		if pol, err := m.Config.EffectiveSecurity(); err == nil {
 			s.status.Profile = pol.Profile
+			s.status.AutoChanges = pol.RunsAllowedChanges()
 		}
 		if !m.Config.Models.Primary.IsZero() {
 			s.status.Model = m.Config.Models.Primary.Model
@@ -475,6 +485,15 @@ func (s *Shell) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case CloseModalMsg:
 		s.PopModal()
 		return s, nil
+	case OpenInlineMsg:
+		s.inline = m.View
+		return s, nil
+	case CloseInlineMsg:
+		s.inline = nil
+		return s, nil
+	case OpenHelpMsg:
+		s.inline = NewHelpView(s.theme)
+		return s, nil
 	case SwitchViewMsg:
 		return s, s.switchView(m.ID)
 	case OpenConnectionMsg:
@@ -518,6 +537,7 @@ func (s *Shell) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, s.rebuildSession(m.Config, m.Hash, "Security profile changed"))
 		} else if m.Policy.Profile != "" {
 			s.status.Profile, s.status.PolicyHash = m.Policy.Profile, m.Policy.Hash
+			s.status.AutoChanges = m.Policy.RunsAllowedChanges()
 		}
 		for _, id := range s.viewOrder {
 			if v := s.views[id]; v != nil {
@@ -571,6 +591,19 @@ func (s *Shell) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if handled, cmd := s.handleGlobalKey(m); handled {
 			return s, cmd
 		}
+		if s.inline != nil {
+			ks := m.String()
+			if len(ks) == 1 && ks[0] >= '1' && ks[0] <= '4' {
+				return s, s.switchView(s.viewOrder[int(ks[0]-'1')])
+			}
+			next, closed, cmd := s.inline.Update(m)
+			if closed {
+				s.inline = nil
+			} else if next != nil {
+				s.inline = next
+			}
+			return s, cmd
+		}
 		if v := s.views[s.activeView]; v != nil {
 			nv, cmd := v.Update(m)
 			s.SetView(nv)
@@ -592,9 +625,12 @@ func (s *Shell) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
+	if k.Type == tea.KeyRunes && (k.Paste || len(k.Runes) != 1) {
+		return false, nil
+	}
 	ks := k.String()
 	active := s.views[s.activeView]
-	captures := active != nil && active.CapturesInput()
+	captures := s.inline == nil && active != nil && active.CapturesInput()
 	switch ks {
 	case "ctrl+c":
 		if s.running && !s.cancelling {
@@ -602,25 +638,52 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		return true, s.quit()
 	case "esc":
-		if s.running && s.activeView == ViewChat {
+		if s.running && s.activeView == ViewChat && s.inline == nil {
 			return true, s.cancelTurn()
 		}
-	case "tab", "shift+tab":
+	case "left", "right":
+		if k.Type == tea.KeyRunes || captures || s.inline != nil {
+			return false, nil
+		}
+		if chat, ok := active.(*ChatView); ok && chat.mdPanEnabled() {
+			return false, nil
+		}
+		if cv, ok := active.(*ConfigView); ok && (cv.pickerOpen || cv.conn != nil) {
+			return false, nil
+		}
+		// Treat the three Jobs sections as adjacent stops in the arrow path.
+		if j, ok := active.(*JobsView); ok && ((ks == "left" && j.section > sectionJobs) || (ks == "right" && j.section < sectionRecovery)) {
+			return false, nil
+		}
+		fallthrough
+	case "tab", "shift+tab", "shift+left", "shift+right":
 		d := 1
-		if ks == "shift+tab" {
+		if ks == "shift+tab" || ks == "left" || ks == "shift+left" {
 			d = -1
 		}
 		for i, id := range s.viewOrder {
 			if id == s.activeView {
-				return true, s.switchView(s.viewOrder[(i+d+len(s.viewOrder))%len(s.viewOrder)])
+				next := s.viewOrder[(i+d+len(s.viewOrder))%len(s.viewOrder)]
+				if j, ok := s.views[next].(*JobsView); ok {
+					switch ks {
+					case "left":
+						j.section = sectionRecovery
+					case "right":
+						j.section = sectionJobs
+					}
+				}
+				return true, s.switchView(next)
 			}
 		}
 		return true, nil
 	case "alt+1", "alt+2", "alt+3", "alt+4":
 		return true, s.switchView(s.viewOrder[int(ks[len(ks)-1]-'1')])
-	case "f1":
-		s.PushModal(NewHelpModal(s.theme))
+	case "f1", "ctrl+/", "ctrl+_":
+		s.toggleHelp()
 		return true, nil
+	}
+	if s.inline != nil {
+		return false, nil
 	}
 	if captures {
 		return false, nil
@@ -633,9 +696,15 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 			return true, openConnectionCmd
 		}
 	case "?":
-		s.PushModal(NewHelpModal(s.theme))
+		s.toggleHelp()
 		return true, nil
 	case "q":
+		if s.activeView == ViewChat && !s.chat.transcriptFocus && s.chat.block.Kind == ChatReady {
+			return false, nil
+		}
+		if cv, ok := active.(*ConfigView); ok && cv.pickerOpen {
+			return false, nil
+		}
 		if !s.running {
 			return true, s.quit()
 		}
@@ -696,6 +765,7 @@ func (s *Shell) switchView(id ViewID) tea.Cmd {
 	if !ok || v == nil {
 		return nil
 	}
+	s.inline = nil
 	s.activeView = id
 	nv, cmd := v.Update(ViewFocusedMsg{ID: id})
 	s.SetView(nv)
@@ -839,111 +909,197 @@ func (s *Shell) handleTurnFinished(m TurnFinishedMsg) (tea.Model, tea.Cmd) {
 func (s *Shell) View() string {
 	w, h := max(1, s.width), max(1, s.height)
 	statusBar := RenderStatusBar(s.status, s.theme, w)
-	bodyH := max(1, h-(strings.Count(statusBar, "\n")+1)-2)
+	tabLine, activeStart, activeLen := s.renderTabBar(w)
+	railLine := renderSpans(s.theme, railRuleSpans(s.theme, w, activeStart, activeLen, 0))
+	chromeH := (strings.Count(statusBar, "\n") + 1) + 3 // status + tab + rail + footer
+	bodyH := max(1, h-chromeH)
+
 	var body string
 	if len(s.modals) > 0 {
 		top := s.modals[len(s.modals)-1]
 		if cs, ok := top.(interface{ setChrome(w, h int) }); ok {
 			cs.setChrome(0, h-bodyH)
 		}
-		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, top.View(w, bodyH))
+		rendered := top.View(w, bodyH)
+		dim := !s.theme.Plain
+		if am, ok := top.(*ApprovalModal); ok && am.tooSmall {
+			dim = false
+		}
+		body = placeCenterRendered(s.theme, rendered, w, bodyH, dim)
+	} else if s.inline != nil {
+		body = s.inline.View(w, bodyH)
 	} else if v := s.views[s.activeView]; v != nil {
+		if s.activeView == ViewChat {
+			s.chat.SetContext(s.status, len(s.approvals.Pending()))
+			if j, ok := s.views[ViewJobs].(*JobsView); ok {
+				s.chat.jobsSummary = j.summary()
+			}
+		}
 		body = v.View(w, bodyH)
 	}
-	return clampFrame(statusBar+"\n"+s.renderTabBar(w)+"\n"+fitHeight(body, bodyH)+"\n"+s.renderFooter(w), w)
+	// Compute footer AFTER body/modal rendering so tooSmall / clipped / scroll hints are never stale.
+	footer := s.renderFooter(w)
+	return clampFrame(statusBar+"\n"+tabLine+"\n"+railLine+"\n"+fitHeight(body, bodyH)+"\n"+footer, w)
 }
 
-func (s *Shell) renderTabBar(width int) string {
-	var tabs []string
+func (s *Shell) renderTabBar(width int) (line string, activeStart, activeLen int) {
+	th := s.theme
+	left := []cellSpan{spanPlain("  ")}
+	tabIdx := 0
 	for i, id := range s.viewOrder {
 		v := s.views[id]
 		if v == nil {
 			continue
 		}
-		label := fmt.Sprintf("%d %s", i+1, SafeLine(v.Title()))
-		if b := SafeLine(v.Badge()); b != "" {
-			label += " (" + b + ")"
+		if tabIdx > 0 {
+			if th.Plain {
+				left = append(left, spanPlain("  "))
+			} else {
+				left = append(left, spanPlain("   "))
+			}
 		}
-		switch {
-		case id == s.activeView && s.theme.Plain:
-			tabs = append(tabs, "["+label+"]")
-		case id == s.activeView:
-			tabs = append(tabs, s.theme.AccentUL.Render(label))
-		default:
-			tabs = append(tabs, s.theme.Muted.Render(label))
+		tabIdx++
+		startCol := spansWidth(left)
+		num := fmt.Sprintf("%d", i+1)
+		name := SafeLine(v.Title())
+		badge := SafeLine(v.Badge())
+		active := id == s.activeView
+
+		if th.Plain {
+			txt := num + " " + name
+			if badge != "" {
+				txt += " (" + badge + ")"
+			}
+			if active {
+				left = append(left, span("["+txt+"]", th.Body))
+				activeStart = startCol
+				activeLen = ansi.StringWidth(txt) + 2
+			} else {
+				left = append(left, span(txt, th.Body))
+			}
+			continue
+		}
+		if active {
+			left = append(left, span(num+" ", th.AccentPlain), span(name, th.Accent))
+			if badge != "" {
+				left = append(left, spanPlain(" "), spanBg(" "+badge+" ", th.ChipWarn))
+			}
+			activeStart = startCol
+			activeLen = spansWidth(left) - startCol
+		} else {
+			left = append(left, span(num+" ", th.Subtle), span(name, th.Muted))
+			if badge != "" {
+				left = append(left, spanPlain(" "), spanBg(" "+badge+" ", th.ChipMuted))
+			}
 		}
 	}
-	left := strings.Join(tabs, s.theme.Subtle.Render(" · "))
+
+	out := clampSpans(left, width)
 	if model := SafeLine(strings.TrimSpace(s.status.Model)); model != "" {
-		right := s.theme.Muted.Render(model)
-		if gap := width - ansi.StringWidth(left) - ansi.StringWidth(right); gap >= 2 {
-			return clampFrame(left+strings.Repeat(" ", gap)+right, width)
+		var right []cellSpan
+		if th.Plain {
+			right = []cellSpan{span(model, th.Muted), spanPlain(" ")}
+		} else {
+			right = []cellSpan{span("◆ ", th.AccentPlain), span(model, th.Muted), spanPlain("  ")}
+		}
+		if gap := width - spansWidth(left) - spansWidth(right); gap >= 2 {
+			merged := make([]cellSpan, 0, len(left)+1+len(right))
+			merged = append(merged, left...)
+			merged = append(merged, spanPlain(strings.Repeat(" ", gap)))
+			merged = append(merged, right...)
+			out = clampSpans(merged, width)
 		}
 	}
-	return clampFrame(left, width)
+	return clampFrame(renderSpans(th, out), width), activeStart, activeLen
 }
 
 func (s *Shell) renderFooter(width int) string {
+	th := s.theme
 	var hints []KeyHint
-	if len(s.modals) > 0 {
+	switch {
+	case len(s.modals) > 0:
 		hints = s.modals[len(s.modals)-1].Hints()
-	} else if v := s.views[s.activeView]; v != nil {
-		hints = v.Hints()
-	}
-	usageStr := formatUsage(s.chat.Usage())
-	right, rightW := "", 0
-	if usageStr != "" {
-		right = s.theme.Muted.Render(usageStr)
-		rightW = ansi.StringWidth(right)
-	}
-	budget := width
-	if rightW > 0 && rightW+2 < width {
-		budget = width - rightW - 2
-	}
-	sep := s.theme.Subtle.Render(" · ")
-	sepW := ansi.StringWidth(sep)
-	var left strings.Builder
-	leftW := 0
-	for _, h := range hints {
-		item := s.theme.Accent.Render(h.Key) + " " + s.theme.Muted.Render(h.Label)
-		iw := ansi.StringWidth(item)
-		addW := iw
-		if leftW > 0 {
-			addW += sepW
+	case s.inline != nil:
+		hints = s.inline.Hints()
+	default:
+		if v := s.views[s.activeView]; v != nil {
+			hints = v.Hints()
 		}
-		if leftW+addW > budget {
-			if leftW == 0 {
-				left.WriteString(ansi.Truncate(item, budget, "…"))
-				leftW = ansi.StringWidth(left.String())
+	}
+	usageStr := ""
+	if s.activeView == ViewChat && s.inline == nil && len(s.modals) == 0 && !s.chat.useRail(width, s.chat.height) {
+		usageStr = formatUsage(s.chat.Usage())
+	}
+	compact := width < 96
+	sepText := "  "
+	if th.Plain {
+		sepText = " | "
+	}
+
+	layout := func(budget int) (spans []cellSpan, leftW, count int) {
+		if th.Plain {
+			spans = []cellSpan{spanPlain(" ")}
+		} else {
+			spans = []cellSpan{spanBg(" ", th.SunkenStyle)}
+		}
+		leftW = 1
+		for _, h := range hints {
+			keyTxt := h.Key
+			if !th.Plain && !compact {
+				keyTxt = " " + h.Key + " "
 			}
-			break
+			iw := ansi.StringWidth(keyTxt) + 1 + ansi.StringWidth(h.Label)
+			addW := iw
+			if count > 0 {
+				addW += ansi.StringWidth(sepText)
+			}
+			if leftW+addW > budget {
+				break
+			}
+			if count > 0 {
+				if th.Plain {
+					spans = append(spans, span(sepText, th.Subtle))
+				} else {
+					spans = append(spans, spanBg(sepText, th.SunkenMuted))
+				}
+			}
+			if th.Plain {
+				spans = append(spans, span(keyTxt, th.Key), span(" "+h.Label, th.KeyLabel))
+			} else {
+				spans = append(spans, spanBg(keyTxt, th.Keycap), spanBg(" "+h.Label, th.SunkenMuted))
+			}
+			leftW += addW
+			count++
 		}
-		if leftW > 0 {
-			left.WriteString(sep)
+		return spans, leftW, count
+	}
+
+	rightW := ansi.StringWidth(usageStr)
+	if rightW > 0 {
+		left, leftW, count := layout(width - rightW - 4)
+		if count == len(hints) && width-leftW-rightW-1 >= 0 {
+			var all []cellSpan
+			all = append(all, left...)
+			if th.Plain {
+				all = append(all, spanPlain(strings.Repeat(" ", width-leftW-rightW-1)), span(usageStr, th.Muted), spanPlain(" "))
+			} else {
+				all = append(all, spanBg(strings.Repeat(" ", width-leftW-rightW-1), th.SunkenStyle), spanBg(usageStr, th.SunkenMuted), spanBg(" ", th.SunkenStyle))
+			}
+			return clampFrame(renderSpans(th, clampSpans(all, width)), width)
 		}
-		left.WriteString(item)
-		leftW += addW
 	}
-	if rightW > 0 && leftW+2+rightW <= width {
-		return clampFrame(left.String()+strings.Repeat(" ", width-leftW-rightW)+right, width)
+	left, _, _ := layout(width - 1)
+	if th.Plain {
+		return clampFrame(renderSpans(th, clampSpans(left, width)), width)
 	}
-	return clampFrame(left.String(), width)
+	return clampFrame(renderSpans(th, padSpans(clampSpans(left, width), width, th.SunkenStyle, true)), width)
 }
 
 func formatUsage(u provider.Usage) string {
 	if u.InputTokens == 0 && u.OutputTokens == 0 {
 		return ""
 	}
-	fmtN := func(n int) string {
-		if n >= 1000000 {
-			return fmt.Sprintf("%.1fM", float64(n)/1000000)
-		}
-		if n >= 1000 {
-			return fmt.Sprintf("%.1fk", float64(n)/1000)
-		}
-		return fmt.Sprintf("%d", n)
-	}
-	return fmt.Sprintf("tokens %s in / %s out", fmtN(u.InputTokens), fmtN(u.OutputTokens))
+	return fmt.Sprintf("tokens %s in · %s out", fmtK(u.InputTokens), fmtK(u.OutputTokens))
 }
 
 func fitHeight(s string, height int) string {

@@ -190,7 +190,16 @@ const (
 	refusedEnvName
 )
 
-func guardedEdit(ptr *string, k tea.KeyMsg, maxLen int, kind inputField) (bool, refusal) {
+// fieldCursor counts runes to the right of the caret. Its zero value puts the
+// caret after a prefilled value. Movement alone never retriggers validation.
+type fieldCursor int
+
+func (pos *fieldCursor) edit(ptr *string, k tea.KeyMsg, maxLen int, kind inputField) (bool, refusal) {
+	defer func() {
+		if *ptr == "" {
+			*pos = 0
+		}
+	}()
 	if k.Type == tea.KeyRunes {
 		raw := string(k.Runes)
 		if fieldSecretLike(raw, kind) {
@@ -207,11 +216,12 @@ func guardedEdit(ptr *string, k tea.KeyMsg, maxLen int, kind inputField) (bool, 
 				*ptr = ""
 				return true, refusedEnvName
 			}
+			*pos = 0
 			*ptr = name
 			return true, refusedNone
 		}
 	}
-	if !editTextField(ptr, k, maxLen) {
+	if !pos.editTextField(ptr, k, maxLen) {
 		return false, refusedNone
 	}
 	if fieldSecretLike(*ptr, kind) {
@@ -221,31 +231,57 @@ func guardedEdit(ptr *string, k tea.KeyMsg, maxLen int, kind inputField) (bool, 
 	return true, refusedNone
 }
 
-func editTextField(dst *string, k tea.KeyMsg, maxLen int) bool {
+func (pos *fieldCursor) editTextField(dst *string, k tea.KeyMsg, maxLen int) bool {
+	rs := []rune(*dst)
+	n := len(rs)
+	*pos = min(*pos, fieldCursor(n))
+	i := n - int(*pos)
 	switch k.Type {
+	case tea.KeyLeft:
+		if i > 0 {
+			*pos++
+		}
+	case tea.KeyRight:
+		if i < n {
+			*pos--
+		}
+	case tea.KeyHome, tea.KeyCtrlA:
+		*pos = fieldCursor(n)
+	case tea.KeyEnd, tea.KeyCtrlE:
+		*pos = 0
 	case tea.KeyCtrlU:
 		*dst = ""
 		return true
 	case tea.KeyBackspace:
-		if len(*dst) > 0 {
-			_, sz := utf8.DecodeLastRuneInString(*dst)
-			*dst = (*dst)[:len(*dst)-sz]
+		if i > 0 {
+			*dst = string(rs[:i-1]) + string(rs[i:])
 			return true
 		}
-	case tea.KeySpace:
-		if len(*dst) < maxLen {
-			*dst += " "
+	case tea.KeyDelete:
+		if i < n {
+			*dst = string(rs[:i]) + string(rs[i+1:])
+			*pos--
 			return true
 		}
-	case tea.KeyRunes:
-		changed := false
-		for _, r := range k.Runes {
-			if r >= 0x20 && r != 0x7f && len(*dst) < maxLen {
-				*dst += string(r)
-				changed = true
+	case tea.KeySpace, tea.KeyRunes:
+		in := k.Runes
+		if k.Type == tea.KeySpace {
+			in = []rune{' '}
+		}
+		var insert strings.Builder
+		for _, r := range in {
+			if unicode.IsControl(r) || !utf8.ValidRune(r) {
+				continue
 			}
+			if len(*dst)+insert.Len()+utf8.RuneLen(r) > maxLen {
+				break
+			}
+			insert.WriteRune(r)
 		}
-		return changed
+		if insert.Len() > 0 {
+			*dst = string(rs[:i]) + insert.String() + string(rs[i:])
+			return true
+		}
 	}
 	return false
 }

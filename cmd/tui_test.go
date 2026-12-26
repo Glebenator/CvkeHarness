@@ -64,7 +64,7 @@ func TestTUINoConfigOpensNotConnectedChat(t *testing.T) {
 	_, cfgDir := setupCmdHome(t)
 	shell := captureStartupShell(t)
 	frame := shell.View()
-	for _, want := range []string{"Not connected", "Chat needs a model. Use an API key or a local LM Studio server.", "Connect a model to start chatting", "Not set up"} {
+	for _, want := range []string{"Connect a model to start", "Use local Ollama, LM Studio or an API key.", "Connect a model to start chatting", "Not set up"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("startup frame lacks %q:\n%s", want, frame)
 		}
@@ -210,15 +210,18 @@ func TestTUISessionWiringAndRender(t *testing.T) {
 		t.Fatalf("tui exited %d, stderr: %s", code, stderr)
 	}
 	for _, want := range []string{
-		"env unverified]",
-		"[SANDBOX: TESTBOX]",
-		"[TAINT: CLEAN]",
-		"[PROFILE: reasonable · ",
-		"Enter to send, Ctrl+J for newline",
+		"environment not set",
+		"Sandbox: on",
+		"On · Testbox",
+		"Profile: Reasonable",
+		"Ask something... (/ for commands)",
 	} {
 		if !strings.Contains(capturedFrame, want) {
 			t.Errorf("initial TUI frame missing %q:\n%s", want, capturedFrame)
 		}
+	}
+	if strings.Contains(capturedFrame, "tainted") {
+		t.Errorf("clean session should not show taint chip:\n%s", capturedFrame)
 	}
 	if strings.Contains(capturedFrame, "operational memory") {
 		t.Errorf("initial TUI frame shows the memory notice:\n%s", capturedFrame)
@@ -233,13 +236,13 @@ func TestTUIReportsSchedulerStartupFailure(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			var dir string
-			wantChat := "Not connected"
+			wantChat := "Connect a model to start"
 			if configured {
 				srv := httptest.NewServer(&fakeChat{})
 				t.Cleanup(srv.Close)
 				home, _ := setupRunHome(t, srv, "")
 				dir = filepath.Join(home, ".cvkeharness")
-				wantChat = "Enter to send"
+				wantChat = "Ask something... (/ for commands)"
 			} else {
 				_, dir = setupCmdHome(t)
 			}
@@ -348,6 +351,7 @@ func TestTUIHostProbesHookSkipsProbes(t *testing.T) {
 		shell.Update(tea.WindowSizeMsg{Width: 120, Height: 200})
 		_, cmd := shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
 		pumpShell(t, shell, cmd)
+		_, _ = shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 		configFrame = shell.View()
 		_, cmd = shell.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
 		pumpShell(t, shell, cmd)

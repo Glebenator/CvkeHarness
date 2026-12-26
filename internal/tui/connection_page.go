@@ -174,6 +174,7 @@ type ConnectionPage struct {
 	provSel, keySel, repairSel int
 	focus                      editRow
 
+	cursor      fieldCursor
 	editing     bool
 	editBuf     string
 	listOpen    bool
@@ -644,7 +645,7 @@ func (p *ConnectionPage) handleKey(k tea.KeyMsg) tea.Cmd {
 	if k.Type == tea.KeyRunes && p.CapturesInput() {
 		ks = ""
 	}
-	if ks == "esc" {
+	if ks == "esc" || (ks == "left" && !p.CapturesInput() && p.mode != modeRepair) {
 		return p.escape()
 	}
 	switch p.mode {
@@ -796,6 +797,12 @@ func (p *ConnectionPage) keyEdit(ks string) tea.Cmd {
 		p.focus = rows[clampIdx(i-1, len(rows))]
 	case "down", "j":
 		p.focus = rows[clampIdx(i+1, len(rows))]
+	case "right":
+		// Opening an editor is safe. Only Enter can save, discard or retry.
+		switch rows[i] {
+		case rowProvider, rowKey, rowBaseURL, rowPrimary, rowFast:
+			return p.activate(rows[i])
+		}
 	case "enter":
 		return p.activate(rows[i])
 	}
@@ -818,9 +825,11 @@ func (p *ConnectionPage) activate(row editRow) tea.Cmd {
 		p.mode = modeProviders
 		p.provSel = max(0, slices.IndexFunc(connection.Providers(), func(pr connection.Provider) bool { return pr.ID == p.draft.providerID }))
 	case rowKey:
+		p.cursor = 0
 		p.mode = modeKey
 		p.keySel = max(0, slices.Index(p.keyOptions(), p.draft.keyMode))
 	case rowBaseURL:
+		p.cursor = 0
 		p.editing, p.editBuf = true, p.draft.baseURL
 	case rowPrimary, rowFast:
 		return p.openList(row)
@@ -876,7 +885,7 @@ func refusalText(r refusal, kind inputField) string {
 }
 
 func (p *ConnectionPage) guarded(ptr *string, k tea.KeyMsg, maxLen int, kind inputField) bool {
-	changed, refused := guardedEdit(ptr, k, maxLen, kind)
+	changed, refused := p.cursor.edit(ptr, k, maxLen, kind)
 	if refused != refusedNone {
 		p.errNote = refusalText(refused, kind)
 	} else if changed {
@@ -908,6 +917,7 @@ func (p *ConnectionPage) keyBaseURL(k tea.KeyMsg, ks string) {
 }
 
 func (p *ConnectionPage) openList(row editRow) tea.Cmd {
+	p.cursor = 0
 	p.listOpen, p.listRow, p.filter, p.errNote, p.listPicked = true, row, "", "", false
 	return p.fetchModels()
 }
@@ -1185,6 +1195,7 @@ func (p *ConnectionPage) setKeyMode(m keyMode) tea.Cmd {
 		return nil
 	}
 	p.zeroPasted()
+	p.cursor = 0
 	p.draft.keyMode, p.errNote, p.result, p.rejectedPaste = m, "", saveResult{}, false
 	p.bumpKey()
 	return p.checkFileCmd()
@@ -1534,139 +1545,163 @@ func (p *ConnectionPage) loadErrorText(err error, realDir string) string {
 	return SafeLine(label + sep + text)
 }
 
-func (p *ConnectionPage) mark(focused bool) string { return "  " + p.markInline(focused) }
-
-func (p *ConnectionPage) markInline(focused bool) string {
-	switch {
-	case !focused:
-		return "  "
-	case p.theme.Plain:
-		return "> "
-	}
-	return p.theme.Accent.Render("▸") + " "
+func (p *ConnectionPage) markSpans(focused bool) []cellSpan {
+	return []cellSpan{spanPlain("  "), ptrSpan(p.theme, focused)}
 }
 
-func (p *ConnectionPage) btn(label string) string {
+func (p *ConnectionPage) markInlineSpan(focused bool) cellSpan {
+	return ptrSpan(p.theme, focused)
+}
+
+func (p *ConnectionPage) btnSpan(label string) cellSpan {
+	return btnSpan(p.theme, label, false)
+}
+
+func (p *ConnectionPage) radioSpan(on bool) cellSpan {
 	if p.theme.Plain {
-		return "[ " + label + " ]"
+		if on {
+			return span("(*)", p.theme.Body)
+		}
+		return span("( )", p.theme.Body)
 	}
-	return p.theme.Accent.Reverse(true).Render(" " + label + " ")
+	if on {
+		return span("◉", p.theme.Accent)
+	}
+	return span("○", p.theme.Muted)
 }
 
-func (p *ConnectionPage) radio(on bool) string {
-	switch {
-	case p.theme.Plain && on:
-		return "(*)"
-	case p.theme.Plain:
-		return "( )"
-	case on:
-		return p.theme.Accent.Render("◉")
-	}
-	return "○"
-}
-
-func (p *ConnectionPage) status(tone connection.Tone, text string) string {
+func (p *ConnectionPage) statusSpans(tone connection.Tone, text string) []cellSpan {
 	if p.theme.Plain {
-		return plainTonePrefix(tone) + text
+		return []cellSpan{span(plainTonePrefix(tone)+text, p.theme.Body)}
 	}
 	switch tone {
 	case connection.ToneOK:
-		return p.theme.OK.Render("●") + " " + p.theme.Body.Render(text)
+		return []cellSpan{span("●", p.theme.OK), span(" "+text, p.theme.Body)}
 	case connection.ToneWarn:
-		return p.theme.Warn.Render("●") + " " + p.theme.Body.Render(text)
+		return []cellSpan{span("●", p.theme.Warn), span(" "+text, p.theme.Body)}
 	case connection.ToneDanger:
-		return p.theme.Err.Render("●") + " " + p.theme.Body.Render(text)
+		return []cellSpan{span("●", p.theme.Err), span(" "+text, p.theme.Body)}
 	}
-	return p.theme.Muted.Render("○ " + text)
+	return []cellSpan{span("○ "+text, p.theme.Muted)}
 }
 
-func (p *ConnectionPage) errorRows(indent, text string, w int) []string {
-	mark := p.theme.Err.Render("✗") + " "
+func (p *ConnectionPage) errorSpanRows(indent, text string, w int) [][]cellSpan {
+	mark := span("✗ ", p.theme.Err)
 	if p.theme.Plain {
-		mark = "error: "
+		mark = span("error: ", p.theme.Body)
 	}
-	cont := indent + strings.Repeat(" ", ansi.StringWidth(mark))
+	cont := indent + strings.Repeat(" ", ansi.StringWidth(mark.text))
 	lines := wrapPlain(text, max(8, w-ansi.StringWidth(cont)-1))
-	out := make([]string, len(lines))
+	out := make([][]cellSpan, len(lines))
 	for i, l := range lines {
 		if i == 0 {
-			out[i] = indent + mark + p.theme.Err.Render(l)
+			out[i] = []cellSpan{spanPlain(indent), mark, span(l, p.theme.Err)}
 		} else {
-			out[i] = cont + p.theme.Err.Render(l)
+			out[i] = []cellSpan{spanPlain(cont), span(l, p.theme.Err)}
 		}
 	}
 	return out
 }
 
-func withRight(left, right, indent string, w int) []string {
-	if right == "" {
-		return []string{left}
+func withRightSpans(left, right []cellSpan, indent string, w int) [][]cellSpan {
+	if len(right) == 0 {
+		return [][]cellSpan{clampSpans(left, w)}
 	}
-	lw, rw := ansi.StringWidth(left), ansi.StringWidth(right)
+	lw, rw := spansWidth(left), spansWidth(right)
 	if lw+2+rw+2 <= w {
-		return []string{left + strings.Repeat(" ", w-2-lw-rw) + right}
+		merged := make([]cellSpan, 0, len(left)+1+len(right))
+		merged = append(merged, left...)
+		merged = append(merged, spanPlain(strings.Repeat(" ", w-2-lw-rw)))
+		merged = append(merged, right...)
+		return [][]cellSpan{clampSpans(merged, w)}
 	}
-	return []string{left, indent + right}
+	return [][]cellSpan{clampSpans(left, w), clampSpans(append([]cellSpan{spanPlain(indent)}, right...), w)}
 }
 
 func padTo(s string, n int) string {
 	return s + strings.Repeat(" ", max(0, n-ansi.StringWidth(s)))
 }
 
-func (p *ConnectionPage) field(text string, width int) string {
+func (p *ConnectionPage) fieldSpan(text string, width int) cellSpan {
 	width = max(4, width)
-	content := text + "▏"
-	if over := ansi.StringWidth(content) - width; over > 0 {
-		rs := []rune(content)
-		content = "…" + string(rs[min(len(rs), over+1):])
+	// Split only after masking, so moving through a redaction cannot reveal it.
+	rs := []rune(text)
+	cut := max(0, len(rs)-int(p.cursor))
+	before, after := string(rs[:cut]), string(rs[cut:])
+	room := width - 1
+	if after != "" {
+		room -= min(ansi.StringWidth(after), width/3)
 	}
+	if w := ansi.StringWidth(before); w > room {
+		before = "…" + ansi.Cut(before, w-room+1, w)
+	}
+	content := before + "▏" + clipDisplay(after, width-1-ansi.StringWidth(before))
 	content = padTo(content, width)
 	if p.theme.Plain {
-		return "[" + content + "]"
+		return span("["+content+"]", p.theme.Body)
 	}
-	return p.theme.Selected.Render(content + " ")
+	return spanBg(" "+content+" ", p.theme.Field)
 }
 
-func (p *ConnectionPage) header(title string, extra ...string) []string {
+func (p *ConnectionPage) headerSpans(title string, extra ...string) [][]cellSpan {
 	sep := " › "
 	if p.theme.Plain {
 		sep = " > "
 	}
 	crumb := strings.Join(append([]string{"Config", "Connection"}, extra...), sep)
-	return []string{"  " + p.theme.Muted.Render(crumb), "  " + p.theme.Bold.Render(title)}
+	return [][]cellSpan{
+		{spanPlain("  "), span(crumb, p.theme.Muted)},
+		{spanPlain("  "), span(title, p.theme.Bold)},
+	}
 }
 
-func (p *ConnectionPage) kvRows(focused bool, label, value string, st lipgloss.Style, right string, w int) []string {
+func (p *ConnectionPage) kvSpanRows(focused bool, label, value string, st lipgloss.Style, right []cellSpan, w int) [][]cellSpan {
 	lines := wrapPlain(value, max(8, w-valueCol-2))
-	first := p.mark(focused) + p.theme.Muted.Render(padTo(label, labelWidth)) + "  " + st.Render(lines[0])
+	first := append(p.markSpans(focused), span(padTo(label, labelWidth), p.theme.Muted), spanPlain("  "), span(lines[0], st))
 	indent := strings.Repeat(" ", valueCol)
-	out := []string{first}
-	if right != "" && ansi.StringWidth(first)+2+ansi.StringWidth(right)+2 <= w {
-		out = withRight(first, right, indent, w)
-		right = ""
+	out := [][]cellSpan{first}
+	if len(right) > 0 && spansWidth(first)+2+spansWidth(right)+2 <= w {
+		out = withRightSpans(first, right, indent, w)
+		right = nil
 	}
 	for _, l := range lines[1:] {
-		out = append(out, indent+st.Render(l))
+		out = append(out, []cellSpan{spanPlain(indent), span(l, st)})
 	}
-	if right != "" {
-		out = append(out, indent+right)
+	if len(right) > 0 {
+		out = append(out, append([]cellSpan{spanPlain(indent)}, right...))
+	}
+	if focused && !p.theme.Plain {
+		for i, r := range out {
+			out[i] = fillRowSpans(p.theme, r, w, p.theme.Surface)
+		}
 	}
 	return out
 }
 
-func (p *ConnectionPage) lmStatus() string {
+func (p *ConnectionPage) selectSpanRows(list [][]cellSpan, w int) [][]cellSpan {
+	if p.theme.Plain {
+		return list
+	}
+	out := make([][]cellSpan, len(list))
+	for i, r := range list {
+		out[i] = selRowSpans(p.theme, r, w)
+	}
+	return out
+}
+
+func (p *ConnectionPage) lmStatusSpans() []cellSpan {
 	if p.lmProbe == nil {
-		return ""
+		return nil
 	}
 	lm, _ := connection.ProviderByID("lmstudio")
 	u, err := url.Parse(lm.DefaultBaseURL)
 	if err != nil {
-		return ""
+		return nil
 	}
 	if p.lmProbe.State == connection.KeyWorks {
-		return p.status(connection.ToneOK, "Running on port "+u.Port())
+		return p.statusSpans(connection.ToneOK, "Running on port "+u.Port())
 	}
-	return p.status(connection.ToneMuted, "Not reachable at "+u.Host)
+	return p.statusSpans(connection.ToneMuted, "Not reachable at "+u.Host)
 }
 
 func (p *ConnectionPage) envStatus(name string) (connection.Tone, string) {
@@ -1683,15 +1718,15 @@ func (p *ConnectionPage) View(width, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
-	var rows []string
+	var rows [][]cellSpan
 	if height > 22 {
-		rows = append(rows, "")
+		rows = append(rows, nil)
 	}
 	focusLine := 0
 	switch {
 	case p.loading:
-		rows = append(rows, p.header("Connection")...)
-		rows = append(rows, "", "    "+p.theme.Muted.Render("Loading the connection…"))
+		rows = append(rows, p.headerSpans("Connection")...)
+		rows = append(rows, nil, []cellSpan{spanPlain("    "), span("Loading the connection…", p.theme.Muted)})
 	case p.mode == modeProviders:
 		rows, focusLine = p.viewProviders(rows, width)
 	case p.mode == modeKey:
@@ -1705,48 +1740,53 @@ func (p *ConnectionPage) View(width, height int) string {
 		start := min(max(0, focusLine-height+2), len(rows)-height)
 		rows = rows[start : start+height]
 	}
-	return clampFrame(strings.Join(rows, "\n"), width)
+	fitted := fitSpanHeight(rows, height)
+	lines := make([]string, len(fitted))
+	for i, r := range fitted {
+		lines[i] = clampFrame(renderSpans(p.theme, clampSpans(r, width)), width)
+	}
+	return strings.Join(lines, "\n")
 }
 
-func (p *ConnectionPage) problemRows(w int) []string {
-	var rows []string
+func (p *ConnectionPage) problemSpanRows(w int) [][]cellSpan {
+	var rows [][]cellSpan
 	for _, pr := range p.problems {
-		rows = append(rows, p.errorRows("    ", pr, w)...)
+		rows = append(rows, p.errorSpanRows("    ", pr, w)...)
 	}
 	return rows
 }
 
-func (p *ConnectionPage) noteRows(w int) []string {
-	var rows []string
+func (p *ConnectionPage) noteSpanRows(w int) [][]cellSpan {
+	var rows [][]cellSpan
 	if p.errNote != "" {
-		rows = append(rows, p.errorRows("    ", p.errNote, w)...)
+		rows = append(rows, p.errorSpanRows("    ", p.errNote, w)...)
 	}
 	if p.note != "" {
-		rows = append(rows, wrapRows("    ", p.theme.Muted, p.note, w)...)
+		rows = append(rows, wrapSpanRows("    ", p.theme.Muted, p.note, w)...)
 	}
 	return rows
 }
 
-func (p *ConnectionPage) viewProviders(rows []string, w int) ([]string, int) {
-	rows = append(rows, p.header("Connect a model")...)
-	if probs := p.problemRows(w); len(probs) > 0 {
-		rows = append(append(rows, ""), probs...)
+func (p *ConnectionPage) viewProviders(rows [][]cellSpan, w int) ([][]cellSpan, int) {
+	rows = append(rows, p.headerSpans("Connect a model")...)
+	if probs := p.problemSpanRows(w); len(probs) > 0 {
+		rows = append(append(rows, nil), probs...)
 	}
-	rows = append(rows, "")
+	rows = append(rows, nil)
 	provs := connection.Providers()
-	right := func(pr connection.Provider) string {
+	right := func(pr connection.Provider) []cellSpan {
 		switch {
 		case p.envKeys[pr.ID]:
-			return p.status(connection.ToneOK, "Key found in environment")
+			return p.statusSpans(connection.ToneOK, "Key found in environment")
 		case pr.ID == "lmstudio":
-			return p.lmStatus()
+			return p.lmStatusSpans()
 		}
-		return ""
+		return nil
 	}
 	single := true
 	for _, pr := range provs {
 		need := 4 + providerCol + ansi.StringWidth(pr.Description) + 2
-		if rw := ansi.StringWidth(right(pr)); rw > 0 {
+		if rw := spansWidth(right(pr)); rw > 0 {
 			need += rw + 2
 		}
 		single = single && need <= w
@@ -1756,32 +1796,44 @@ func (p *ConnectionPage) viewProviders(rows []string, w int) ([]string, int) {
 		sel := i == p.provSel
 		st := p.theme.Body
 		if sel {
-			st, focusLine = p.theme.Selected, len(rows)+1
+			st, focusLine = p.theme.Bold, len(rows)+1
 		}
-		left := p.mark(sel) + st.Render(pr.Label)
+		left := append(p.markSpans(sel), span(pr.Label, st))
+		var block [][]cellSpan
 		if single {
-			left += strings.Repeat(" ", max(1, providerCol-ansi.StringWidth(pr.Label))) + p.theme.Muted.Render(pr.Description)
-			rows = append(rows, withRight(left, right(pr), "    ", w)...)
-			continue
+			left = append(left, spanPlain(strings.Repeat(" ", max(1, providerCol-ansi.StringWidth(pr.Label)))), span(pr.Description, p.theme.Muted))
+			block = withRightSpans(left, right(pr), "    ", w)
+		} else {
+			block = withRightSpans(left, right(pr), "    ", w)
+			block = append(block, wrapSpanRows("    ", p.theme.Muted, pr.Description, w)...)
 		}
-		rows = append(rows, withRight(left, right(pr), "    ", w)...)
-		rows = append(rows, wrapRows("    ", p.theme.Muted, pr.Description, w)...)
+		if sel {
+			block = p.selectSpanRows(block, w)
+		}
+		rows = append(rows, block...)
 	}
-	rows = append(rows, "", "    "+p.btn("Continue"))
-	rows = append(rows, p.noteRows(w)...)
+	rows = append(rows, nil, []cellSpan{spanPlain("    "), p.btnSpan("Continue")})
+	rows = append(rows, p.noteSpanRows(w)...)
 	return rows, focusLine
 }
 
-func (p *ConnectionPage) viewRepair(rows []string, w int) ([]string, int) {
-	rows = append(rows, p.header("Couldn't load config.yaml")...)
-	rows = append(rows, "")
-	rows = append(rows, p.errorRows("    ", p.loadErr, w)...)
-	rows = append(rows, wrapRows("    ", p.theme.Muted, "Fix the file by hand, or start fresh. Saving a new connection keeps a backup of the current file.", w)...)
-	rows = append(rows, "")
+func (p *ConnectionPage) viewRepair(rows [][]cellSpan, w int) ([][]cellSpan, int) {
+	rows = append(rows, p.headerSpans("Couldn't load config.yaml")...)
+	rows = append(rows, nil)
+	rows = append(rows, p.errorSpanRows("    ", p.loadErr, w)...)
+	rows = append(rows, wrapSpanRows("    ", p.theme.Muted, "Fix the file by hand, or start fresh. Saving a new connection keeps a backup of the current file.", w)...)
+	rows = append(rows, nil)
 	focusLine := len(rows)
-	rows = append(rows, "  "+p.markInline(p.repairSel == 0)+p.btn("Start fresh")+"  "+p.markInline(p.repairSel == 1)+p.theme.Accent.Render("Edit config.yaml"))
+	rows = append(rows, []cellSpan{
+		spanPlain("  "),
+		p.markInlineSpan(p.repairSel == 0),
+		p.btnSpan("Start fresh"),
+		spanPlain("  "),
+		p.markInlineSpan(p.repairSel == 1),
+		span("Edit config.yaml", p.theme.AccentPlain),
+	})
 	if p.note != "" {
-		rows = append(rows, wrapRows("    ", p.theme.Muted, p.note, w)...)
+		rows = append(rows, wrapSpanRows("    ", p.theme.Muted, p.note, w)...)
 	}
 	return rows, focusLine
 }
@@ -1802,76 +1854,79 @@ func keyModeLabel(m keyMode) string {
 	return "Current setting"
 }
 
-func (p *ConnectionPage) viewKey(rows []string, w int) ([]string, int) {
+func (p *ConnectionPage) viewKey(rows [][]cellSpan, w int) ([][]cellSpan, int) {
 	prov := p.provider()
-	rows = append(rows, p.header("API key", SafeLine(prov.Label))...)
-	rows = append(rows, "")
+	rows = append(rows, p.headerSpans("API key", SafeLine(prov.Label))...)
+	rows = append(rows, nil)
 	focusLine := 0
 	for i, m := range p.keyOptions() {
 		sel := i == p.keySel
 		on := m == p.draft.keyMode
-		prefix := p.mark(sel) + p.radio(on) + " "
-		left := prefix + p.theme.Body.Render(padTo(keyModeLabel(m), keyLabelWidth)) + "  "
-		col := ansi.StringWidth(left)
+		left := append(p.markSpans(sel), p.radioSpan(on), spanPlain(" "), span(padTo(keyModeLabel(m), keyLabelWidth), p.theme.Body), spanPlain("  "))
+		col := spansWidth(left)
 		indent := strings.Repeat(" ", col)
 		fw := min(32, max(8, w-col-6))
 		if sel {
 			focusLine = len(rows)
 		}
-		var right string
-		var below []string
+		var right []cellSpan
+		var below [][]cellSpan
 		switch m {
 		case keyPaste:
 			if on {
-				left += p.field(strings.Repeat("•", min(len(p.draft.pasted), fw-1)), fw)
+				left = append(left, p.fieldSpan(strings.Repeat("•", min(len(p.draft.pasted), fw-1)), fw))
 			}
-			below = wrapRows(indent, p.theme.Muted, "Kept in "+p.keyPathDisplay()+", never in config.yaml.", w)
+			below = wrapSpanRows(indent, p.theme.Muted, "Kept in "+p.keyPathDisplay()+", never in config.yaml.", w)
 		case keyEnv:
 			name := p.draft.envVar
 			if on {
-				left += p.field(SafeLine(name), fw)
+				left = append(left, p.fieldSpan(SafeLine(name), fw))
 			} else {
-				left += p.theme.Body.Render(SafeLine(name))
+				left = append(left, span(SafeLine(name), p.theme.Body))
 			}
 			tone, text := p.envStatus(name)
-			right = p.status(tone, text)
+			right = p.statusSpans(tone, text)
 			if tone == connection.ToneWarn {
-				below = wrapRows(indent, p.theme.Muted, "Variables exported after the TUI started aren't visible to it.", w)
+				below = wrapSpanRows(indent, p.theme.Muted, "Variables exported after the TUI started aren't visible to it.", w)
 			}
 		case keyFile:
 			path := strings.TrimSpace(p.draft.filePath)
 			switch {
 			case on:
-				left += p.field(SafeLine(path), fw)
+				left = append(left, p.fieldSpan(SafeLine(p.draft.filePath), fw))
 			case path == "":
-				left += p.theme.Muted.Render(fileHint)
+				left = append(left, span(fileHint, p.theme.Muted))
 			default:
-				left += p.theme.Body.Render(SafeLine(path))
+				left = append(left, span(SafeLine(path), p.theme.Body))
 			}
 			if path == "" {
-				below = wrapRows(indent, p.theme.Muted, fileRule, w)
+				below = wrapSpanRows(indent, p.theme.Muted, fileRule, w)
 			}
 			if on && p.fileChecking() {
-				right = p.status(connection.ToneMuted, "Checking…")
+				right = p.statusSpans(connection.ToneMuted, "Checking…")
 			}
 			if on && path != "" && p.fileChecked {
 				if p.fileReason == "" {
-					right = p.status(connection.ToneOK, "File found")
+					right = p.statusSpans(connection.ToneOK, "File found")
 				} else {
-					right = p.status(connection.ToneDanger, "Can't use this file")
-					below = wrapRows(indent, p.theme.Err, p.fileReason, w)
+					right = p.statusSpans(connection.ToneDanger, "Can't use this file")
+					below = wrapSpanRows(indent, p.theme.Err, p.fileReason, w)
 				}
 			}
 		case keyKeep:
-			left += p.theme.Body.Render(p.keepRef)
-			below = wrapRows(indent, p.theme.Muted, "Set in config.yaml. Choose another option to replace it.", w)
+			left = append(left, span(p.keepRef, p.theme.Body))
+			below = wrapSpanRows(indent, p.theme.Muted, "Set in config.yaml. Choose another option to replace it.", w)
 		}
-		rows = append(rows, withRight(left, right, indent, w)...)
+		head := withRightSpans(left, right, indent, w)
+		if sel {
+			head = p.selectSpanRows(head, w)
+		}
+		rows = append(rows, head...)
 		rows = append(rows, below...)
 	}
-	rows = append(rows, "")
-	rows = append(rows, p.buttonRows("    "+p.btn(p.keyEnterLabel()), "", w)...)
-	rows = append(rows, p.noteRows(w)...)
+	rows = append(rows, nil)
+	rows = append(rows, p.buttonSpanRows([]cellSpan{spanPlain("    "), p.btnSpan(p.keyEnterLabel())}, nil, w)...)
+	rows = append(rows, p.noteSpanRows(w)...)
 	return rows, focusLine
 }
 
@@ -1899,14 +1954,14 @@ func capFirst(s string) string {
 	return string(unicode.ToUpper(r)) + s[n:]
 }
 
-func (p *ConnectionPage) viewEdit(rows []string, w, h int) ([]string, int) {
+func (p *ConnectionPage) viewEdit(rows [][]cellSpan, w, h int) ([][]cellSpan, int) {
 	prov := p.provider()
 	focus := p.normFocus()
-	rows = append(rows, p.header("Connection")...)
-	if probs := p.problemRows(w); len(probs) > 0 {
-		rows = append(append(rows, ""), probs...)
+	rows = append(rows, p.headerSpans("Connection")...)
+	if probs := p.problemSpanRows(w); len(probs) > 0 {
+		rows = append(append(rows, nil), probs...)
 	}
-	rows = append(rows, "")
+	rows = append(rows, nil)
 	focusLine := 0
 	at := func(row editRow) bool {
 		if focus == row {
@@ -1916,34 +1971,35 @@ func (p *ConnectionPage) viewEdit(rows []string, w, h int) ([]string, int) {
 		return false
 	}
 
-	provVal, provRight := SafeLine(prov.Label), ""
+	provVal := SafeLine(prov.Label)
+	var provRight []cellSpan
 	switch {
 	case prov.ID == config.ProviderCodex:
 		provVal = prov.Label + " · " + strings.ToLower(prov.Description[:1]) + prov.Description[1:]
 	case !p.knownProvider():
-		provRight = p.status(connection.ToneDanger, "Not supported")
+		provRight = p.statusSpans(connection.ToneDanger, "Not supported")
 	case prov.ID == "lmstudio" && (p.draft.baseURL == "" || p.draft.baseURL == prov.DefaultBaseURL):
-		provRight = p.lmStatus()
+		provRight = p.lmStatusSpans()
 	}
-	rows = append(rows, p.kvRows(at(rowProvider), "Provider", provVal, p.theme.Body, provRight, w)...)
+	rows = append(rows, p.kvSpanRows(at(rowProvider), "Provider", provVal, p.theme.Body, provRight, w)...)
 
 	switch {
 	case prov.Keyless:
-		rows = append(rows, p.kvRows(false, "API key", "No key needed", p.theme.Muted, "", w)...)
+		rows = append(rows, p.kvSpanRows(false, "API key", "No key needed", p.theme.Muted, nil, w)...)
 	case p.hasKeyRow():
-		rows = append(rows, p.keyRow(at(rowKey), w)...)
+		rows = append(rows, p.keySpanRow(at(rowKey), w)...)
 	}
 
 	if prov.EditableBaseURL {
 		focused := at(rowBaseURL)
 		switch {
 		case p.editing:
-			first := p.mark(focused) + p.theme.Muted.Render(padTo("Base URL", labelWidth)) + "  " + p.field(SafeLine(p.editBuf), min(48, max(8, w-valueCol-6)))
+			first := append(p.markSpans(focused), span(padTo("Base URL", labelWidth), p.theme.Muted), spanPlain("  "), p.fieldSpan(SafeLine(p.editBuf), min(48, max(8, w-valueCol-6))))
 			rows = append(rows, first)
 		case p.draft.baseURL == "":
-			rows = append(rows, p.kvRows(focused, "Base URL", "Default", p.theme.Muted, "", w)...)
+			rows = append(rows, p.kvSpanRows(focused, "Base URL", "Default", p.theme.Muted, nil, w)...)
 		default:
-			rows = append(rows, p.kvRows(focused, "Base URL", SafeLine(p.draft.baseURL), p.theme.Body, "", w)...)
+			rows = append(rows, p.kvSpanRows(focused, "Base URL", SafeLine(p.draft.baseURL), p.theme.Body, nil, w)...)
 		}
 	}
 
@@ -1964,33 +2020,33 @@ func (p *ConnectionPage) viewEdit(rows []string, w, h int) ([]string, int) {
 			value, st = "Not set", p.theme.Muted
 		}
 		if !p.listOpen || p.listRow != row {
-			rows = append(rows, p.kvRows(focused, label, value, st, "", w)...)
+			rows = append(rows, p.kvSpanRows(focused, label, value, st, nil, w)...)
 			continue
 		}
-		rows, focusLine = p.listRows(rows, focused, label, w, h)
+		rows, focusLine = p.listSpanRows(rows, focused, label, w, h)
 	}
 
 	prof := sp.ProfileReasonable
 	if p.cfg != nil && p.cfg.Security != nil && p.cfg.Security.Profile != "" {
 		prof = p.cfg.Security.Profile
 	}
-	rows = append(rows, p.kvRows(false, "Security profile", profileTitle(prof), p.theme.Body, p.theme.Muted.Render("Change in Config"), w)...)
-	rows = append(rows, wrapRows(strings.Repeat(" ", valueCol), p.theme.Muted, profileDescription(prof), w-2)...)
-	rows = append(rows, p.sandboxRows(w)...)
+	rows = append(rows, p.kvSpanRows(false, "Security profile", profileTitle(prof), p.theme.Body, []cellSpan{span("Change in Config", p.theme.Muted)}, w)...)
+	rows = append(rows, wrapSpanRows(strings.Repeat(" ", valueCol), p.theme.Muted, profileDescription(prof), w-2)...)
+	rows = append(rows, p.sandboxSpanRows(w)...)
 
-	rows = append(rows, "")
+	rows = append(rows, nil)
 	if focus == rowSave || focus == rowDiscard || focus == rowAction {
 		focusLine = len(rows)
 	}
-	line := "  " + p.markInline(focus == rowSave) + p.btn("Save changes")
-	right := ""
+	line := []cellSpan{spanPlain("  "), p.markInlineSpan(focus == rowSave), p.btnSpan("Save changes")}
+	var right []cellSpan
 	if p.Dirty() {
-		line += "  " + p.markInline(focus == rowDiscard) + p.theme.Accent.Render("Discard changes")
-		right = p.status(connection.ToneWarn, "Unsaved changes")
+		line = append(line, spanPlain("  "), p.markInlineSpan(focus == rowDiscard), span("Discard changes", p.theme.AccentPlain))
+		right = p.statusSpans(connection.ToneWarn, "Unsaved changes")
 	}
-	rows = append(rows, p.buttonRows(line, right, w)...)
+	rows = append(rows, p.buttonSpanRows(line, right, w)...)
 	if !p.listOpen {
-		rows = append(rows, p.noteRows(w)...)
+		rows = append(rows, p.noteSpanRows(w)...)
 	}
 	if focus == rowSave || focus == rowDiscard || focus == rowAction {
 		focusLine = len(rows) - 1
@@ -1998,42 +2054,42 @@ func (p *ConnectionPage) viewEdit(rows []string, w, h int) ([]string, int) {
 	return rows, focusLine
 }
 
-func (p *ConnectionPage) keyRow(focused bool, w int) []string {
+func (p *ConnectionPage) keySpanRow(focused bool, w int) [][]cellSpan {
 	avail := max(8, w-valueCol-2)
 	switch p.draft.keyMode {
 	case keyPaste:
 		if n := len(p.draft.pasted); n > 0 {
-			right := p.status(connection.ToneMuted, "Checked when saved")
-			room := max(8, w-valueCol-4-ansi.StringWidth(right))
-			return p.kvRows(focused, "API key", strings.Repeat("•", min(n, 32, avail, room)), p.theme.Body, right, w)
+			right := p.statusSpans(connection.ToneMuted, "Checked when saved")
+			room := max(8, w-valueCol-4-spansWidth(right))
+			return p.kvSpanRows(focused, "API key", strings.Repeat("•", min(n, 32, avail, room)), p.theme.Body, right, w)
 		}
-		return p.kvRows(focused, "API key", "Not set", p.theme.Muted, p.status(connection.ToneWarn, "Needs a key"), w)
+		return p.kvSpanRows(focused, "API key", "Not set", p.theme.Muted, p.statusSpans(connection.ToneWarn, "Needs a key"), w)
 	case keyEnv:
 		tone, text := p.envStatus(p.draft.envVar)
-		return p.kvRows(focused, "API key", SafeLine(p.draft.envVar), p.theme.Body, p.status(tone, text), w)
+		return p.kvSpanRows(focused, "API key", SafeLine(p.draft.envVar), p.theme.Body, p.statusSpans(tone, text), w)
 	case keyFile:
-		right := ""
+		var right []cellSpan
 		switch {
 		case p.fileChecking():
-			right = p.status(connection.ToneMuted, "Checking…")
+			right = p.statusSpans(connection.ToneMuted, "Checking…")
 		case p.fileChecked && p.fileReason == "":
-			right = p.status(connection.ToneOK, "File found")
+			right = p.statusSpans(connection.ToneOK, "File found")
 		case p.fileChecked:
-			right = p.status(connection.ToneDanger, "Can't use this file")
+			right = p.statusSpans(connection.ToneDanger, "Can't use this file")
 		}
 		path := SafeLine(p.shorten(p.keyFilePath()))
-		rows := p.kvRows(focused, "API key", fallback(path, "Not set"), p.theme.Body, right, w)
+		rows := p.kvSpanRows(focused, "API key", fallback(path, "Not set"), p.theme.Body, right, w)
 		if p.fileChecked && p.fileReason != "" {
-			rows = append(rows, wrapRows(strings.Repeat(" ", valueCol), p.theme.Err, p.fileReason, w)...)
+			rows = append(rows, wrapSpanRows(strings.Repeat(" ", valueCol), p.theme.Err, p.fileReason, w)...)
 		}
 		return rows
 	}
-	return p.kvRows(focused, "API key", p.keepRef, p.theme.Body, "", w)
+	return p.kvSpanRows(focused, "API key", p.keepRef, p.theme.Body, nil, w)
 }
 
-func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, h int) ([]string, int) {
+func (p *ConnectionPage) listSpanRows(rows [][]cellSpan, focused bool, label string, w, h int) ([][]cellSpan, int) {
 	indent := strings.Repeat(" ", valueCol)
-	right := ""
+	var right []cellSpan
 	entries := p.filtered()
 	if p.modelsSt == modelsReady {
 		n := 0
@@ -2042,15 +2098,15 @@ func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, 
 				n++
 			}
 		}
-		right = p.theme.Muted.Render(fmt.Sprintf("%d of %d models", n, len(p.models)))
+		right = []cellSpan{span(fmt.Sprintf("%d of %d models", n, len(p.models)), p.theme.Muted)}
 	}
-	first := p.mark(focused) + p.theme.Muted.Render(padTo(label, labelWidth)) + "  " + p.field(p.maskKeys(p.filter), min(32, max(8, w-valueCol-6)))
-	rows = append(rows, withRight(first, right, indent, w)...)
+	first := append(p.markSpans(focused), span(padTo(label, labelWidth), p.theme.Muted), spanPlain("  "), p.fieldSpan(p.maskKeys(p.filter), min(32, max(8, w-valueCol-8))))
+	rows = append(rows, withRightSpans(first, right, indent, w)...)
 	switch p.modelsSt {
 	case modelsLoading:
-		rows = append(rows, indent+p.theme.Muted.Render("Loading models…"))
+		rows = append(rows, []cellSpan{spanPlain(indent), span("Loading models…", p.theme.Muted)})
 	case modelsFailed:
-		rows = append(rows, wrapRows(indent, p.theme.Warn, p.modelsLine, w)...)
+		rows = append(rows, wrapSpanRows(indent, p.theme.Warn, p.modelsLine, w)...)
 	}
 	maxItems := 6
 	if h < 26 {
@@ -2062,62 +2118,70 @@ func (p *ConnectionPage) listRows(rows []string, focused bool, label string, w, 
 	for i := start; i < min(len(entries), start+maxItems); i++ {
 		e, sel := entries[i], i == hl
 		st := p.theme.Body
-		if sel {
-			st, focusLine = p.theme.Selected, len(rows)
-		}
 		if e.model == "" {
-			st = st.Inherit(p.theme.Muted)
+			st = p.theme.Muted
 		}
-		prefix := indent + p.markInline(sel)
-		label := p.maskKeys(e.label)
+		if sel {
+			focusLine = len(rows)
+		}
+		prefix := []cellSpan{spanPlain(indent), p.markInlineSpan(sel)}
+		lbl := p.maskKeys(e.label)
 		if e.note == "" {
-			rows = append(rows, clampFrame(prefix+st.Render(label), w))
+			row := clampSpans(append(prefix, span(lbl, st)), w)
+			if sel && !p.theme.Plain {
+				row = selRowSpans(p.theme, row, w)
+			}
+			rows = append(rows, row)
 			continue
 		}
-		note := p.theme.Muted.Render(e.note)
-		prefixW, noteW := ansi.StringWidth(prefix), ansi.StringWidth(note)
+		noteSp := span(e.note, p.theme.Muted)
+		prefixW, noteW := spansWidth(prefix), ansi.StringWidth(noteSp.text)
 		if avail := w - prefixW - 2 - noteW; avail >= 12 {
-			rows = append(rows, clampFrame(prefix+st.Render(clipDisplay(label, avail))+"  "+note, w))
+			row := clampSpans(append(prefix, span(clipDisplay(lbl, avail), st), spanPlain("  "), noteSp), w)
+			if sel && !p.theme.Plain {
+				row = selRowSpans(p.theme, row, w)
+			}
+			rows = append(rows, row)
 			continue
 		}
-		rows = append(rows, clampFrame(prefix+st.Render(label), w))
-		rows = append(rows, wrapRows(indent+"  ", p.theme.Muted, e.note, w)...)
+		row := clampSpans(append(prefix, span(lbl, st)), w)
+		if sel && !p.theme.Plain {
+			row = selRowSpans(p.theme, row, w)
+		}
+		rows = append(rows, row)
+		rows = append(rows, wrapSpanRows(indent+"  ", p.theme.Muted, e.note, w)...)
 	}
 	switch p.modelsSt {
 	case modelsTypeOnly:
-		rows = append(rows, wrapRows(indent, p.theme.Muted, "Type the full model ID and press Enter.", w)...)
+		rows = append(rows, wrapSpanRows(indent, p.theme.Muted, "Type the full model ID and press Enter.", w)...)
 	case modelsReady, modelsIdle:
-		rows = append(rows, wrapRows(indent, p.theme.Muted, "Not listed? Type the full model ID and press Enter.", w)...)
+		rows = append(rows, wrapSpanRows(indent, p.theme.Muted, "Not listed? Type the full model ID and press Enter.", w)...)
 	}
-	rows = append(rows, p.noteRowsInline(indent, w)...)
+	if p.errNote != "" {
+		rows = append(rows, p.errorSpanRows(indent, p.errNote, w)...)
+	}
 	return rows, max(focusLine, len(rows)-1)
 }
 
-func (p *ConnectionPage) noteRowsInline(indent string, w int) []string {
-	if p.errNote == "" {
-		return nil
-	}
-	return p.errorRows(indent, p.errNote, w)
-}
-
-func (p *ConnectionPage) sandboxRows(w int) []string {
+func (p *ConnectionPage) sandboxSpanRows(w int) [][]cellSpan {
 	mode := config.SandboxPreferred
 	if p.cfg != nil {
 		mode = p.cfg.EffectiveSandboxMode(false)
 	}
-	var st, note string
+	var st []cellSpan
+	var note string
 	switch {
 	case p.sandbox.Available:
-		st = p.status(connection.ToneOK, "On ("+capFirst(SafeLine(fallback(p.sandbox.Mechanism, "sandbox")))+")")
+		st = p.statusSpans(connection.ToneOK, "On ("+capFirst(SafeLine(fallback(p.sandbox.Mechanism, "sandbox")))+")")
 		note = "routine reads run in a read-only sandbox"
 	case mode == config.SandboxRequired:
-		st, note = p.status(connection.ToneWarn, "Off"), "commands that need it are blocked"
+		st, note = p.statusSpans(connection.ToneWarn, "Off"), "commands that need it are blocked"
 	default:
-		st, note = p.status(connection.ToneWarn, "Off"), "reads ask first"
+		st, note = p.statusSpans(connection.ToneWarn, "Off"), "reads ask first"
 	}
-	head := p.mark(false) + p.theme.Muted.Render(padTo("Sandbox", labelWidth)) + "  " + st
-	if ansi.StringWidth(head)+3+ansi.StringWidth(note) <= w {
-		return []string{head + p.theme.Muted.Render(" · "+note)}
+	head := append(append(p.markSpans(false), span(padTo("Sandbox", labelWidth), p.theme.Muted), spanPlain("  ")), st...)
+	if spansWidth(head)+3+ansi.StringWidth(note) <= w {
+		return [][]cellSpan{append(head, span(" · "+note, p.theme.Muted))}
 	}
-	return append([]string{head}, wrapRows(strings.Repeat(" ", valueCol), p.theme.Muted, capFirst(note)+".", w)...)
+	return append([][]cellSpan{head}, wrapSpanRows(strings.Repeat(" ", valueCol), p.theme.Muted, capFirst(note)+".", w)...)
 }

@@ -11,7 +11,7 @@ import (
 
 func TestProvidersOrderAndCopy(t *testing.T) {
 	got := Providers()
-	wantIDs := []string{"openai", "anthropic", "openrouter", "lmstudio"}
+	wantIDs := []string{"openai", "anthropic", "openrouter", "lmstudio", "ollama"}
 	var gotIDs []string
 	for _, p := range got {
 		gotIDs = append(gotIDs, p.ID)
@@ -45,6 +45,14 @@ func TestProvidersOrderAndCopy(t *testing.T) {
 			Label:           "LM Studio",
 			Description:     "Local server on this machine. No key.",
 			DefaultBaseURL:  "http://localhost:1234/v1",
+			Keyless:         true,
+			EditableBaseURL: true,
+		},
+		{
+			ID:              "ollama",
+			Label:           "Ollama",
+			Description:     "Local models on port 11434. No key.",
+			DefaultBaseURL:  "http://localhost:11434/v1",
 			Keyless:         true,
 			EditableBaseURL: true,
 		},

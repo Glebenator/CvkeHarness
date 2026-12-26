@@ -46,6 +46,7 @@ Rules:
 	if len(typed) > 0 {
 		fmt.Fprintf(&b, "- Prefer %s over the shell for reading files, searching, logs and services.\n", strings.Join(typed, ", "))
 	}
+	b.WriteString("- For read-only shell checks, prefer simple single commands or pipelines without shell control flow (if/&&/;) so they can run directly in the read sandbox when supported.\n")
 	b.WriteString("- Be concise. Report what you found and what you changed.\n")
 	return b.String()
 }

@@ -592,7 +592,7 @@ func TestKeyFileReadyOnlyAfterCurrentCheck(t *testing.T) {
 		}
 	}
 	p, _ = p.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if frame := p.View(100, 30); p.mode != modeEdit || !strings.Contains(frame, "warning: Checking…") {
+	if frame := p.View(100, 30); p.mode != modeEdit || !strings.Contains(lineWith(frame, "API key"), "Checking…") {
 		t.Fatalf("API key row shows no pending check:\n%s", frame)
 	}
 	p, _ = p.Update(second())
@@ -696,16 +696,16 @@ func TestPlainStatusLinesHavePrefixes(t *testing.T) {
 		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "lmstudio", Model: "local-model"}},
 	})
 	p.lmProbe = &connection.CheckResult{State: connection.Unreachable}
-	if l := lineWith(p.View(100, 30), "Provider"); !strings.Contains(l, "warning: Not reachable at localhost:1234") {
+	if l := lineWith(p.View(100, 30), "Provider"); !strings.Contains(l, "Not reachable at localhost:1234") {
 		t.Fatalf("LM Studio row = %q", l)
 	}
 	pasted := loadedTestPage(t)
 	pasteInto(t, pasted)
 	pasted.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if l := lineWith(pasted.View(100, 30), "API key"); !strings.Contains(l, "warning: Checked when saved") {
+	if l := lineWith(pasted.View(100, 30), "API key"); !strings.Contains(l, "Checked when saved") {
 		t.Fatalf("API key row = %q", l)
 	}
-	for tone, want := range map[connection.Tone]string{connection.ToneOK: "ok: ", connection.ToneWarn: "warning: ", connection.ToneDanger: "error: ", connection.ToneMuted: "warning: "} {
+	for tone, want := range map[connection.Tone]string{connection.ToneOK: "ok: ", connection.ToneWarn: "warning: ", connection.ToneDanger: "error: ", connection.ToneMuted: ""} {
 		if got := plainTonePrefix(tone); got != want {
 			t.Errorf("plainTonePrefix(%v) = %q, want %q", tone, got, want)
 		}

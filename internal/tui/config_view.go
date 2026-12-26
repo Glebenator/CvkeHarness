@@ -1,4 +1,5 @@
-// Implements the Config & Doctor tab for viewing settings, switching profiles, and doctor runs.
+// Implements the Config & Doctor tab with titled hairline rules, inline security profile picker,
+// problems-first collapsible Doctor checks, and Config › Connection integration.
 
 package tui
 
@@ -23,18 +24,20 @@ import (
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
+const cfgLabelWidth = 18
+
 type profileInfo struct {
-	Profile            sp.Profile
-	Label, Description string
-	Recommended        bool
+	Profile                   sp.Profile
+	Label, Title, Description string
+	Recommended               bool
 }
 
 var securityProfiles = []profileInfo{
-	{sp.ProfileExtraStrict, "extra_strict", "Denies most changes and unknown commands; asks before file creation or network access.", false},
-	{sp.ProfileReasonable, "reasonable", "Allows routine reads; asks before changing files or the system.", true},
-	{sp.ProfileLLMAdvisor, "llm_advisor", "Same rules as reasonable, plus the Fast model adds untrusted advice on approval cards.", false},
-	{sp.ProfileLessStrict, "less_strict", "Like reasonable, but credential access can be approved instead of denied, with larger limits; every change still asks.", false},
-	{sp.ProfileMinimal, "minimal", "For disposable machines and labs: runs the changes it allows without asking (tainted sessions, scheduled changes, irreversible PROD changes and critical system paths still ask); raw devices and credentials can be approved; largest limits.", false},
+	{sp.ProfileExtraStrict, "extra_strict", "Extra strict", "Denies most changes and unknown commands; asks before file creation or network access.", false},
+	{sp.ProfileReasonable, "reasonable", "Reasonable", "Allows routine reads; asks before changing files or the system.", true},
+	{sp.ProfileLLMAdvisor, "llm_advisor", "LLM advisor", "Same rules as reasonable, plus the Fast model adds untrusted advice on approval cards.", false},
+	{sp.ProfileLessStrict, "less_strict", "Less strict", "Like reasonable, but credential access can be approved instead of denied, with larger limits; every change still asks.", false},
+	{sp.ProfileMinimal, "minimal", "Minimal", "For disposable machines and labs: runs the changes it allows without asking (tainted sessions, scheduled changes, irreversible PROD changes and critical system paths still ask); raw devices and credentials can be approved; largest limits.", false},
 }
 
 func profileDescription(p sp.Profile) string {
@@ -102,7 +105,17 @@ type (
 	}
 )
 
+type configFocus int
+
+const (
+	focusConnection configFocus = iota
+	focusProfile
+	focusDoctor
+)
+
 type ConfigView struct {
+	focus                            configFocus
+	revealFocus                      bool
 	opts                             ConfigOptions
 	theme                            Theme
 	ctx                              context.Context
@@ -116,7 +129,10 @@ type ConfigView struct {
 	verifiedSecrets, loading, saving bool
 	refreshSeq                       uint64
 	report                           doctor.Report
-	scroll, lastHeight               int
+	showPassing                      bool
+	pickerOpen                       bool
+	pickerSel                        int
+	scroll, maxScroll, lastHeight    int
 	busy                             func() string
 	conn                             *ConnectionPage
 	rewriteNoted                     bool
@@ -140,7 +156,7 @@ func NewConfigView(opts ConfigOptions) *ConfigView {
 	if now == nil {
 		now = time.Now
 	}
-	return &ConfigView{opts: opts, theme: opts.Theme, ctx: ctx, now: now, lastHeight: 16, homes: []string{operatorHome(opts.HomeDir)}}
+	return &ConfigView{opts: opts, theme: opts.Theme, ctx: ctx, now: now, lastHeight: 16, pickerSel: 1, homes: []string{operatorHome(opts.HomeDir)}}
 }
 
 func (v *ConfigView) configFileDisplay() string {
@@ -156,7 +172,17 @@ func (v *ConfigView) Hints() []KeyHint {
 	if v.conn != nil {
 		return v.conn.Hints()
 	}
-	return []KeyHint{{"c", "Connection"}, {"r", "Refresh"}, {"v", "Check helpers"}, {"p", "Profile"}, {"↑↓", "Scroll"}, {"F1", "Help"}}
+	if v.pickerOpen {
+		return []KeyHint{{"↑↓", "Choose"}, {"Enter", "Review change"}, {"Esc", "Close"}}
+	}
+	action := "Connection"
+	switch v.focus {
+	case focusProfile:
+		action = "Profile"
+	case focusDoctor:
+		action = "Passing checks"
+	}
+	return []KeyHint{{"↑↓", "Move"}, {"Enter", action}, {"←→", "Tabs"}, {"r", "Refresh"}, {"?", "Help"}}
 }
 
 func (v *ConfigView) configDir() string { return configDirOf(v.opts) }
@@ -227,6 +253,7 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 		if v.conn != nil && (v.conn.Dirty() || v.conn.saving) {
 			return v, nil
 		}
+		v.pickerOpen = false
 		v.closeConnection()
 		v.conn = newConnectionPage(v.opts, v.theme)
 		v.conn.busy, v.conn.rewriteNoted = v.busyReason, &v.rewriteNoted
@@ -261,7 +288,7 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 			return v, nil
 		}
 		v.cfg, v.cfgHash, v.policy, v.hasPolicy = m.cfg, m.hash, m.policy, true
-		v.notice = fmt.Sprintf("Saved security profile %s (hash %s).", SafeLine(string(m.policy.Profile)), shortID(m.policy.Hash))
+		v.notice = fmt.Sprintf("Saved security profile %s (policy %s).", profileTitle(m.policy.Profile), shortID(m.policy.Hash))
 		return v, tea.Batch(func() tea.Msg { return ConfigReloadedMsg{Config: m.cfg, Policy: m.policy, Hash: m.hash} }, v.RefreshCmd(false))
 	case tea.KeyMsg:
 		return v.handleKey(m.String())
@@ -270,6 +297,33 @@ func (v *ConfigView) Update(msg tea.Msg) (View, tea.Cmd) {
 }
 
 func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
+	if v.pickerOpen {
+		switch ks {
+		case "up", "k":
+			v.pickerSel = max(0, v.pickerSel-1)
+		case "down", "j":
+			v.pickerSel = min(len(securityProfiles)-1, v.pickerSel+1)
+		case "enter":
+			v.pickerOpen = false
+			chosen := securityProfiles[clampIdx(v.pickerSel, len(securityProfiles))].Profile
+			return v, v.confirmProfileChangeCmd(chosen)
+		case "esc", "left", "q", "p":
+			v.pickerOpen = false
+		}
+		return v, nil
+	}
+
+	if ks == "enter" {
+		switch v.focus {
+		case focusConnection:
+			ks = "c"
+		case focusProfile:
+			ks = "p"
+		case focusDoctor:
+			ks = "d"
+		}
+	}
+	half := max(1, v.lastHeight/2)
 	switch ks {
 	case "r":
 		v.notice = ""
@@ -279,12 +333,15 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 		return v, v.RefreshCmd(true)
 	case "c":
 		return v, func() tea.Msg { return OpenConnectionMsg{} }
+	case "d":
+		v.showPassing = !v.showPassing
 	case "p":
+		v.focus = focusProfile
 		if v.loading || v.saving {
 			return v, nil
 		}
 		if v.cfg == nil {
-			v.notice = "No config loaded yet. Press c to connect a model first."
+			v.notice = "Error: No config loaded yet. Press c to connect a model first."
 			return v, nil
 		}
 		if reason := v.busyReason(); reason != "" {
@@ -301,25 +358,36 @@ func (v *ConfigView) handleKey(ks string) (View, tea.Cmd) {
 				idx = i
 			}
 		}
-		picker := &profilePickerModal{
-			current:  cur,
-			selected: idx,
-			theme:    v.theme,
-			onPick: func(chosen sp.Profile) tea.Cmd {
-				return v.confirmProfileChangeCmd(chosen)
-			},
-		}
-		return v, func() tea.Msg { return OpenModalMsg{Modal: picker} }
+		v.pickerOpen = true
+		v.pickerSel = idx
 	case "up", "k":
-		v.scroll = max(0, v.scroll-1)
+		if v.focus == focusConnection || (v.focus == focusDoctor && v.scroll > 0) {
+			v.scroll = max(0, v.scroll-1)
+		} else {
+			v.focus--
+			if v.cfg == nil {
+				v.focus = focusConnection
+			}
+			v.revealFocus = true
+		}
 	case "down", "j":
-		v.scroll++
-	case "pgup":
-		v.scroll = max(0, v.scroll-max(1, v.lastHeight-2))
-	case "pgdown":
-		v.scroll += max(1, v.lastHeight-2)
-	case "home":
-		v.scroll = 0
+		if v.focus == focusDoctor {
+			v.scroll++
+		} else {
+			v.focus++
+			if v.cfg == nil {
+				v.focus = focusDoctor
+			}
+			v.revealFocus = true
+		}
+	case "ctrl+u", "pgup":
+		v.scroll = max(0, v.scroll-half)
+	case "ctrl+d", "pgdown":
+		v.scroll += half
+	case "g", "home":
+		v.scroll, v.focus = 0, focusConnection
+	case "G", "end":
+		v.scroll, v.focus = v.maxScroll, focusDoctor
 	}
 	return v, nil
 }
@@ -343,6 +411,7 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 	}
 	sort.Strings(overrides)
 	if chosen == oldProf && len(overrides) == 0 {
+		v.notice = profileTitle(chosen) + " is already the current profile."
 		return nil
 	}
 	nextCfg.Security.Version = sp.SchemaVersion
@@ -353,15 +422,20 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 	if err != nil {
 		return func() tea.Msg { return configProfileSavedMsg{err: err} }
 	}
-	pinMsg := "Scheduled jobs pinned to the old hash will need \"cvkeharness jobs repin\"."
+	pinMsg := "Scheduled jobs pinned to the old hash will need: cvkeharness jobs repin"
 	if v.opts.PinnedJobsCount != nil && v.policy.Hash != "" {
 		if n := v.opts.PinnedJobsCount(v.ctx, v.policy.Hash); n > 0 {
-			pinMsg = fmt.Sprintf("%d scheduled job(s) are pinned to the old hash and will need \"cvkeharness jobs repin\".", n)
+			jobWord := "scheduled jobs are"
+			if n == 1 {
+				jobWord = "scheduled job is"
+			}
+			pinMsg = fmt.Sprintf("%d %s pinned to the old hash and will need: cvkeharness jobs repin", n, jobWord)
 		}
 	}
 	lines := []string{
-		fmt.Sprintf("Change security profile from %s to %s?", oldProf, chosen),
-		profileDescription(chosen), "",
+		fmt.Sprintf("From %s to %s.", profileTitle(oldProf), profileTitle(chosen)),
+		profileDescription(chosen),
+		"",
 	}
 	if len(overrides) > 0 {
 		lines = append(lines, fmt.Sprintf("Custom overrides that will be cleared (%d):", len(overrides)))
@@ -373,11 +447,11 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 	lines = append(lines,
 		fmt.Sprintf("The policy hash changes: %s → %s", fallback(shortID(v.policy.Hash), "(none)"), shortID(newPol.Hash)),
 		pinMsg,
-		"A running scheduler daemon stops until you run \"cvkeharness policy ack\".",
+		"A running scheduler daemon stops until: cvkeharness policy ack",
 		"This session is rebuilt so the new policy applies from the next turn.",
 	)
 	dir, nowFn := v.configDir(), v.now
-	modal := NewConfirmModal("Change security profile?", lines, "save profile", v.theme, func() tea.Cmd {
+	modal := NewConfirmModal("Change security profile?", lines, "Change profile", v.theme, func() tea.Cmd {
 		if v.loading || v.saving {
 			return nil
 		}
@@ -406,79 +480,140 @@ func (v *ConfigView) View(width, height int) string {
 		return v.conn.View(width, height)
 	}
 	v.lastHeight = height
-	w := max(1, width-2)
+	th := v.theme
+	w := max(12, width-2)
 	cfgPath := fallback(v.cfgPath, config.PathIn(v.configDir()))
 	pathDisp := SafeLine(shortenWith(v.homes, cfgPath))
-	rows := []string{
-		" " + v.theme.Accent.Render("Settings"),
-		"   " + v.theme.Muted.Render(clipDisplay("Config file: "+pathDisp+" (edit this file, then press r)", w-2)),
-	}
+
+	rows := [][]cellSpan{nil}
+	focusLine := -1
+
+	rows = append(rows, titledRuleSpans(th, "Settings", pathDisp, width, 2, th.Bold))
+
 	if v.notice != "" {
-		st := v.theme.Accent
-		if strings.HasPrefix(v.notice, "Error:") {
-			st = v.theme.Err
+		isErr := strings.HasPrefix(v.notice, "Error:")
+		mark, st := "✓ ", th.Body
+		if isErr {
+			mark, st = "✗ ", th.Err
 		}
-		rows = append(rows, wrapRows("   ", st, v.notice, w)...)
+		if th.Plain {
+			if isErr {
+				mark = "error: "
+			} else {
+				mark = "ok: "
+			}
+		}
+		txt := strings.TrimSpace(strings.TrimPrefix(v.notice, "Error:"))
+		rows = append(rows, wrapSpanRows("  ", st, mark+txt, w)...)
 	}
+
+	if v.cfg == nil && v.focus == focusProfile {
+		v.focus = focusConnection
+	}
+	settingsStart := len(rows)
 	switch {
 	case v.cfgErr != "":
 		errText := configErrorDisplay(v.cfgErr, cfgPath, v.cfgRealPath, v.homes)
-		rows = append(rows, wrapRows("   ", v.theme.Err, "Config error: "+strings.TrimRight(errText, ".")+". Press c to fix the connection.", w)...)
+		mark := "✗ "
+		if th.Plain {
+			mark = "error: "
+		}
+		wrapped := wrapPlain("Config error: "+strings.TrimRight(errText, ".")+".", max(12, width-22))
+		for i, l := range wrapped {
+			m := strings.Repeat(" ", ansi.StringWidth(mark))
+			if i == 0 {
+				m = mark
+			}
+			left := []cellSpan{spanPlain(" "), spanBg(m, th.BannerDangerIcon), spanBg(l, th.BannerDanger)}
+			row := left
+			if i == len(wrapped)-1 {
+				row = lrSpans(left, []cellSpan{spanBg("c", th.BannerAct), spanBg(" Fix connection ", th.BannerDanger)}, width)
+			}
+			rows = append(rows, fillRowSpans(th, row, width, th.ErrSubtle))
+		}
 	case v.cfg == nil:
-		rows = append(rows, "   "+v.theme.Warn.Render(clipDisplay("No config loaded yet. Press c to connect a model.", w-2)))
+		mark := "▲ "
+		if th.Plain {
+			mark = "warning: "
+		}
+		rows = append(rows, clipSpans([]cellSpan{
+			spanPlain("  "), span(mark, th.WarnBold), span("No config loaded yet.", th.Body),
+			spanPlain("  "), span("c", th.Key), span(" Connect a model", th.AccentPlain),
+		}, width))
 	default:
-		rows = append(rows, v.renderSettings(w)...)
+		settingsRows, fl := v.renderSettings(width, w)
+		if fl >= 0 {
+			focusLine = len(rows) + fl
+		}
+		rows = append(rows, settingsRows...)
 	}
 
-	rows = append(rows, "")
-	if v.hasReport {
-		s := v.report.Summary
-		headSt := v.theme.Accent
-		if s.Problems > 0 {
-			headSt = v.theme.ErrBold
-		} else if s.Warnings > 0 {
-			headSt = v.theme.WarnBold
-		}
-		rows = append(rows, " "+headSt.Render(clipDisplay(fmt.Sprintf("Doctor (%s) — %d ok, %d warning(s), %d problem(s)", SafeLine(v.report.Platform), s.OK, s.Warnings, s.Problems), w)))
-		note := "Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers."
-		if v.verifiedSecrets {
-			note = "Ran secret helpers too."
-		}
-		rows = append(rows, wrapRows("   ", v.theme.Muted, note, w)...)
-		curGroup := ""
-		for _, c := range v.report.Checks {
-			if grp := SafeLine(c.Group); grp != curGroup {
-				curGroup = grp
-				rows = append(rows, "   "+v.theme.Bold.Render(clipDisplay(grp, w-2)))
-			}
-			if (c.ID == "config.file" || c.ID == "policy.effective") && c.Status == doctor.StatusProblem {
-				c.Message = configErrorDisplay(c.Message, cfgPath, v.cfgRealPath, v.homes)
-			}
-			rows = append(rows, doctorCheckRows(v.theme, "     ", c, c.Status != doctor.StatusOK, w)...)
-		}
-	} else if v.loading {
-		rows = append(rows, " "+v.theme.Muted.Render("Running doctor diagnostics…"))
-	} else {
-		rows = append(rows, " "+v.theme.Muted.Render("Doctor has not run yet. Press r to run diagnostics."))
+	if v.cfg == nil && v.focus == focusConnection {
+		focusLine = settingsStart
 	}
-	v.scroll = min(max(0, v.scroll), max(0, len(rows)-height))
-	return clampFrame(strings.Join(rows[v.scroll:min(len(rows), v.scroll+height)], "\n"), width)
+	rows = append(rows, nil, ruleSpans(th, width, 2))
+	if v.focus == focusDoctor {
+		focusLine = len(rows)
+	}
+
+	if v.loading && !v.hasReport {
+		rows = append(rows, []cellSpan{spanPlain("  "), span("Doctor", th.Bold), span("  ·  Running checks…", th.Muted)})
+	} else if !v.hasReport {
+		rows = append(rows, lrSpans(
+			[]cellSpan{spanPlain("  "), span("Doctor", th.Bold), span("  ·  Not run yet", th.Muted)},
+			[]cellSpan{span("r", th.Key), span(" Run checks", th.Muted), spanPlain("  ")},
+			width,
+		))
+	} else {
+		rows = append(rows, v.renderDoctor(width, w, cfgPath)...)
+	}
+
+	v.maxScroll = max(0, len(rows)-height)
+	if !v.pickerOpen && focusLine >= 0 && focusLine < len(rows) {
+		row := rows[focusLine]
+		if len(row) > 0 && row[0].text == "  " {
+			row[0] = ptrSpan(th, true)
+			rows[focusLine] = selRowSpans(th, row, width)
+		}
+	}
+	if focusLine >= 0 && (v.pickerOpen || v.revealFocus) {
+		v.revealFocus = false
+		if focusLine < v.scroll+1 {
+			v.scroll = focusLine - 1
+		} else if focusLine > v.scroll+height-4 {
+			v.scroll = focusLine - height + 4
+		}
+	}
+	v.scroll = min(max(0, v.scroll), v.maxScroll)
+
+	vis := fitSpanHeight(rows[v.scroll:min(len(rows), v.scroll+height)], height)
+	lines := make([]string, len(vis))
+	for i, r := range vis {
+		lines[i] = clampFrame(renderSpans(th, clampSpans(r, width)), width)
+	}
+	return strings.Join(lines, "\n")
 }
 
-func (v *ConfigView) renderSettings(w int) []string {
+func (v *ConfigView) renderSettings(cols, w int) ([][]cellSpan, int) {
+	th := v.theme
 	c := v.cfg
-	var rows []string
-	kv := func(label, val string) {
-		rows = append(rows, "   "+v.theme.Bold.Render(label+": ")+v.theme.Body.Render(clipDisplay(SafeLine(val), max(8, w-len(label)-5))))
+	rows := [][]cellSpan{nil}
+	focusLine := -1
+
+	hint := func(k, l string) []cellSpan {
+		return []cellSpan{span(k, th.Key), span(" "+l, th.Muted), spanPlain("  ")}
 	}
+
 	primary, fast := "(not set)", "Fast uses Primary"
 	if !c.Models.Primary.IsZero() {
-		primary = c.Models.Primary.Connection + " / " + c.Models.Primary.Model
+		primary = SafeLine(c.Models.Primary.Connection + " / " + c.Models.Primary.Model)
 	}
 	if !c.Models.Fast.IsZero() {
-		fast = c.Models.Fast.Connection + " / " + c.Models.Fast.Model
+		fast = SafeLine(c.Models.Fast.Connection + " / " + c.Models.Fast.Model)
 	}
-	kv("Models", fmt.Sprintf("Primary: %s · Fast/Advisor: %s", primary, fast))
+	rows = append(rows, kvSpans(th, "  ", "Primary model", cfgLabelWidth, primary, th.Body, w, kvOpts{})...)
+	rows = append(rows, kvSpans(th, "  ", "Fast model", cfgLabelWidth, fast, th.Body, w, kvOpts{})...)
+
 	ids := make([]string, 0, len(c.Connections))
 	for id := range c.Connections {
 		ids = append(ids, id)
@@ -487,27 +622,255 @@ func (v *ConfigView) renderSettings(w int) []string {
 	parts := make([]string, 0, len(ids))
 	for _, id := range ids {
 		conn := c.Connections[id]
-		parts = append(parts, fmt.Sprintf("%s (%s · %s)", id, conn.Provider, fallback(conn.APIKey.SafeDisplay(), "(no key)")))
+		name := id
+		if id != conn.Provider {
+			name += " (" + conn.Provider + ")"
+		}
+		parts = append(parts, SafeLine(name+" · "+fallback(conn.APIKey.SafeDisplay(), "(no key)")))
 	}
-	kv("Connections", fallback(strings.Join(parts, ", "), "(none)"))
-	prof, hashStr := sp.ProfileReasonable, ""
+	if v.focus == focusConnection {
+		focusLine = len(rows)
+	}
+	rows = append(rows, kvSpans(th, "  ", "Connection", cfgLabelWidth, fallback(strings.Join(parts, ", "), "(none)"), th.Body, w, kvOpts{right: hint("c", "Edit")})...)
+
+	prof := sp.ProfileReasonable
+	hashPart := ""
 	if v.hasPolicy {
-		prof, hashStr = v.policy.Profile, " · hash "+shortID(v.policy.Hash)
+		prof = v.policy.Profile
+		if h := shortID(v.policy.Hash); h != "" {
+			hashPart = " · policy " + h
+		}
 	}
-	kv("Security", fmt.Sprintf("%s%s — %s", prof, hashStr, profileDescription(prof)))
+	profHintLbl := "Change"
+	if v.pickerOpen {
+		profHintLbl = "Close"
+	}
+	profVal := []cellSpan{span(profileTitle(prof), th.Body)}
+	if hashPart != "" {
+		profVal = append(profVal, span(hashPart, th.Muted))
+	}
+	if v.focus == focusProfile {
+		focusLine = len(rows)
+	}
+	rows = append(rows, kvSpans(th, "  ", "Security profile", cfgLabelWidth, "", th.Body, w, kvOpts{
+		valueSpans: profVal,
+		right:      hint("p", profHintLbl),
+	})...)
+
+	valCol := strings.Repeat(" ", 2+cfgLabelWidth)
+	if !v.pickerOpen {
+		rows = append(rows, wrapSpanRows(valCol, th.Muted, profileDescription(prof), w)...)
+	} else {
+		sel := clampIdx(v.pickerSel, len(securityProfiles))
+		v.pickerSel = sel
+		for i, p := range securityProfiles {
+			isSel := i == sel
+			on := p.Profile == prof
+			var radio cellSpan
+			if th.Plain {
+				if on {
+					radio = span("(*) ", th.Body)
+				} else {
+					radio = span("( ) ", th.Body)
+				}
+			} else if on {
+				radio = span("◉ ", th.Accent)
+			} else {
+				radio = span("○ ", th.Muted)
+			}
+			tag := ""
+			if on {
+				tag = "  (current)"
+			} else if p.Recommended {
+				tag = "  (recommended)"
+			}
+			titleSt := th.Body
+			if isSel {
+				titleSt = th.Bold
+			}
+			row := clipSpans([]cellSpan{
+				spanPlain(strings.Repeat(" ", cfgLabelWidth)),
+				ptrSpan(th, isSel),
+				radio,
+				span(p.Title, titleSt),
+				span(tag, th.Muted),
+			}, cols)
+			if isSel {
+				focusLine = len(rows)
+				if !th.Plain {
+					row = selRowSpans(th, row, cols)
+				}
+			}
+			rows = append(rows, row)
+			rows = append(rows, wrapSpanRows(strings.Repeat(" ", cfgLabelWidth+6), th.Muted, p.Description, w)...)
+		}
+	}
+
 	sbMode := func(m config.SandboxMode) string {
-		return map[bool]string{true: "required (blocks unconfined reads)", false: "preferred (asks before unconfined reads)"}[m == config.SandboxRequired]
+		if m == config.SandboxRequired {
+			return "required (blocks unconfined reads)"
+		}
+		return "preferred (asks before unconfined reads)"
 	}
-	kv("Sandbox", fmt.Sprintf("interactive: %s, unattended: %s (always)", sbMode(c.EffectiveSandboxMode(false)), sbMode(c.EffectiveSandboxMode(true))))
-	memory := "off · Enroll a target to turn it on (cvkeharness memory targets add)"
+	rows = append(rows, kvSpans(th, "  ", "Sandbox", cfgLabelWidth,
+		fmt.Sprintf("Interactive: %s · Unattended: %s", sbMode(c.EffectiveSandboxMode(false)), sbMode(c.EffectiveSandboxMode(true))),
+		th.Body, w, kvOpts{})...)
+
+	mem := "Off. Enroll a target to turn it on: cvkeharness memory targets add"
 	if c.Target != nil {
-		memory = fmt.Sprintf("on · %s (%s)", c.Target.ID, c.Target.Environment)
+		mem = SafeLine(fmt.Sprintf("On · %s (%s)", c.Target.ID, c.Target.Environment))
 	}
-	for i, l := range wrapPlain(SafeLine(memory), max(8, w-len("Memory")-5)) {
-		if i == 0 {
-			rows = append(rows, "   "+v.theme.Bold.Render("Memory: ")+v.theme.Body.Render(l))
-		} else {
-			rows = append(rows, "           "+v.theme.Body.Render(l))
+	rows = append(rows, kvSpans(th, "  ", "Memory", cfgLabelWidth, mem, th.Body, w, kvOpts{})...)
+	return rows, focusLine
+}
+
+const maxDoctorText = 400
+
+func (v *ConfigView) renderDoctor(cols, w int, cfgPath string) [][]cellSpan {
+	th := v.theme
+	rep := v.report
+	s := rep.Summary
+
+	parts := []string{fmt.Sprintf("%d passed", s.OK)}
+	if s.Warnings > 0 {
+		unit := "warnings"
+		if s.Warnings == 1 {
+			unit = "warning"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", s.Warnings, unit))
+	}
+	if s.Problems > 0 {
+		unit := "problems"
+		if s.Problems == 1 {
+			unit = "problem"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", s.Problems, unit))
+	}
+	sumSt := th.OK
+	if s.Problems > 0 {
+		sumSt = th.Err
+	} else if s.Warnings > 0 {
+		sumSt = th.Warn
+	}
+
+	var rows [][]cellSpan
+	rows = append(rows, lrSpans(
+		[]cellSpan{spanPlain("  "), span(fmt.Sprintf("Doctor (%s)", SafeLine(rep.Platform)), th.Bold), span("  ·  "+strings.Join(parts, ", "), sumSt)},
+		[]cellSpan{span("r", th.Key), span(" Refresh", th.Muted), span(" · ", th.Subtle), span("v", th.Key), span(" Helpers", th.Muted), spanPlain("  ")},
+		cols,
+	))
+
+	note := "Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers."
+	if v.verifiedSecrets {
+		note = "Also ran the exec:// and keychain:// helpers."
+	}
+	rows = append(rows, wrapSpanRows("  ", th.Muted, note, w)...)
+	rows = append(rows, nil)
+
+	var problems, warnings, passing []doctor.Check
+	for _, c := range rep.Checks {
+		if (c.ID == "config.file" || c.ID == "policy.effective") && c.Status == doctor.StatusProblem {
+			c.Message = configErrorDisplay(c.Message, cfgPath, v.cfgRealPath, v.homes)
+		}
+		switch c.Status {
+		case doctor.StatusProblem:
+			problems = append(problems, c)
+		case doctor.StatusWarning:
+			warnings = append(warnings, c)
+		default:
+			passing = append(passing, c)
+		}
+	}
+
+	bad := append(problems, warnings...)
+	for _, c := range bad {
+		isProb := c.Status == doctor.StatusProblem
+		mark, markSt := "▲ ", th.WarnBold
+		if isProb {
+			mark, markSt = "✗ ", th.ErrBold
+		}
+		if th.Plain {
+			if isProb {
+				mark = "error: "
+			} else {
+				mark = "warning: "
+			}
+		}
+		ind := "    " + strings.Repeat(" ", ansi.StringWidth(mark))
+		name := SafeLine(c.Name)
+		text := approval.CapRunes(name+": "+SafeLine(c.Message), maxDoctorText)
+		wrapped := wrapPlain(text, max(12, w-ansi.StringWidth(ind)))
+		for i, l := range wrapped {
+			if i == 0 && strings.HasPrefix(l, name+":") {
+				rows = append(rows, []cellSpan{
+					spanPlain("    "), span(mark, markSt), span(name+":", th.Bold), span(l[len(name)+1:], th.Body),
+				})
+			} else if i == 0 {
+				rows = append(rows, []cellSpan{spanPlain("    "), span(mark, markSt), span(l, th.Body)})
+			} else {
+				rows = append(rows, []cellSpan{spanPlain(ind), span(l, th.Body)})
+			}
+		}
+		if next := strings.TrimSpace(c.NextStep); next != "" {
+			rows = append(rows, wrapSpanRows(ind, th.Muted, approval.CapRunes("Next: "+SafeLine(next), maxDoctorText), w)...)
+		}
+	}
+
+	if len(passing) > 0 {
+		fold := "▸ "
+		toggleHint := "  (d to show all)"
+		if v.showPassing {
+			fold = "▾ "
+			toggleHint = "  (d to hide)"
+		}
+		okMark := "✓ "
+		if th.Plain {
+			okMark = "ok: "
+		}
+		unit := "checks"
+		if len(passing) == 1 {
+			unit = "check"
+		}
+		rows = append(rows, clipSpans([]cellSpan{
+			spanPlain("    "),
+			span(fold, th.Muted),
+			span(okMark, th.OK),
+			span(fmt.Sprintf("%d %s passed", len(passing), unit), th.Body),
+			span(toggleHint, th.Muted),
+		}, cols))
+
+		if v.showPassing {
+			maxNameW := 8
+			for _, c := range passing {
+				if nw := ansi.StringWidth(SafeLine(c.Name)); nw > maxNameW {
+					maxNameW = nw
+				}
+			}
+			nameW := min(24, maxNameW+2)
+			curGroup := ""
+			for _, c := range passing {
+				if grp := SafeLine(c.Group); grp != curGroup {
+					curGroup = grp
+					rows = append(rows, []cellSpan{spanPlain("      "), span(grp, th.MutedBold)})
+				}
+				name := SafeLine(c.Name)
+				msg := approval.CapRunes(SafeLine(c.Message), maxDoctorText)
+				headW := 8 + nameW
+				contInd := strings.Repeat(" ", headW)
+				leadMark := "✓ "
+				if th.Plain {
+					leadMark = "  "
+				}
+				for i, l := range wrapPlain(msg, max(12, w-headW)) {
+					if i == 0 {
+						rows = append(rows, []cellSpan{
+							spanPlain("      "), span(leadMark, th.OK), span(padTo(clipDisplay(name, nameW-2), nameW), th.Body), span(l, th.Muted),
+						})
+					} else {
+						rows = append(rows, []cellSpan{spanPlain(contInd), span(l, th.Muted)})
+					}
+				}
+			}
 		}
 	}
 	return rows
@@ -578,82 +941,4 @@ func configErrorDisplay(raw, cfgPath, cfgRealPath string, homes []string) string
 	}
 	label, sep, text := splitFieldPath(s)
 	return SafeLine(label + sep + text)
-}
-
-type profilePickerModal struct {
-	current  sp.Profile
-	selected int
-	theme    Theme
-	onPick   func(sp.Profile) tea.Cmd
-}
-
-func (m *profilePickerModal) Title() string { return "Select Security Profile" }
-func (m *profilePickerModal) Hints() []KeyHint {
-	return []KeyHint{{"↑↓/jk", "choose"}, {"Enter", "select"}, {"Esc", "cancel"}}
-}
-func (m *profilePickerModal) Update(msg tea.Msg) (Modal, bool, tea.Cmd) {
-	if k, ok := msg.(tea.KeyMsg); ok {
-		switch k.String() {
-		case "up", "k":
-			m.selected = max(0, m.selected-1)
-		case "down", "j":
-			m.selected = min(len(securityProfiles)-1, m.selected+1)
-		case "enter":
-			if m.onPick != nil {
-				return m, true, m.onPick(securityProfiles[m.selected].Profile)
-			}
-			return m, true, nil
-		case "esc", "q", "ctrl+c":
-			return m, true, nil
-		}
-	}
-	return m, false, nil
-}
-func (m *profilePickerModal) View(maxWidth, maxHeight int) string {
-	if maxWidth <= 0 || maxHeight <= 0 {
-		return ""
-	}
-	w := min(max(30, maxWidth-6), 76)
-	rows := []string{m.theme.Accent.Render(m.Title()), ""}
-	for i, p := range securityProfiles {
-		tag, st := "", m.theme.Body
-		if p.Profile == m.current {
-			tag = " (current)"
-		} else if p.Recommended {
-			tag = " (recommended)"
-		}
-		if i == m.selected {
-			st = m.theme.Selected
-		}
-		rows = append(rows, st.Render(clipDisplay(selPtr(i == m.selected)+p.Label+tag, w)), m.theme.Muted.Render(clipDisplay("    "+p.Description, w)))
-	}
-	if maxHeight > 6 && len(rows) > maxHeight-4 {
-		rows = rows[:maxHeight-4]
-	}
-	return clampFrame(m.theme.ModalBorder.Width(min(maxWidth-2, w+4)).Render(strings.Join(rows, "\n")), maxWidth)
-}
-
-const maxDoctorText = 400
-
-func doctorCheckRows(th Theme, indent string, c doctor.Check, withNext bool, w int) []string {
-	badge, bst := "[OK]  ", th.OK
-	if c.Status == doctor.StatusWarning {
-		badge, bst = "[WARN]", th.WarnBold
-	} else if c.Status == doctor.StatusProblem {
-		badge, bst = "[FAIL]", th.ErrBold
-	}
-	cont := indent + strings.Repeat(" ", ansi.StringWidth(badge)+1)
-	text := approval.CapRunes(SafeLine(c.Name)+": "+SafeLine(c.Message), maxDoctorText)
-	var rows []string
-	for i, l := range wrapPlain(text, max(8, w-ansi.StringWidth(cont))) {
-		if i == 0 {
-			rows = append(rows, indent+bst.Render(badge)+" "+th.Body.Render(l))
-		} else {
-			rows = append(rows, cont+th.Body.Render(l))
-		}
-	}
-	if next := strings.TrimSpace(c.NextStep); withNext && next != "" {
-		rows = append(rows, wrapRows(cont, th.Muted, approval.CapRunes("Next: "+SafeLine(next), maxDoctorText), w)...)
-	}
-	return rows
 }

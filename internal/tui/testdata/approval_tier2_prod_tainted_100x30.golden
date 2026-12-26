@@ -1,30 +1,30 @@
-[prod-db-01 · PROD] [reasonable] warning: Not set up
-[SBX: SEATBELT] [TAINTED (1): web_fetch:release-notes.example.org]
-[1 Chat] · 2 Approvals · 3 Jobs · 4 Config                                             claude-sonnet
-   ╔════════════════════════════════════════════════════════════════════════════════════════════╗   
-   ║ ▲ High-risk — type the name to confirm (Tier 2)                                   10m left ║   
-   ║ [TAINTED BY: web_fetch:release-notes.example.org]                                          ║   
-   ║ this session has read untrusted content; check the request carefully                       ║   
-   ║ Target: prod-db-01 · prod (VERIFIED) [PROD]                                                ║   
-   ║ Reversibility: Irreversible (cannot be undone)                                             ║   
-   ║ Why Tier 2: PROD target, tainted session, stateful change, irreversible action             ║   
-   ║ ────────────────────────────── lines 1-12/24 · ↑↓/PgUp/PgDn ────────────────────────────── ║   
-   ║ Action: compose_manage — Recreate postgres container with updated image                    ║   
-   ║ Reason: container.compose_manage touches stateful volume on PROD target                    ║   
-   ║ Targets (2, highest risk first):                                                           ║   
-   ║   1. postgres-primary (re-type)                                                            ║   
-   ║   2. /srv/db/compose.yml                                                                   ║   
-   ║ Tainted by (1):                                                                            ║   
-   ║   1. web_fetch:release-notes.example.org                                                   ║   
-   ║ Command:                                                                                   ║   
-   ║   │ docker compose -f /srv/db/compose.yml up -d --force-recreate postgres                  ║   
-   ║ Changes:                                                                                   ║   
-   ║   1. [container] recreate postgres-primary (STATEFUL)                                      ║   
-   ║      postgres:16.2 (volume pgdata) → postgres:16.4 (volume pgdata)                         ║   
-   ║ ────────────────────────────────────────────────────────────────────────────────────────── ║   
-   ║ Action: compose_manage — Recreate postgres container with updated image                    ║   
-   ║ Type to confirm: postgres-primary (+1 other target — scroll to review)                     ║   
-   ║ > _  [does not match yet]                                                                  ║   
-   ║ Scroll to the end to enable confirmation · Ctrl+R rejects                                  ║   
-   ╚════════════════════════════════════════════════════════════════════════════════════════════╝   
-Enter confirm · Ctrl+R reject · Esc cancel turn · ↑↓/PgUp/Dn scroll · Ctrl+E effects
+ prod-db-01 [Production] | Sandbox: on | Profile: Reasonable | warning: tainted | Not set up
+  [1 Chat]  2 Approvals  3 Jobs  4 Config                                             claude-sonnet 
+--========------------------------------------------------------------------------------------------
+    ╔══════════════════════════════════════════════════════════════════════════════════════════╗
+    ║ warning: High-risk action · type the name to confirm                            10m left ║
+    ║ [Tainted by web_fetch:release-notes.example.org]                                         ║
+    ║ This session has read untrusted content. Check the request carefully.                    ║
+    ║ Target         prod-db-01 (verified)  [Production]                                       ║
+    ║ Reversibility  Irreversible (cannot be undone)                                           ║
+    ║ Why high-risk  PROD target, tainted session, stateful change, irreversible action        ║
+    ║ ---------------------------- lines 1-12/29 · ↑↓ / Ctrl+U·D ----------------------------- ║
+    ║ Reason         container.compose_manage touches stateful volume on PROD target           ║
+    ║                                                                                          ║
+    ║ Targets (2, highest risk first)                                                          ║
+    ║   1. postgres-primary (re-type)                                                          ║
+    ║   2. /srv/db/compose.yml                                                                 ║
+    ║                                                                                          ║
+    ║ Tainted by (1)                                                                           ║
+    ║   1. web_fetch:release-notes.example.org                                                 ║
+    ║                                                                                          ║
+    ║ Command                                                                                  ║
+    ║   $ docker compose -f /srv/db/compose.yml up -d --force-recreate postgres                ║
+    ║                                                                                          ║
+    ║ ---------------------------------------------------------------------------------------- ║
+    ║ Action         compose_manage · Recreate postgres container with updated image           ║
+    ║ Type to confirm: postgres-primary (+1 other target, scroll to review)                    ║
+    ║ › _  type name                                                                           ║
+    ║ Read to the end to confirm (↑↓ / Ctrl+D) · Ctrl+R rejects                                ║
+    ╚══════════════════════════════════════════════════════════════════════════════════════════╝
+ Enter Confirm | Ctrl+R Reject | Esc Cancel turn | ↑↓ Scroll | Ctrl+U/D Page | Ctrl+E Effects

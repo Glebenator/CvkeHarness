@@ -487,11 +487,22 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 	case "chmod", "chown", "chgrp", "setfacl", "dscl", "useradd", "userdel", "usermod":
 		a.pathEffects(sp.SettingPrivilegeEscalation, key+" permission or identity change", targets, remote)
 	case "systemctl", "journalctl", "service", "launchctl":
+		if serviceReadOnly(key, args) {
+			a.add(sp.SettingReadCommands, key+" read", "")
+			break
+		}
 		a.operationEffects(sp.SettingServiceChanges, "service or journal operation", serviceTargets(key, args))
 		if slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--vacuum") }) {
 			a.add(sp.SettingFileDelete, "journal retention deletion", "")
 		}
 	case "apt", "apt-get", "dnf", "yum", "apk", "brew", "pip", "pip3", "npm", "pnpm", "yarn", "gem", "cargo":
+		if readOnly, net := packageReadOnly(key, args); readOnly {
+			a.add(sp.SettingReadCommands, key+" read", "")
+			if net {
+				a.add(sp.SettingNetworkAccess, "package registry read", "")
+			}
+			break
+		}
 		a.operationEffects(sp.SettingPackageChanges, key+" package operation", packageTargets(key, args))
 		a.add(sp.SettingNetworkAccess, "package registry access", "")
 	case "curl", "wget", "ping", "traceroute", "dig", "nslookup", "nc", "ncat", "telnet":
@@ -516,6 +527,13 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			a.add(sp.SettingFileDelete, "rsync deletes destination entries", "")
 		}
 	case "kubectl":
+		if readOnly, localOnly := clusterReadOnly(args); readOnly {
+			a.add(sp.SettingReadCommands, "kubectl read", "")
+			if !localOnly {
+				a.add(sp.SettingNetworkAccess, "remote control-plane read", "")
+			}
+			break
+		}
 		names := clusterTargets(args)
 		a.add(sp.SettingNetworkAccess, "remote control-plane operation", "")
 		a.operationEffects(sp.SettingCloudChanges, key+" may change cloud state", names)
@@ -527,6 +545,14 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			a.add(sp.SettingContainerChanges, "cluster workload operation", first)
 		}
 	case "docker", "podman", "nerdctl":
+		if readOnly, remoteDaemon := containerReadOnly(args); readOnly {
+			if remoteDaemon {
+				a.add(sp.SettingRemoteRead, key+" remote read", "")
+			} else {
+				a.add(sp.SettingReadCommands, key+" read", "")
+			}
+			break
+		}
 		names := containerTargets(args)
 		a.operationEffects(sp.SettingContainerChanges, key+" container operation", names)
 		if slices.ContainsFunc(args, func(s string) bool { return s == "rm" || s == "rmi" || s == "prune" }) {
@@ -751,19 +777,33 @@ func (a *analyzer) gitEffects(args []string, remote bool) {
 	for _, v := range optionTargets(args, "-C", "--directory") {
 		a.inspectPath(v, remote)
 	}
+	hasOutput := false
 	for _, v := range optionTargets(args, "-o", "--output") {
+		hasOutput = true
 		a.writeEffect("Git output file", v, remote)
 	}
+	mutates := hasOutput
+	readVerb := false
 	for _, arg := range args {
 		switch arg {
-		case "clean", "-D", "--delete":
-			a.add(sp.SettingFileDelete, "Git deletion", "")
+		case "clean", "-D", "--delete", "-d", "-m", "-M", "-c":
+			if arg == "clean" || arg == "-D" || arg == "--delete" {
+				a.add(sp.SettingFileDelete, "Git deletion", "")
+			}
+			mutates = true
 		case "add", "commit", "checkout", "switch", "restore", "reset", "config", "init", "merge", "rebase":
 			a.add(sp.SettingFileOverwrite, "Git repository change", "")
+			mutates = true
 		case "fetch", "pull", "clone", "push":
 			a.add(sp.SettingNetworkAccess, "Git network operation", "")
 			a.add(sp.SettingRemoteMutation, "Git may update refs or the working tree", "")
+			mutates = true
+		case "status", "diff", "log", "show", "branch", "tag", "rev-parse", "ls-files", "describe", "shortlog", "blame", "version", "--version":
+			readVerb = true
 		}
+	}
+	if readVerb && !mutates {
+		a.add(sp.SettingReadCommands, "git read", "")
 	}
 }
 
