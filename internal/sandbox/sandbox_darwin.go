@@ -8,9 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ const (
 	probeRetryInterval = 30 * time.Second
 
 	tierATempPrefix    = "cvkeharness-tier-a-"
+	projectTempPrefix  = "cvkeharness-project-"
 	staleTempAge       = 24 * time.Hour
 	staleSweepInterval = time.Hour
 )
@@ -196,10 +199,19 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 		return nil, ErrUnavailable
 	}
 
+	writeRoots, err := resolveWriteRoots(spec.WriteRoots, collectHomes(spec.Env))
+	if err != nil {
+		return nil, err
+	}
+
 	hostTmp := osroot.TempDir()
 	sweepStaleTierATempDirs(hostTmp)
 
-	rawTmp, err := os.MkdirTemp(hostTmp, tierATempPrefix)
+	prefix, removeTemp := tierATempPrefix, os.RemoveAll
+	if len(writeRoots) > 0 {
+		prefix, removeTemp = projectTempPrefix, removeProjectTemp
+	}
+	rawTmp, err := os.MkdirTemp(hostTmp, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: create private TMPDIR: %w", err)
 	}
@@ -232,8 +244,10 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 		Homes:          homes,
 		HostTempDirs:   hostTemps,
 		ReadRoots:      spec.ReadRoots,
+		WriteRoots:     writeRoots,
 		Local:          spec.Local,
 		Loopback:       spec.Loopback,
+		LocalServer:    spec.LocalServer,
 	})
 	if err != nil {
 		_ = os.RemoveAll(rawTmp)
@@ -248,7 +262,7 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 	var once sync.Once
 	cleanup := func() {
 		once.Do(func() {
-			_ = os.RemoveAll(rawTmp)
+			_ = removeTemp(rawTmp)
 		})
 	}
 	return &Prepared{
@@ -280,7 +294,12 @@ func sweepStaleTierATempDirs(parent string) {
 	uid := os.Getuid()
 	cutoff := now.Add(-staleTempAge)
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), tierATempPrefix) {
+		remove := os.RemoveAll
+		switch {
+		case strings.HasPrefix(e.Name(), tierATempPrefix):
+		case strings.HasPrefix(e.Name(), projectTempPrefix):
+			remove = removeProjectTemp
+		default:
 			continue
 		}
 		p := filepath.Join(parent, e.Name())
@@ -291,7 +310,68 @@ func sweepStaleTierATempDirs(parent string) {
 		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != uid {
 			continue
 		}
-		_ = os.RemoveAll(p)
+		_ = remove(p)
+	}
+}
+
+var errHoldsRepository = errors.New("sandbox: temporary folder holds a git repository")
+
+func removeProjectTemp(dir string) error {
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(d.Name(), ".git") {
+			return errHoldsRepository
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
+func resolveWriteRoots(roots, homes []string) ([]string, error) {
+	var out []string
+	for _, root := range roots {
+		if !filepath.IsAbs(root) {
+			return nil, fmt.Errorf("sandbox: write root %q is not an absolute path", root)
+		}
+		real, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: resolve write root: %w", err)
+		}
+		fi, err := os.Stat(real)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: resolve write root: %w", err)
+		}
+		if !fi.IsDir() {
+			return nil, fmt.Errorf("sandbox: write root %q is not a folder", root)
+		}
+		for _, home := range append([]string{"/"}, homes...) {
+			if holdsPath(fi, home) || holdsPath(fi, filepath.Join(dataVolume, home)) {
+				return nil, fmt.Errorf("sandbox: write root %q contains the home or root folder", root)
+			}
+		}
+		out = append(out, real)
+	}
+	return out, nil
+}
+
+func holdsPath(dir fs.FileInfo, p string) bool {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	for {
+		if fi, err := os.Stat(p); err == nil && os.SameFile(dir, fi) {
+			return true
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return false
+		}
+		p = parent
 	}
 }
 
@@ -351,8 +431,37 @@ type seatbeltProfileConfig struct {
 	Homes          []string
 	HostTempDirs   []string
 	ReadRoots      []string
+	WriteRoots     []string
 	Local          bool
 	Loopback       bool
+	LocalServer    bool
+}
+
+const (
+	dataVolume      = "/System/Volumes/Data"
+	gitWriteRegex   = `/\.[gG][iI][tT](/|$)`
+	nameServiceRule = `(allow network-outbound (remote unix-socket (literal "/private/var/run/mDNSResponder")))`
+	engineTCPDeny   = `(deny network-outbound (remote ip "*:2375") (remote ip "*:2376") (with no-log))`
+)
+
+var projectMachServices = []string{
+	"com.apple.FSEvents",
+	"com.apple.SystemConfiguration.DNSConfiguration",
+	"com.apple.SystemConfiguration.configd",
+	"com.apple.bsd.dirhelper",
+	"com.apple.cfprefsd.agent",
+	"com.apple.cfprefsd.daemon",
+	"com.apple.logd",
+	"com.apple.system.logger",
+	"com.apple.system.notification_center",
+	"com.apple.system.opendirectoryd.libinfo",
+	"com.apple.system.opendirectoryd.membership",
+}
+
+var projectNetworkMachServices = []string{
+	"com.apple.dnssd.service",
+	"com.apple.trustd",
+	"com.apple.trustd.agent",
 }
 
 var darwinExtraHomeSocketDirs = []string{
@@ -416,6 +525,11 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	}
 	if cfg.TempDirLexical != "" {
 		if err := validateSeatbeltParamValue("TMPDIR_LEX", cfg.TempDirLexical); err != nil {
+			return nil, "", err
+		}
+	}
+	for _, root := range cfg.WriteRoots {
+		if err := validateSeatbeltParamValue("write root", root); err != nil {
 			return nil, "", err
 		}
 	}
@@ -574,6 +688,31 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	sb.WriteString("  (literal \"/dev/tty\")\n")
 	sb.WriteString("  (literal \"/dev/dtracehelper\"))\n")
 
+	if len(cfg.WriteRoots) > 0 {
+		sb.WriteString("(allow file-write*\n")
+		for i, root := range cfg.WriteRoots {
+			key := "W" + strconv.Itoa(i)
+			addParam(key, root)
+			sb.WriteString("  (subpath (param \"" + key + "\"))\n")
+		}
+		sb.WriteString("  (literal \"/dev/stdout\")\n  (literal \"/dev/stderr\")\n  (regex #\"^/dev/fd/[0-9]+$\"))\n")
+		sb.WriteString("(deny file-write* (regex #\"" + gitWriteRegex + "\"))\n")
+		sb.WriteString("(deny file-write-unlink\n")
+		for i := range cfg.WriteRoots {
+			sb.WriteString("  (literal (param \"W" + strconv.Itoa(i) + "\"))\n")
+		}
+		sb.WriteString("  (regex #\"" + sbplFold(`/\.config$`) + "\")\n")
+		sb.WriteString("  (require-all\n    (require-any\n")
+		for _, rx := range credentialReadDenyRegexes {
+			sb.WriteString("      (regex #\"" + rx + "\")\n")
+		}
+		sb.WriteString("    )\n")
+		for _, rx := range credentialReadAllowRegexes {
+			sb.WriteString("    (require-not (regex #\"" + rx + "\"))\n")
+		}
+		sb.WriteString("  ))\n")
+	}
+
 	sb.WriteString("(deny user-preference-write)\n")
 	sb.WriteString("(deny ipc-posix-shm-write-create)\n")
 
@@ -589,6 +728,9 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	sb.WriteString("(deny signal)\n")
 	sb.WriteString("(allow signal (target self))\n")
 	sb.WriteString("(allow signal (target children))\n")
+	if len(cfg.WriteRoots) > 0 {
+		sb.WriteString("(allow signal (target same-sandbox))\n")
+	}
 
 	sb.WriteString("(deny mach-lookup\n")
 	sb.WriteString("  (global-name \"com.apple.lsd.open\")\n")
@@ -600,6 +742,17 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	sb.WriteString("  (global-name \"com.apple.pasteboard.1\")\n")
 	sb.WriteString("  (global-name \"com.apple.sysmond\")\n")
 	sb.WriteString("  (global-name-prefix \"com.apple.SecurityServer\"))\n")
+	if len(cfg.WriteRoots) > 0 {
+		services := projectMachServices
+		if !cfg.Local {
+			services = slices.Concat(services, projectNetworkMachServices)
+		}
+		sb.WriteString("(deny mach-lookup)\n(allow mach-lookup\n")
+		for _, name := range services {
+			sb.WriteString("  (global-name \"" + name + "\")\n")
+		}
+		sb.WriteString(")\n")
+	}
 
 	sb.WriteString("(deny file-read-data\n")
 	for _, rx := range credentialReadDenyRegexes {
@@ -631,10 +784,22 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 		}
 		sb.WriteString(")\n")
 	}
+	if len(cfg.WriteRoots) > 0 && len(readDenyPaths) > 0 {
+		sb.WriteString("(deny file-write*\n")
+		for i := range readDenyPaths {
+			sb.WriteString("  (subpath (param \"R" + strconv.Itoa(i) + "\"))\n")
+		}
+		sb.WriteString(")\n")
+	}
 
 	if cfg.Local {
 		sb.WriteString("(deny network*)\n")
 		if cfg.Loopback {
+			sb.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
+		}
+		if cfg.LocalServer {
+			sb.WriteString("(allow network-bind (local ip \"localhost:*\"))\n")
+			sb.WriteString("(allow network-inbound (local ip \"localhost:*\"))\n")
 			sb.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
 		}
 	} else if len(socketDenyPaths) > 0 || len(socketDenyRegexes) > 0 {
@@ -652,6 +817,14 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 			sb.WriteString("\"))\n")
 		}
 		sb.WriteString(")\n")
+	}
+
+	if len(cfg.WriteRoots) > 0 {
+		if !cfg.Local {
+			sb.WriteString("(deny network-outbound (remote unix-socket))\n")
+			sb.WriteString(nameServiceRule + "\n")
+		}
+		sb.WriteString(engineTCPDeny + "\n")
 	}
 
 	profile := sb.String()

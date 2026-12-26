@@ -109,6 +109,9 @@ func atoi(s string) int {
 }
 
 func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, error) {
+	if len(spec.WriteRoots) > 0 {
+		return nil, ErrProjectUnsupported
+	}
 	switch spec.Tier {
 	case TierB:
 		return prepareUnconfined(ctx, spec)
@@ -122,7 +125,7 @@ func (r platformRunner) Prepare(ctx context.Context, spec Spec) (*Prepared, erro
 	if st := r.Status(); !st.Available {
 		return nil, fmt.Errorf("%w: %s", ErrUnavailable, st.Reason)
 	}
-	if spec.Loopback {
+	if spec.Loopback || spec.LocalServer {
 		return nil, ErrLoopbackUnsupported
 	}
 	if spec.Local && nativeArch == nil {

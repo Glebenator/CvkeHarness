@@ -67,3 +67,21 @@ func TestPrepareUnconfinedRejectsInvalidExecutable(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareRefusesWriteRootsItCannotConfine(t *testing.T) {
+	spec := Spec{Argv: []string{"/usr/bin/true"}, Env: []string{}, WriteRoots: []string{t.TempDir()}}
+	for _, tier := range []Tier{TierA, TierB} {
+		spec.Tier = tier
+		if _, err := prepareStub(t.Context(), spec); !errors.Is(err, ErrProjectUnsupported) {
+			t.Errorf("stub tier %s: %v", tier, err)
+		}
+		if !ProjectSupported {
+			if _, err := Default().Prepare(t.Context(), spec); !errors.Is(err, ErrProjectUnsupported) {
+				t.Errorf("tier %s: %v", tier, err)
+			}
+		}
+	}
+	if _, err := Default().Prepare(t.Context(), spec); err == nil {
+		t.Error("tier B accepted write roots")
+	}
+}

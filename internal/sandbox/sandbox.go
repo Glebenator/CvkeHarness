@@ -21,18 +21,24 @@ const (
 var ErrUnavailable = errors.New("sandbox: tier A confinement unavailable")
 
 type Spec struct {
-	Tier      Tier
-	Argv      []string
-	Dir       string
-	Env       []string
-	ReadRoots []string
-	Local     bool
-	Loopback  bool
+	Tier        Tier
+	Argv        []string
+	Dir         string
+	Env         []string
+	ReadRoots   []string
+	WriteRoots  []string
+	Local       bool
+	Loopback    bool
+	LocalServer bool
 }
 
 const LoopbackSupported = runtime.GOOS == "darwin"
 
 var ErrLoopbackUnsupported = errors.New("sandbox: this platform cannot limit a command to loopback connections")
+
+const ProjectSupported = runtime.GOOS == "darwin"
+
+var ErrProjectUnsupported = errors.New("sandbox: this platform cannot confine a command to writing in a project folder")
 
 type Prepared struct {
 	Cmd     *exec.Cmd
@@ -59,6 +65,9 @@ func prepareUnconfined(ctx context.Context, spec Spec) (*Prepared, error) {
 	if err := validateArgv(spec.Argv); err != nil {
 		return nil, err
 	}
+	if len(spec.WriteRoots) > 0 {
+		return nil, errors.New("sandbox: write roots need tier A")
+	}
 	cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
 	cmd.Dir = spec.Dir
 	cmd.Env = append([]string{}, spec.Env...)
@@ -76,6 +85,9 @@ func validateArgv(argv []string) error {
 }
 
 func prepareStub(ctx context.Context, spec Spec) (*Prepared, error) {
+	if len(spec.WriteRoots) > 0 {
+		return nil, ErrProjectUnsupported
+	}
 	switch spec.Tier {
 	case TierB:
 		return prepareUnconfined(ctx, spec)
