@@ -223,7 +223,7 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 	}
 	for attempt := 0; ; attempt++ {
 		review, err := sh.Preflight(args)
-		ev.Confinement = a.confinement(review)
+		ev.Confinement = confinement(review)
 		if err != nil {
 			start()
 			return a.refuse(ctx, ev, display, err), nil

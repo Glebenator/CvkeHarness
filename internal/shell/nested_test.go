@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/glebenator/cvkeharness/internal/protected"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
 func TestNestedHarnessNeedsAPerson(t *testing.T) {
@@ -54,5 +55,19 @@ func TestNestedHarnessNeedsAPerson(t *testing.T) {
 	opts := Options{Dir: own, Home: home, Protected: protected.New(home), GOOS: "darwin"}
 	if got, _ := routeOf(t, "cvkeharness run x; rm -rf ~", opts); got != RouteBlocked {
 		t.Errorf("a wipe beside a nested run: %s, want blocked", got)
+	}
+}
+
+func TestNestedCheckOnlyInAuto(t *testing.T) {
+	skipWindowsPaths(t)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "go.mod"), []byte("module "+harnessModule+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Dir: home, Home: home, Protected: protected.New(home)}
+	for _, profile := range []sp.Profile{sp.ProfileAuto, sp.ProfileReasonable, sp.ProfileMinimal} {
+		if got := AssessShellCommand("go run . run x", policyFor(t, profile), opts).facts.startsHarness; got != (profile == sp.ProfileAuto) {
+			t.Errorf("%s: startsHarness = %t", profile, got)
+		}
 	}
 }

@@ -130,6 +130,14 @@ type deleteGroup struct {
 
 func (x *Execution) DeleteTargets() []DeleteTarget { return slices.Clone(x.deletes) }
 
+func (x *Execution) boundDeletes() []string {
+	var bound []string
+	for _, d := range x.deletes {
+		bound = append(bound, string(d.State)+": "+d.Path)
+	}
+	return bound
+}
+
 func (x *Execution) checkDeletes() string {
 	f := x.assessment.facts
 	if len(f.deletes) == 0 {

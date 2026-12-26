@@ -267,7 +267,7 @@ const transferMutation = " may issue a mutating request"
 
 func (a *analyzer) routeFacts(key string, args []string) {
 	f := &a.result.facts
-	f.startsHarness = f.startsHarness || a.startsHarness(key, args)
+	f.startsHarness = f.startsHarness || a.policy.AutoReview() && a.startsHarness(key, args)
 	dynamic := func(s string) bool { return strings.Contains(s, dynMark) }
 	if key != "echo" && key != "printf" && slices.ContainsFunc(args, dynamic) {
 		f.unresolved = true

@@ -28,7 +28,6 @@ const (
 	maxAdviceReason   = 500
 	reviewerChannel   = "reviewer"
 	noVerdictAdvice   = "Reviewer gave no verdict"
-	sandboxedWork     = "project sandbox"
 	alwaysBlocked     = "always blocked in auto mode: "
 	projectEditReason = "a file change inside the project that can be undone (auto profile), no approval"
 	blockedAdvice     = "Do not try to reach the same result another way. Continue with other work or tell the user what you need."
@@ -95,12 +94,12 @@ func (a *Agent) sandboxed(review tools.ShellReview) bool {
 	return a.auto() && review.Route == shell.RouteSandbox && !review.NeedsApproval
 }
 
-func (a *Agent) confinement(review tools.ShellReview) string {
+func confinement(review tools.ShellReview) string {
 	switch {
 	case review.Card.Confined:
 		return "confined"
-	case a.sandboxed(review):
-		return sandboxedWork
+	case review.Sandbox != "":
+		return review.Sandbox
 	}
 	return "unconfined"
 }

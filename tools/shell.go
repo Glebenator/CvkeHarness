@@ -246,6 +246,7 @@ type ShellReview struct {
 	Route           shell.Route
 	RouteReason     string
 	Facts           []string
+	Sandbox         string
 }
 
 func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
@@ -259,6 +260,7 @@ func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
 		Interpreter: x.Interpreter(),
 		Scope:       t.scope(args, a.Host, x.Digest()),
 		Taint:       x.OutputTaint(),
+		Sandbox:     x.SandboxName(),
 	}
 	review.Route, review.RouteReason = x.Route()
 	if err == nil {

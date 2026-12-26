@@ -49,6 +49,16 @@ func (x *Execution) inProjectSandbox() bool {
 
 func (x *Execution) sandboxed() bool { return x.Confined() || x.inProjectSandbox() }
 
+func (x *Execution) SandboxName() string {
+	switch x.mode {
+	case projectSandbox:
+		return "project sandbox"
+	case projectNetwork:
+		return "project sandbox with network"
+	}
+	return ""
+}
+
 func (x *Execution) SandboxNote() string {
 	switch x.mode {
 	case projectSandbox:

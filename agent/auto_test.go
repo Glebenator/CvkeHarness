@@ -450,6 +450,63 @@ func TestAutoChangedAfterReview(t *testing.T) {
 	}
 }
 
+func testRepository(t *testing.T, f *fixture) {
+	t.Helper()
+	git, err := proc.Resolve("git")
+	if err != nil || !git.SystemOwned {
+		t.Skipf("system-owned git unavailable: %v", err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"}, {"add", "-A"},
+		{"-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-q", "--allow-empty", "-m", "x"},
+	} {
+		cmd := exec.Command(git.RealPath, args...)
+		cmd.Dir, cmd.Env = f.work, []string{"PATH=/usr/bin:/bin", "HOME=" + f.home, "GIT_CONFIG_NOSYSTEM=1"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+}
+
+func TestAutoDeleteChangedDuringReview(t *testing.T) {
+	f, judge := autoFixture(t, nil, callTool("c1", "shell", `{"command":"rm clean.txt","access":"full"}`), say("ok"))
+	dry := f.dryShell(t)
+	f.write(t, "work/clean.txt", "clean\n")
+	testRepository(t, f)
+	edit := func(text string) step {
+		return func(c context.Context, r provider.Request, e func(provider.Event)) (provider.Response, error) {
+			f.write(t, "work/clean.txt", text)
+			return approves(c, r, e)
+		}
+	}
+	judge.steps = []step{edit("new work\n"), edit("clean\n")}
+	f.run(t, f.agent(t), "go")
+	wantStatus(t, f, ToolError)
+	if minted, _ := f.auth.counts(); dry.runs != 0 || minted != 0 {
+		t.Errorf("runs %d, minted %d", dry.runs, minted)
+	}
+}
+
+func TestAutoConfinement(t *testing.T) {
+	needsProjectSandbox(t)
+	for command, want := range map[string]string{
+		"npm install":           "project sandbox with network",
+		"rm notes.txt":          "project sandbox",
+		"touch ../outside.txt":  "unconfined",
+		"echo hi > a.txt":       "project sandbox",
+		"curl https://e.org/ x": "project sandbox with network",
+	} {
+		f, _ := autoFixture(t, []step{approves}, shellStep(command), say("ok"))
+		f.dryShell(t)
+		testRepository(t, f)
+		f.write(t, "work/notes.txt", "x\n")
+		f.run(t, f.agent(t), "go")
+		if got := f.finished()[0]; got.Confinement != want || got.Status != ToolOK {
+			t.Errorf("%q: %+v, want confinement %q", command, got, want)
+		}
+	}
+}
+
 type queueBroker struct {
 	scriptedBroker
 	begun, finished int

@@ -311,6 +311,47 @@ func TestProjectDigest(t *testing.T) {
 	}
 }
 
+func TestProjectDigestBindsDeletes(t *testing.T) {
+	for _, access := range []Access{AccessNetwork, AccessFull} {
+		e, _ := autoEngine(t)
+		dir := e.Options.Dir
+		testRepository(t, dir)
+		digest := func() [32]byte {
+			t.Helper()
+			x, err := e.PreflightAccess("rm clean.txt", access)
+			if err != nil || !x.NeedsApproval() {
+				t.Fatalf("needs approval %t, %v", x.NeedsApproval(), err)
+			}
+			return x.Digest()
+		}
+		clean := digest()
+		if digest() != clean {
+			t.Errorf("%s: the digest is not stable", access)
+		}
+		writeProjectFile(t, filepath.Join(dir, "clean.txt"), "new work\n")
+		if digest() == clean {
+			t.Errorf("%s: uncommitted work in the deleted file does not change the digest", access)
+		}
+	}
+}
+
+func TestProjectProgramCannotReadHarnessHome(t *testing.T) {
+	e := realAutoEngine(t)
+	home, dir := e.Options.Home, e.Options.Dir
+	t.Setenv("HOME", home)
+	writeProjectFile(t, filepath.Join(home, ".cvkeharness", "config.yaml"), "fixture-config\n")
+	writeProjectFile(t, filepath.Join(home, "plain", "config.yaml"), "fixture-plain\n")
+	writeProjectFile(t, filepath.Join(dir, "h"), "#!/bin/sh\ncat '"+home+"/plain/config.yaml'\ncat '"+home+"/.cvkeharness/config.yaml'\n")
+	if err := os.Chmod(filepath.Join(dir, "h"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out := runSilently(t, e, "./h run x")
+	if !strings.Contains(out.Text, "fixture-plain") || strings.Contains(out.Text, "fixture-config") ||
+		!strings.Contains(out.Text, "Operation not permitted") || out.ExitCode == 0 {
+		t.Errorf("a program in the project sandbox: %+v", out)
+	}
+}
+
 func TestProjectSandboxHint(t *testing.T) {
 	e, _ := autoEngine(t)
 	const denied = "echo 'x: Operation not permitted' >&2; touch a; exit 1"
