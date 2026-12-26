@@ -3,9 +3,12 @@
 package shell
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebenator/cvkeharness/internal/protected"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -184,4 +187,33 @@ func TestRoutePossibleFoldersInDeepProject(t *testing.T) {
 			t.Errorf("%q: route %s (%s), want blocked", command, got, reason)
 		}
 	}
+}
+
+func TestRouteWorkIsBounded(t *testing.T) {
+	skipWindowsPaths(t)
+	var folders strings.Builder
+	for i := range 25 {
+		fmt.Fprintf(&folders, "cd /x%d; ", i)
+	}
+	start := time.Now()
+	for _, command := range []string{
+		folders.String() + "rm " + strings.Repeat("a ", 1500),
+		folders.String() + "rm" + manyNames(1500),
+		strings.Repeat("while :; do cd ..; ", 10) + strings.Repeat("done; ", 9) + "done; rm -rf *",
+	} {
+		if got, _ := routeOf(t, command, routeOptions()); got == RouteSandbox || got == RouteRead {
+			t.Errorf("%.40q: route %s", command, got)
+		}
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("routing took %s", took)
+	}
+}
+
+func manyNames(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, " a%d", i)
+	}
+	return b.String()
 }

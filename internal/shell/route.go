@@ -5,6 +5,7 @@ package shell
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,10 +24,12 @@ const (
 	RouteReview  Route = "review"
 )
 
+const maxPossible = 4096
+
 type routeFacts struct {
 	goos, dir     string
 	guessed       map[sp.Effect]bool
-	possible      []sp.Effect
+	possible      map[sp.Effect]bool
 	gitChange     bool
 	runsHelper    bool
 	unresolved    bool
@@ -45,8 +48,11 @@ func (f *routeFacts) guess(e sp.Effect) {
 
 func (a *analyzer) possible(setting, detail, target string) {
 	e := sp.Effect{Setting: setting, Detail: detail, Target: target}
-	if !slices.Contains(a.result.facts.possible, e) {
-		a.result.facts.possible = append(a.result.facts.possible, e)
+	if a.result.facts.possible == nil {
+		a.result.facts.possible = make(map[sp.Effect]bool)
+	}
+	if len(a.result.facts.possible) <= maxPossible {
+		a.result.facts.possible[e] = true
 	}
 }
 
@@ -63,10 +69,16 @@ func (a Assessment) Route(home, dir string) (Route, string) {
 	if a.Blocked {
 		return RouteBlocked, "the command cannot be classified safely"
 	}
+	if len(a.facts.possible) > maxPossible {
+		return RouteBlocked, "it may change too many places to check"
+	}
 	if a.facts.formatsDisk {
 		return RouteBlocked, diskErasureReason
 	}
-	if reason := Disaster(append(slices.Clone(a.Effects), a.facts.possible...), home, dir); reason != "" {
+	possible := slices.SortedFunc(maps.Keys(a.facts.possible), func(x, y sp.Effect) int {
+		return strings.Compare(x.Target+x.Detail, y.Target+y.Detail)
+	})
+	if reason := Disaster(append(slices.Clone(a.Effects), possible...), home, dir); reason != "" {
 		return RouteBlocked, reason
 	}
 	if a.localRead() {
