@@ -1,25 +1,18 @@
-// Gathers what a project command would delete, push and run, using hardened Git in the read sandbox.
+// Finds what a project command would delete, using hardened Git in the read sandbox.
 
 package shell
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/glebenator/cvkeharness/internal/proc"
-	"github.com/glebenator/cvkeharness/internal/safefs"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 )
 
@@ -27,18 +20,11 @@ const (
 	gitCheckTimeout  = 5 * time.Second
 	gitOutputCap     = 8 << 20
 	maxDeleteFolders = 16
-	maxScriptText    = 8 << 10
 )
 
 type deletion struct {
 	path  string
 	known bool
-}
-
-type gitPush struct {
-	folder  dirState
-	remote  string
-	unclear bool
 }
 
 func (a *analyzer) noteDelete(value string) {
@@ -51,64 +37,6 @@ func (a *analyzer) noteDelete(value string) {
 	d := deletion{path: shown(target), known: target != "" && !strings.Contains(value, dynMark) && !a.floating(value, false)}
 	if !slices.Contains(a.result.facts.deletes, d) {
 		a.result.facts.deletes = append(a.result.facts.deletes, d)
-	}
-}
-
-func (a *analyzer) noteScript(value string) {
-	if a.remoteShell || value == "" || value == "." || strings.Contains(value, dynMark) || a.floating(value, false) {
-		return
-	}
-	if path := cleanTarget(a.opts.Dir, fileOperand(value), false); !slices.Contains(a.result.facts.scripts, path) {
-		a.result.facts.scripts = append(a.result.facts.scripts, path)
-	}
-}
-
-type interpreterGrammar struct {
-	options optGrammar
-	inline  []string
-}
-
-var interpreterGrammars = map[string]interpreterGrammar{
-	"python": {valueOptions("WXcm"), []string{"c", "m"}},
-	"node":   {valueOptions("repC", "require", "import", "eval", "print", "conditions"), []string{"e", "p", "--eval", "--print"}},
-	"ruby":   {valueOptions("IreCEFKTx"), []string{"e"}},
-	"perl":   {valueOptions("IeEMm"), []string{"e", "E"}},
-}
-
-func (a *analyzer) interpretedScript(key string, args []string) {
-	if strings.HasPrefix(key, "python") {
-		key = "python"
-	}
-	g, ok := interpreterGrammars[key]
-	if !ok {
-		return
-	}
-	opts, start, _ := scanOptions(g.options, args)
-	if start < len(args) && !hasOption(opts, g.inline...) {
-		a.noteScript(args[start])
-	}
-}
-
-var pushOptions = valueOptions("o", "push-option", "repo", "receive-pack", "exec")
-
-func (a *analyzer) notePush(args []string) {
-	opts, start, _ := scanOptions(gitGlobalOptions, args)
-	if a.remoteShell || start == len(args) {
-		return
-	}
-	f := &a.result.facts
-	switch args[start] {
-	case "remote", "config", "init", "clone", "submodule":
-		f.changesRemotes = true
-	case "push":
-		values, operands := scanPermuted(pushOptions, args[start+1:])
-		push := gitPush{folder: a.gitFolder(args), remote: optionValue(values, "--repo")}
-		if len(operands) > 0 {
-			push.remote = operands[0]
-		}
-		push.unclear = !push.folder.known || strings.Contains(push.remote, dynMark) || len(a.vars) != 0 ||
-			hasOption(opts, "c", "--config-env", "--git-dir", "--work-tree", "--namespace", "--exec-path")
-		f.pushes = append(f.pushes, push)
 	}
 }
 
@@ -318,170 +246,3 @@ func (engine *Engine) deleteStates(ctx context.Context, g *deleteGroup) []Delete
 	return states
 }
 
-type PushURLs struct {
-	Root    string
-	Remotes map[string][]string
-}
-
-type PushTarget struct {
-	Remote   string
-	URLs     []string
-	Recorded []string
-	Problem  string
-}
-
-func (engine *Engine) PushURLs() (PushURLs, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitCheckTimeout)
-	defer cancel()
-	return engine.pushURLs(ctx, engine.Options.Dir)
-}
-
-func (engine *Engine) pushURLs(ctx context.Context, folder string) (PushURLs, error) {
-	folder, err := filepath.EvalSymlinks(folder)
-	if err != nil {
-		return PushURLs{}, err
-	}
-	found := PushURLs{Root: repositoryRoot(folder), Remotes: make(map[string][]string)}
-	if found.Root == "" {
-		return found, nil
-	}
-	text, code, err := engine.git(ctx, folder, found.Root, true, nil, "remote", "-v")
-	if err != nil || code != 0 {
-		return PushURLs{}, errors.Join(err, fmt.Errorf("git remote exited with status %d", code))
-	}
-	for _, line := range strings.Split(text, "\n") {
-		remote, url, ok := strings.Cut(line, "\t")
-		if url, push := strings.CutSuffix(url, " (push)"); ok && push {
-			found.Remotes[remote] = append(found.Remotes[remote], url)
-		}
-	}
-	return found, nil
-}
-
-func (engine *Engine) defaultRemote(ctx context.Context, folder string, now PushURLs) (string, error) {
-	text, code, err := engine.git(ctx, folder, now.Root, true, nil, "for-each-ref", "--format=%(HEAD)%(push:remotename)", "refs/heads")
-	if err != nil || code != 0 {
-		return "", errors.Join(err, fmt.Errorf("git for-each-ref exited with status %d", code))
-	}
-	for _, line := range strings.Split(text, "\n") {
-		if remote, ok := strings.CutPrefix(line, "*"); ok && remote != "" {
-			return remote, nil
-		}
-	}
-	if len(now.Remotes) == 1 {
-		for remote := range now.Remotes {
-			return remote, nil
-		}
-	}
-	return "origin", nil
-}
-
-func (x *Execution) PushTargets(recorded PushURLs) []PushTarget {
-	f := x.assessment.facts
-	if len(f.pushes) == 0 {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), gitCheckTimeout)
-	defer cancel()
-	out := make([]PushTarget, len(f.pushes))
-	for i, push := range f.pushes {
-		out[i] = PushTarget{Remote: shown(push.remote)}
-		if push.unclear || f.changesRemotes || f.setsVariable {
-			out[i].Problem = "the command itself changes which repository or settings Git uses"
-			continue
-		}
-		now, err := x.engine.pushURLs(ctx, push.folder.dir)
-		if err == nil && now.Root != "" && push.remote == "" {
-			out[i].Remote, err = x.engine.defaultRemote(ctx, push.folder.dir, now)
-		}
-		switch {
-		case err != nil:
-			out[i].Problem = "Git could not read it"
-			continue
-		case now.Root == "":
-			out[i].Problem = "the folder is not in a Git repository"
-			continue
-		}
-		urls, named := now.Remotes[out[i].Remote]
-		if !named {
-			urls = []string{out[i].Remote}
-			out[i].Remote = ""
-		}
-		out[i].URLs = urls
-		if named && now.Root == recorded.Root {
-			out[i].Recorded = recorded.Remotes[out[i].Remote]
-		}
-	}
-	return out
-}
-
-type Script struct {
-	Path      string
-	SHA256    string
-	Text      string
-	Truncated bool
-	Problem   string
-}
-
-func (x *Execution) Scripts() []Script { return slices.Clone(x.scripts) }
-
-func (x *Execution) loadScripts() {
-	opts := x.engine.Options
-	project, ok := realPath(opts.Dir)
-	fsys, err := safefs.New(safefs.Options{Protected: &opts.Protected})
-	if !ok || err != nil {
-		return
-	}
-	for _, path := range x.assessment.facts.scripts {
-		real, ok := realPath(path)
-		if !ok || !x.assessment.within(real, project) {
-			continue
-		}
-		x.scripts = append(x.scripts, readScript(fsys, path))
-	}
-}
-
-func readScript(fsys *safefs.FS, path string) Script {
-	s := Script{Path: path}
-	f, err := fsys.OpenFile(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		s.Problem = "it does not exist"
-		return s
-	case errors.Is(err, safefs.ErrProtected):
-		s.Problem = "it may hold credentials"
-		return s
-	case err != nil:
-		s.Problem = "it could not be read"
-		return s
-	}
-	defer f.Close()
-	hash := sha256.New()
-	head, err := io.ReadAll(io.TeeReader(io.LimitReader(f, maxScriptText+captureMargin), hash))
-	rest, restErr := io.Copy(hash, f)
-	if err != nil || restErr != nil {
-		s.Problem = "it could not be read"
-		return s
-	}
-	s.SHA256 = hex.EncodeToString(hash.Sum(nil))
-	if slices.Contains(head, 0) || !utf8.Valid(head) && rest == 0 {
-		s.Problem = "it is not a text file"
-		return s
-	}
-	text, omitted := clipStream(head, int64(len(head))+rest, rest > 0, maxScriptText)
-	s.Text, s.Truncated = strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && !unicode.IsPrint(r) {
-			return '�'
-		}
-		return r
-	}, text), omitted > 0
-	return s
-}
-
-func (x *Execution) boundScripts() []string {
-	var out []string
-	for _, s := range x.scripts {
-		out = append(out, s.Path, s.SHA256, s.Problem)
-	}
-	return out
-}
