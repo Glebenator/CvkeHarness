@@ -250,8 +250,7 @@ func (a *analyzer) routeFacts(key string, args []string) {
 		})
 	case "npm", "pnpm", "yarn", "cargo", "pip", "pip3":
 		f.runsHelper = true
-		operands := looseOperands(args)
-		f.globalPackage = f.globalPackage || key == "yarn" && len(operands) > 0 && operands[0] == "global" ||
+		f.globalPackage = f.globalPackage || key == "yarn" && slices.Contains(looseOperands(args), "global") ||
 			slices.ContainsFunc(args, func(s string) bool {
 				return s == "-g" || s == "--user" || s == "--global" || strings.HasPrefix(s, "--global=") || s == "--location=global"
 			})
@@ -261,18 +260,69 @@ func (a *analyzer) routeFacts(key string, args []string) {
 	}
 }
 
-func developerVerb(key string, args []string) bool {
-	operands := looseOperands(args)
-	if len(operands) == 0 {
+type packageGrammar struct {
+	options        optGrammar
+	flags          []string
+	folders        []string
+	developerVerbs []string
+}
+
+var scriptVerbs = []string{"test", "run", "start", "build", "lint"}
+
+var packageGrammars = map[string]packageGrammar{
+	"npm": {
+		options: valueOptions("wC", "prefix", "workspace", "loglevel", "registry", "cache", "userconfig", "globalconfig", "script-shell", "omit", "include"),
+		flags: []string{"s", "q", "d", "y", "f", "--silent", "--quiet", "--verbose", "--workspaces", "--ws", "--include-workspace-root", "--if-present",
+			"--offline", "--prefer-offline", "--no-audit", "--no-fund", "--no-color", "--no-progress", "--yes", "--force", "--json"},
+		folders: []string{"C", "--prefix"}, developerVerbs: scriptVerbs,
+	},
+	"pnpm": {
+		options: valueOptions("CF", "dir", "filter", "loglevel", "reporter", "workspace-concurrency"),
+		flags: []string{"r", "w", "s", "--recursive", "--workspace-root", "--silent", "--stream", "--parallel", "--aggregate-output", "--if-present",
+			"--offline", "--no-bail", "--color", "--no-color"},
+		folders: []string{"C", "--dir"}, developerVerbs: scriptVerbs,
+	},
+	"yarn": {
+		options: valueOptions("", "cwd", "registry", "cache-folder", "modules-folder", "network-timeout"),
+		flags:   []string{"s", "--silent", "--verbose", "--offline", "--json", "--no-progress", "--non-interactive"},
+		folders: []string{"--cwd", "--cache-folder", "--modules-folder"}, developerVerbs: scriptVerbs,
+	},
+	"cargo": {
+		options: valueOptions("CZ", "manifest-path", "color", "config", "target-dir"),
+		flags:   []string{"q", "v", "--quiet", "--verbose", "--frozen", "--locked", "--offline"},
+		folders: []string{"C", "--manifest-path", "--target-dir"}, developerVerbs: []string{"build", "test", "check", "clippy", "fmt", "run"},
+	},
+}
+
+func packageVerb(key string, args []string) (verb string, certain bool) {
+	g := packageGrammars[key]
+	if key == "cargo" && len(args) > 0 && strings.HasPrefix(args[0], "+") {
+		args = args[1:]
+	}
+	opts, start, _ := scanOptions(g.options, args)
+	if start == len(args) {
+		return "", true
+	}
+	for _, o := range opts {
+		_, takesValue := g.options.long[strings.TrimPrefix(o.name, "--")]
+		if !takesValue && !strings.Contains(g.options.value, o.name) && !slices.Contains(g.flags, o.name) {
+			return "", false
+		}
+	}
+	return args[start], true
+}
+
+func (a *analyzer) developerVerb(key string, args []string) bool {
+	g := packageGrammars[key]
+	verb, certain := packageVerb(key, args)
+	if !certain || !slices.Contains(g.developerVerbs, verb) {
 		return false
 	}
-	switch key {
-	case "npm", "pnpm", "yarn":
-		return slices.Contains([]string{"test", "run", "start", "build", "lint"}, operands[0])
-	case "cargo":
-		return slices.Contains([]string{"build", "test", "check", "clippy", "fmt", "run"}, operands[0])
-	}
-	return false
+	opts, _ := scanPermuted(g.options, args)
+	return !slices.ContainsFunc(opts, func(o option) bool {
+		folder := a.here().join(o.value)
+		return slices.Contains(g.folders, o.name) && (!folder.known || !a.result.inProject(folder.dir, a.startDir))
+	})
 }
 
 var (

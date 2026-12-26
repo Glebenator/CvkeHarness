@@ -586,13 +586,18 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			if net {
 				a.add(sp.SettingNetworkAccess, "package registry read", "")
 			}
+			if _, known := packageOptions[key]; !known {
+				if verb, certain := packageVerb(key, args); !certain || verb != "" && verb != targets[0] {
+					a.result.facts.unclear = "it is not clear what " + key + " would do"
+				}
+			}
 			break
 		}
 		change := func() {
 			a.operationEffects(sp.SettingPackageChanges, key+" package operation", packageTargets(key, args))
 			a.add(sp.SettingNetworkAccess, "package registry access", "")
 		}
-		if developerVerb(key, args) {
+		if a.developerVerb(key, args) {
 			a.guess(change)
 		} else {
 			change()

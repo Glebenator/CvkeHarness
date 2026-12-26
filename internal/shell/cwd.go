@@ -25,7 +25,7 @@ func (s dirState) join(name string) dirState {
 	if strings.Contains(name, dynMark) {
 		return dirState{dir: s.dir}
 	}
-	return dirState{cleanTarget(s.dir, name, false), s.known || filepath.IsAbs(name)}
+	return dirState{cleanTarget(s.dir, fileOperand(name), false), s.known || filepath.IsAbs(name)}
 }
 
 type dirWalk struct {

@@ -118,3 +118,21 @@ func TestRouteGitFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutePackageVerbs(t *testing.T) {
+	checkRoutes(t, map[Route][]string{
+		RouteReview: {
+			"npm --prefix test install lodash", "npm -w test install x", "npm --prefix=run install x", "pnpm --filter build add x", "pnpm -C test install",
+			"yarn --cwd test add x", "yarn --cwd build", "cargo --manifest-path test install x", "cargo --color build install x",
+			"npm --mystery test install x", "npm --prefix list install x", "npm --mystery list install x", "pip --proxy list install x",
+			"npm --prefix ../other test", "npm test --prefix ../other", "yarn --cwd=\"$X\" test", "cargo test --manifest-path ../other/Cargo.toml",
+			"cargo +nightly install x", "cargo test --target-dir ../other/target",
+		},
+		RouteSandbox: {
+			"npm --prefix frontend test", "npm -w client run build", "npm --prefix=frontend run lint", "npm -s test", "npm --silent --workspace client test",
+			"pnpm -w test", "pnpm --filter client build", "pnpm -r run build", "pnpm -C frontend test", "yarn --cwd frontend test", "yarn --cwd=frontend build",
+			"cargo --manifest-path sub/Cargo.toml build", "cargo +nightly fmt", "cargo -q test", "cargo test --manifest-path sub/Cargo.toml",
+			"npm test -- --prefix ../other", "npm ls", "npm --version", "pip list",
+		},
+	})
+}
