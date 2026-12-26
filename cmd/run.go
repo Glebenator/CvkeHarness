@@ -367,7 +367,7 @@ func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writ
 	}
 	s, err := openAgentSession(ctx, cfg, sessionOptions{
 		workDir: o.workDir, promptDump: o.promptDump, maxSteps: o.maxSteps,
-		unattended: o.unattended, observer: obs, broker: broker,
+		unattended: o.unattended, noOperator: !interactiveIn, observer: obs, broker: broker,
 	})
 	if err != nil {
 		return nil, err

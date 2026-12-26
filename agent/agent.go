@@ -69,6 +69,7 @@ type Options struct {
 	SystemPrompt   string
 	Reference      func(context.Context) (string, error)
 	Unattended     bool
+	NoOperator     bool
 
 	MaxSteps, MaxToolCalls                    int
 	MaxOutputBytes                            int

@@ -104,7 +104,7 @@ func (a *Agent) askReviewer(ctx context.Context, req provider.Request) (verdict,
 		a.emit(Event{Kind: EventUsage, Usage: &usage})
 	}
 	switch {
-	case a.meter.overspent():
+	case a.meter.spent():
 		return verdict{}, ErrTokenBudget
 	case err != nil:
 		return verdict{}, fmt.Errorf("model %s: %w", req.Model, err)
@@ -122,6 +122,7 @@ func (a *Agent) reviewRequest(card approval.EffectCard, facts []string) (provide
 		Card      approval.EffectCard `json:"card"`
 		Arguments string              `json:"arguments,omitempty"`
 	}{Card: card}
+	pending.Card.TaintShownOnly = false
 	if call := a.transcript.pendingCall(); call != nil && call.text.head != card.Command {
 		pending.Arguments = call.text.head
 	}

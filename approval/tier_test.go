@@ -655,3 +655,31 @@ func TestTargetsListsEveryDistinctTargetRanked(t *testing.T) {
 		t.Fatalf("Targets = %q", got)
 	}
 }
+
+func TestTaintShownOnlyLowersOnlyTheTaintFloor(t *testing.T) {
+	card := func(shownOnly bool, env, setting string) EffectCard {
+		return EffectCard{
+			Taint: []TaintSource{{Label: "web:example.com"}}, TaintShownOnly: shownOnly, Tier: Tier1,
+			Target: Target{Host: "demo", Environment: env}, Effects: []securitypolicy.Effect{{Setting: setting}},
+		}
+	}
+	for name, tc := range map[string]struct {
+		card EffectCard
+		want Tier
+	}{
+		"tainted":    {card(false, "", securitypolicy.SettingPackageChanges), Tier2},
+		"shown only": {card(true, "", securitypolicy.SettingPackageChanges), Tier1},
+		"on PROD":    {card(true, "prod", securitypolicy.SettingPackageChanges), Tier2},
+		"credential": {card(true, "", securitypolicy.SettingCredentialAccess), Tier2},
+	} {
+		if got := EffectiveTier(tc.card); got != tc.want {
+			t.Errorf("%s: Tier %d, want Tier %d", name, got, tc.want)
+		}
+		if got := slices.Contains(Tier2Reasons(tc.card), "tainted session"); got == tc.card.TaintShownOnly {
+			t.Errorf("%s: the taint is given as a reason: %t", name, got)
+		}
+		if text := FormatCard(Request{Card: tc.card}, FormatOptions{}); !strings.Contains(text, "TAINTED BY: web:example.com") {
+			t.Errorf("%s: the card hides the taint:\n%s", name, text)
+		}
+	}
+}

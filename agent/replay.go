@@ -37,15 +37,19 @@ type replayCursor struct {
 
 const actionKeyDomain = "scheduler.action.key/v3"
 
-func (a *Agent) nextApprovedActionKey(ctx context.Context, tool string, args json.RawMessage) (string, error) {
-	a.replay.current, a.replay.behind = "", false
+func canonicalArgs(args []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {
-		return "", err
+		return nil, err
 	}
-	canonical, err := json.Marshal(value)
+	return json.Marshal(value)
+}
+
+func (a *Agent) nextApprovedActionKey(ctx context.Context, tool string, args json.RawMessage) (string, error) {
+	a.replay.current, a.replay.behind = "", false
+	canonical, err := canonicalArgs(args)
 	if err != nil {
 		return "", err
 	}

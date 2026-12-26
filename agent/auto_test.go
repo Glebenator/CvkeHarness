@@ -294,6 +294,50 @@ func TestAutoPersonRoutes(t *testing.T) {
 	}
 }
 
+func TestAutoTaintedCardTier(t *testing.T) {
+	marked := &approval.EffectCard{Summary: "x", TaintShownOnly: true}
+	for name, tc := range map[string]struct {
+		profile sp.Profile
+		call    step
+		env     string
+		tier    approval.Tier
+	}{
+		"install":              {sp.ProfileAuto, shellStep("npm install"), "", approval.Tier1},
+		"typed":                {sp.ProfileAuto, callTool("c1", "deploy", `{}`), "", approval.Tier1},
+		"credential":           {sp.ProfileAuto, shellStep("cat .env"), "", approval.Tier2},
+		"nested harness":       {sp.ProfileAuto, shellStep("cvkeharness run x"), "", approval.Tier2},
+		"install on prod":      {sp.ProfileAuto, shellStep("npm install"), "prod", approval.Tier2},
+		"other profile":        {sp.ProfileReasonable, callTool("c1", "deploy", `{}`), "", approval.Tier2},
+		"other profile, shell": {sp.ProfileReasonable, shellStep("npm install"), "", approval.Tier2},
+	} {
+		f := newFixture(t, fixtureConfig{profile: tc.profile, sandbox: true}, tc.call, say("ok"))
+		judge := &scriptedProvider{steps: []step{asks}}
+		f.opts.Reviewer = provider.Model{Provider: judge, ID: "reviewer-test"}
+		f.dryShell(t)
+		f.write(t, "work/.env", "X=1\n")
+		tool := deploy("deploy")
+		tool.card = marked
+		f.register(t, reviewedTool{tool})
+		f.opts.Environment = tc.env
+		a := f.agent(t)
+		a.recordTaint("web:example.com")
+		f.run(t, a, "go")
+		cards := f.broker.requests()
+		if len(cards) != 1 {
+			t.Fatalf("%s: %d cards", name, len(cards))
+		}
+		card := cards[0].Card
+		if got := approval.EffectiveTier(card); got != tc.tier || card.Tier != tc.tier || len(card.Taint) != 1 || card.TaintShownOnly != (tc.tier == approval.Tier1) {
+			t.Errorf("%s: Tier %d, card %+v, want Tier %d", name, got, card, tc.tier)
+		}
+		for _, req := range judge.requests() {
+			if strings.Contains(req.Messages[1].Content, "taint_shown_only") {
+				t.Errorf("%s: the reviewer is told about the tier rule", name)
+			}
+		}
+	}
+}
+
 func TestAutoBreaker(t *testing.T) {
 	call := callTool("c1", "deploy", `{}`)
 	f, judge := autoFixture(t, []step{blocks, blocks, approves, blocks, blocks, blocks, blocks},
@@ -330,6 +374,37 @@ func TestAutoRejectedCallStaysWithThePerson(t *testing.T) {
 	f.run(t, f.agent(t), "go")
 	wantStatus(t, f, ToolRejected, ToolRejected, ToolOK, ToolOK, ToolOK)
 	f.wantCalls(t, judge, 3, 3)
+}
+
+func TestAutoRejectionIgnoresSpellingAndState(t *testing.T) {
+	f, judge := autoFixture(t, []step{asks, approves, approves, approves},
+		callTool("c1", "deploy", `{"to":"a","n":1}`), callTool("c2", "deploy", `{ "n": 1, "to": "\u0061" }`),
+		callTool("c3", "deploy", `{"to":"a","n":1}`), say("ok"))
+	target := "demo"
+	tool := &fakeTool{name: "deploy", effectsFn: func() []sp.Effect { return []sp.Effect{{Setting: sp.SettingCloudChanges, Target: target}} }}
+	f.register(t, tool)
+	f.broker.decide = func(approval.Request) approval.Outcome {
+		if len(f.broker.reqs) == 2 {
+			target = "changed"
+		}
+		return approval.Rejected
+	}
+	f.run(t, f.agent(t), "go")
+	wantStatus(t, f, ToolRejected, ToolRejected, ToolRejected)
+	f.wantCalls(t, judge, 1, 3)
+}
+
+func TestAllowBlockedIgnoresSpelling(t *testing.T) {
+	f, judge := autoFixture(t, []step{blocks, blocks}, callTool("c1", "deploy", `{"to":"a","n":1}`), say("ok"),
+		callTool("c2", "deploy", `{"n": 1, "to": "a"}`), say("ok"))
+	f.register(t, deploy("deploy"))
+	a := f.agent(t)
+	f.run(t, a, "go")
+	if !a.AllowBlocked("c1") {
+		t.Fatal("not released")
+	}
+	f.run(t, a, "again")
+	f.wantCalls(t, judge, 1, 1)
 }
 
 func TestAllowBlocked(t *testing.T) {
@@ -411,17 +486,21 @@ func TestReviewerBudgetEndsTheTurn(t *testing.T) {
 		calls := []provider.ToolCall{{ID: "c1", Name: "deploy", Arguments: json.RawMessage(`{}`)}, {ID: "c2", Name: "deploy", Arguments: json.RawMessage(`{}`)}}
 		return withUsage(provider.Response{Message: provider.Message{ToolCalls: calls}, FinishReason: "tool_calls"}, 10, 1), nil
 	}
-	f, judge := autoFixture(t, []step{answer(withUsage(verdictResponse("tool_calls", verdictArgs("low", "none", "", "approve")), 5000, 5))}, two)
-	f.opts.TokenBudget = 1000
-	tool := deploy("deploy")
-	f.register(t, tool)
-	if _, err := f.agent(t).Run(t.Context(), "go"); !errors.Is(err, ErrTokenBudget) {
-		t.Errorf("turn ended with %v", err)
-	}
-	wantStatus(t, f, ToolSkipped, ToolSkipped)
-	f.wantCalls(t, judge, 1, 0)
-	if tool.runCount() != 0 || strings.Contains(f.finished()[1].Detail, "crashed") {
-		t.Errorf("runs %d, events %+v", tool.runCount(), f.finished())
+	for name, used := range map[string]int{"over": 5000, "exact": 984} {
+		t.Run(name, func(t *testing.T) {
+			f, judge := autoFixture(t, []step{answer(withUsage(verdictResponse("tool_calls", verdictArgs("low", "none", "", "approve")), used, 5))}, two)
+			f.opts.TokenBudget = 1000
+			tool := deploy("deploy")
+			f.register(t, tool)
+			if _, err := f.agent(t).Run(t.Context(), "go"); !errors.Is(err, ErrTokenBudget) {
+				t.Errorf("turn ended with %v", err)
+			}
+			wantStatus(t, f, ToolSkipped, ToolSkipped)
+			f.wantCalls(t, judge, 1, 0)
+			if tool.runCount() != 0 || strings.Contains(f.finished()[1].Detail, "crashed") {
+				t.Errorf("runs %d, events %+v", tool.runCount(), f.finished())
+			}
+		})
 	}
 }
 

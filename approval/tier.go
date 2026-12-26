@@ -16,7 +16,7 @@ func MinimumTier(card EffectCard) Tier {
 	if environmentRequiresTier2(card.Target.Environment) {
 		return Tier2
 	}
-	if card.Tainted() {
+	if card.Tainted() && !card.TaintShownOnly {
 		return Tier2
 	}
 	if isVerifiedReadOnly(card) {
@@ -247,7 +247,7 @@ func Tier2Reasons(card EffectCard) []string {
 	if suspicious {
 		reasons = append(reasons, "suspicious environment label")
 	}
-	if card.Tainted() {
+	if card.Tainted() && !card.TaintShownOnly {
 		reasons = append(reasons, "tainted session")
 	}
 	if !isVerifiedReadOnly(card) {

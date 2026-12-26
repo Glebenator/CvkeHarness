@@ -46,11 +46,23 @@ type autoState struct {
 }
 
 type autoCall struct {
-	person string
-	facts  []string
+	person          string
+	facts           []string
+	action, binding string
+}
+
+func callKeys(scope authority.GrantScope) (action, binding string) {
+	args, err := canonicalArgs(scope.Payload)
+	if err != nil {
+		args = scope.Payload
+	}
+	action = scope.ActionKind + "\x00" + string(args)
+	return action, scope.EffectDigest + "\x00" + action
 }
 
 func (a *Agent) auto() bool { return a.opts.Authority.Policy().AutoReview() }
+
+func (a *Agent) reviewerDecides() bool { return a.auto() && !a.opts.Unattended && !a.opts.NoOperator }
 
 func (a *Agent) autoPrompt() string {
 	switch {
@@ -149,7 +161,7 @@ func shellCall(review tools.ShellReview) autoCall {
 }
 
 func (a *Agent) autoApprove(ctx context.Context, ev *ToolEvent, target string, req *approval.Request, call autoCall) (ToolStatus, string) {
-	if !a.auto() || a.opts.Unattended {
+	if !a.reviewerDecides() {
 		return "", ""
 	}
 	if why := a.personDecides(*req, call); why != "" {
@@ -179,14 +191,14 @@ func (a *Agent) autoApprove(ctx context.Context, ev *ToolEvent, target string, r
 		if err := record(string(approval.Approved)); err != nil {
 			return ToolError, "not run: the approval could not be recorded in the audit log"
 		}
-		a.noteApproved(req.GrantDigest)
+		a.noteApproved(call.action)
 		ev.Review = "approved by reviewer: " + reason
 		return ToolOK, ""
 	case outcome == reviewBlock:
 		if err := record(string(ToolBlocked)); err != nil {
 			a.emit(Event{Kind: EventNotice, Text: oneLine("audit event not recorded: "+err.Error(), 300)})
 		}
-		a.noteBlocked(ev.CallID, req.GrantDigest)
+		a.noteBlocked(ev.CallID, call.binding)
 		ev.Review = "blocked by reviewer: " + reason
 		return ToolBlocked, reason
 	}
@@ -195,7 +207,7 @@ func (a *Agent) autoApprove(ctx context.Context, ev *ToolEvent, target string, r
 }
 
 func (a *Agent) personDecides(req approval.Request, call autoCall) string {
-	if a.takeReleased(req.GrantDigest) {
+	if a.takeReleased(call.binding) {
 		return "you opened this blocked call"
 	}
 	if call.person != "" {
@@ -206,7 +218,7 @@ func (a *Agent) personDecides(req approval.Request, call autoCall) string {
 	}
 	a.autoState.mu.Lock()
 	defer a.autoState.mu.Unlock()
-	if a.autoState.rejected[req.GrantDigest] {
+	if a.autoState.rejected[call.action] {
 		return "you rejected the same call before"
 	}
 	if a.autoState.inARow >= maxBlocksInARow {
@@ -236,23 +248,23 @@ func (a *Agent) prodReason(card approval.EffectCard) string {
 	return "it may not be possible to undo and the target is PROD or has an unclear label"
 }
 
-func (a *Agent) noteApproved(digest string) {
+func (a *Agent) noteApproved(action string) {
 	a.autoState.mu.Lock()
 	defer a.autoState.mu.Unlock()
 	a.autoState.inARow = 0
-	delete(a.autoState.rejected, digest)
+	delete(a.autoState.rejected, action)
 }
 
-func (a *Agent) noteRejected(digest string) {
+func (a *Agent) noteRejected(action string) {
 	a.autoState.mu.Lock()
 	defer a.autoState.mu.Unlock()
 	if a.autoState.rejected == nil {
 		a.autoState.rejected = make(map[string]bool)
 	}
-	a.autoState.rejected[digest] = true
+	a.autoState.rejected[action] = true
 }
 
-func (a *Agent) noteBlocked(callID, digest string) {
+func (a *Agent) noteBlocked(callID, binding string) {
 	a.autoState.mu.Lock()
 	defer a.autoState.mu.Unlock()
 	a.autoState.inARow++
@@ -262,13 +274,13 @@ func (a *Agent) noteBlocked(callID, digest string) {
 	if a.autoState.blocked == nil {
 		a.autoState.blocked = make(map[string]string)
 	}
-	a.autoState.blocked[callID] = digest
+	a.autoState.blocked[callID] = binding
 }
 
 func (a *Agent) AllowBlocked(callID string) bool {
 	a.autoState.mu.Lock()
 	defer a.autoState.mu.Unlock()
-	digest, ok := a.autoState.blocked[callID]
+	binding, ok := a.autoState.blocked[callID]
 	if !ok {
 		return false
 	}
@@ -276,15 +288,15 @@ func (a *Agent) AllowBlocked(callID string) bool {
 	if a.autoState.released == nil {
 		a.autoState.released = make(map[string]bool)
 	}
-	a.autoState.released[digest] = true
+	a.autoState.released[binding] = true
 	return true
 }
 
-func (a *Agent) takeReleased(digest string) bool {
+func (a *Agent) takeReleased(binding string) bool {
 	a.autoState.mu.Lock()
 	defer a.autoState.mu.Unlock()
-	released := a.autoState.released[digest]
-	delete(a.autoState.released, digest)
+	released := a.autoState.released[binding]
+	delete(a.autoState.released, binding)
 	return released
 }
 

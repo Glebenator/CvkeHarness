@@ -87,6 +87,7 @@ type EffectCard struct {
 	Command           string                  `json:"command,omitempty"`
 	Target            Target                  `json:"target"`
 	Taint             []TaintSource           `json:"taint,omitempty"`
+	TaintShownOnly    bool                    `json:"taint_shown_only,omitempty"`
 	Changes           []Change                `json:"changes,omitempty"`
 	Effects           []securitypolicy.Effect `json:"effects,omitempty"`
 	Undo              string                  `json:"undo,omitempty"`

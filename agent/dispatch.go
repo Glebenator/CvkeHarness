@@ -239,7 +239,7 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 		if review.NeedsApproval && decision == sp.DecisionAllow {
 			card := review.Card
 			card.Operation = nil
-			if ok, floor := a.allowedChange(tool.Name(), review.Assessment.Effects, a.finalizeCard(card)); ok {
+			if ok, floor := a.allowedChange(tool.Name(), review.Assessment.Effects, a.finalizeCard(card, shellCall(review).person)); ok {
 				silent = true
 				if diverged = a.replayGate(); diverged == nil {
 					unapproved = a.auditAllowedChange(ctx, ev, tool.Name(), display, allowedChangeReason)
@@ -279,7 +279,7 @@ func (a *Agent) dispatchShell(ctx context.Context, tool tools.Tool, sh shellCont
 		}
 		reason += a.taintLockWarning(review.Taint)
 		review.Card.Operation = nil
-		digest, status, detail, resumedID := a.approve(ctx, ev, display, a.finalizeCard(review.Card), review.Scope, reason, shellCall(review))
+		digest, status, detail, resumedID := a.approve(ctx, ev, display, a.finalizeCard(review.Card, shellCall(review).person), review.Scope, reason, shellCall(review))
 		if status != ToolOK {
 			return a.finish(ev, status, detail), a.stopForApproval(ev, status)
 		}
@@ -413,6 +413,7 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	if err != nil {
 		return digest, ToolError, "could not bind the approval to this action: " + err.Error(), ""
 	}
+	call.action, call.binding = callKeys(scope)
 	req := approval.Request{
 		ID: newID(), Card: card, Reason: oneLine(reason, 1024), GrantDigest: digest,
 		ExpiresAt: a.opts.Now().Add(approvalWindow),
@@ -466,7 +467,7 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	case dec.Outcome == approval.Deferred:
 		return digest, ToolDeferred, "this action requires operator approval and no operator is present", ""
 	case dec.Outcome != approval.Approved:
-		a.noteRejected(digest)
+		a.noteRejected(call.action)
 		detail := "rejected by the operator"
 		if dec.Note != "" {
 			detail += " (" + dec.Note + ")"
@@ -480,7 +481,7 @@ func (a *Agent) approve(ctx context.Context, ev *ToolEvent, target string, card 
 	case auditErr != nil:
 		return digest, ToolError, "not run: the approval could not be recorded in the audit log", ""
 	}
-	a.noteApproved(digest)
+	a.noteApproved(call.action)
 	return digest, ToolOK, "", ""
 }
 
@@ -533,10 +534,11 @@ func (a *Agent) genericCard(tool tools.Tool, display string, reviewed *approval.
 	default:
 		card.Operation = nil
 	}
+	person := shell.PersonReason(effects)
 	if fleet {
-		return a.finalizeRemoteCard(card)
+		return a.finalizeRemoteCard(card, person)
 	}
-	return a.finalizeCard(card)
+	return a.finalizeCard(card, person)
 }
 
 func verifiedRead(tool tools.Tool, args json.RawMessage, effects []sp.Effect, card approval.EffectCard) bool {
@@ -562,25 +564,26 @@ func readOnly(effects []sp.Effect) bool {
 	return true
 }
 
-func (a *Agent) finalizeCard(card approval.EffectCard) approval.EffectCard {
+func (a *Agent) finalizeCard(card approval.EffectCard, person string) approval.EffectCard {
 	if card.Target.Host == "" || card.Target.Host == "localhost" {
 		card.Target.Host = a.opts.Host
 	}
 	card.Target.Environment = a.opts.Environment
 	card.Target.Verified = a.opts.TargetVerified && card.Target.Host == a.opts.Host
-	return a.finalizeTier(card)
+	return a.finalizeTier(card, person)
 }
 
-func (a *Agent) finalizeRemoteCard(card approval.EffectCard) approval.EffectCard {
+func (a *Agent) finalizeRemoteCard(card approval.EffectCard, person string) approval.EffectCard {
 	card.Target.Verified = false
 	if prod, suspicious := approval.ClassifyEnvironment(a.opts.Environment); prod || suspicious {
 		card.Tier = approval.Tier2
 	}
-	return a.finalizeTier(card)
+	return a.finalizeTier(card, person)
 }
 
-func (a *Agent) finalizeTier(card approval.EffectCard) approval.EffectCard {
+func (a *Agent) finalizeTier(card approval.EffectCard, person string) approval.EffectCard {
 	card.Taint = a.taint.snapshot()
+	card.TaintShownOnly = card.Tainted() && a.auto() && person == "" && a.prodReason(card) == ""
 	card.Tier = max(card.Tier, approval.Tier1)
 	if card.SalientTarget == "" {
 		card.SalientTarget = approval.SalientTarget(card)
@@ -715,7 +718,7 @@ func (a *Agent) finishRun(ctx context.Context, ev *ToolEvent, name string, res t
 func (a *Agent) recordTaint(label string) {
 	if label != "" && a.taint.add(label, a.opts.Now()) {
 		notice := taintNotice(label, a.opts.TaintLock != nil)
-		if a.auto() && !a.opts.Unattended {
+		if a.reviewerDecides() {
 			notice = autoTaintNotice(label)
 		}
 		a.emit(Event{Kind: EventNotice, Text: oneLine(notice, 300)})

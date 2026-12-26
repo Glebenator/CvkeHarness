@@ -490,6 +490,43 @@ func TestAutoSessionHasAReviewer(t *testing.T) {
 	s.close()
 }
 
+func TestRunWithoutTerminalSkipsTheReviewer(t *testing.T) {
+	verdicts := 0
+	answer := func(body map[string]any) string {
+		if data, _ := json.Marshal(body["tools"]); strings.Contains(string(data), `"name":"verdict"`) {
+			verdicts++
+			verdict := `{"risk":"low","authorization":"implied","quote":"","outcome":"approve","reason":"Routine step."}`
+			call := map[string]any{"id": "v1", "type": "function", "function": map[string]any{"name": "verdict", "arguments": verdict}}
+			reply, _ := json.Marshal(map[string]any{"id": "v", "model": "test-model", "choices": []any{map[string]any{
+				"index": 0, "finish_reason": "tool_calls", "message": map[string]any{"role": "assistant", "tool_calls": []any{call}},
+			}}})
+			return string(reply)
+		}
+		return sseText("done")
+	}
+	chat := &fakeChat{replies: []func(map[string]any) string{
+		func(map[string]any) string { return sseToolCall("c1", "shell", `{"command":"touch ../outside.txt"}`) }, answer, answer,
+	}}
+	srv := httptest.NewServer(chat)
+	defer srv.Close()
+	home, work := setupRunHome(t, srv, "")
+	name := config.PathIn(filepath.Join(home, config.DirName))
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, bytes.Replace(data, []byte("profile: reasonable"), []byte("profile: auto"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runWithStdin(t, "", "run", "--workdir", work, "touch ../outside.txt")
+	if code != ExitOK || !strings.Contains(stderr, "never approved automatically") || !strings.Contains(stderr, "profile auto") {
+		t.Fatalf("exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home, "outside.txt")); err == nil || verdicts != 0 {
+		t.Errorf("ran without an operator: %d verdicts, %v\n%s", verdicts, err, stderr)
+	}
+}
+
 func TestProviderFactoryKinds(t *testing.T) {
 	factory := providerFactory(nil)
 	p, err := factory(t.Context(), "a", config.Connection{Provider: "anthropic"})

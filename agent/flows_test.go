@@ -763,7 +763,7 @@ func TestWrapResultEscapesEndMarker(t *testing.T) {
 func TestShellCardKeepsActualRemoteDestination(t *testing.T) {
 	a := &Agent{opts: Options{Host: "session-host", Environment: "staging"}}
 	for _, pair := range [][2]string{{"localhost", "session-host"}, {"ssh-target.example", "ssh-target.example"}} {
-		card := a.finalizeCard(approval.EffectCard{Target: approval.Target{Host: pair[0]}})
+		card := a.finalizeCard(approval.EffectCard{Target: approval.Target{Host: pair[0]}}, "")
 		if card.Target.Host != pair[1] || card.Target.Environment != "staging" || card.Target.Verified {
 			t.Fatalf("incorrect shell target %+v", card.Target)
 		}

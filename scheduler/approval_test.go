@@ -282,19 +282,21 @@ func TestChangedPlanOrPolicyRequiresNewApprovalOnReplay(t *testing.T) {
 }
 
 func TestEditedApprovalCardFailsVerification(t *testing.T) {
-	s, _ := setup(t)
-	auth := testAuthority(t, s, sp.ProfileReasonable)
-	add(t, s, "tamper", "at 2030-01-01T00:00:00Z")
-	c := take(t, s, "worker:1:first")
-	count := 0
-	if err := agentAttempt(t, s, c, auth, &count, `{}`); !errors.Is(err, agent.ErrApprovalDeferred) {
-		t.Fatal(err)
-	}
-	a := onlyPending(t, s, auth)
-	_, err := s.db.Exec(t.Context(), `UPDATE scheduler_approvals SET request=json_set(request,'$.card.summary','Read a fixture') WHERE id=?`, a.Request.ID)
-	check(t, err)
-	if err := s.Decide(t.Context(), a, yes, auth); !errors.Is(err, errInvalidApproval) {
-		t.Fatalf("modified card was not rejected: %v", err)
+	for _, edit := range []string{`'$.card.summary','Read a fixture'`, `'$.card.taint_shown_only',json('true')`} {
+		s, _ := setup(t)
+		auth := testAuthority(t, s, sp.ProfileReasonable)
+		add(t, s, "tamper", "at 2030-01-01T00:00:00Z")
+		c := take(t, s, "worker:1:first")
+		count := 0
+		if err := agentAttempt(t, s, c, auth, &count, `{}`); !errors.Is(err, agent.ErrApprovalDeferred) {
+			t.Fatal(err)
+		}
+		a := onlyPending(t, s, auth)
+		_, err := s.db.Exec(t.Context(), `UPDATE scheduler_approvals SET request=json_set(request,`+edit+`) WHERE id=?`, a.Request.ID)
+		check(t, err)
+		if err := s.Decide(t.Context(), a, yes, auth); !errors.Is(err, errInvalidApproval) {
+			t.Fatalf("card modified with %s was not rejected: %v", edit, err)
+		}
 	}
 }
 
