@@ -551,9 +551,15 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 	case "gh", "glab":
 		a.add(sp.SettingNetworkAccess, key+" contacts a code host", "")
 		a.add(sp.SettingRemoteMutation, key+" may change or publish remote data", "")
-	case "osascript":
+	case "osascript", "automator", "shortcuts":
+		if key == "shortcuts" && first == "list" {
+			a.unknown("unclassified command or options for " + key)
+			break
+		}
 		a.add(sp.SettingScriptExecution, key+" interpreter", "")
-		a.add(sp.SettingRemoteMutation, "osascript can control other applications", "")
+		a.add(sp.SettingRemoteMutation, key+" can control other applications", "")
+	case "open":
+		a.add(sp.SettingRemoteMutation, "open hands work to another application", first)
 	case "chmod", "chown", "chgrp", "setfacl", "dscl", "useradd", "userdel", "usermod":
 		a.pathEffects(sp.SettingPrivilegeEscalation, key+" permission or identity change", files, remote)
 	case "systemctl", "journalctl", "service", "launchctl":

@@ -245,3 +245,13 @@ func TestRouteTargetDirectory(t *testing.T) {
 		RouteReview:  {"mv -t ~/Documents sub/a", "mv -t . ../other/a", "cp -t ~/Documents a"},
 	})
 }
+
+func TestRouteHandsWorkToAnotherProgram(t *testing.T) {
+	checkRoutes(t, map[Route][]string{
+		RouteReview: {
+			"open https://example.com", "open -a Mail f", "open .", "shortcuts run x", "automator x.workflow",
+			"launchctl bootout gui/501/x", "launchctl load x.plist", "launchctl submit -l x -- /bin/ls",
+		},
+		RoutePerson: {"at now", "echo ls | at now"},
+	})
+}
