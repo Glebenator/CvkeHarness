@@ -36,6 +36,7 @@ type routeFacts struct {
 	setsVariable  bool
 	globalPackage bool
 	formatsDisk   bool
+	startsHarness bool
 	unclear       string
 
 	deletes        []deletion
@@ -86,6 +87,9 @@ func (a Assessment) Route(home, dir string) (Route, string) {
 	})
 	if reason := Disaster(append(slices.Clone(a.Effects), possible...), home, dir); reason != "" {
 		return RouteBlocked, reason
+	}
+	if a.facts.startsHarness {
+		return RoutePerson, nestedReason
 	}
 	if a.localRead() {
 		return RouteRead, "it only reads local data"
@@ -263,6 +267,7 @@ const transferMutation = " may issue a mutating request"
 
 func (a *analyzer) routeFacts(key string, args []string) {
 	f := &a.result.facts
+	f.startsHarness = f.startsHarness || a.startsHarness(key, args)
 	dynamic := func(s string) bool { return strings.Contains(s, dynMark) }
 	if key != "echo" && key != "printf" && slices.ContainsFunc(args, dynamic) {
 		f.unresolved = true
