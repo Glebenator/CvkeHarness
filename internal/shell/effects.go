@@ -338,6 +338,9 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 	key := commandKey(base)
 	args := argv[1:]
 	a.routeFacts(key, args)
+	if returnsCredential(key, args) {
+		a.add(sp.SettingCredentialAccess, key+" returns stored credentials", "")
+	}
 	if !remote {
 		executable := argv[0]
 		if pathLike(executable) && !filepath.IsAbs(executable) && a.opts.Dir != a.startDir {

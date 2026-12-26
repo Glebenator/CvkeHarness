@@ -367,3 +367,22 @@ func (a *analyzer) messageEffects(key string, args []string) {
 	a.add(sp.SettingNetworkAccess, key+" sends mail", "")
 	a.operationEffects(sp.SettingRemoteMutation, key+" may send a message", recipients)
 }
+
+func returnsCredential(key string, args []string) bool {
+	switch key {
+	case "gh", "glab":
+		opts, operands := scanPermuted(valueOptions("R", "repo"), args)
+		if len(operands) < 2 || operands[0] != "auth" {
+			return false
+		}
+		return operands[1] == "token" || operands[1] == "status" && hasOption(opts, "t", "--show-token")
+	case "security":
+		opts, operands := scanPermuted(valueOptions("p"), args)
+		if len(operands) == 0 {
+			return hasOption(opts, "i")
+		}
+		return strings.Contains(operands[0], dynMark) || slices.Contains([]string{
+			"find-generic-password", "find-internet-password", "dump-keychain", "export"}, operands[0])
+	}
+	return false
+}

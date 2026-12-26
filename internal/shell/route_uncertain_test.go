@@ -59,3 +59,16 @@ func TestRouteFollowsLinks(t *testing.T) {
 		t.Errorf("project opened through a link: %s (%s)", got, reason)
 	}
 }
+
+func TestRouteCredentialRetrieval(t *testing.T) {
+	checkRoutes(t, map[Route][]string{
+		RoutePerson: {
+			"gh auth token", "glab auth token", "gh auth token --hostname github.com", "gh auth status --show-token", "gh auth status -t",
+			"security find-generic-password -s myapp -w", "security find-internet-password -s x", "security -q dump-keychain", "security export -k x",
+			"security -i", "security $X", "npm test && gh auth token", "gh auth token | wc -c", "echo $(gh auth token)",
+			"sh -c 'security find-generic-password -s myapp -w'", "git push && glab auth token",
+		},
+		RouteReview:  {"gh auth status", "gh pr list", "gh issue create -t 'auth token'", "gh search code auth token"},
+		RouteSandbox: {"security find-identity -v"},
+	})
+}
