@@ -534,10 +534,15 @@ func (c *Config) CheckReady() error {
 			return err
 		}
 	}
-	if !c.Models.Reviewer.IsZero() {
+	if c.autoReview() && !c.Models.Reviewer.IsZero() {
 		return c.checkReadyBinding("models.reviewer", c.Models.Reviewer)
 	}
-	return nil
+	return c.validateModelBinding(c.errorLoc(), "models.reviewer", c.Models.Reviewer, false)
+}
+
+func (c *Config) autoReview() bool {
+	policy, err := securitypolicy.Resolve(c.Security)
+	return err == nil && policy.AutoReview()
 }
 
 func (c *Config) checkReadyBinding(field string, binding ModelBinding) error {
@@ -554,7 +559,11 @@ func (c *Config) checkReadyBinding(field string, binding ModelBinding) error {
 		return nil
 	}
 	if conn.APIKey.IsZero() && !KeylessProvider(conn.Provider) {
-		return fmt.Errorf("%s.api_key: set a secret_ref for this connection", prefix)
+		user := "this connection"
+		if field == "models.reviewer" {
+			user = "the reviewer model's connection, or choose a profile other than auto"
+		}
+		return fmt.Errorf("%s.api_key: set a secret_ref for %s", prefix, user)
 	}
 	return nil
 }
@@ -651,10 +660,6 @@ func (c *Config) BuildProviderBindings(
 	if err != nil {
 		return provider.Bindings{}, err
 	}
-	reviewerRes, err := c.ResolveModel(provider.Reviewer)
-	if err != nil {
-		return provider.Bindings{}, err
-	}
 
 	built := make(map[string]provider.Provider, 3)
 	getProvider := func(res ResolvedModel) (provider.Provider, error) {
@@ -677,15 +682,23 @@ func (c *Config) BuildProviderBindings(
 	if err != nil {
 		return provider.Bindings{}, err
 	}
-	reviewerProv, err := getProvider(reviewerRes)
+	bindings := provider.Bindings{
+		Primary: provider.Model{Provider: primaryProv, ID: primaryRes.ModelID},
+		Fast:    provider.Model{Provider: fastProv, ID: fastRes.ModelID},
+	}
+	if !c.autoReview() {
+		return bindings, nil
+	}
+	reviewerRes, err := c.ResolveModel(provider.Reviewer)
 	if err != nil {
 		return provider.Bindings{}, err
 	}
-	return provider.Bindings{
-		Primary:  provider.Model{Provider: primaryProv, ID: primaryRes.ModelID},
-		Fast:     provider.Model{Provider: fastProv, ID: fastRes.ModelID},
-		Reviewer: provider.Model{Provider: reviewerProv, ID: reviewerRes.ModelID},
-	}, nil
+	reviewerProv, err := getProvider(reviewerRes)
+	if err != nil {
+		return provider.Bindings{}, fmt.Errorf("reviewer model: %w", err)
+	}
+	bindings.Reviewer = provider.Model{Provider: reviewerProv, ID: reviewerRes.ModelID}
+	return bindings, nil
 }
 
 func (c *Config) Clone() *Config {

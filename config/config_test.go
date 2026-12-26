@@ -4,6 +4,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -555,6 +556,7 @@ func TestReviewerFallsBack(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := reviewerConfig(tc.models)
+			cfg.Security.Profile = securitypolicy.ProfileAuto
 			got, err := cfg.ResolveModel(provider.Reviewer)
 			if err != nil {
 				t.Fatal(err)
@@ -620,14 +622,61 @@ func TestReviewerBindingIsValidated(t *testing.T) {
 			}
 		})
 	}
-	cfg := reviewerConfig(ModelsConfig{
-		Primary:  ModelBinding{Connection: "main", Model: "big"},
-		Fast:     ModelBinding{Connection: "main", Model: "small"},
-		Reviewer: ModelBinding{Connection: "keyless", Model: "judge"},
-	})
-	cfg.Connections["keyless"] = Connection{Provider: "anthropic"}
-	if err := cfg.CheckReady(); err == nil || !strings.Contains(err.Error(), "connections.keyless.api_key") {
-		t.Fatalf("CheckReady = %v", err)
+}
+
+func TestUnavailableReviewerStopsOnlyAuto(t *testing.T) {
+	primary := ModelBinding{Connection: "main", Model: "big"}
+	fast := ModelBinding{Connection: "main", Model: "small"}
+	build := func(cfg *Config) (provider.Bindings, []string, error) {
+		var built []string
+		bindings, err := cfg.BuildProviderBindings(context.Background(), func(_ context.Context, id string, _ Connection) (provider.Provider, error) {
+			built = append(built, id)
+			if id == "judge" {
+				return nil, errors.New("API key is not set")
+			}
+			return stubProvider{name: id}, nil
+		})
+		return bindings, built, err
+	}
+	for _, profile := range []securitypolicy.Profile{securitypolicy.ProfileAuto, securitypolicy.ProfileReasonable} {
+		t.Run(string(profile), func(t *testing.T) {
+			auto := profile == securitypolicy.ProfileAuto
+			cfg := reviewerConfig(ModelsConfig{Primary: primary, Fast: fast, Reviewer: ModelBinding{Connection: "judge", Model: "judge"}})
+			cfg.Connections["judge"] = Connection{Provider: "anthropic"}
+			cfg.Security.Profile = profile
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			ready := cfg.CheckReady()
+			bindings, built, err := build(cfg)
+			if auto {
+				for step, err := range map[string]error{"CheckReady": ready, "BuildProviderBindings": err} {
+					if err == nil || !strings.Contains(err.Error(), "reviewer model") {
+						t.Errorf("%s = %v, want an error that names the reviewer model", step, err)
+					}
+				}
+				return
+			}
+			if ready != nil || err != nil {
+				t.Fatalf("CheckReady = %v, BuildProviderBindings = %v", ready, err)
+			}
+			if !slices.Equal(built, []string{"main"}) || bindings.Reviewer != (provider.Model{}) {
+				t.Fatalf("built %v, reviewer %+v", built, bindings.Reviewer)
+			}
+		})
+	}
+	for name, models := range map[string]ModelsConfig{"fast": {Primary: primary, Fast: fast}, "primary": {Primary: primary}} {
+		t.Run("fallback to "+name, func(t *testing.T) {
+			cfg := reviewerConfig(models)
+			cfg.Security.Profile = securitypolicy.ProfileAuto
+			if _, built, err := build(cfg); err != nil || !slices.Equal(built, []string{"main"}) {
+				t.Errorf("built %v, err %v", built, err)
+			}
+			cfg.Connections["main"] = Connection{Provider: "openai"}
+			if err := cfg.CheckReady(); err == nil || strings.Contains(err.Error(), "reviewer") || strings.Count(err.Error(), "api_key") != 1 {
+				t.Errorf("CheckReady = %v, want one error without the reviewer", err)
+			}
+		})
 	}
 }
 

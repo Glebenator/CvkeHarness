@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
@@ -438,6 +439,37 @@ security:
 	for _, name := range []string{"state.db", "grant.key"} {
 		if _, err := os.Stat(filepath.Join(cfgDir, name)); err == nil {
 			t.Fatalf("%s created for a configuration that is not ready", name)
+		}
+	}
+}
+
+func TestSessionNeedsReviewerOnlyUnderAuto(t *testing.T) {
+	srv := httptest.NewServer(&fakeChat{})
+	defer srv.Close()
+	_, work := setupRunHome(t, srv, "")
+	const unset = "CVKE_UNSET_REVIEWER_KEY"
+	for name, key := range map[string]config.SecretRef{"no key": "", "unset key": "env://" + unset} {
+		for _, profile := range []sp.Profile{sp.ProfileAuto, sp.ProfileReasonable} {
+			t.Run(name+" "+string(profile), func(t *testing.T) {
+				cfg, err := config.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Connections["judge"] = config.Connection{Provider: "anthropic", APIKey: key}
+				cfg.Models.Reviewer = config.ModelBinding{Connection: "judge", Model: "judge"}
+				cfg.Security = &sp.Selection{Version: sp.SchemaVersion, Profile: profile}
+				s, err := openAgentSession(t.Context(), cfg, sessionOptions{workDir: work, maxSteps: 1, broker: approval.NewDeferredBroker()})
+				if s != nil {
+					defer s.close()
+				}
+				if profile == sp.ProfileReasonable {
+					if err != nil {
+						t.Fatalf("reasonable did not start: %v", err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "reviewer model") {
+					t.Fatalf("auto: %v, want an error that names the reviewer model", err)
+				}
+			})
 		}
 	}
 }
