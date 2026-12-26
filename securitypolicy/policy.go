@@ -19,6 +19,7 @@ const (
 	ProfileLLMAdvisor  Profile = "llm_advisor"
 	ProfileLessStrict  Profile = "less_strict"
 	ProfileMinimal     Profile = "minimal"
+	ProfileAuto        Profile = "auto"
 )
 
 type Decision string
@@ -196,7 +197,7 @@ type Bundle struct {
 	Values      map[string]string
 }
 
-var profileOrder = []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLessStrict, ProfileMinimal}
+var profileOrder = []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLessStrict, ProfileMinimal, ProfileAuto}
 
 var profileLabels = map[Profile][2]string{
 	ProfileExtraStrict: {"Extra strict", "Known local reads run; opaque and destructive actions are denied"},
@@ -204,6 +205,7 @@ var profileLabels = map[Profile][2]string{
 	ProfileLLMAdvisor:  {"LLM advisor", "Reasonable policy plus plain-language advice on each approval; you decide"},
 	ProfileLessStrict:  {"Less strict", "Reads run; every change needs single-use approval; credential access can be approved instead of being blocked; larger limits"},
 	ProfileMinimal:     {"Minimal", "For disposable machines and labs: changes the policy allows run without asking (floors still ask); nothing is blocked outright (raw devices and credentials can be approved); largest limits"},
+	ProfileAuto:        {"Auto", "Runs project work in a sandbox without asking; a second model approves or blocks other actions and asks when unsure; home wipes and disk erasure are always blocked"},
 }
 
 func Profiles() []Bundle {
@@ -427,6 +429,8 @@ func (p EffectivePolicy) RunsAllowedChanges() bool {
 }
 
 func (p EffectivePolicy) Advisor() bool { return p.Profile == ProfileLLMAdvisor }
+
+func (p EffectivePolicy) AutoReview() bool { return p.Profile == ProfileAuto }
 
 func (p EffectivePolicy) OverrideCount() int {
 	count := 0

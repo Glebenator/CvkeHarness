@@ -26,6 +26,7 @@ func TestFleetPolicyAcrossProfiles(t *testing.T) {
 		sp.ProfileLLMAdvisor:  {"hosts": sp.DecisionAllow, "prepare": sp.DecisionAllow, "reconcile": sp.DecisionAllow, "apply": sp.DecisionAsk, "recover": sp.DecisionAsk},
 		sp.ProfileLessStrict:  {"hosts": sp.DecisionAllow, "prepare": sp.DecisionAllow, "reconcile": sp.DecisionAllow, "apply": sp.DecisionAsk, "recover": sp.DecisionAsk},
 		sp.ProfileMinimal:     {"hosts": sp.DecisionAllow, "prepare": sp.DecisionAllow, "reconcile": sp.DecisionAllow, "apply": sp.DecisionAllow, "recover": sp.DecisionAllow},
+		sp.ProfileAuto:        {"hosts": sp.DecisionAllow, "prepare": sp.DecisionAsk, "reconcile": sp.DecisionAsk, "apply": sp.DecisionAsk, "recover": sp.DecisionAsk},
 	}
 	if len(want) != len(sp.Profiles()) {
 		t.Fatalf("profile table covers %d of %d profiles", len(want), len(sp.Profiles()))

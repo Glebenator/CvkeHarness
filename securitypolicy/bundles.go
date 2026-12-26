@@ -10,6 +10,7 @@ var bundleRevision = map[Profile]int{
 	ProfileLLMAdvisor:  1,
 	ProfileLessStrict:  1,
 	ProfileMinimal:     2,
+	ProfileAuto:        1,
 }
 
 type limits struct {
@@ -114,6 +115,27 @@ func bundleValues() map[Profile]map[string]string {
 			SettingScheduledChanges:    allow,
 			SettingCredentialAccess:    ask,
 		}, limits{true, true, 32768, 32, 120, 32768, AllowedChangesRun}),
+		ProfileAuto: bundle(map[string]Decision{
+			SettingReadCommands:        allow,
+			SettingUnknownCommands:     ask,
+			SettingScriptExecution:     ask,
+			SettingFileCreate:          ask,
+			SettingFileOverwrite:       ask,
+			SettingFileAppend:          ask,
+			SettingFileDelete:          ask,
+			SettingPrivilegeEscalation: ask,
+			SettingServiceChanges:      ask,
+			SettingPackageChanges:      ask,
+			SettingRawDeviceAccess:     deny,
+			SettingNetworkAccess:       ask,
+			SettingRemoteRead:          ask,
+			SettingRemoteMutation:      ask,
+			SettingCloudChanges:        ask,
+			SettingContainerChanges:    ask,
+			SettingDatabaseDestructive: ask,
+			SettingScheduledChanges:    ask,
+			SettingCredentialAccess:    ask,
+		}, limits{true, true, 32768, 32, 120, 32768, AllowedChangesAsk}),
 	}
 }
 

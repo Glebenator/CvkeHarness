@@ -44,11 +44,14 @@ models: {}
 #    model: your-fast-model
 
 # Reasonable allows routine reads and asks before potentially risky actions.
-# Every profile except minimal asks before each change. Minimal runs the
-# changes it allows without asking and is meant for disposable machines and
-# labs only; it still asks in a tainted session, for scheduled changes,
-# for changes that cannot be undone on a PROD target and for critical system
-# paths. Pin the behaviour with the override below (ask or run).
+# Auto runs project work in a sandbox without asking; a second model reviews
+# other actions and asks when unsure. Home wipes and disk erasure are always
+# blocked. The other profiles, except minimal, ask before each change.
+# Minimal runs the changes it allows without asking and is meant for
+# disposable machines and labs only; it still asks in a tainted session, for
+# scheduled changes, for changes that cannot be undone on a PROD target and
+# for critical system paths. Pin the behaviour with the override below (ask
+# or run).
 security:
   version: 2
   profile: reasonable

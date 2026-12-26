@@ -49,7 +49,7 @@ func TestProfilesAreTheV2Set(t *testing.T) {
 	for _, bundle := range Profiles() {
 		got = append(got, bundle.ID)
 	}
-	want := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLessStrict, ProfileMinimal}
+	want := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLessStrict, ProfileMinimal, ProfileAuto}
 	if !slices.Equal(got, want) {
 		t.Fatalf("Profiles() = %v, want %v", got, want)
 	}
@@ -104,7 +104,7 @@ func TestRemoteReadDefaults(t *testing.T) {
 	for _, bundle := range Profiles() {
 		policy := mustResolve(t, &Selection{Version: SchemaVersion, Profile: bundle.ID})
 		want := policy.Decision(SettingReadCommands)
-		if bundle.ID == ProfileExtraStrict {
+		if bundle.ID == ProfileExtraStrict || bundle.ID == ProfileAuto {
 			want = DecisionAsk
 		}
 		if got := policy.Decision(SettingRemoteRead); got != want {
@@ -112,6 +112,33 @@ func TestRemoteReadDefaults(t *testing.T) {
 		}
 		if policy.Decision(SettingRemoteMutation).rank() < policy.Decision(SettingRemoteRead).rank() {
 			t.Errorf("%s: remote.mutations looser than remote.read", bundle.ID)
+		}
+	}
+}
+
+func TestAutoBundle(t *testing.T) {
+	auto := mustResolve(t, &Selection{Version: SchemaVersion, Profile: ProfileAuto})
+	if !auto.AutoReview() || mustResolve(t, nil).AutoReview() {
+		t.Fatal("AutoReview() must be true only under auto")
+	}
+	for _, setting := range decisionSettings() {
+		want := DecisionAsk
+		switch setting.ID {
+		case SettingReadCommands:
+			want = DecisionAllow
+		case SettingRawDeviceAccess:
+			want = DecisionDeny
+		}
+		if got := auto.Decision(setting.ID); got != want {
+			t.Errorf("auto %s = %s, want %s", setting.ID, got, want)
+		}
+	}
+	if !auto.Bool(SettingProtectCritical) || !auto.Bool(SettingProtectCredentials) {
+		t.Error("auto must keep both path protections")
+	}
+	for id, want := range map[string]int{SettingMaxCommandBytes: 32768, SettingMaxSegments: 32, SettingTimeoutSeconds: 120, SettingMaxOutputBytes: 32768} {
+		if got := auto.Int(id); got != want {
+			t.Errorf("auto %s = %d, want %d", id, got, want)
 		}
 	}
 }
@@ -239,7 +266,7 @@ func TestRemovedApprovalReuseSetting(t *testing.T) {
 }
 
 func TestAllowedChangesSetting(t *testing.T) {
-	order := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLessStrict, ProfileMinimal}
+	order := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLessStrict, ProfileMinimal, ProfileAuto}
 	for _, profile := range order {
 		policy := mustResolve(t, &Selection{Version: SchemaVersion, Profile: profile})
 		want := AllowedChangesAsk
