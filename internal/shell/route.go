@@ -38,8 +38,11 @@ type routeFacts struct {
 	formatsDisk   bool
 	unclear       string
 
-	deletes   []deletion
-	recursive bool
+	deletes        []deletion
+	recursive      bool
+	pushes         []gitPush
+	changesRemotes bool
+	scripts        []string
 }
 
 func (f *routeFacts) guess(e sp.Effect) {
@@ -268,6 +271,7 @@ func (a *analyzer) routeFacts(key string, args []string) {
 	case "git":
 		f.runsHelper = true
 		f.gitChange = f.gitChange || gitChanges(args)
+		a.notePush(args)
 	case "rm":
 		f.recursive = f.recursive || shortFlag(args, 'r') || shortFlag(args, 'R') ||
 			slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--r") })

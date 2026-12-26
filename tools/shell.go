@@ -50,6 +50,7 @@ type ShellTool struct {
 	principal string
 	host      string
 	outputCap int
+	pushURLs  shell.PushURLs
 	cache     sessionCache
 }
 
@@ -106,6 +107,7 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 	}
 	if t.auto() {
 		t.engine.UserPath = proc.UserToolPath(os.Getenv("PATH"), cfg.WorkDir)
+		t.pushURLs, _ = t.engine.PushURLs()
 	}
 	return t, nil
 }

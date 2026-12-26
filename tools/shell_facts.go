@@ -4,12 +4,18 @@ package tools
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/secrets"
 	"github.com/glebenator/cvkeharness/internal/shell"
 )
 
-const maxDeleteFacts = 20
+const (
+	maxDeleteFacts  = 20
+	maxScriptFacts  = 3
+	scriptTextTitle = "script text (untrusted)"
+)
 
 func (t *ShellTool) facts(x *shell.Execution) []string {
 	if route, _ := x.Route(); route != shell.RouteReview {
@@ -25,7 +31,77 @@ func (t *ShellTool) facts(x *shell.Execution) []string {
 		}
 		facts = append(facts, "delete target "+quoteFact(shortPath(d.Path, dir))+" "+string(d.State))
 	}
+	for _, p := range x.PushTargets(t.pushURLs) {
+		facts = append(facts, pushFact(p))
+	}
+	scripts := x.Scripts()
+	for i, s := range scripts {
+		if i == maxScriptFacts {
+			facts = append(facts, fmt.Sprintf("%d more scripts are not shown", len(scripts)-i))
+			break
+		}
+		facts = append(facts, scriptFact(s, dir))
+	}
 	return facts
 }
 
 func quoteFact(s string) string { return fmt.Sprintf("%q", secrets.Mask(s)) }
+
+func pushFact(p shell.PushTarget) string {
+	name := "push URL"
+	if p.Remote != "" {
+		name += " of " + quoteFact(p.Remote)
+	}
+	switch {
+	case p.Problem != "":
+		return name + " could not be checked: " + p.Problem
+	case p.Remote == "":
+		return "the command pushes to " + showURLs(p.URLs) + ", which is not a named remote"
+	case len(p.Recorded) == 0:
+		return name + " was not recorded when the session started: it is " + showURLs(p.URLs)
+	case !slices.Equal(p.URLs, p.Recorded):
+		return name + " changed since the session started: it was " + showURLs(p.Recorded) + " and is now " + showURLs(p.URLs)
+	}
+	return name + " is the same as when the session started: " + showURLs(p.URLs)
+}
+
+func showURLs(urls []string) string {
+	shown := make([]string, len(urls))
+	for i, url := range urls {
+		shown[i] = quoteFact(withoutCredentials(url))
+	}
+	return strings.Join(shown, ", ")
+}
+
+func withoutCredentials(url string) string {
+	scheme, rest, ok := strings.Cut(url, "://")
+	if !ok {
+		return url
+	}
+	rest, _, _ = strings.Cut(rest, "?")
+	rest, _, _ = strings.Cut(rest, "#")
+	host, path, slash := strings.Cut(rest, "/")
+	if i := strings.LastIndexByte(host, '@'); i >= 0 {
+		user, _, _ := strings.Cut(host[:i], ":")
+		host = host[i+1:]
+		if strings.HasSuffix(strings.ToLower(scheme), "ssh") {
+			host = user + "@" + host
+		}
+	}
+	if slash {
+		host += "/" + path
+	}
+	return scheme + "://" + host
+}
+
+func scriptFact(s shell.Script, dir string) string {
+	name := quoteFact(shortPath(s.Path, dir))
+	if s.Problem != "" {
+		return "script " + name + " is not shown: " + s.Problem
+	}
+	title := scriptTextTitle + " of " + name
+	if s.Truncated {
+		title += ", cut short"
+	}
+	return title + ":\n| " + strings.ReplaceAll(strings.TrimSuffix(s.Text, "\n"), "\n", "\n| ")
+}

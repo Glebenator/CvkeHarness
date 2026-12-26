@@ -491,6 +491,7 @@ scan:
 		a.sourceDynamic(operands[0], remote, depth)
 	case len(operands) > 0 && !fromStdin:
 		a.pathEffect(sp.SettingReadCommands, "shell script", operands[0], remote)
+		a.noteScript(operands[0])
 		a.opaqueCode("the shell runs a script file")
 	default:
 		var seen []string

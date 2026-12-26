@@ -332,6 +332,7 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 	if remote || baseName(argv[0], false) != "ssh" {
 		if pathLike(argv[0]) || (len(expanded) != 0 && expanded[0]) {
 			a.inspectArg(argv[0], remote)
+			a.noteScript(argv[0])
 		}
 	}
 	if baseName(argv[0], false) == "ps" && psShowsEnvironment(argv[1:]) {
@@ -683,6 +684,7 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 	case "source", ".":
 		if len(args) > 0 {
 			a.pathEffect(sp.SettingReadCommands, "sourced script", args[0], remote)
+			a.noteScript(args[0])
 		}
 		a.opaqueCode("a sourced script runs in the shell")
 	default:
@@ -692,6 +694,7 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		a.unknown("unclassified command or options for " + key)
 		if key == "sed" || key == "awk" || key == "perl" || key == "ruby" || key == "node" || strings.HasPrefix(key, "python") {
 			a.add(sp.SettingScriptExecution, key+" interpreter", "")
+			a.interpretedScript(key, args)
 			for _, marker := range []string{"os.remove", "os.unlink", "shutil.rmtree", "fs.unlink", "fs.rmSync", "unlink("} {
 				if strings.Contains(strings.Join(args, " "), marker) {
 					a.add(sp.SettingFileDelete, "script includes deletion primitive", "")

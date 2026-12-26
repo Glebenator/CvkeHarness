@@ -97,6 +97,9 @@ func (x *Execution) settle() error {
 	if err := x.findRoute(); err != nil {
 		return err
 	}
+	if x.route != RouteRead {
+		x.loadScripts()
+	}
 	if x.route != RouteSandbox && x.route != RouteReview {
 		return nil
 	}

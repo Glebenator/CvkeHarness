@@ -76,6 +76,7 @@ type Execution struct {
 	routeReason string
 	writeRoots  []string
 	deletes     []DeleteTarget
+	scripts     []Script
 }
 
 func (x *Execution) Assessment() Assessment {
@@ -178,8 +179,9 @@ func (engine *Engine) preflight(command string, access Access) (*Execution, erro
 		Paths                          []string
 		Access                         Access   `json:",omitempty"`
 		WriteRoots                     []string `json:",omitempty"`
+		Scripts                        []string `json:",omitempty"`
 	}{AnalyzerVersion, command, snapshot.Options.Dir, snapshot.Policy.Hash, x.mode, x.stages, a.Effects, pathBindings,
-		x.access, x.boundRoots()})
+		x.access, x.boundRoots(), x.boundScripts()})
 	if err != nil {
 		return x, err
 	}

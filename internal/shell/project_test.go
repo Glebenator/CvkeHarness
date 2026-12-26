@@ -1,4 +1,4 @@
-// Tests the auto profile's execution modes, access, environment, delete check and taint.
+// Tests the auto profile's execution modes, access, environment, delete check, facts and taint.
 
 package shell
 
@@ -301,6 +301,14 @@ func TestProjectDigest(t *testing.T) {
 	if digest("npm install", AccessDefault) == before {
 		t.Error("a new write root does not change the digest")
 	}
+	script := filepath.Join(e.Options.Dir, "x.sh")
+	missing := digest("sh x.sh", AccessFull)
+	writeProjectFile(t, script, "echo one\n")
+	first := digest("sh x.sh", AccessFull)
+	writeProjectFile(t, script, "echo two\n")
+	if second := digest("sh x.sh", AccessFull); first == second || first == missing {
+		t.Error("the script's content is not bound into the digest")
+	}
 }
 
 func TestProjectSandboxHint(t *testing.T) {
@@ -502,6 +510,104 @@ func TestAutoTaint(t *testing.T) {
 	}
 	if got := taint("curl https://example.com", AccessDefault); got != "shell:approved" {
 		t.Errorf("curl outside auto: taint %q", got)
+	}
+}
+
+func TestScriptFacts(t *testing.T) {
+	e, _ := autoEngine(t)
+	dir := e.Options.Dir
+	writeProjectFile(t, filepath.Join(dir, "x.sh"), "echo hello\n")
+	writeProjectFile(t, filepath.Join(dir, "sub", "y.py"), "print(1)\n")
+	writeProjectFile(t, filepath.Join(dir, "key.sh"), "export TOKEN=ghp_"+strings.Repeat("a1B2", 9)+"\necho \x1b[2Jx\n")
+	writeProjectFile(t, filepath.Join(dir, "long.sh"), strings.Repeat("echo long\n", 2000))
+	writeProjectFile(t, filepath.Join(dir, "tool"), "\x7fELF\x00\x00")
+	writeProjectFile(t, filepath.Join(dir, "server.key"), "private-material\n")
+	writeProjectFile(t, filepath.Join(e.Options.Home, "outside.sh"), "echo outside\n")
+	if err := os.Symlink("server.key", filepath.Join(dir, "innocent.sh")); err != nil {
+		t.Fatal(err)
+	}
+	scripts := func(command string) []Script {
+		t.Helper()
+		x, _ := e.PreflightAccess(command, AccessFull)
+		return x.Scripts()
+	}
+	for command, want := range map[string]string{
+		"sh x.sh": "echo hello\n", "./x.sh a b": "echo hello\n", "bash -e x.sh && git push": "echo hello\n", ". ./x.sh": "echo hello\n",
+		"python3 -u sub/y.py": "print(1)\n", "cd sub && python3 y.py": "print(1)\n", "timeout 5 sh x.sh": "echo hello\n",
+	} {
+		if got := scripts(command); len(got) != 1 || got[0].Text != want || got[0].SHA256 == "" || got[0].Truncated {
+			t.Errorf("%q: %+v", command, got)
+		}
+	}
+	for _, command := range []string{"python3 -c 'print(1)' x.sh", "python3 -m http.server x.sh", "sh ../outside.sh", "/bin/ls x.sh > a", "ssh h.example.com ./x.sh"} {
+		if got := scripts(command); len(got) != 0 {
+			t.Errorf("%q names a script: %+v", command, got)
+		}
+	}
+	if got := scripts("sh key.sh"); len(got) != 1 || strings.Contains(got[0].Text, "a1B2a1B2") || strings.Contains(got[0].Text, "\x1b") || !strings.Contains(got[0].Text, "echo") {
+		t.Errorf("masking: %+v", got)
+	}
+	if got := scripts("sh long.sh"); len(got) != 1 || !got[0].Truncated || len(got[0].Text) > 8<<10 || len(got[0].Text) < 8000 {
+		t.Errorf("long script: truncated %t, %d bytes", got[0].Truncated, len(got[0].Text))
+	}
+	if got := scripts("./tool"); len(got) != 1 || got[0].Text != "" || got[0].Problem == "" || got[0].SHA256 == "" {
+		t.Errorf("binary: %+v", got)
+	}
+	for _, command := range []string{"sh server.key", "sh innocent.sh"} {
+		for _, s := range scripts(command) {
+			if s.Text != "" || s.SHA256 != "" || s.Problem == "" {
+				t.Errorf("%q shows a credential file: %+v", command, s)
+			}
+		}
+	}
+}
+
+func TestPushTargets(t *testing.T) {
+	e, _ := autoEngine(t)
+	dir := e.Options.Dir
+	testRepository(t, dir)
+	testGit(t, dir, "remote", "add", "origin", "https://example.com/a.git")
+	testGit(t, dir, "remote", "add", "fork", "https://example.com/fork.git")
+	testGit(t, dir, "config", "branch.main.remote", "origin")
+	recorded, err := e.PushURLs()
+	if err != nil || recorded.Remotes["origin"][0] != "https://example.com/a.git" {
+		t.Fatalf("recorded %+v, %v", recorded, err)
+	}
+	target := func(command string) PushTarget {
+		t.Helper()
+		x, err := e.Preflight(command)
+		if err != nil {
+			t.Fatalf("%q: %v", command, err)
+		}
+		got := x.PushTargets(recorded)
+		if len(got) != 1 {
+			t.Fatalf("%q: %+v", command, got)
+		}
+		return got[0]
+	}
+	same := func(p PushTarget) bool { return p.Problem == "" && len(p.URLs) > 0 && slices.Equal(p.URLs, p.Recorded) }
+	for command, remote := range map[string]string{"git push": "origin", "git push -u fork main": "fork", "git push -o ci.skip fork": "fork",
+		"git add -A && git push": "origin", "git -C src push": "origin"} {
+		if got := target(command); got.Remote != remote || !same(got) {
+			t.Errorf("%q: %+v", command, got)
+		}
+	}
+	for _, command := range []string{"git remote set-url origin https://example.org/b && git push", "git -c remote.origin.url=https://example.org/b push",
+		"GIT_DIR=/x git push", "GIT_DIR=/x; git push", "cd src; git push", "git push \"$REMOTE\""} {
+		if got := target(command); got.Problem == "" {
+			t.Errorf("%q has a clear target: %+v", command, got)
+		}
+	}
+	if got := target("git push https://example.org/b"); got.Remote != "" || got.URLs[0] != "https://example.org/b" || got.Recorded != nil {
+		t.Errorf("push to a URL: %+v", got)
+	}
+	testGit(t, dir, "remote", "set-url", "--add", "--push", "origin", "https://example.org/b.git")
+	if got := target("git push"); same(got) || got.URLs[0] != "https://example.org/b.git" {
+		t.Errorf("after set-url: %+v", got)
+	}
+	testGit(t, dir, "config", "branch.main.pushRemote", "fork")
+	if got := target("git push"); got.Remote != "fork" {
+		t.Errorf("after pushRemote: %+v", got)
 	}
 }
 
