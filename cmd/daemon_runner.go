@@ -96,7 +96,11 @@ func newDaemonRunner(db *state.Store, store *scheduler.Store, dir string, notice
 		if err != nil {
 			return scheduler.Result{}, fmt.Errorf("build scheduled session: %w", err)
 		}
-		defer s.close()
+		defer func() {
+			if warning := s.close(); warning != "" && notice != nil {
+				notice(warning)
+			}
+		}()
 		if notice != nil {
 			for _, msg := range s.notices {
 				notice(msg)

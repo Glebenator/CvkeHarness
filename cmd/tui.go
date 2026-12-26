@@ -115,15 +115,23 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		building sync.WaitGroup
 		closing  bool
 		spare    = map[*session]bool{}
+		kept     []string
 	)
 	buildCtx, cancelBuilds := context.WithCancel(ctx)
+	finish := func(s *session) {
+		if warning := s.close(); warning != "" {
+			mu.Lock()
+			kept = append(kept, warning)
+			mu.Unlock()
+		}
+	}
 	dispose := func(s *session) {
 		mu.Lock()
 		owned := spare[s]
 		delete(spare, s)
 		mu.Unlock()
 		if owned {
-			s.close()
+			finish(s)
 		}
 	}
 	defer func() {
@@ -149,13 +157,18 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 		clear(spare)
 		mu.Unlock()
 		for _, x := range left {
-			x.close()
+			finish(x)
 		}
 		if s != nil {
-			s.close()
+			finish(s)
 		}
 		if db != nil {
 			_ = db.Close()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, warning := range kept {
+			_, _ = fmt.Fprintln(c.ErrOrStderr(), "! "+warning)
 		}
 	}()
 
@@ -331,7 +344,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 			mu.Lock()
 			if closing {
 				mu.Unlock()
-				next.close()
+				finish(next)
 				return tui.SessionReady{}, errTUIClosing
 			}
 			spare[next] = true

@@ -4,6 +4,7 @@ package tools
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -49,10 +50,14 @@ func (c *sessionCache) close() error {
 	}
 	dir := c.dir
 	c.dir = ""
-	if err := onlyCacheFiles(dir); err != nil {
-		return err
+	err := onlyCacheFiles(dir)
+	if err == nil {
+		err = os.RemoveAll(dir)
 	}
-	return os.RemoveAll(dir)
+	if err != nil {
+		return fmt.Errorf("the session cache folder %s was kept: %w", dir, err)
+	}
+	return nil
 }
 
 func onlyCacheFiles(dir string) error {
@@ -61,7 +66,7 @@ func onlyCacheFiles(dir string) error {
 			return err
 		}
 		if strings.EqualFold(d.Name(), ".git") || secrets.IsCredentialTarget(strings.TrimPrefix(path, dir)) {
-			return errors.New("the session cache holds a Git repository or a credential file, so it was kept: " + dir)
+			return errors.New("it holds a Git repository or a credential file")
 		}
 		return nil
 	})

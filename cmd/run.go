@@ -165,7 +165,11 @@ func runAgent(c *cobra.Command, args []string, o runOptions) error {
 	if err != nil {
 		return err
 	}
-	defer sess.close()
+	defer func() {
+		if warning := sess.close(); warning != "" {
+			r.notice(warning)
+		}
+	}()
 	r.status("%s", statusHeader(sess.sandbox, sess.mode, sess.policy, sess.model, sess.target.Host))
 	for _, n := range sess.notices {
 		r.notice(n)

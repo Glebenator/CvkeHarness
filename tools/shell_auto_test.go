@@ -302,8 +302,8 @@ func TestSessionCacheFolder(t *testing.T) {
 		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := reg.Close(); err == nil {
-			t.Errorf("%s: closing did not report the kept folder", name)
+		if err := reg.Close(); err == nil || !strings.Contains(err.Error(), dir) {
+			t.Errorf("%s: closing did not report the kept folder: %v", name, err)
 		}
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("%s moved into the cache was deleted: %v", name, err)

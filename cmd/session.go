@@ -64,16 +64,19 @@ type session struct {
 	targetVerified bool
 }
 
-func (s *session) close() {
-	finished := make(chan struct{})
+func (s *session) close() (warning string) {
+	finished := make(chan string, 1)
 	go func() {
-		defer close(finished)
+		kept := ""
+		defer func() { finished <- kept }()
 		s.turns.Wait()
 		if s.agent != nil {
 			_ = s.agent.Close()
 		}
 		if s.registry != nil {
-			_ = s.registry.Close()
+			if err := s.registry.Close(); err != nil {
+				kept = safeLine(err.Error())
+			}
 		}
 		if s.store != nil {
 			_ = s.store.Close()
@@ -82,9 +85,10 @@ func (s *session) close() {
 	timer := time.NewTimer(closeWait)
 	defer timer.Stop()
 	select {
-	case <-finished:
+	case warning = <-finished:
 	case <-timer.C:
 	}
+	return warning
 }
 
 func (s *session) collectAuditFailures() []string {
