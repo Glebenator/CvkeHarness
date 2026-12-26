@@ -51,6 +51,7 @@ var newSessionProvider = providerFactory
 type session struct {
 	agent          *agent.Agent
 	store          *state.Store
+	registry       *tools.Registry
 	auth           authority.Authority
 	target         approval.Target
 	sandbox        sandbox.Status
@@ -70,6 +71,9 @@ func (s *session) close() {
 		s.turns.Wait()
 		if s.agent != nil {
 			_ = s.agent.Close()
+		}
+		if s.registry != nil {
+			_ = s.registry.Close()
 		}
 		if s.store != nil {
 			_ = s.store.Close()
@@ -169,6 +173,7 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	if err != nil {
 		return nil, err
 	}
+	s.registry = reg
 	if o.pinnedTools != nil {
 		reg, err = selectRegistry(reg, o.pinnedTools)
 		if err != nil {

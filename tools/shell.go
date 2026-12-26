@@ -50,6 +50,7 @@ type ShellTool struct {
 	principal string
 	host      string
 	outputCap int
+	cache     sessionCache
 }
 
 var _ Tool = (*ShellTool)(nil)
@@ -92,7 +93,7 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 	}
 	cfg.Env.Passthrough = slices.Clone(cfg.Env.Passthrough)
 	cfg.Env.Scrub = slices.Clone(cfg.Env.Scrub)
-	return &ShellTool{
+	t := &ShellTool{
 		engine: shell.Engine{
 			Options: shell.Options{Dir: cfg.WorkDir, Home: cfg.Home, Protected: set},
 			Sandbox: cfg.Sandbox, AllowUnconfined: cfg.Mode == config.SandboxPreferred,
@@ -102,8 +103,16 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 		principal: cfg.Principal,
 		host:      cfg.Host,
 		outputCap: cfg.OutputBytes,
-	}, nil
+	}
+	if t.auto() {
+		t.engine.UserPath = proc.UserToolPath(os.Getenv("PATH"), cfg.WorkDir)
+	}
+	return t, nil
 }
+
+func (t *ShellTool) auto() bool { return t.authority.Policy().AutoReview() }
+
+func (t *ShellTool) Close() error { return t.cache.close() }
 
 func (*ShellTool) LocalReadOnly() bool { return false }
 
@@ -145,47 +154,83 @@ func preapproved(ctx context.Context, effect sp.Effect) bool {
 	return !ok || allows(effect)
 }
 
-func (t *ShellTool) preflight(command string) (*shell.Execution, error) {
+func (t *ShellTool) preflight(args json.RawMessage) (*shell.Execution, string, error) {
+	command, access, err := shellArgs(args, t.auto())
+	if err != nil {
+		return nil, "", err
+	}
 	engine := t.engine
 	engine.Policy = t.authority.Policy()
-	return engine.Preflight(command)
+	if engine.Policy.AutoReview() {
+		if engine.CacheDir, err = t.cache.open(); err != nil {
+			return nil, "", fmt.Errorf("session cache folder: %w", err)
+		}
+	}
+	x, err := engine.PreflightAccess(command, access)
+	return x, command, err
 }
 
-func (*ShellTool) Description() string {
-	return "Run a shell command under the operator's policy. Simple read-only commands and pipelines can run directly. Other commands may require human approval."
+func (t *ShellTool) Description() string {
+	const description = "Run a shell command under the operator's policy. Simple read-only commands and pipelines can run directly. Other commands may require human approval."
+	if t.auto() {
+		return description + ` Project commands run in a sandbox without outside network. Use access only after a sandboxed command failed because of the sandbox: "network" adds network access, "full" runs the command without the sandbox. Both are reviewed first.`
+	}
+	return description
 }
 
-func (*ShellTool) Schema() json.RawMessage {
+func (t *ShellTool) Schema() json.RawMessage {
+	if t.auto() {
+		return json.RawMessage(`{"type":"object","required":["command"],"additionalProperties":false,"properties":{"command":{"type":"string","minLength":1},"access":{"type":"string","enum":["network","full"]}}}`)
+	}
 	return json.RawMessage(`{"type":"object","required":["command"],"additionalProperties":false,"properties":{"command":{"type":"string","minLength":1}}}`)
 }
 
-func shellCommand(raw json.RawMessage) (string, error) {
-	const invalid = "shell arguments must be an object with exactly one non-empty command string"
+func shellArgs(raw json.RawMessage, auto bool) (string, shell.Access, error) {
+	invalid := errors.New("shell arguments must be an object with exactly one non-empty command string")
+	if auto {
+		invalid = errors.New(`shell arguments must be an object with one non-empty command string and, if needed, access set to "network" or "full"`)
+	}
 	if !utf8.Valid(raw) {
-		return "", errors.New(invalid)
+		return "", "", invalid
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	open, err := dec.Token()
 	if err != nil || open != json.Delim('{') {
-		return "", errors.New(invalid)
+		return "", "", invalid
 	}
-	key, err := dec.Token()
-	if err != nil || key != "command" {
-		return "", errors.New(invalid)
+	values := make(map[string]string)
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return "", "", invalid
+		}
+		name, _ := key.(string)
+		if _, repeated := values[name]; repeated || name != "command" && (name != "access" || !auto) {
+			return "", "", invalid
+		}
+		token, err := dec.Token()
+		value, ok := token.(string)
+		if err != nil || !ok {
+			return "", "", invalid
+		}
+		values[name] = value
 	}
-	value, err := dec.Token()
-	command, ok := value.(string)
-	if err != nil || !ok || strings.TrimSpace(command) == "" || strings.ContainsRune(command, utf8.RuneError) {
-		return "", errors.New(invalid)
-	}
-	close, err := dec.Token()
-	if err != nil || close != json.Delim('}') {
-		return "", errors.New(invalid)
+	if _, err := dec.Token(); err != nil {
+		return "", "", invalid
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return "", errors.New(invalid)
+		return "", "", invalid
 	}
-	return command, nil
+	command := values["command"]
+	if strings.TrimSpace(command) == "" || strings.ContainsRune(command, utf8.RuneError) {
+		return "", "", invalid
+	}
+	text, given := values["access"]
+	access := shell.Access(text)
+	if given && access != shell.AccessNetwork && access != shell.AccessFull {
+		return "", "", invalid
+	}
+	return command, access, nil
 }
 
 type ShellReview struct {
@@ -196,14 +241,16 @@ type ShellReview struct {
 	Scope           authority.GrantScope
 	Interpreter     string
 	Taint           string
+	Route           shell.Route
+	RouteReason     string
+	Facts           []string
 }
 
 func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
-	command, err := shellCommand(args)
-	if err != nil {
+	x, command, err := t.preflight(args)
+	if x == nil {
 		return ShellReview{}, err
 	}
-	x, err := t.preflight(command)
 	a := x.Assessment()
 	review := ShellReview{
 		Assessment: a, ExecutionDigest: x.Digest(), NeedsApproval: x.NeedsApproval(),
@@ -211,7 +258,11 @@ func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
 		Scope:       t.scope(args, a.Host, x.Digest()),
 		Taint:       x.OutputTaint(),
 	}
-	review.Card = t.card(command, review, x.Confined(), x.ResolvedPaths(), err)
+	review.Route, review.RouteReason = x.Route()
+	if err == nil {
+		review.Facts = t.facts(x)
+	}
+	review.Card = t.card(command, review, x, err)
 	return review, refusal(err)
 }
 
@@ -264,7 +315,8 @@ func (t *ShellTool) Review(_ context.Context, args json.RawMessage) (approval.Ef
 	return review.Card, err
 }
 
-func (t *ShellTool) card(command string, review ShellReview, confined bool, resolved map[string]string, err error) approval.EffectCard {
+func (t *ShellTool) card(command string, review ShellReview, x *shell.Execution, err error) approval.EffectCard {
+	confined, resolved := x.Confined(), x.ResolvedPaths()
 	a := review.Assessment
 	card := approval.EffectCard{
 		Action: t.Name(), Command: secrets.Mask(command), Effects: a.Effects,
@@ -293,6 +345,8 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, reso
 		card.Summary = "Confined shell read (policy requires approval)"
 	case confined:
 		card.Summary = "Confined shell read"
+	case x.SandboxNote() != "":
+		card.Summary = "Shell execution " + x.SandboxNote()
 	case readOnly && a.Host != "localhost":
 		card.Summary = "UNCONFINED read on " + card.Target.Host + via
 	case readOnly:
@@ -304,7 +358,7 @@ func (t *ShellTool) card(command string, review ShellReview, confined bool, reso
 	}
 	if readOnly {
 		card.Reversibility = approval.Reversible
-		if !confined {
+		if !confined && x.SandboxNote() == "" {
 			card.ReversibilityNote = "Read-only — runs unconfined"
 		}
 	}
@@ -423,11 +477,10 @@ func changeFromEffect(effect sp.Effect) (approval.ChangeKind, string) {
 }
 
 func (t *ShellTool) Run(ctx context.Context, args json.RawMessage) (Result, error) {
-	command, err := shellCommand(args)
-	if err != nil {
+	x, _, err := t.preflight(args)
+	if x == nil {
 		return Result{}, err
 	}
-	x, err := t.preflight(command)
 	if err != nil {
 		return Result{}, refusal(err)
 	}

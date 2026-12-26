@@ -4,7 +4,9 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"sync"
@@ -71,4 +73,14 @@ func (r *Registry) Tools() []Tool {
 		}
 	}
 	return out
+}
+
+func (r *Registry) Close() error {
+	var errs []error
+	for _, t := range r.Tools() {
+		if c, ok := t.(io.Closer); ok {
+			errs = append(errs, c.Close())
+		}
+	}
+	return errors.Join(errs...)
 }

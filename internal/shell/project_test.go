@@ -1,0 +1,472 @@
+// Tests the auto profile's execution modes, access, environment and taint.
+
+package shell
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/protected"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func setProjectSupport(t *testing.T, on bool) {
+	t.Helper()
+	saved := projectSupported
+	projectSupported = on
+	t.Cleanup(func() { projectSupported = saved })
+}
+
+func autoEngine(t *testing.T) (*Engine, *recordingSandbox) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("proc.Resolve cannot attest Windows executable ownership")
+	}
+	setProjectSupport(t, true)
+	root := realTempDir(t)
+	home, work, cache := filepath.Join(root, "home"), filepath.Join(root, "home", "work"), filepath.Join(root, "cache")
+	temp := filepath.Join(root, "tmp")
+	t.Setenv("TMPDIR", temp)
+	for _, dir := range []string{work, cache, temp} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sb := &recordingSandbox{available: true}
+	return &Engine{
+		Options: Options{Dir: work, Home: home, Protected: protected.New(home)},
+		Policy:  policyFor(t, sp.ProfileAuto), Sandbox: sb, CacheDir: cache,
+	}, sb
+}
+
+func writeProjectFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	r, err := proc.Resolve("git")
+	if err != nil || !r.SystemOwned {
+		t.Skipf("system-owned git unavailable: %v", err)
+	}
+	cmd := exec.Command(r.RealPath, append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.test"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ALLOW_PROTOCOL=file"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %s: %v", args, out, err)
+	}
+}
+
+func testRepository(t *testing.T, dir string) {
+	t.Helper()
+	testGit(t, dir, "init", "-q", "-b", "main")
+	writeProjectFile(t, filepath.Join(dir, ".gitignore"), "build/\n*.o\n")
+	writeProjectFile(t, filepath.Join(dir, "src", "main.go"), "package main\n")
+	writeProjectFile(t, filepath.Join(dir, "clean.txt"), "clean\n")
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-qm", "start")
+}
+
+func TestProjectModes(t *testing.T) {
+	const touch, build, install, remote = "touch a", "go build ./...", "npm install", "git push origin main"
+	for _, tc := range []struct {
+		name, command string
+		access        Access
+		unsupported   bool
+		unavailable   bool
+		route         Route
+		mode          executionMode
+		silent        bool
+	}{
+		{name: "read", command: "ls", route: RouteRead, mode: confined, silent: true},
+		{name: "read with access", command: "ls", access: AccessFull, route: RouteRead, mode: confined, silent: true},
+		{name: "several reads", command: "ls && pwd", route: RouteRead, mode: approvedShell, silent: true},
+		{name: "change", command: touch, route: RouteSandbox, mode: projectSandbox, silent: true},
+		{name: "build", command: build, route: RouteSandbox, mode: projectSandbox, silent: true},
+		{name: "build with network", command: build, access: AccessNetwork, route: RouteReview, mode: projectNetwork},
+		{name: "build with full access", command: build, access: AccessFull, route: RouteReview, mode: approvedShell},
+		{name: "install", command: install, route: RouteReview, mode: projectNetwork},
+		{name: "install with network", command: install, access: AccessNetwork, route: RouteReview, mode: projectNetwork},
+		{name: "install with full access", command: install, access: AccessFull, route: RouteReview, mode: approvedShell},
+		{name: "download", command: "curl https://example.com", route: RouteReview, mode: projectNetwork},
+		{name: "push", command: remote, route: RouteReview, mode: approvedShell},
+		{name: "push with network", command: remote, access: AccessNetwork, route: RouteReview, mode: approvedShell},
+		{name: "outside", command: "touch ../other", route: RouteReview, mode: approvedShell},
+		{name: "person", command: "crontab -r", route: RoutePerson, mode: approvedShell},
+		{name: "person with network", command: "crontab -r", access: AccessNetwork, route: RoutePerson, mode: approvedShell},
+		{name: "unsupported", command: build, unsupported: true, route: RouteReview, mode: approvedShell},
+		{name: "unsupported with network", command: build, access: AccessNetwork, unsupported: true, route: RouteReview, mode: approvedShell},
+		{name: "unsupported install", command: install, unsupported: true, route: RouteReview, mode: approvedShell},
+		{name: "unavailable", command: build, unavailable: true, route: RouteReview, mode: approvedShell},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, sb := autoEngine(t)
+			setProjectSupport(t, !tc.unsupported)
+			sb.available = !tc.unavailable
+			x, err := e.PreflightAccess(tc.command, tc.access)
+			if err != nil {
+				t.Fatal(err)
+			}
+			route, reason := x.Route()
+			if route != tc.route || x.mode != tc.mode || x.NeedsApproval() == tc.silent || reason == "" {
+				t.Errorf("route %s (%s), mode %q, needs approval %t; want %s, %q, %t", route, reason, x.mode, x.NeedsApproval(), tc.route, tc.mode, !tc.silent)
+			}
+			if tc.route == RouteReview && tc.command == build && (tc.unsupported || tc.unavailable) && reason != "no project sandbox on this system" {
+				t.Errorf("reason %q", reason)
+			}
+			x.RequireApproval()
+			if !x.NeedsApproval() {
+				t.Error("a required approval was dropped")
+			}
+		})
+	}
+}
+
+func TestProjectModesRefuse(t *testing.T) {
+	e, _ := autoEngine(t)
+	for _, command := range []string{"rm -rf ~", "rm -rf \"$PWD\"", "mkfs.ext4 disk.img", "cat ~/.cvkeharness/config.yaml", "cd ~; rm -rf *"} {
+		for _, access := range []Access{AccessDefault, AccessNetwork, AccessFull} {
+			x, err := e.PreflightAccess(command, access)
+			if route, reason := x.Route(); !errors.Is(err, ErrDenied) || route != RouteBlocked || reason == "" {
+				t.Errorf("%q with %q: %v, route %s (%s)", command, access, err, route, reason)
+			}
+			if _, err := x.Run(t.Context(), approveOnce(x.Digest())); !errors.Is(err, ErrDenied) {
+				t.Errorf("%q ran: %v", command, err)
+			}
+		}
+	}
+	if err := os.Symlink(e.Options.Home, filepath.Join(e.Options.Dir, "up")); err != nil {
+		t.Fatal(err)
+	}
+	if x, err := e.Preflight("rm -rf up/"); err == nil && !x.NeedsApproval() {
+		t.Error("a delete through a link to home runs silently")
+	}
+	if _, err := e.PreflightAccess("ls", "root"); err == nil {
+		t.Error("an unknown access value was accepted")
+	}
+	e.Policy = policyFor(t, sp.ProfileReasonable)
+	if _, err := e.PreflightAccess("touch a", AccessNetwork); err == nil {
+		t.Error("access was accepted outside auto")
+	}
+}
+
+func TestProjectWriteRoots(t *testing.T) {
+	e, sb := autoEngine(t)
+	home, dir := e.Options.Home, e.Options.Dir
+	store := filepath.Join(home, "go", "pkg")
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".cargo"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, filepath.Join(home, ".cargo", "registry")); err != nil {
+		t.Fatal(err)
+	}
+	run := func(access Access) sandbox.Spec {
+		t.Helper()
+		sb.specs = nil
+		x, err := e.PreflightAccess("touch a", access)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := x.Run(t.Context(), approveOnce(x.Digest()))
+		if err != nil || !out.Confined || strings.Contains(out.Text, "UNCONFINED") || len(sb.specs) != 1 {
+			t.Fatalf("%+v %v, %d specs", out, err, len(sb.specs))
+		}
+		return sb.specs[0]
+	}
+	if spec := run(AccessDefault); !slices.Equal(spec.WriteRoots, []string{dir, e.CacheDir}) || !spec.Local || !spec.LocalServer {
+		t.Errorf("project sandbox spec: %+v", spec)
+	}
+	if spec := run(AccessNetwork); !slices.Equal(spec.WriteRoots, []string{dir, e.CacheDir, store}) || spec.Local || spec.LocalServer {
+		t.Errorf("project network spec: %+v", spec)
+	}
+	for _, broad := range []string{home, filepath.Dir(home), filepath.Join(home, "Documents")} {
+		if err := os.MkdirAll(broad, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		e.Options.Dir = broad
+		for _, command := range []string{"touch a", "npm install"} {
+			for _, access := range []Access{AccessDefault, AccessNetwork, AccessFull} {
+				x, err := e.PreflightAccess(command, access)
+				if err != nil || x.mode != approvedShell || len(x.writeRoots) != 0 || !x.NeedsApproval() {
+					t.Errorf("%q in %s: mode %q, roots %v, %v", command, broad, x.mode, x.writeRoots, err)
+				}
+			}
+		}
+	}
+}
+
+func TestProjectEnvironment(t *testing.T) {
+	e, sb := autoEngine(t)
+	e.UserPath = []string{filepath.Join(e.Options.Home, "bin")}
+	t.Setenv("OPS_TOKEN_NAME", "passed-through")
+	e.Env.Passthrough = []string{"OPS_TOKEN_NAME"}
+	vars := func(command string, access Access) map[string]string {
+		t.Helper()
+		sb.specs = nil
+		x, err := e.PreflightAccess(command, access)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := x.Run(t.Context(), approveOnce(x.Digest()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := make(map[string]string)
+		if len(sb.specs) == 1 {
+			for _, kv := range sb.specs[0].Env {
+				k, v, _ := strings.Cut(kv, "=")
+				env[k] = v
+			}
+			return env
+		}
+		for _, line := range strings.Split(out.Text, "\n") {
+			k, v, _ := strings.Cut(line, "=")
+			env[k] = v
+		}
+		return env
+	}
+	path := strings.Join(append(proc.TrustedPath(), e.UserPath...), ":")
+	env := vars("touch a", AccessDefault)
+	for name, want := range map[string]string{
+		"PATH": path, "GOCACHE": filepath.Join(e.CacheDir, "go-build"), "XDG_CACHE_HOME": filepath.Join(e.CacheDir, "xdg"),
+		"npm_config_cache": filepath.Join(e.CacheDir, "npm"), "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_OPTIONAL_LOCKS": "0", "OPS_TOKEN_NAME": "",
+	} {
+		if env[name] != want {
+			t.Errorf("project sandbox %s = %q, want %q", name, env[name], want)
+		}
+	}
+	full := vars("env > a; cat a", AccessFull)
+	if full["PATH"] != path || full["OPS_TOKEN_NAME"] != "passed-through" || full["GOCACHE"] != "" || full["GIT_CONFIG_GLOBAL"] != "" {
+		t.Errorf("unconfined environment: %v", full)
+	}
+	e.Policy = policyFor(t, sp.ProfileReasonable)
+	if other := vars("env > a; cat a", AccessDefault); other["PATH"] != strings.Join(proc.TrustedPath(), ":") || other["GOCACHE"] != "" {
+		t.Errorf("environment outside auto: %v", other)
+	}
+}
+
+func TestProjectDigest(t *testing.T) {
+	e, _ := autoEngine(t)
+	digest := func(command string, access Access) [32]byte {
+		t.Helper()
+		x, err := e.PreflightAccess(command, access)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x.Digest()
+	}
+	seen := map[[32]byte]Access{}
+	for _, access := range []Access{AccessDefault, AccessNetwork, AccessFull} {
+		d := digest("touch a", access)
+		if other, ok := seen[d]; ok {
+			t.Errorf("access %q and %q share a digest", access, other)
+		}
+		seen[d] = access
+	}
+	before := digest("npm install", AccessDefault)
+	e.CacheDir = realTempDir(t)
+	if digest("npm install", AccessDefault) != before {
+		t.Error("a new session's cache folder changes the digest")
+	}
+	if err := os.MkdirAll(filepath.Join(e.Options.Home, "go", "pkg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if digest("npm install", AccessDefault) == before {
+		t.Error("a new write root does not change the digest")
+	}
+}
+
+func TestProjectSandboxHint(t *testing.T) {
+	e, _ := autoEngine(t)
+	const denied = "echo 'x: Operation not permitted' >&2; touch a; exit 1"
+	for _, tc := range []struct {
+		command string
+		access  Access
+		want    string
+	}{
+		{denied, AccessDefault, `access "network" or "full"`},
+		{denied, AccessNetwork, `access "full"`},
+		{denied, AccessFull, ""},
+		{"touch a; echo 'dial tcp: lookup example.com: no such host'; exit 1", AccessDefault, `access "network" or "full"`},
+		{"touch a; echo 'operation not permitted'", AccessDefault, ""},
+		{"touch a; echo 'FAIL: want 1, got 2'; exit 1", AccessDefault, ""},
+	} {
+		x, err := e.PreflightAccess(tc.command, tc.access)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := x.Run(t.Context(), approveOnce(x.Digest()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(out.Text, "project sandbox may have stopped"); got != (tc.want != "") || !strings.Contains(out.Text, tc.want) {
+			t.Errorf("%q with %q: %s", tc.command, tc.access, out.Text)
+		}
+	}
+	e.Policy = policyFor(t, sp.ProfileReasonable)
+	x, err := e.Preflight(denied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := x.Run(t.Context(), approveOnce(x.Digest())); err != nil || strings.Contains(out.Text, "project sandbox") {
+		t.Errorf("hint outside auto: %+v %v", out, err)
+	}
+}
+
+func TestAutoTaint(t *testing.T) {
+	e, _ := autoEngine(t)
+	dir := e.Options.Dir
+	writeProjectFile(t, filepath.Join(dir, "test.log"), "x\n")
+	outside := filepath.Join(e.Options.Home, "app.log")
+	writeProjectFile(t, outside, "x\n")
+	if err := os.Symlink(outside, filepath.Join(dir, "linked.log")); err != nil {
+		t.Fatal(err)
+	}
+	taint := func(command string, access Access) string {
+		t.Helper()
+		x, err := e.PreflightAccess(command, access)
+		if err != nil {
+			t.Fatalf("%q: %v", command, err)
+		}
+		return x.OutputTaint()
+	}
+	for _, tc := range []struct {
+		command string
+		access  Access
+		want    string
+	}{
+		{"go test ./...", AccessDefault, ""}, {"git commit -m x", AccessDefault, ""}, {"cat ./test.log", AccessDefault, ""},
+		{"cat test.log > copy.txt", AccessDefault, ""}, {"npm install", AccessDefault, ""}, {"python3 fetch.py", AccessFull, ""},
+		{"curl https://example.com", AccessDefault, "shell:network"}, {"wget https://example.com", AccessDefault, "shell:network"},
+		{"nc example.com 80", AccessDefault, "shell:network"}, {"gh issue view 1", AccessDefault, "shell:network"},
+		{"ssh h.example.com uptime", AccessDefault, "shell:network"}, {"go vet ./... && /usr/bin/curl https://example.com", AccessDefault, "shell:network"},
+		{"python3 fetch.py", AccessNetwork, "shell:network"},
+		{"cat linked.log", AccessDefault, "shell:log:"}, {"cat ../app.log", AccessDefault, "shell:log:"},
+	} {
+		if got := taint(tc.command, tc.access); (tc.want == "") != (got == "") || !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%q with %q: taint %q, want %q", tc.command, tc.access, got, tc.want)
+		}
+	}
+	for _, command := range []string{"cat /var/log/x", "cat /var/log/x > copy.txt"} {
+		if got := taint(command, AccessDefault); !strings.HasPrefix(got, "shell:log:") {
+			t.Errorf("%q: taint %q", command, got)
+		}
+	}
+	e.Policy = policyFor(t, sp.ProfileReasonable)
+	if got := taint("cat ./test.log", AccessDefault); !strings.HasPrefix(got, "shell:log:") {
+		t.Errorf("a project log outside auto: taint %q", got)
+	}
+	if got := taint("curl https://example.com", AccessDefault); got != "shell:approved" {
+		t.Errorf("curl outside auto: taint %q", got)
+	}
+}
+
+func realAutoEngine(t *testing.T) *Engine {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("the project sandbox exists only on macOS")
+	}
+	if st := sandbox.Default().Status(); !st.Available {
+		t.Fatalf("platform sandbox unavailable: %s", st.Reason)
+	}
+	e, _ := autoEngine(t)
+	e.Sandbox = nil
+	return e
+}
+
+func runSilently(t *testing.T, e *Engine, command string) Output {
+	t.Helper()
+	x, err := e.Preflight(command)
+	if err != nil || x.NeedsApproval() || x.mode != projectSandbox {
+		route, reason := x.Route()
+		t.Fatalf("%q: route %s (%s), mode %q, %v", command, route, reason, x.mode, err)
+	}
+	out, err := x.Run(t.Context(), func(context.Context, [32]byte) (bool, error) {
+		t.Error("a sandboxed command asked for approval")
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("%q: %v", command, err)
+	}
+	return out
+}
+
+func TestProjectRunsGoTest(t *testing.T) {
+	e := realAutoEngine(t)
+	if _, err := proc.Resolve("go"); err != nil {
+		t.Skip(err)
+	}
+	dir := e.Options.Dir
+	writeProjectFile(t, filepath.Join(dir, "go.mod"), "module example.test/app\n\ngo 1.26\n")
+	writeProjectFile(t, filepath.Join(dir, "app_test.go"), `package app
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestServer(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	defer s.Close()
+	res, err := http.Get(s.URL)
+	if err != nil || res.StatusCode != 204 {
+		t.Fatal(res, err)
+	}
+}
+`)
+	if out := runSilently(t, e, "go test ./..."); out.ExitCode != 0 || !strings.Contains(out.Text, "ok") {
+		t.Fatalf("%+v", out)
+	}
+	if entries, err := os.ReadDir(filepath.Join(e.CacheDir, "go-build")); err != nil || len(entries) == 0 {
+		t.Fatalf("the session cache is empty: %v", err)
+	}
+}
+
+func TestProjectGitReads(t *testing.T) {
+	e := realAutoEngine(t)
+	dir := e.Options.Dir
+	testRepository(t, dir)
+	writeProjectFile(t, filepath.Join(dir, "clean.txt"), "edited\n")
+	if out := runSilently(t, e, "git status"); out.ExitCode != 0 || !strings.Contains(out.Text, "clean.txt") {
+		t.Errorf("git status: %+v", out)
+	}
+	if out := runSilently(t, e, "git diff"); out.ExitCode != 0 || !strings.Contains(out.Text, "+edited") {
+		t.Errorf("git diff: %+v", out)
+	}
+	writeProjectFile(t, filepath.Join(dir, "build", "out.txt"), "built\n")
+	if out := runSilently(t, e, "rm -rf build"); out.ExitCode != 0 {
+		t.Errorf("rm: %+v", out)
+	}
+	writeProjectFile(t, filepath.Join(dir, "deny.sh"), "touch ../outside\n")
+	if out := runSilently(t, e, "sh deny.sh"); !strings.Contains(out.Text, "may have stopped") {
+		t.Errorf("a denied write gives no hint: %+v", out)
+	}
+}

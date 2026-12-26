@@ -26,7 +26,7 @@ func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Out
 		codes[i] = st.ExitCode
 	}
 	var header strings.Builder
-	if !x.Confined() {
+	if !x.sandboxed() {
 		header.WriteString("UNCONFINED\n")
 	}
 	fmt.Fprintf(&header, "Exit status %d", exit)
@@ -81,6 +81,9 @@ func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Out
 			notes = append(notes, fmt.Sprintf("[stage %d: process group cleanup: %s]", i+1, secrets.Mask(st.Cleanup.Error())))
 		}
 	}
+	if hint := x.sandboxHint(r); hint != "" {
+		notes = append(notes, hint)
+	}
 	text := header.String() + body.String()
 	if len(notes) > 0 {
 		if text != "" && !strings.HasSuffix(text, "\n") {
@@ -93,7 +96,7 @@ func (x *Execution) output(r *proc.Result, limit int, timeout time.Duration) Out
 		text, truncated = clipRunes(text, limit), true
 	}
 	return Output{
-		Text: text, Truncated: truncated, Taint: x.outputTaint(), Confined: x.Confined(),
+		Text: text, Truncated: truncated, Taint: x.outputTaint(), Confined: x.sandboxed(),
 		ExitCode: exit, StageExitCodes: codes,
 	}
 }

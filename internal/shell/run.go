@@ -29,6 +29,8 @@ type Engine struct {
 	AllowUnconfined bool
 	Env             proc.EnvOptions
 	ReadRoots       []string
+	CacheDir        string
+	UserPath        []string
 	Resolve         func(name string) (proc.Resolved, error)
 }
 
@@ -69,6 +71,10 @@ type Execution struct {
 	digest      [32]byte
 	ran         atomic.Bool
 	forced      atomic.Bool
+	access      Access
+	route       Route
+	routeReason string
+	writeRoots  []string
 }
 
 func (x *Execution) Assessment() Assessment {
@@ -92,6 +98,9 @@ func (x *Execution) Digest() [32]byte { return x.digest }
 func (x *Execution) Interpreter() string { return x.interpreter }
 
 func (x *Execution) NeedsApproval() bool {
+	if x.auto() {
+		return x.forced.Load() || !x.runsSilently()
+	}
 	return x.forced.Load() || !x.Confined() || x.assessment.Decision != sp.DecisionAllow
 }
 
@@ -106,13 +115,30 @@ func cloneStages(stages []Stage) []Stage {
 }
 
 func (engine *Engine) Preflight(command string) (*Execution, error) {
+	return engine.PreflightAccess(command, AccessDefault)
+}
+
+func (engine *Engine) PreflightAccess(command string, access Access) (*Execution, error) {
+	x, err := engine.preflight(command, access)
+	x.markDenied(err)
+	return x, err
+}
+
+func (engine *Engine) preflight(command string, access Access) (*Execution, error) {
 	snapshot := *engine
 	snapshot.Options = snapshot.Options.cleaned()
 	x := &Execution{
 		engine:     &snapshot,
 		assessment: AssessShellCommand(command, snapshot.Policy, snapshot.Options),
+		access:     access,
 	}
 	a := &x.assessment
+	if err := x.checkAccess(); err != nil {
+		return x, err
+	}
+	if err := x.findRoute(); err != nil {
+		return x, err
+	}
 	if len(a.sudo) == 0 && (a.localPrivilege || slices.ContainsFunc(a.executables, x.isLauncher)) {
 		return x, fmt.Errorf("%w: run sudo as the first word of the command (sudo -n <command>); wrappers around sudo are not supported", ErrDenied)
 	}
@@ -124,6 +150,9 @@ func (engine *Engine) Preflight(command string) (*Execution, error) {
 	}
 
 	pathBindings := x.checkPaths()
+	if err := x.findRoute(); err != nil {
+		return x, err
+	}
 	if a.Decision == sp.DecisionDeny {
 		return x, ErrDenied
 	}
@@ -134,6 +163,9 @@ func (engine *Engine) Preflight(command string) (*Execution, error) {
 	if err == nil && x.mode == "" {
 		err = x.approved(command)
 	}
+	if err == nil {
+		err = x.settle()
+	}
 	if err != nil {
 		return x, err
 	}
@@ -143,7 +175,10 @@ func (engine *Engine) Preflight(command string) (*Execution, error) {
 		Stages                         []Stage
 		Effects                        []sp.Effect
 		Paths                          []string
-	}{AnalyzerVersion, command, snapshot.Options.Dir, snapshot.Policy.Hash, x.mode, x.stages, a.Effects, pathBindings})
+		Access                         Access   `json:",omitempty"`
+		WriteRoots                     []string `json:",omitempty"`
+	}{AnalyzerVersion, command, snapshot.Options.Dir, snapshot.Policy.Hash, x.mode, x.stages, a.Effects, pathBindings,
+		x.access, x.boundRoots()})
 	if err != nil {
 		return x, err
 	}
@@ -291,7 +326,7 @@ func (x *Execution) Run(ctx context.Context, approve Approver) (Output, error) {
 		return Output{}, ErrAlreadyRun
 	}
 	tier := proc.TierB
-	if x.Confined() {
+	if x.sandboxed() {
 		tier = proc.TierA
 	}
 	envTier := tier
@@ -306,6 +341,9 @@ func (x *Execution) Run(ctx context.Context, approve Approver) (Output, error) {
 		envOptions.Passthrough = slices.DeleteFunc(slices.Clone(envOptions.Passthrough), func(name string) bool {
 			return name != "SSH_AUTH_SOCK"
 		})
+	}
+	if x.auto() {
+		envOptions = x.autoEnv(envOptions)
 	}
 	env, err := proc.Env(envTier, envOptions)
 	if err != nil {
@@ -340,12 +378,11 @@ func (x *Execution) Run(ctx context.Context, approve Approver) (Output, error) {
 		if (x.mode == confined || x.mode == unconfined) && filepath.Base(stage.Argv[0]) == "git" {
 			vars = gitEnv(vars)
 		}
-		if x.Confined() {
-			p, err := x.runner().Prepare(ctx, sandbox.Spec{
-				Tier: sandbox.TierA, Argv: slices.Clone(stage.Argv), Dir: x.engine.Options.Dir,
-				Env: vars, ReadRoots: append([]string{x.engine.Options.Dir}, x.engine.ReadRoots...),
-				Local: true,
-			})
+		if x.inProjectSandbox() {
+			vars = x.projectEnv(vars)
+		}
+		if x.sandboxed() {
+			p, err := x.runner().Prepare(ctx, x.sandboxSpec(stage.Argv, vars))
 			if err != nil {
 				return Output{}, err
 			}

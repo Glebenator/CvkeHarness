@@ -1,0 +1,215 @@
+// Tests the shell tool under the auto profile: access, routes, reviewer facts and the session cache.
+
+package tools
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/internal/shell"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
+)
+
+func newAutoShell(t *testing.T, prepare func(dir string)) shellFixture {
+	t.Helper()
+	requireSystem(t, "git")
+	s := sp.DefaultSelection()
+	if err := s.ApplyProfile(sp.ProfileAuto); err != nil {
+		t.Fatal(err)
+	}
+	p, err := sp.Resolve(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, temp := filepath.Join(root, "home", "project"), filepath.Join(root, "tmp")
+	for _, folder := range []string{dir, temp} {
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TMPDIR", temp)
+	if prepare != nil {
+		prepare(dir)
+	}
+	cfg := ShellConfig{
+		Mode: config.SandboxRequired, Sandbox: shellTestRunner{true}, Home: filepath.Dir(dir), WorkDir: dir,
+		Authority: testAuthority(t, p), Principal: "operator",
+	}
+	tool, err := NewShellTool(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tool.Close() })
+	return shellFixture{tool: tool, auth: cfg.Authority, dir: dir, cfg: cfg}
+}
+
+func shellCall(t *testing.T, command, access string) json.RawMessage {
+	t.Helper()
+	args := map[string]string{"command": command}
+	if access != "" {
+		args["access"] = access
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestShellAccessArgument(t *testing.T) {
+	plain := makeShellTool(t, config.SandboxRequired, true)
+	if strings.Contains(string(plain.Schema()), "access") || strings.Contains(plain.Description(), "access") {
+		t.Error("access is offered outside auto")
+	}
+	for _, access := range []string{"network", "full"} {
+		if _, err := plain.Preflight(shellCall(t, "touch a", access)); err == nil || errors.Is(err, ErrNotApprovable) {
+			t.Errorf("access %q outside auto: %v", access, err)
+		}
+	}
+	if review, err := plain.Preflight(shellCall(t, "touch a", "")); err != nil || review.Route != "" || review.Facts != nil {
+		t.Errorf("review outside auto has auto fields: %+v %v", review, err)
+	}
+
+	f := newAutoShell(t, nil)
+	if !strings.Contains(string(f.tool.Schema()), `"access":{"type":"string","enum":["network","full"]}`) || !strings.Contains(f.tool.Description(), "only after a sandboxed command failed") {
+		t.Errorf("schema %s, description %s", f.tool.Schema(), f.tool.Description())
+	}
+	digests := make(map[[32]byte]bool)
+	for _, access := range []string{"", "network", "full"} {
+		review, err := f.tool.Preflight(shellCall(t, "touch a", access))
+		if err != nil || digests[review.ExecutionDigest] {
+			t.Errorf("access %q: same digest or error %v", access, err)
+		}
+		digests[review.ExecutionDigest] = true
+	}
+	if _, err := f.tool.Preflight(json.RawMessage(`{"access":"full","command":"touch a"}`)); err != nil {
+		t.Errorf("access before command: %v", err)
+	}
+	for _, raw := range []string{`{"command":"ls","access":"root"}`, `{"command":"ls","access":""}`, `{"command":"ls","access":null}`, `{"command":"ls","access":["full"]}`,
+		`{"access":"full"}`, `{"command":"ls","access":"full","access":"network"}`, `{"command":"ls","command":"rm x"}`, `{"command":"ls","mode":"full"}`,
+		`{"command":"ls","access":"full"}{}`, `{"command":"ls",`} {
+		if _, err := f.tool.Preflight(json.RawMessage(raw)); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+}
+
+func TestShellReviewRoutes(t *testing.T) {
+	f := newAutoShell(t, nil)
+	sandboxed := shell.RouteSandbox
+	if !sandbox.ProjectSupported {
+		sandboxed = shell.RouteReview
+	}
+	for _, tc := range []struct {
+		command string
+		route   shell.Route
+		refused bool
+	}{
+		{"ls", shell.RouteRead, false}, {"touch a", sandboxed, false}, {"git commit -m x", shell.RouteReview, false},
+		{"crontab -r", shell.RoutePerson, false}, {"rm -rf ~", shell.RouteBlocked, true},
+	} {
+		review, err := f.tool.Preflight(shellCall(t, tc.command, ""))
+		if review.Route != tc.route || review.RouteReason == "" || errors.Is(err, ErrNotApprovable) != tc.refused {
+			t.Errorf("%q: route %s (%s), %v", tc.command, review.Route, review.RouteReason, err)
+		}
+		if (len(review.Facts) > 0) != (tc.route == shell.RouteReview) {
+			t.Errorf("%q: facts %q", tc.command, review.Facts)
+		}
+		if tc.command == "touch a" && sandbox.ProjectSupported && (review.NeedsApproval || review.Card.Summary != "Shell execution in the project sandbox") {
+			t.Errorf("sandboxed card: %+v", review.Card)
+		}
+	}
+	if sandbox.ProjectSupported {
+		res, err := f.tool.Run(t.Context(), shellCall(t, "echo hi > a.txt", ""))
+		if err != nil || res.Failed || strings.Contains(res.Output, "UNCONFINED") || res.Taint != "" {
+			t.Errorf("sandboxed run: %+v %v", res, err)
+		}
+	}
+	commit := shellCall(t, "echo reviewed", "full")
+	if _, err := f.tool.Run(t.Context(), shellCall(t, "touch b", "full")); !errors.Is(err, shell.ErrApprovalRequired) {
+		t.Errorf("a reviewed command ran without a grant: %v", err)
+	}
+	if review, err := f.tool.Preflight(commit); err != nil || review.NeedsApproval {
+		t.Errorf("access raised a read: %+v %v", review, err)
+	}
+	args := shellCall(t, "touch b", "full")
+	scope, err := f.tool.GrantScope(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.auth.MintGrant(t.Context(), scope, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.tool.Run(t.Context(), args); err != nil || !strings.HasPrefix(res.Output, "UNCONFINED") {
+		t.Errorf("approved run: %+v %v", res, err)
+	}
+}
+
+func TestSessionCacheFolder(t *testing.T) {
+	folders := func() []string {
+		t.Helper()
+		found, err := filepath.Glob(filepath.Join(os.Getenv("TMPDIR"), "cvkeharness-cache-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	open := func() (*Registry, *ShellTool, string) {
+		t.Helper()
+		f := newAutoShell(t, nil)
+		reg := NewRegistry()
+		if err := reg.Register(f.tool); err != nil || len(folders()) != 0 {
+			t.Fatalf("cache made before use: %v, %v", folders(), err)
+		}
+		for range 2 {
+			if _, err := f.tool.Preflight(shellCall(t, "touch a", "")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := folders()
+		if len(got) != 1 {
+			t.Fatalf("cache folders %v", got)
+		}
+		if info, err := os.Stat(got[0]); err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("cache folder %v, %v", info, err)
+		}
+		return reg, f.tool, got[0]
+	}
+	reg, tool, dir := open()
+	if err := os.WriteFile(filepath.Join(dir, "entry-a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Close(); err != nil || len(folders()) != 0 {
+		t.Errorf("after close: %v, %v", folders(), err)
+	}
+	if _, err := tool.Preflight(shellCall(t, "touch a", "")); err == nil || len(folders()) != 0 {
+		t.Errorf("a closed tool made a new cache: %v", err)
+	}
+	for _, name := range []string{".git/HEAD", "moved/.env"} {
+		reg, _, dir := open()
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Close(); err == nil {
+			t.Errorf("%s: closing did not report the kept folder", name)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s moved into the cache was deleted: %v", name, err)
+		}
+	}
+}

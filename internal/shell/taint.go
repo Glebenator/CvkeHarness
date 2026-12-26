@@ -19,6 +19,8 @@ const (
 	TaintTemp      = "temp"
 	TaintShared    = "shared"
 	TaintUntrusted = "untrusted"
+
+	networkTaint = "shell:network"
 )
 
 var (
@@ -35,6 +37,7 @@ type PathTainter struct {
 	logs, untrusted []string
 	temp            string
 	privateTemp     string
+	project         string
 	checked         map[string]string
 	lstat           func(string) (os.FileInfo, error)
 }
@@ -85,7 +88,8 @@ func (t *PathTainter) Kind(real string, original ...string) string {
 		}
 	}
 	base := strings.ToLower(filepath.Base(clean))
-	if strings.HasSuffix(base, ".log") || strings.Contains(base, ".log.") {
+	inProject := t.project != "" && under(key, t.project)
+	if !inProject && (strings.HasSuffix(base, ".log") || strings.Contains(base, ".log.")) {
 		return TaintLog
 	}
 	for _, root := range tempRoots {
@@ -135,8 +139,20 @@ func (t *PathTainter) writableTree(path string) string {
 
 func (x *Execution) OutputTaint() string { return x.outputTaint() }
 
+var networkCommands = []string{"curl", "wget", "nc", "ncat", "telnet", "gh", "glab", "ssh", "scp", "sftp"}
+
+func (x *Execution) readsNetwork() bool {
+	return x.access == AccessNetwork || slices.ContainsFunc(x.assessment.executables, func(executable string) bool {
+		return slices.Contains(networkCommands, commandKey(filepath.Base(executable)))
+	})
+}
+
 func (x *Execution) outputTaint() string {
-	if x.mode == remoteRead || slices.ContainsFunc(x.assessment.executables, func(executable string) bool {
+	if x.auto() {
+		if x.readsNetwork() {
+			return networkTaint
+		}
+	} else if x.mode == remoteRead || slices.ContainsFunc(x.assessment.executables, func(executable string) bool {
 		return filepath.Base(executable) == "ssh"
 	}) {
 		return "shell:ssh:" + secrets.Mask(x.assessment.Host)
@@ -148,6 +164,9 @@ func (x *Execution) outputTaint() string {
 			goos = runtime.GOOS
 		}
 		taint := NewPathTainter(goos, home, x.engine.Policy.UntrustedRoots())
+		if x.auto() {
+			taint.project = resolvedKey(x.engine.Options.Dir)
+		}
 		for _, operand := range x.assessment.paths {
 			if x.assessment.writeOnly(operand) {
 				continue
@@ -160,7 +179,7 @@ func (x *Execution) outputTaint() string {
 		}
 	}
 
-	if x.mode == approvedShell || x.mode == approvedSudo {
+	if !x.auto() && (x.mode == approvedShell || x.mode == approvedSudo) {
 		for _, effect := range x.assessment.Effects {
 			switch effect.Setting {
 			case sp.SettingUnknownCommands:
