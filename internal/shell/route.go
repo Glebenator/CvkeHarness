@@ -37,6 +37,9 @@ type routeFacts struct {
 	globalPackage bool
 	formatsDisk   bool
 	unclear       string
+
+	deletes   []deletion
+	recursive bool
 }
 
 func (f *routeFacts) guess(e sp.Effect) {
@@ -265,6 +268,11 @@ func (a *analyzer) routeFacts(key string, args []string) {
 	case "git":
 		f.runsHelper = true
 		f.gitChange = f.gitChange || gitChanges(args)
+	case "rm":
+		f.recursive = f.recursive || shortFlag(args, 'r') || shortFlag(args, 'R') ||
+			slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--r") })
+	case "find":
+		f.recursive = f.recursive || slices.Contains(args, "-delete")
 	case "rg":
 		f.runsHelper = f.runsHelper || slices.ContainsFunc(args, func(s string) bool {
 			return strings.HasPrefix(s, "--pre") || strings.HasPrefix(s, "--hostname-bin")

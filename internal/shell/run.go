@@ -75,6 +75,7 @@ type Execution struct {
 	route       Route
 	routeReason string
 	writeRoots  []string
+	deletes     []DeleteTarget
 }
 
 func (x *Execution) Assessment() Assessment {
@@ -288,9 +289,11 @@ func (x *Execution) isLauncher(arg string) bool {
 	return proc.IsPrivilegeLauncher(arg)
 }
 
-func (x *Execution) runner() sandbox.Runner {
-	if x.engine.Sandbox != nil {
-		return x.engine.Sandbox
+func (x *Execution) runner() sandbox.Runner { return x.engine.runner() }
+
+func (engine *Engine) runner() sandbox.Runner {
+	if engine.Sandbox != nil {
+		return engine.Sandbox
 	}
 	return sandbox.Default()
 }

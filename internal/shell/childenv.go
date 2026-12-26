@@ -52,12 +52,13 @@ func gitArgv(argv []string) []string {
 	return append(out, slices.Clone(argv[2:])...)
 }
 
-func gitEnv(vars []string) []string {
+func gitEnv(vars []string, settings ...[2]string) []string {
+	settings = slices.Concat(gitOverrides, settings)
 	vars = append(vars, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_ATTR_NOSYSTEM=1", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=",
-		"GIT_CONFIG_COUNT="+strconv.Itoa(len(gitOverrides)))
-	for i, pair := range gitOverrides {
+		"GIT_CONFIG_COUNT="+strconv.Itoa(len(settings)))
+	for i, pair := range settings {
 		n := strconv.Itoa(i)
 		vars = append(vars, "GIT_CONFIG_KEY_"+n+"="+pair[0], "GIT_CONFIG_VALUE_"+n+"="+pair[1])
 	}

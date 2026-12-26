@@ -100,6 +100,7 @@ func (x *Execution) settle() error {
 	if x.route != RouteSandbox && x.route != RouteReview {
 		return nil
 	}
+	unsafe := x.checkDeletes()
 	supported := projectSupported && x.runner().Status().Available
 	allowed := x.projectRootAllowed(x.engine.Options.Dir)
 	switch {
@@ -118,6 +119,9 @@ func (x *Execution) settle() error {
 		x.review("it asks for network access")
 	default:
 		x.mode = projectSandbox
+		if unsafe != "" {
+			x.review(unsafe)
+		}
 	}
 	if x.inProjectSandbox() {
 		x.writeRoots = x.projectWriteRoots()

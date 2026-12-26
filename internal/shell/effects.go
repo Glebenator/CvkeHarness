@@ -115,6 +115,7 @@ func CriticalMutationEffect(e sp.Effect) bool {
 
 const startupWriteEffect = "write to a shell, session or tool startup file"
 const startupResolutionEffect = "write resolves to a shell, session or tool startup file"
+const moveSourceEffect = "move removes source path"
 const criticalResolutionEffect = "mutation resolves to a critical path"
 
 func criticalMutation(name, home string, local bool) bool {
@@ -206,6 +207,9 @@ func (a *analyzer) pathEffect(setting, detail, value string, remote bool) {
 	}
 	target := cleanTarget(a.opts.Dir, shown(value), remote)
 	a.add(setting, detail, a.displayTarget(shown(value), remote))
+	if setting == sp.SettingFileDelete && detail != moveSourceEffect && !remote && !a.guessing {
+		a.noteDelete(value)
+	}
 	if folder, ok := a.globbed[value]; ok && setting == sp.SettingFileDelete {
 		a.possible(setting, detail, cleanTarget(a.opts.Dir, folder, remote))
 	}
@@ -521,7 +525,7 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		}
 		for i, value := range targets {
 			if key == "mv" && i < len(targets)-1 {
-				a.pathEffect(sp.SettingFileDelete, "move removes source path", value, remote)
+				a.pathEffect(sp.SettingFileDelete, moveSourceEffect, value, remote)
 			}
 			a.inspectPath(value, remote)
 			if key == "cp" && len(targets) > 1 && i < len(targets)-1 {

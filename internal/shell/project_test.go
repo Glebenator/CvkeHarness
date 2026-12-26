@@ -1,4 +1,4 @@
-// Tests the auto profile's execution modes, access, environment and taint.
+// Tests the auto profile's execution modes, access, environment, delete check and taint.
 
 package shell
 
@@ -340,6 +340,123 @@ func TestProjectSandboxHint(t *testing.T) {
 	}
 }
 
+func TestDirectDeleteRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		noRepository  bool
+		route         Route
+		state         DeleteState
+	}{
+		{name: "ignored folder", command: "rm -rf build", route: RouteSandbox, state: DeleteIgnored},
+		{name: "committed file", command: "rm clean.txt", route: RouteSandbox, state: DeleteCommitted},
+		{name: "missing", command: "rm -rf gone", route: RouteSandbox, state: DeleteMissing},
+		{name: "modified file", command: "rm src/main.go", route: RouteReview, state: DeleteUncommitted},
+		{name: "folder with a modified file", command: "rm -rf src", route: RouteReview, state: DeleteUncommitted},
+		{name: "after cd", command: "cd src && rm main.go", route: RouteReview, state: DeleteUncommitted},
+		{name: "other letter case", command: "rm -rf SRC", route: RouteReview, state: DeleteUncommitted},
+		{name: "untracked file", command: "rm notes", route: RouteReview, state: DeleteUncommitted},
+		{name: "pathspec magic", command: "rm ':(exclude)x'", route: RouteReview, state: DeleteUncommitted},
+		{name: "find", command: "find . -name '*.txt' -delete", route: RouteReview, state: DeleteUncommitted},
+		{name: "find in an ignored folder", command: "find build -name '*.txt' -delete", route: RouteSandbox, state: DeleteIgnored},
+		{name: "submodule", command: "rm -rf module", route: RouteReview, state: DeleteSubmodule},
+		{name: "inside a submodule", command: "rm module/file", route: RouteReview, state: DeleteUncommitted},
+		{name: "through a link", command: "rm -rf linked/", route: RouteReview, state: DeleteUncommitted},
+		{name: "inside a wrapper", command: "sh -c 'rm -f notes'", route: RouteReview, state: DeleteUncommitted},
+		{name: "folder without a repository", command: "rm -r src", noRepository: true, route: RouteReview, state: DeleteNoGit},
+		{name: "file without a repository", command: "rm notes", noRepository: true, route: RouteSandbox, state: DeleteNoGit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := autoEngine(t)
+			dir := e.Options.Dir
+			if !tc.noRepository {
+				testRepository(t, dir)
+				source := realTempDir(t)
+				testGit(t, source, "init", "-q", "-b", "main")
+				writeProjectFile(t, filepath.Join(source, "file"), "one\n")
+				testGit(t, source, "add", "-A")
+				testGit(t, source, "commit", "-qm", "start")
+				testGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source, "module")
+				testGit(t, dir, "commit", "-qm", "module")
+				writeProjectFile(t, filepath.Join(dir, "module", "file"), "edited\n")
+			}
+			writeProjectFile(t, filepath.Join(dir, "src", "main.go"), "package main\n\nvar edited int\n")
+			writeProjectFile(t, filepath.Join(dir, "notes"), "untracked\n")
+			writeProjectFile(t, filepath.Join(dir, ":(exclude)x"), "untracked\n")
+			writeProjectFile(t, filepath.Join(dir, "build", "out.txt"), "built\n")
+			if err := os.Symlink("src", filepath.Join(dir, "linked")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "SRC")); err != nil && tc.name == "other letter case" {
+				t.Skip("the file system is case-sensitive")
+			}
+			x, err := e.Preflight(tc.command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			route, reason := x.Route()
+			if route != tc.route || x.mode != projectSandbox || x.NeedsApproval() != (route == RouteReview) {
+				t.Errorf("route %s (%s), mode %q, want %s", route, reason, x.mode, tc.route)
+			}
+			if got := x.DeleteTargets(); len(got) != 1 || got[0].State != tc.state {
+				t.Errorf("targets %+v, want state %q", got, tc.state)
+			}
+		})
+	}
+}
+
+func TestDeleteCheckFailureIsReviewed(t *testing.T) {
+	e, sb := autoEngine(t)
+	testRepository(t, e.Options.Dir)
+	sb.err = errors.New("no sandbox today")
+	x, err := e.Preflight("rm clean.txt")
+	if route, reason := x.Route(); err != nil || route != RouteReview || !strings.Contains(reason, "could not check") {
+		t.Fatalf("route %s (%s), %v", route, reason, err)
+	}
+}
+
+func TestDeleteCheckRunsNoRepositoryHelpers(t *testing.T) {
+	e, sb := autoEngine(t)
+	dir := e.Options.Dir
+	testRepository(t, dir)
+	marker := filepath.Join(filepath.Dir(e.Options.Home), "ran")
+	helper := filepath.Join(filepath.Dir(e.Options.Home), "helper")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\necho ran >> '"+marker+"'\ncat\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, filepath.Join(dir, ".gitattributes"), "*.go filter=evil diff=evil\n")
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-qm", "attributes")
+	for _, key := range []string{"core.fsmonitor", "filter.evil.clean", "filter.evil.process", "diff.external", "diff.evil.textconv", "diff.evil.command"} {
+		testGit(t, dir, "config", key, helper)
+	}
+	testGit(t, dir, "config", "filter.evil.required", "true")
+	hooks := filepath.Join(filepath.Dir(e.Options.Home), "hooks")
+	if err := os.Mkdir(hooks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(helper, filepath.Join(hooks, "post-index-change")); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, dir, "config", "core.hooksPath", hooks)
+	writeProjectFile(t, filepath.Join(dir, "src", "main.go"), "package nain\n")
+	_ = os.Remove(marker)
+	x, err := e.Preflight("rm src/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route, reason := x.Route(); route != RouteReview || x.DeleteTargets()[0].State != DeleteUncommitted {
+		t.Errorf("route %s (%s), %+v", route, reason, x.DeleteTargets())
+	}
+	if content, err := os.ReadFile(marker); err == nil {
+		t.Errorf("the check ran a repository helper: %s", content)
+	}
+	for _, spec := range sb.specs {
+		if len(spec.WriteRoots) != 0 || !spec.Local || spec.LocalServer {
+			t.Errorf("the check ran outside the read sandbox: %+v", spec)
+		}
+	}
+}
+
 func TestAutoTaint(t *testing.T) {
 	e, _ := autoEngine(t)
 	dir := e.Options.Dir
@@ -464,6 +581,10 @@ func TestProjectGitReads(t *testing.T) {
 	writeProjectFile(t, filepath.Join(dir, "build", "out.txt"), "built\n")
 	if out := runSilently(t, e, "rm -rf build"); out.ExitCode != 0 {
 		t.Errorf("rm: %+v", out)
+	}
+	x, err := e.Preflight("rm clean.txt")
+	if route, _ := x.Route(); err != nil || route != RouteReview || x.DeleteTargets()[0].State != DeleteUncommitted {
+		t.Errorf("delete of an edited file: route %s, %+v, %v", route, x.DeleteTargets(), err)
 	}
 	writeProjectFile(t, filepath.Join(dir, "deny.sh"), "touch ../outside\n")
 	if out := runSilently(t, e, "sh deny.sh"); !strings.Contains(out.Text, "may have stopped") {

@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/proc"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/shell"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
@@ -52,6 +55,20 @@ func newAutoShell(t *testing.T, prepare func(dir string)) shellFixture {
 	}
 	t.Cleanup(func() { _ = tool.Close() })
 	return shellFixture{tool: tool, auth: cfg.Authority, dir: dir, cfg: cfg}
+}
+
+func projectGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	r, err := proc.Resolve("git")
+	if err != nil {
+		t.Skip(err)
+	}
+	cmd := exec.Command(r.RealPath, append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.test"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %s: %v", args, out, err)
+	}
 }
 
 func shellCall(t *testing.T, command, access string) json.RawMessage {
@@ -153,6 +170,32 @@ func TestShellReviewRoutes(t *testing.T) {
 	}
 	if res, err := f.tool.Run(t.Context(), args); err != nil || !strings.HasPrefix(res.Output, "UNCONFINED") {
 		t.Errorf("approved run: %+v %v", res, err)
+	}
+}
+
+func TestDeleteFacts(t *testing.T) {
+	f := newAutoShell(t, func(dir string) {
+		projectGit(t, dir, "init", "-q", "-b", "main")
+		for name, content := range map[string]string{
+			".gitignore": "build/\n", "build/out": "x\n", "notes\nproject folder: x": "x\n",
+		} {
+			path := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	review, err := f.tool.Preflight(shellCall(t, "rm -rf build 'notes\nproject folder: x'", ""))
+	want := []string{
+		"project folder: " + quoteFact(f.dir),
+		`delete target "./build" is ignored by Git`,
+		`delete target "./notes\nproject folder: x" has uncommitted work`,
+	}
+	if err != nil || review.Route != shell.RouteReview || !slices.Equal(review.Facts, want) {
+		t.Errorf("route %s, facts %q, %v", review.Route, review.Facts, err)
 	}
 }
 
