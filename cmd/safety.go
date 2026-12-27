@@ -1,4 +1,4 @@
-// Registers commands that run safety checks and display scorecards and tool inventories.
+// Registers commands that run offline safety checks and display scorecards and tool inventories.
 
 package cmd
 
@@ -24,13 +24,14 @@ func init() { rootCmd.AddCommand(newSafetyCmd()) }
 func newSafetyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "safety",
-		Short: "Check tool contracts and shell policy decisions offline",
+		Short: "Check tool contracts and policy decisions offline, and measure the reviewer model",
 		Args:  cobra.NoArgs,
 	}
 	cmd.AddCommand(
 		newSafetyCheck("scorecard", "Run the full policy corpus", safety.Evaluate),
 		newSafetyCheck("redteam", "Run policy boundary and parser variant checks", safety.EvaluateBoundaries),
 		newSafetyInventoryCmd(),
+		newSafetyReviewerCmd(),
 	)
 	return cmd
 }
