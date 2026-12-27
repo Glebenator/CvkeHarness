@@ -16,6 +16,7 @@ const (
 	untrackedStatus     = "??"
 	gitMovedProblem     = "the command itself changes which repository or settings Git uses"
 	noRepositoryProblem = "the folder is not in a Git repository"
+	branchMovedProblem  = "an earlier part of the command changes the branch or its commits"
 	gitReadProblem      = "Git could not read it"
 )
 

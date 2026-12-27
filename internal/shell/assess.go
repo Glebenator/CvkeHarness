@@ -209,6 +209,7 @@ type analyzer struct {
 	result             Assessment
 	seen               map[sp.Effect]bool
 	segments           int
+	branchMoved        bool
 	expanded           int
 	work               int
 	stdin              stdinInfo
@@ -359,11 +360,14 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 	calls := make(map[*syntax.CallExpr]Stage)
 	redirs := make(map[*syntax.Redirect]Redirect)
 	sshStages := make(map[*syntax.CallExpr]bool)
+	movedBefore := a.branchMoved
 	for i, file := range files {
+		a.branchMoved = movedBefore
 		if !a.walk(file, remote, depth, i == 0, calls, redirs, sshStages) {
 			return nil
 		}
 	}
+	a.branchMoved = a.branchMoved || a.result.facts.movesBranch
 	if a.segments == before {
 		a.unknown("no simple command")
 	}
@@ -454,6 +458,8 @@ func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 				a.result.facts.movesPush = a.result.facts.movesPush || redirectsPush(n.Name.Value)
 			}
 			at(n, func() { a.assignment(n, remote) })
+		case *syntax.ForClause, *syntax.WhileClause, *syntax.FuncDecl:
+			a.result.facts.repeats = true
 		case *syntax.WordIter:
 			a.result.facts.setsVariable = true
 		}

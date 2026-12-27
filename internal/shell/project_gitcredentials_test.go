@@ -192,3 +192,31 @@ func TestGitCredentialsOutsideARepository(t *testing.T) {
 		}
 	}
 }
+
+func TestGitCredentialsOfAnotherBranch(t *testing.T) {
+	e, dir := credentialRepository(t)
+	testGit(t, dir, "checkout", "-q", "-b", "release")
+	writeProjectFile(t, filepath.Join(dir, ".env"), "x\n")
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-qm", "env")
+	testGit(t, dir, "checkout", "-q", "main")
+	for _, command := range []string{"git switch release && git push origin HEAD", "git checkout release; git push", "git merge release && git push",
+		"git pull && git push", "git rebase release && git push", "git cherry-pick release && git push", "git reset --hard release && git push -f",
+		"git commit --amend --no-edit && git push", "git branch -f main release && git push origin main", "git update-ref refs/heads/main release && git push",
+		"git fetch . release:main && git push origin main", "sh -c 'git switch release' && git push", "gh pr checkout 4 && git push", "git unknown-alias && git push",
+		"for b in a c; do git push origin HEAD; git switch release; done", "p() { git push; }; git switch release; p"} {
+		x, err := e.Preflight(command)
+		if err != nil {
+			t.Fatalf("%q: %v", command, err)
+		}
+		if found := x.CredentialFiles(); !slices.ContainsFunc(found, func(c CredentialFiles) bool { return c.Pushes && c.Problem == branchMovedProblem }) {
+			t.Errorf("%q: %+v", command, found)
+		}
+	}
+	for _, command := range []string{"git add src && git commit -m x && git push", "git fetch && git push", "git push && git switch release", "git status; git log; git push",
+		"git tag v1 && git push origin v1", "git branch --list && git push", "npm test && git push", "export CI=1; git push; git switch release"} {
+		if _, got := credentialsOf(t, e, command); len(got) != 0 {
+			t.Errorf("%q: %q", command, got)
+		}
+	}
+}

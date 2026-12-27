@@ -53,6 +53,7 @@ type gitPublish struct {
 	ignored   bool
 	specs     []string
 	push      int
+	moved     bool
 	refs      []string
 }
 
@@ -89,11 +90,41 @@ func (a *analyzer) noteGitPublish(args []string) {
 		p.stages = p.specs != nil || hasOption(own, "a") || longOption(own, "--all")
 	case "push":
 		own, operands := scanPermuted(pushOptions, rest)
+		p.moved = a.branchMoved
 		p.push, p.refs = len(a.result.facts.pushes)-1, pushedRefs(own, operands)
 	default:
 		return
 	}
 	a.result.facts.gitPublish = append(a.result.facts.gitPublish, p)
+}
+
+var branchKeepingVerbs = []string{"add", "stage", "push", "status", "diff", "log", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "ls-remote", "cat-file",
+	"describe", "shortlog", "blame", "grep", "version", "help", "remote", "config", "rm", "mv", "restore", "clean", "merge-base", "for-each-ref",
+	"diff-tree", "diff-index", "check-ignore", "name-rev", "range-diff", "whatchanged", "count-objects", "gc", "init", "apply", "archive", "clone"}
+
+func movesBranch(key string, args []string) bool {
+	if key == "gh" {
+		_, operands := scanPermuted(valueOptions("R", "repo"), args)
+		return len(operands) > 1 && (operands[0] == "pr" && (operands[1] == "checkout" || operands[1] == "co") || operands[0] == "repo" && operands[1] == "sync")
+	}
+	_, start, _ := scanOptions(gitGlobalOptions, args)
+	if key != "git" || start == len(args) || slices.Contains(branchKeepingVerbs, args[start]) {
+		return false
+	}
+	rest := args[start+1:]
+	switch args[start] {
+	case "commit":
+		opts, _ := scanPermuted(commitOptions, rest)
+		return longOption(opts, "--amend")
+	case "fetch":
+		return slices.ContainsFunc(looseOperands(rest)[min(1, len(looseOperands(rest))):], func(s string) bool { return strings.ContainsAny(s, ":"+dynMark) })
+	case "stash":
+		return slices.Contains(rest, "branch")
+	case "tag":
+		opts, operands := scanPermuted(valueOptions("mFu", "message", "file", "local-user", "cleanup"), rest)
+		return hasOption(opts, "f", "--force", "d", "--delete") || len(operands) > 1 && gitChanges(args[start:])
+	}
+	return gitChanges(args[start:])
 }
 
 func pathspecs(opts []option, operands []string) []string {
@@ -208,7 +239,9 @@ func (x *Execution) credentialFiles(ctx context.Context, p gitPublish) (found Cr
 			found.Files = append(found.Files, CredentialFile{x.projectPath(filepath.Join(root, filepath.FromSlash(e.name))), state})
 		}
 	}
-	if err == nil && p.push >= 0 && !x.pushes[p.push].read {
+	if err == nil && p.push >= 0 && (p.moved || x.assessment.facts.repeats && x.assessment.facts.movesBranch) {
+		found.Problem = branchMovedProblem
+	} else if err == nil && p.push >= 0 && !x.pushes[p.push].read {
 		found.Problem = x.pushes[p.push].target.Problem
 	} else if err == nil && p.push >= 0 {
 		var names []string

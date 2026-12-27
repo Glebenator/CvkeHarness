@@ -46,6 +46,8 @@ type routeFacts struct {
 	gitPublish     []gitPublish
 	movesGit       bool
 	movesPush      bool
+	movesBranch    bool
+	repeats        bool
 	changesRemotes bool
 	scripts        []string
 }
@@ -275,6 +277,9 @@ func (a *analyzer) routeFacts(key string, args []string) {
 	dynamic := func(s string) bool { return strings.Contains(s, dynMark) }
 	if key != "echo" && key != "printf" && slices.ContainsFunc(args, dynamic) {
 		f.unresolved = true
+	}
+	if !a.remoteShell && movesBranch(key, args) {
+		a.branchMoved, f.movesBranch = true, true
 	}
 	switch key {
 	case "git":

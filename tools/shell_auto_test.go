@@ -321,6 +321,9 @@ func TestGitCredentialFacts(t *testing.T) {
 	if got := fact("git push https://example.com/x.git main"); !strings.HasSuffix(got, ", and 3 more") {
 		t.Error(got)
 	}
+	if got := fact("git switch other && git push https://example.com/x.git HEAD"); !strings.HasPrefix(got, "credential files in Git could not be checked: an earlier part of the command changes the branch or its commits") {
+		t.Error(got)
+	}
 	if got := fact("GIT_DIR=../x git add -A"); got != "credential files in Git could not be checked: the command itself changes which repository or settings Git uses" {
 		t.Error(got)
 	}
