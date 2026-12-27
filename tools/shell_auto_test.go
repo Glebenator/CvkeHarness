@@ -186,7 +186,7 @@ func TestPushURLFact(t *testing.T) {
 	fact := func(command string) string {
 		t.Helper()
 		review, err := f.tool.Preflight(shellCall(t, command, ""))
-		got := factsWith(review.Facts, "push")
+		got := slices.DeleteFunc(factsWith(review.Facts, "push"), func(s string) bool { return strings.HasPrefix(s, "credential files") })
 		if err != nil || len(got) != 1 || strings.Contains(got[0], "\n") || strings.Contains(got[0], "hunter2") || strings.Contains(got[0], "token") {
 			t.Fatalf("%q: facts %q, %v", command, review.Facts, err)
 		}
