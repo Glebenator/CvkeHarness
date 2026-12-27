@@ -32,8 +32,10 @@ cvkeharness config show   # Validate and print config with secrets masked
 | `models.primary.model` | string | *(required for agent sessions)* | Provider model identifier for the main agent loop. |
 | `models.fast.connection` | string | `models.primary.connection` | Connection for the optional Fast model (used by `llm_advisor` approval notes). Set both Fast fields or omit the entire binding to inherit Primary. |
 | `models.fast.model` | string | `models.primary.model` | Model ID for the optional Fast binding. |
+| `models.reviewer.connection` | string | Fast, then Primary | Connection for the reviewer that the `auto` profile uses. Set both Reviewer fields or omit both. See [Reviewer model](#reviewer-model). |
+| `models.reviewer.model` | string | Fast, then Primary | Model ID for the reviewer. |
 | `security.version` | int | `2` when `security` is omitted | Required and set to `2` when a `security` section is supplied. |
-| `security.profile` | string | `reasonable` | One of `extra_strict`, `reasonable`, `llm_advisor`, `less_strict`, `minimal`. See [security-profiles.md](security-profiles.md). |
+| `security.profile` | string | `reasonable` | One of `extra_strict`, `reasonable`, `llm_advisor`, `less_strict`, `minimal`, `auto`. See [security-profiles.md](security-profiles.md). |
 | `security.overrides` | map | `{}` | Per-setting overrides (e.g. `remote.mutations: allow`, `limits.timeout_seconds: 60`). |
 | `security.lists` | map | `{}` | Operator allow/deny lists for services and Compose (see [Operator lists](#operator-lists)). |
 | `sandbox` | string | `preferred` (interactive) | `preferred` or `required`. There is no `off` mode. Unattended runs (`run --unattended` and scheduled jobs) always force `required`. |
@@ -72,6 +74,37 @@ security:
 ```
 
 The endpoint runs on the machine where CvkeHarness runs. If you use a separate inference host, set the Base URL to its trusted endpoint, including `/v1`. Prompts and tool results go to that endpoint. The model server location does not change which host CvkeHarness operates on.
+
+### Reviewer model
+
+The `auto` profile asks a second model to approve or block actions that leave the project. Set it under `models.reviewer`. Without it, CvkeHarness uses `models.fast`, and then `models.primary`. Other profiles do not use it.
+
+```yaml
+version: 2
+connections:
+  anthropic:
+    provider: anthropic
+    api_key: env://ANTHROPIC_API_KEY
+  openai:
+    provider: openai
+    api_key: env://OPENAI_API_KEY
+models:
+  primary:
+    connection: anthropic
+    model: claude-opus-5-6
+  reviewer:
+    connection: openai
+    model: gpt-5
+security:
+  version: 2
+  profile: auto
+```
+
+A different model family from Primary works best, because two models of the same family tend to make the same mistakes.
+
+The reviewer must answer in a fixed form. Some Claude models, such as `claude-opus-5-6` and `claude-sonnet-5-6`, cannot be forced to do that. They are asked to instead. If no valid answer comes back after one retry, you are asked. A model that can be forced to answer in that form causes fewer questions.
+
+The reviewer model is part of the policy hash. After you change it, run `cvkeharness policy ack` and repin your scheduled jobs. See [The `auto` profile](security-profiles.md#the-auto-profile) for what the reviewer sees and its limits.
 
 ## Secret references (`secret_ref`)
 

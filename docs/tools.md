@@ -2,7 +2,7 @@
 
 CvkeHarness registers nine base tools and adds memory, recovery, and web tools as configured. Each tool validates arguments and classifies effects before execution.
 Eligible read subprocesses use **Tier A** confinement (Landlock on Linux, with seccomp on `amd64` and `arm64`, and Seatbelt on macOS). In-process reads use guarded file access. **Tier B** subprocesses use a minimal, secret-scrubbed environment.
-With `approval.allowed_changes: ask`, verified reads can run without prompting. Other policy-allowed calls need a single-use approval. Scheduled jobs queue these requests, while `run --unattended` skips them. The `minimal` profile sets `approval.allowed_changes: run`. An override can enable this mode in another profile. Taint, scheduling changes, irreversible changes on PROD targets, and critical system paths have approval floors. See [security profiles](security-profiles.md). Typed tools offer narrower validation and, when supported, structured review and recovery.
+With `approval.allowed_changes: ask`, verified reads can run without prompting. Other policy-allowed calls need a single-use approval. Scheduled jobs queue these requests, while `run --unattended` skips them. The `minimal` profile sets `approval.allowed_changes: run`. An override can enable this mode in another profile. Taint, scheduling changes, irreversible changes on PROD targets, and critical system paths have approval floors. See [security profiles](security-profiles.md). Under the `auto` profile, a sandbox and a reviewer model take most of these decisions; see [The `auto` profile](security-profiles.md#the-auto-profile). Typed tools offer narrower validation and, when supported, structured review and recovery.
 
 ## Read-only local tools
 
@@ -79,6 +79,8 @@ With `approval.allowed_changes: ask`, mutations require approval. `package_manag
 - **What it does:** Parses commands with both **Bash** and **POSIX** parsers (`shell-ast-v2`), classifies every command, wrapper (`env`, `timeout`, `nohup`, `xargs`, `sudo`, nested `sh -c`), redirection, and path operand, and selects an execution route.
   - **Direct-exec Tier A read subset** (no shell interpreter spawned): simple pipelines of strictly allowlisted flags for `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `df`, `du`, `stat`, `file`, `pwd`, `uname`, `hostname`, `whoami`, `id`, `uptime`, `free`, `date`, `ps` (Linux only in Tier A), `sort`, `uniq`, `cut`, `tr`, `printf`, `echo` (`-n` only), plus restricted read-only `find` and `git` (`branch --list`, `remote -v`, `rev-parse`, `ls-files`, `log`, `show`, `diff --cached`).
   - **Tier B execution** uses trusted fixed arguments for supported elevation and SSH forms, system-owned `/bin/sh` for supported POSIX syntax, or system-owned Bash ≥ 4 for Bash-only syntax. Policy-allowed calls outside the verified read subset require approval under `approval.allowed_changes: ask`.
+  - **Project sandbox** (only under `auto`, on macOS): commands that stay inside the project run without asking, with `.git` read-only, credentials hidden and no connections to other machines.
+- **`access` argument (only under `auto`):** the agent can repeat a command that the sandbox stopped. `"network"` adds network access inside the sandbox, and `"full"` runs the command unconfined. Neither runs without approval by the reviewer or by you.
 - **What is refused and why:**
   - Invalid UTF-8 or hidden control/bidi/format characters.
   - Commands exceeding `limits.command_bytes` or `limits.command_segments`.

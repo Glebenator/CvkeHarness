@@ -10,7 +10,7 @@ CvkeHarness lets an LLM propose shell commands and DevOps tool calls against you
 - **The `cvkeharness` binary** and trusted system binaries on the fixed `PATH` (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`, plus platform system directories).
 
 ### Untrusted
-- **Model output** from both the primary model and the Fast advisor model (`llm_advisor`). All model arguments are parsed, validated, and classified as untrusted input.
+- **Model output** from both the primary model and the Fast advisor model (`llm_advisor`), and the `auto` reviewer model. All model arguments are parsed, validated, and classified as untrusted input.
 - **Tool output from third-party-writable sources**, including logs (`/var/log`, `*.log`), shared temp directories (`/tmp`, `/var/tmp`, `/dev/shm`), files owned by other users or writable by group/others, and directories listed in `taint.untrusted_roots`.
 - **Web content** returned by `web_search` and `web_fetch`.
 - **Remote hosts**, including SSH command output and free-form remote diagnostics from fleet targets.
@@ -18,7 +18,7 @@ CvkeHarness lets an LLM propose shell commands and DevOps tool calls against you
 
 ## Security property
 
-> **Every side-effecting tool call is classified before execution, evaluated against an operator-chosen policy lattice (`deny > ask > allow`), authorized either as a confined read-only Tier 0 action, by a human-approved single-use cryptographic grant bound to the exact arguments and active policy hash, or (only under `approval.allowed_changes: run`, which `minimal` ships) as an audited change every effect of which the policy allows and no floor holds back, and executed with secret-scrubbed environments and masked outputs.**
+> **Every side-effecting tool call is classified before execution, evaluated against an operator-chosen policy lattice (`deny > ask > allow`), authorized either as a confined read-only Tier 0 action, by a human-approved single-use cryptographic grant bound to the exact arguments and active policy hash, by the reviewer model's verdict or the project sandbox (only under `auto`), or (only under `approval.allowed_changes: run`, which `minimal` ships) as an audited change every effect of which the policy allows and no floor holds back, and executed with secret-scrubbed environments and masked outputs.**
 
 How each stage is enforced:
 
@@ -74,6 +74,7 @@ CvkeHarness v2.0 has two sandbox modes: **`preferred`** (default for interactive
 - **Tier 0 (auto-allowed, no prompt):** Verified read-only actions (`Confined` or `DryRun`), non-empty effects all equal to `commands.read`, no listed changes (unless `DryRun`), non-PROD target, untainted session, and not irreversible.
 - **A policy `allow` is not an approval.** The only calls that run on an `allow` with no prompt are verified reads: all effects `commands.read`, and the call is a confined `shell` read, a local read-only typed tool (`file_read`, `file_search`, `log_inspect`, `service_inspect`, `memory_recall`), a read action of `recovery_manage`/`recovery_fleet` (journal and host listings, `inspect`), or a verified dry run (`package_manage plan`, recovery `prepare`). Every other allowed call (any change, unconfined step, network or remote call, memory write) is approved once at its card's tier, exactly like an `ask`, under every profile except `minimal`; unattended runs queue it for `cvkeharness jobs approve`.
 - **`minimal` runs the changes it allows without asking.** It ships `approval.allowed_changes: run` and is meant for disposable machines and labs only. A change whose every effect the policy allows runs with no card and no grant (the `shell` tool only for the exact execution digest it reviewed), attended and unattended, is audited as `tool.ran_unapproved`, and its activity line says `ran without approval (minimal profile)`. Floors that still ask (`agent/allowed_change.go`): a tainted session (the taint lock is unchanged: ask attended, deny unattended), scheduled changes (`system_cron_manage` `add`/`update`/`remove` and any `autonomy.scheduled_changes` effect), an irreversible or unknown-reversibility change on a PROD or suspicious target, a change touching a critical system path, and any read that is not a verified read (unattended runs still require the sandbox for reads). A silent change runs at Tier B like an approved one. Any other profile can opt in with the override `approval.allowed_changes: run`.
+- **`auto` lets a sandbox and a second model decide.** Project commands run in the project sandbox (macOS only) with no card and no grant. Most other calls go to a reviewer model. Its approval mints the same single-use grant and is audited as `approval.decided` with the channel `reviewer`. Code checks each verdict: critical risk always goes to a person, and high risk needs a quote from a message the user typed. A call goes to a person, not the reviewer, when it touches credentials, scheduled work, or a PROD target in a risky way. The reviewer never sees the agent's text or tool output, and it is not used without a terminal or in unattended runs. Home wipes, disk erasure and access to `~/.cvkeharness` are always blocked. `auto` ignores `approval.allowed_changes: run`. See [docs/security-profiles.md](docs/security-profiles.md#the-auto-profile).
 - **Tier 1 (single-key `a`):** Unconfined reads and routine non-destructive mutations on non-PROD targets in a clean (untainted) session. CLI flushes pending input and uses raw single-key entry where supported. Other CLI terminals require Enter. TUI enforces a 150 ms input guard and rejects pasted text. Any key other than `a` rejects.
 - **Tier 2 (re-type exact salient target + Enter):** High-contrast warning banner; operator must type the exact highlighted target name (printable ASCII, 3–64 characters, never a generic word like `yes`/`ok`/`approve`; pasting disabled in TUI, and all card lines must be scrolled into view in TUI before Enter activates). Triggered whenever **any** of these conditions holds:
   - **PROD target environment** (`prod`, `production`, `prd`, `live` as words or `-`/`_`-delimited suffixes, excluding `non-*`/`pre-*` prefixes).
@@ -95,7 +96,9 @@ Every session maintains an append-only taint list (up to 32 sources) that is **n
 - `file_read`, `file_search`, and `shell` reading (not only writing, appending to or redirecting output into) files under `/var/log`, `/Library/Logs`, `~/Library/Logs`, any `*.log` / `*.log.*` filename, shared temp directories (`/tmp`, `/var/tmp`, `/dev/shm`, world-writable/sticky directories), or any directory under `taint.untrusted_roots`. Linux and macOS also classify files and ancestor directories owned by another user or writable by group/others. Windows skips those ownership and permission checks.
 - Remote outputs (`ssh`, `recovery_fleet`), `package_manage` transaction transcripts, `system_cron_manage` unmanaged entries, `recovery_manage` NGINX glob include errors, approved `shell` commands with network/remote/unknown/script effects (a classified local write such as `echo A >> notes` or `touch f` does not count), and scheduled probe drift runs (`scheduled_probe`).
 
-**What the taint lock enforces:**
+Under `auto`, taint does not stop work in the project sandbox, and commands that ran there do not add taint. The reviewer can still approve calls in a tainted interactive session, but medium risk then also needs a quote from the user. Unattended sessions keep the denial below for everything outside the sandbox.
+
+**What the taint lock enforces under the other profiles:**
 - Local `commands.read` remains allowed by policy.
 - `memory.write` is not escalated by the lock (except in unattended probe runs), but it is never a verified read: each write is approved once (Tier 2 in a tainted session), and the memory store automatically demotes any tainted write to `status=candidate, trust=untrusted` so it is excluded from recall until the operator runs `cvkeharness memory confirm <id>`.
 - **All other effects** (filesystem mutations, service/package/container/cron changes, outbound network, remote access, privilege escalation, credential access, unknown commands, scripts):
@@ -170,6 +173,8 @@ If cleanup fails while publishing `authority.key`, an owner-only key staging fil
 23. **Homebrew versions:** Homebrew applies formula names without pinning their versions. CvkeHarness checks the installed keg versions and removals against the reviewed manifest after a successful command. It reports a verification failure or mismatch after the package state may already have changed.
 24. **ChatGPT subscription connections use an undocumented endpoint:** A `codex` connection signs in with the Codex CLI's ChatGPT login and calls an OpenAI endpoint that is not a documented public API. It can change or stop working without notice, and using it is subject to your agreement with OpenAI. CvkeHarness reads the access token from `~/.codex/auth.json` in its own process at request time, masks it in all output, and never stores, copies, or refreshes it; tools still cannot read `~/.codex`.
     *Mitigation:* Use an API-key connection where you need a supported interface; keep `~/.codex/auth.json` owner-only.
+25. **`auto` is not a safe way to run untrusted code:** The reviewer is a model and misses some cases. Linux and Windows have no project sandbox yet, so approved commands run unconfined there. On macOS, a sandboxed script can delete uncommitted work in the project, change outside files that were already hard-linked into the project (for example by pnpm), and start a server that may be reachable from the local network. Text from an untrusted source can reach a project file through the sandbox and be used by a later command.
+    *Mitigation:* Use a separate machine or a virtual machine for code you do not trust; commit often; pick a reviewer from another model family; review `approval.decided` audit events with the channel `reviewer`.
 
 ## Reporting a vulnerability
 
@@ -180,7 +185,7 @@ Include the version or commit, your security profile and relevant overrides, and
 ### In scope
 - Actions that run without the approval the active security profile requires
 - Shell parsing or classification gaps that let a denied effect through
-- Confinement escapes in Tier A (Landlock/seccomp or Seatbelt) outside the documented limits above
+- Confinement escapes in Tier A (Landlock/seccomp or Seatbelt) or the `auto` project sandbox outside the documented limits above
 - Credential leaks into prompts, audit logs, exports, prompt dumps, or SQLite state
 - Operational-memory poisoning that bypasses the review lifecycle or integrity checks
 - `web_fetch` reaching localhost, private, link-local, or metadata addresses
@@ -188,4 +193,5 @@ Include the version or commit, your security profile and relevant overrides, and
 ### Out of scope
 - Behavior that the selected profile allows and a human operator approved, including everything `less_strict` or `minimal` stops denying, and the changes `minimal` (or `approval.allowed_changes: run`) runs without approval outside the documented floors
 - Commands a human operator approved
+- A wrong verdict from the `auto` reviewer model that the checks in code allow
 - Model output quality or refusals that cause no policy bypass

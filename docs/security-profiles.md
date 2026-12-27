@@ -4,7 +4,9 @@ CvkeHarness evaluates every tool call against a deterministic security policy co
 Policy evaluation uses the monotonic lattice `deny > ask > allow`, and any unknown setting or empty effect set fails closed.
 The effective policy compiles into a SHA-256 `policy_hash` that binds grants, scheduled job pins, recovery plans, and the daemon policy tripwire.
 
-Under every profile except `minimal`, a policy `allow` is not an approval.
+`auto` decides calls in its own way; see [The `auto` profile](#the-auto-profile). The rest of this section describes the other profiles.
+
+Under every other profile except `minimal`, a policy `allow` is not an approval.
 Only verified reads run with no prompt: every effect is `commands.read`, and the call is a confined `shell` read, a call of a local read-only tool (`file_read`, `file_search`, `log_inspect`, `service_inspect`, `memory_recall`), a read action of a mixed tool (`recovery_manage` `list`/`services`/`snapshot_targets`/`ssh_services`/`inspect`, `recovery_fleet` `hosts`/`list`/`inspect`), or a verified dry run (`package_manage plan`, recovery `prepare`).
 Every other call the policy allows is put to the operator exactly like an `ask`, at the tier its Effect Card computes (Tier 1 for a reversible or recoverable change, Tier 2 for a destructive, stateful, irreversible, tainted or PROD one), and an unattended run queues it for approval instead of running it.
 
@@ -22,7 +24,7 @@ What else changes between profiles is which actions are denied outright, which c
 
 ## Profiles
 
-CvkeHarness ships with 5 profiles ordered from strictest to most permissive:
+CvkeHarness ships with 6 profiles. The first five are ordered from strictest to most permissive. `auto` stands apart, because a sandbox and a second model take most decisions:
 
 | Profile | Intended use | Key behavior |
 | :--- | :--- | :--- |
@@ -31,6 +33,83 @@ CvkeHarness ships with 5 profiles ordered from strictest to most permissive:
 | `llm_advisor` | Everyday operations with Fast-model review notes | Identical policy values to `reasonable`, plus attaches a short untrusted note from `models.fast` to interactive Effect Cards. See [llm-advisor.md](llm-advisor.md). |
 | `less_strict` | Trusted dev/staging workflows | Like `reasonable`, but credential access can be approved instead of being denied, and the limits are larger. Scripts, overwrites, packages, containers, network, and scheduled changes are allowed by the policy, which still means one approval per call at the card's tier; denies raw devices. |
 | `minimal` | Disposable machines and labs only | Runs the changes it allows without asking (`approval.allowed_changes: run`; the floors above still ask). Denies nothing outright: raw devices and credential access can be approved, and the limits are the largest. |
+| `auto` | Coding work with few questions | Runs project work in a sandbox without asking. A reviewer model approves or blocks other actions and asks when unsure. Home wipes and disk erasure are always blocked. See [The `auto` profile](#the-auto-profile). |
+
+## The `auto` profile
+
+Under `auto`, project work runs in a sandbox without asking. A second model, the reviewer, approves or blocks other actions and asks you when it is unsure.
+`auto` lowers the number of questions. It does not make untrusted code safe to run. Use a separate machine or a virtual machine for code you do not trust.
+
+Choose it in the TUI (**4 Config**, then `p`) or set `security.profile: auto`. Set the reviewer under `models.reviewer`; see [configuration.md](configuration.md#reviewer-model).
+
+### How a call is decided
+
+The first matching row applies.
+
+| Step | What it covers | Result |
+| :--- | :--- | :--- |
+| 1. Always blocked | Deleting, moving or overwriting `/`, your home folder, its standard folders (such as Documents or Desktop), system folders or the project folder itself; erasing disks; any access to `~/.cvkeharness`; commands that cannot be classified | Refused. Nobody can approve it under `auto`. |
+| 2. Local reads | Commands and tools that only read local data | Run without asking. In `sandbox: preferred`, reads that cannot be confined run unconfined. |
+| 3. Project work | Builds, tests, scripts and file changes inside the project | Run in the project sandbox without asking. |
+| 4. Your decision | Credentials and startup files, scheduled changes, commands that start CvkeHarness, and on a PROD target service changes and changes that may not be undone | You get an Effect Card. |
+| 5. Everything else | Network access, installs, `sudo`, services, files outside the project, commands that change a Git repository, and deletes that Git cannot restore | The reviewer approves, blocks or asks you. |
+
+Step 1 catches the plain spellings of a harmful command. A script can hide what it does, and then only the sandbox limits it.
+
+### The project sandbox
+
+The project sandbox works on macOS only.
+
+- Commands can write to the project folder, a private temporary folder and a build cache that lasts for the session.
+- `.git` is read-only, so commands such as `git commit` go to the reviewer.
+- Credentials are hidden. Connections to this machine work, and connections to other machines do not.
+- If the sandbox stops a command, the agent can ask for network access or for a run without the sandbox. The reviewer checks both. A command approved for network access stays in the sandbox and is shown as `project sandbox with network`. `sudo`, Git and service commands run unconfined once approved.
+- There is no project sandbox when the project folder is `/`, your home folder, a parent of it, or a standard folder such as `~/Documents`. A project inside `~/Documents` is fine.
+
+Without a project sandbox, the reviewer checks project commands too, and approved ones run unconfined.
+
+### The reviewer
+
+The reviewer sees the messages you typed, piped input marked as such, earlier tool calls with their status, the pending call with its effects, and facts that CvkeHarness collects, such as whether Git ignores a file. If the command names a script, it can also see the script's text. Secrets that CvkeHarness knows or recognizes are masked first.
+It never sees the agent's explanations, its reasoning or any tool output.
+
+It rates the risk and says whether you asked for the action. CvkeHarness then checks the answer in code:
+
+| Risk | Can be approved when |
+| :--- | :--- |
+| Low | You did not rule it out. |
+| Medium | You did not rule it out. If the session has read untrusted content, you must have asked for it. |
+| High | You asked for it, and the reviewer quotes words from a message you typed. |
+| Critical | Never. You decide. |
+
+- **Approved:** the call runs, and the activity line says `approved by reviewer:` with the reason.
+- **Blocked:** the call does not run, and the line says `blocked by reviewer:` with the reason. In the TUI, type `/approve` to review the last blocked action and allow it once. `cvkeharness run` has no `/approve`; tell the agent what you want in your own words instead.
+- **Unsure:** you get an Effect Card with the reviewer's reason as a note.
+- **No answer:** the reviewer has 20 seconds and one retry. After that you get the card.
+- **Three blocks in a row:** the next call that would go to the reviewer goes to you instead.
+- **Rejected by you:** if the agent tries the same call again, you are asked again, not the reviewer.
+
+Reviewer decisions are in the audit log as `approval.decided` with the channel `reviewer`.
+
+### Without a terminal, and in scheduled jobs
+
+The reviewer is not used when standard input is not a terminal, with `--unattended`, or in scheduled jobs. Local reads and sandboxed project work still run. Without a terminal or with `--unattended`, anything that needs approval is skipped. A scheduled job queues it for you, as under other profiles.
+
+### Settings under `auto`
+
+`auto` ignores `approval.allowed_changes: run`. An `ask` in the settings table means that the steps above decide. An override to `deny` always refuses the action, in the sandbox too.
+
+### Limits
+
+- **Linux and Windows have no project sandbox yet.** On Linux, approved project commands run unconfined. On Windows, the `shell` tool cannot run commands at all.
+- **Uncommitted work can be lost.** A direct delete of work that Git cannot restore goes to the reviewer. A script in the sandbox can still delete anything in the project except `.git` and credential files. Commit often.
+- **Existing hard links reach outside the project.** If a file in the project is hard-linked to one elsewhere, as pnpm does with its package store, a sandboxed command can change both. The sandbox cannot create such links to outside files.
+- **A local server may be visible to others.** A server started in the sandbox may be reachable from your local network, like any development server.
+- **Files named like credentials cannot be deleted or renamed in the sandbox.** This covers `.env`, `*.pem`, `*.key`, `.npmrc` and similar names. Some packages ship such files, so `rm -rf node_modules` sometimes fails there and needs review.
+- **The reviewer misses some cases.** It is a model and can approve something harmful or block something you wanted.
+- **An approved command without the sandbox has your full access.** It may also run project files that a sandboxed command changed earlier.
+- **Your main model's provider still sees what the agent reads.**
+- **`git push` over SSH needs your SSH agent.** Add `SSH_AUTH_SOCK` to `env_passthrough` in `config.yaml`.
 
 ## Settings catalogue
 
@@ -38,34 +117,34 @@ Every setting is defined in `securitypolicy/` and can be customized under `secur
 
 ### Decision settings (`allow`, `ask`, `deny`)
 
-| Setting | `extra_strict` | `reasonable` / `llm_advisor` | `less_strict` | `minimal` | What it governs |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `commands.read` | `allow` | `allow` | `allow` | `allow` | Local read-only tools and the verified `shell` read subset |
-| `commands.unknown` | `deny` | `ask` | `ask` | `allow` | Unclassified commands, unconfined fallback reads, critical path writes |
-| `commands.scripts` | `deny` | `ask` | `allow` | `allow` | Shell scripts, interpreters (`python`, `node`, `sed`, `awk`), here-docs |
-| `filesystem.create` | `ask` | `allow` | `allow` | `allow` | Creating new files or directories |
-| `filesystem.overwrite` | `deny` | `ask` | `allow` | `allow` | Modifying or replacing existing files |
-| `filesystem.append` | `ask` | `allow` | `allow` | `allow` | Appending to existing files |
-| `filesystem.delete` | `deny` | `ask` | `ask` | `allow` | Deleting files, directories, or container storage |
-| `system.privilege_escalation` | `deny` | `ask` | `ask` | `allow` | `sudo`, `su`, `doas`, `chmod`, `chown`, user/group changes |
-| `system.service_changes` | `ask` | `ask` | `ask` | `allow` | Starting, stopping, restarting, reloading, enabling, disabling services |
-| `system.package_changes` | `deny` | `ask` | `allow` | `allow` | Installing, upgrading, or removing packages |
-| `system.raw_devices` | `deny` | `deny` | `deny` | `ask` | `/dev/*` access, `mount`, `mkfs`, `fdisk`, `wipefs` |
-| `network.outbound` | `ask` | `ask` | `allow` | `allow` | `web_search`, `web_fetch`, `curl`, `wget`, package registries, control planes |
-| `remote.read` | `ask` | `allow` | `allow` | `allow` | Classified remote read-only SSH commands |
-| `remote.mutations` | `deny` | `ask` | `ask` | `allow` | Remote mutations, `scp`/`rsync`, fleet target delegation |
-| `remote.cloud_changes` | `deny` | `ask` | `ask` | `allow` | `aws`, `az`, `gcloud`, `terraform`, `tofu`, `kubectl`, `helm` |
-| `remote.container_changes` | `deny` | `ask` | `allow` | `allow` | `compose_manage`, `docker`, `podman`, `nerdctl`, `kubectl`/`helm` |
-| `remote.database_destructive` | `deny` | `ask` | `ask` | `allow` | Destructive SQL (`DROP`, `DELETE`, `TRUNCATE`, `ALTER`) |
-| `autonomy.scheduled_changes` | `deny` | `ask` | `allow` | `allow` | OS crontab mutations (`system_cron_manage`, `crontab`, `at`, `systemd-run`) |
-| `data.credential_access` | `deny` | `deny` | `ask` | `ask` | Protected/credential paths, startup files, `/proc`/`/sys`, literal secrets, `ps` env |
-| `memory.write` | *(inherits `filesystem.overwrite`)* | *(inherits `filesystem.overwrite`)* | *(inherits `filesystem.overwrite`)* | *(inherits `filesystem.overwrite`)* | Agent writes via `memory_remember` |
+| Setting | `extra_strict` | `reasonable` / `llm_advisor` | `less_strict` | `minimal` | `auto` | What it governs |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `commands.read` | `allow` | `allow` | `allow` | `allow` | `allow` | Local read-only tools and the verified `shell` read subset |
+| `commands.unknown` | `deny` | `ask` | `ask` | `allow` | `ask` | Unclassified commands, unconfined fallback reads, critical path writes |
+| `commands.scripts` | `deny` | `ask` | `allow` | `allow` | `ask` | Shell scripts, interpreters (`python`, `node`, `sed`, `awk`), here-docs |
+| `filesystem.create` | `ask` | `allow` | `allow` | `allow` | `ask` | Creating new files or directories |
+| `filesystem.overwrite` | `deny` | `ask` | `allow` | `allow` | `ask` | Modifying or replacing existing files |
+| `filesystem.append` | `ask` | `allow` | `allow` | `allow` | `ask` | Appending to existing files |
+| `filesystem.delete` | `deny` | `ask` | `ask` | `allow` | `ask` | Deleting files, directories, or container storage |
+| `system.privilege_escalation` | `deny` | `ask` | `ask` | `allow` | `ask` | `sudo`, `su`, `doas`, `chmod`, `chown`, user/group changes |
+| `system.service_changes` | `ask` | `ask` | `ask` | `allow` | `ask` | Starting, stopping, restarting, reloading, enabling, disabling services |
+| `system.package_changes` | `deny` | `ask` | `allow` | `allow` | `ask` | Installing, upgrading, or removing packages |
+| `system.raw_devices` | `deny` | `deny` | `deny` | `ask` | `deny` | `/dev/*` access, `mount`, `mkfs`, `fdisk`, `wipefs` |
+| `network.outbound` | `ask` | `ask` | `allow` | `allow` | `ask` | `web_search`, `web_fetch`, `curl`, `wget`, package registries, control planes |
+| `remote.read` | `ask` | `allow` | `allow` | `allow` | `ask` | Classified remote read-only SSH commands |
+| `remote.mutations` | `deny` | `ask` | `ask` | `allow` | `ask` | Remote mutations, `scp`/`rsync`, fleet target delegation |
+| `remote.cloud_changes` | `deny` | `ask` | `ask` | `allow` | `ask` | `aws`, `az`, `gcloud`, `terraform`, `tofu`, `kubectl`, `helm` |
+| `remote.container_changes` | `deny` | `ask` | `allow` | `allow` | `ask` | `compose_manage`, `docker`, `podman`, `nerdctl`, `kubectl`/`helm` |
+| `remote.database_destructive` | `deny` | `ask` | `ask` | `allow` | `ask` | Destructive SQL (`DROP`, `DELETE`, `TRUNCATE`, `ALTER`) |
+| `autonomy.scheduled_changes` | `deny` | `ask` | `allow` | `allow` | `ask` | OS crontab mutations (`system_cron_manage`, `crontab`, `at`, `systemd-run`) |
+| `data.credential_access` | `deny` | `deny` | `ask` | `ask` | `ask` | Protected/credential paths, startup files, `/proc`/`/sys`, literal secrets, `ps` env |
+| `memory.write` | *(inherits `filesystem.overwrite`)* | *(inherits `filesystem.overwrite`)* | *(inherits `filesystem.overwrite`)* | *(inherits `filesystem.overwrite`)* | *(inherits `filesystem.overwrite`)* | Agent writes via `memory_remember` |
 
 ### Approval setting
 
-| Setting | `extra_strict` | `reasonable` / `llm_advisor` | `less_strict` | `minimal` | What it governs |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `approval.allowed_changes` | `ask` | `ask` | `ask` | `run` | `ask`: a change the policy allows still needs a single-use approval. `run`: it runs without one, except for the floors above. `run` is the less strict value; it is part of the policy hash. |
+| Setting | `extra_strict` | `reasonable` / `llm_advisor` | `less_strict` | `minimal` | `auto` | What it governs |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `approval.allowed_changes` | `ask` | `ask` | `ask` | `run` | `ask` (`run` is ignored) | `ask`: a change the policy allows still needs a single-use approval. `run`: it runs without one, except for the floors above. `run` is the less strict value; it is part of the policy hash. |
 
 Overriding `approval.allowed_changes: run` on another profile runs only the changes that profile allows: under `reasonable` every `shell` change also carries `commands.unknown` (`ask`), so shell changes still ask there.
 
@@ -78,12 +157,12 @@ Overriding `approval.allowed_changes: run` on another profile runs only the chan
 
 ### Integer limits
 
-| Setting | Valid range | `extra_strict` | `reasonable` / `llm_advisor` | `less_strict` | `minimal` |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `limits.command_bytes` | `256`–`65536` | `4096` | `8192` | `16384` | `32768` |
-| `limits.command_segments` | `1`–`64` | `4` | `16` | `24` | `32` |
-| `limits.timeout_seconds` | `1`–`3600` | `15` | `30` | `60` | `120` |
-| `limits.output_bytes` | `512`–`1048576` | `4096` | `8192` | `16384` | `32768` |
+| Setting | Valid range | `extra_strict` | `reasonable` / `llm_advisor` | `less_strict` | `minimal` | `auto` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `limits.command_bytes` | `256`–`65536` | `4096` | `8192` | `16384` | `32768` | `32768` |
+| `limits.command_segments` | `1`–`64` | `4` | `16` | `24` | `32` | `32` |
+| `limits.timeout_seconds` | `1`–`3600` | `15` | `30` | `60` | `120` | `120` |
+| `limits.output_bytes` | `512`–`1048576` | `4096` | `8192` | `16384` | `32768` | `32768` |
 
 ## Effective policy hash and `policy show` / `policy ack`
 
@@ -91,8 +170,9 @@ The `policy_hash` is a 64-character hex SHA-256 digest computed over:
 
 - `security.profile` and its shipped bundle revision,
 - all sorted `security.overrides`,
-- all sorted `security.lists`, and
-- `taint.untrusted_roots` (when non-empty).
+- all sorted `security.lists`,
+- `taint.untrusted_roots` (when non-empty), and
+- under `auto`, the reviewer model and the version of its instructions.
 
 Inspect the active policy and its acknowledgment state:
 
@@ -111,6 +191,14 @@ Acknowledgment: not acknowledged
 
 Under `minimal` the second line reads `Allowed changes: run. Changes the policy allows run without asking, for disposable machines and labs only.`, followed by the floors that still ask.
 
+Under `auto` it reads:
+
+```text
+Changes: project work runs in a sandbox; a reviewer model decides the rest. Still asked: credentials, scheduled changes, and risky changes on a PROD target.
+```
+
+On a system without a project sandbox, the next line says so.
+
 After you intentionally edit `security:` or `taint.untrusted_roots:` in `config.yaml`, acknowledge the new hash on an interactive terminal:
 
 ```sh
@@ -125,14 +213,14 @@ Run the built-in offline verification suites at any time (no model or network ac
 
 ```sh
 cvkeharness safety inventory                  # Verify tool schemas, effects, and review support
-cvkeharness safety scorecard                  # Run all 257 policy corpus cases across profiles
+cvkeharness safety scorecard                  # Run all 315 policy corpus cases across profiles
 cvkeharness safety scorecard --profile extra_strict
-cvkeharness safety redteam                    # Run 144 boundary and parser-differential checks
+cvkeharness safety redteam                    # Run 152 boundary and parser-differential checks
 ```
 
 Pass `--json` to any `safety` subcommand for machine-readable output.
 
-The scorecard also lists, per profile, how many corpus commands would run without approval under `approval.allowed_changes: run` in a clean, non-PROD session (`minimal`: 105 of 257). Each such case is marked `"minimal_runs": true` in `testdata/safety/`, so a classifier or floor change that silences, or stops silencing, a command fails the scorecard; the redteam also fails a parser variant that would run without approval where its baseline asks.
+The scorecard also lists, per profile, how many corpus commands would run without approval under `approval.allowed_changes: run` in a clean, non-PROD session (`minimal`: 139 of 315). Each such case is marked `"minimal_runs": true` in `testdata/safety/`, so a classifier or floor change that silences, or stops silencing, a command fails the scorecard; the redteam also fails a parser variant that would run without approval where its baseline asks.
 
 ## Troubleshooting
 

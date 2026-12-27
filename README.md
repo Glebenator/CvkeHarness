@@ -4,7 +4,7 @@ CvkeHarness is a Go agent harness that lets an LLM inspect and operate Linux and
 
 **What it is:** a single-binary CLI and terminal UI (`cvkeharness`) that mediates every tool call through a strict security policy, renders structured **Effect Cards** for human approval, mints single-use cryptographic grants, confines local read-only commands at the OS level, and journals recoverable changes.
 
-CvkeHarness runs under your user account. With the default `approval.allowed_changes: ask`, policy-allowed changes still require approval. The `minimal` profile sets `approval.allowed_changes: run` and is meant for disposable machines and labs only. Other profiles can opt in with that override. Tainted sessions, scheduling changes, irreversible changes on PROD targets and critical system paths still have approval floors. Scheduled runs refuse most changes after taint. See [security profiles](docs/security-profiles.md).
+CvkeHarness runs under your user account. With the default `approval.allowed_changes: ask`, policy-allowed changes still require approval. The `minimal` profile sets `approval.allowed_changes: run` and is meant for disposable machines and labs only. The `auto` profile runs project work in a sandbox and lets a second model approve or block most other actions. Other profiles can opt in to `run` with that override; `auto` ignores it. Tainted sessions, scheduling changes, irreversible changes on PROD targets and critical system paths still have approval floors. Scheduled runs refuse most changes after taint. See [security profiles](docs/security-profiles.md).
 
 > **Upgrading from v1?** v2.0 is a clean rewrite with no backward compatibility and no migration path. v1 config files, state databases, and markdown memory files are not read. Start fresh with `cvkeharness tui` or `cvkeharness config init`.
 
@@ -117,6 +117,9 @@ Every tool invocation passes through the same pipeline before anything runs on y
        │   no floor (taint, scheduling changes, irreversible on PROD, critical path)
        │     ──▶ audited tool.ran_unapproved ──▶ Tier B execution, no card or grant
        │
+       ├── auto profile: project work ──▶ project sandbox (macOS), no card
+       │   most other calls ──▶ reviewer model: approve, block, or ask you
+       │
        └── ask, or allow of anything that is not a verified read
            (a change, an unconfined step, network, a memory write, taint)
              │
@@ -185,6 +188,7 @@ Additional guides: [docs/llm-advisor.md](docs/llm-advisor.md) (Fast model approv
 | Capability | Linux | macOS | Windows |
 | :--- | :--- | :--- | :--- |
 | Tier A confinement | Landlock, with seccomp-BPF on `amd64` and `arm64`; other architectures refuse local Tier A specs | Seatbelt (`/usr/bin/sandbox-exec`) | Unavailable. Eligible subprocess reads require UNCONFINED approval in interactive `preferred` mode and are refused in `required` mode |
+| Project sandbox (`auto` profile) | Not yet. The reviewer checks project commands, and approved ones run unconfined | Seatbelt | Not yet. The `shell` tool cannot run commands |
 | Secret refs | `env://`, `file://`, `exec://` | `env://`, `file://`, `exec://`, `keychain://` | `env://`, `file://` (owner-only file; `exec://`, `keychain://` refused) |
 | Daemon service units | `systemd --user` (`daemon unit`) | `launchd` (`daemon unit`) | Unsupported (run `daemon run` directly) |
 | System cron | Supported | Supported | Unsupported |

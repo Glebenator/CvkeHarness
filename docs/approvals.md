@@ -16,13 +16,15 @@ The tier comes from the card, never from the profile: a call the policy `allow`s
 
 The exception is `minimal`, which is meant for disposable machines and labs: it ships `approval.allowed_changes: run`, so a change whose every effect the policy allows runs without an Effect Card or a grant, attended and unattended. Each such run is audited as `tool.ran_unapproved` and the activity line says `ran without approval (minimal profile)`. These still ask under `run`: a tainted session (the taint lock is unchanged), scheduled changes (`system_cron_manage` `add`/`update`/`remove`, shell `crontab`/`at`/`systemd-run`), an irreversible or unknown-reversibility change on a PROD target, a change touching a critical system path, and any read that is not a verified read. An `ask` effect still asks at the card's tier.
 
+Under `auto`, a reviewer model answers most approval questions. You get a card for credentials, scheduled changes, risky changes on a PROD target, and whenever the reviewer is unsure or gives no answer. See [The `auto` profile](security-profiles.md#the-auto-profile).
+
 ### What triggers Tier 2
 
 An Effect Card escalates to **Tier 2** whenever any of these conditions is true:
 
 1. **PROD target environment** (`prod`, `production`, `prd`, `live`, excluding `non-*` / `pre-*` prefixes).
 2. **Suspicious environment label** (non-printable, non-ASCII, or double-space characters).
-3. **Tainted session** (the session has read untrusted content; see [SECURITY.md](../SECURITY.md#taint-and-the-taint-lock)).
+3. **Tainted session** (the session has read untrusted content; see [SECURITY.md](../SECURITY.md#taint-and-the-taint-lock)). Under `auto`, this alone does not raise a card that the reviewer passed on to you.
 4. **Destructive delete** (`filesystem.delete`, `remote.database_destructive`, `system.raw_devices`, or a destructive change action).
 5. **Stateful change** (changes marked stateful, such as database or volume-backed container operations).
 6. **Privilege escalation, credential access, scheduled persistence, or unrecoverable critical system-path mutations** (`system.privilege_escalation` without reversibility/snapshot, `data.credential_access`, `autonomy.scheduled_changes`, or unrecoverable changes touching system roots like `/etc`, `/usr`, `/`, `~`).
@@ -106,7 +108,7 @@ Type this name exactly and press Enter to approve once (anything else rejects):
 | `Command` | Exact command line (if applicable). Long or multi-line commands move below `Changes` so the impact stays visible above the fold. |
 | `Changes` | Structured list of files, services, packages, containers, or diffs affected. |
 | `Effects` | Policy settings triggered by this call (deduplicating paths already listed in `Changes`). |
-| `Advisor note (untrusted)` | Shown only with the `llm_advisor` profile in interactive sessions. Treated as untrusted model text. |
+| `Advisor note (untrusted)` | Shown with the `llm_advisor` profile in interactive sessions. Under `auto` it carries the reviewer's reason, and the TUI calls it `Reviewer note`. Treated as untrusted model text. |
 | `Scope` & `Binds action` | Confirms single-use scope, remaining response window, and the truncated SHA-256 digest binding the grant. |
 
 All dynamic fields on the card are secret-masked, stripped of ANSI/terminal escape sequences, wrapped so untrusted text never reaches column 1, and reveal invisible Unicode characters explicitly (for example `<U+200B>`).
@@ -123,6 +125,16 @@ All dynamic fields on the card are secret-masked, stripped of ANSI/terminal esca
 - **Tier 1:** press `a` to approve once, `r`/`n` (or any other non-scroll key) to reject, `Esc` to cancel the turn, `Ctrl+E` to expand/collapse `Effects`.
 - **Tier 2:** scroll with `↑`/`↓`/`PgUp`/`PgDn` until **every line of the card has been viewed** — Enter stays disabled until you reach the bottom. Type the exact salient target and press `Enter` to confirm, `Ctrl+R` to reject, or `Esc` to cancel the turn.
 - **Too-small terminal:** if the terminal is narrower than 40 columns or too short to display the modal frame and at least 5 body lines (or all lines of a shorter card), approval is disabled until you enlarge the terminal (`Ctrl+R` rejects, `Esc` cancels).
+
+### Allowing an action that the reviewer blocked
+
+Under `auto`, the TUI shows `Type /approve to review this action and allow it once.` below the last action that the reviewer blocked.
+
+1. Type `/approve` when no turn is running. The agent is told to try the action again.
+2. If it repeats the same action, you get its Effect Card. Nothing runs before you approve the card.
+3. If the agent changes the action, the reviewer checks it as a new one.
+
+If nothing is blocked, the TUI says `Nothing to approve`. `/approve` cannot release an action that `auto` always blocks, such as erasing a disk. `cvkeharness run` has no `/approve`.
 
 ## Expiry and single-use grants
 

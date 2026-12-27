@@ -83,10 +83,21 @@ The composer expands to six lines as you type. You can draft a follow-up while a
 | `[` / `]` or `Ctrl+P` / `Ctrl+N` | Select previous / next tool call card |
 | `e` / `Ctrl+E` | Use `Ctrl+E` to fold a tool, or press `e` after selecting a tool or entering transcript mode. When disconnected, `e` shows the config file path. |
 | `/connect` | Open **Config › Connection** (works while disconnected or during a turn) |
+| `/approve` | Under the `auto` profile, review the last action that the reviewer blocked and allow it once. Works between turns. See [approvals.md](approvals.md#allowing-an-action-that-the-reviewer-blocked). |
 | `/help` | Open inline Keyboard Shortcuts view |
 | `/clear` | Clear the transcript and prompt recall list. The model retains the conversation. |
 | `/approvals`, `/jobs`, `/config` | Switch directly to another tab |
 | `/exit` or `/quit` | Exit the TUI (after a save in progress finishes) |
+
+#### Activity lines under `auto`
+
+| Line | Meaning |
+| :--- | :--- |
+| `project sandbox` | The command ran in the project sandbox without asking. |
+| `project sandbox with network` | The command ran in the sandbox with network access after approval. |
+| `unconfined` | The command ran without a sandbox. |
+| `approved by reviewer: <reason>` | The reviewer model approved the action. |
+| `blocked by reviewer: <reason>` | The reviewer model blocked the action, and it did not run. |
 
 #### Reading Markdown replies
 
@@ -144,7 +155,7 @@ Polls `state.db` every 5 seconds, shows a full-width warning banner when the sch
 
 ### 4 Config (and Doctor)
 
-Displays a titled hairline **Settings** section (`Primary model`, `Fast model`, `Connection`, `Security profile`, `Sandbox`, `Memory`) with inline `c Edit` / `p Change` hints, followed by live `cvkeharness doctor` diagnostics. Doctor lists problems and warnings first and collapses passing checks into a single `▸ ✓ N checks passed (d to show all)` row. By default, doctor resolves `env://` and `file://` secret references and skips `exec://` and `keychain://` helpers until `v` is pressed.
+Displays a titled hairline **Settings** section (`Primary model`, `Fast model`, `Reviewer model`, `Connection`, `Security profile`, `Sandbox`, `Memory`) with inline `c Edit` / `p Change` hints, followed by live `cvkeharness doctor` diagnostics. Doctor lists problems and warnings first and collapses passing checks into a single `▸ ✓ N checks passed (d to show all)` row. By default, doctor resolves `env://` and `file://` secret references and skips `exec://` and `keychain://` helpers until `v` is pressed.
 
 | Key | Action |
 | :--- | :--- |
@@ -171,7 +182,7 @@ The Connection page edits the connection bound to `models.primary`. Use `←` an
 
 1. **Provider:** choose **OpenAI API** (including OpenAI-compatible gateways), **Anthropic API**, **OpenRouter**, **LM Studio** or **Ollama** (local servers, no key). [Local Ollama setup](configuration.md#local-ollama) uses a tool-capable model on port 11434 by default. Providers whose standard environment variable is already set in the TUI process show `Key found in environment`; LM Studio shows whether it is reachable on port 1234. An existing `provider: codex` connection keeps working and appears read-only with editable model IDs.
 2. **API key:** pick **Paste key** (masked input written to an owner-only file under `~/.cvkeharness/keys/` and referenced as `file://`), **Environment variable** (shows whether the variable is visible to the running TUI process), or **File** (absolute path, `~` allowed; checked as soon as it's entered with the same rules used to read the key, so a file that can't be read, such as an empty file or one other users can change, blocks **Save changes**). Plaintext keys are never written to `config.yaml`.
-3. **Models:** **Primary model** and **Fast model** open an inline filterable list fetched from the provider; typing any full model ID is always allowed. The Fast row can also pick a model from another existing connection in `config.yaml`.
+3. **Models:** **Primary model** and **Fast model** open an inline filterable list fetched from the provider; typing any full model ID is always allowed. The Fast row can also pick a model from another existing connection in `config.yaml`. **Reviewer model** works the same way. The `auto` profile uses it, and it shows `Uses Fast` until you set it. A different model family from Primary works best.
 4. **Save changes:** edits stay in an in-memory draft until **Save changes** (with **Discard changes** available). Saving checks the key against the provider before writing `config.yaml`: a rejected key is not saved, and an unreachable host saves as `Saved, not checked` with **Check again**. Before overwriting an existing `config.yaml`, a backup is written to `config.yaml.bak-YYYYMMDD-HHMMSS` (rewriting `config.yaml` does not preserve comments). If `config.yaml` changed on disk since the page loaded, saving stops and offers **Reload**.
 
 If `config.yaml` parses with validation errors, **Config › Connection** opens prefilled with a banner listing each problem by field label so it can be fixed in place. If the YAML cannot be parsed, the page shows the parse error with **Start fresh** (opens provider selection; saving a new connection keeps a backup of the current file) and **Edit config.yaml**.

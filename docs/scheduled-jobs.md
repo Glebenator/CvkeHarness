@@ -83,6 +83,12 @@ When an untainted scheduled job with `--allow-mutations` requests an action that
 
 Every action the run already executed, approved or run without a card under `approval.allowed_changes: run`, is journaled in order. The replay serves those results instead of running them again only while the model repeats them in the same order; a replay that skips, reorders or changes an earlier action before reaching the newly approved one fails closed with `action_replay` and runs nothing further, so inspect the target before using `jobs run-now`.
 
+### Jobs under the `auto` profile
+
+The reviewer model does not approve anything in a scheduled job. Local reads run. A job that pins `shell` can also run project commands in the project sandbox without asking. Every other action is queued for you as described above. Once a job has read untrusted content, actions outside the sandbox are denied.
+
+The project sandbox works on macOS only, so on Linux a job queues project commands too. See [The `auto` profile](security-profiles.md#the-auto-profile).
+
 ### Run statuses
 
 | Status | Meaning |
