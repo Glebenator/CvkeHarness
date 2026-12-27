@@ -321,6 +321,12 @@ func TestGitCredentialFacts(t *testing.T) {
 	if got := fact("git push https://example.com/x.git main"); !strings.HasSuffix(got, ", and 3 more") {
 		t.Error(got)
 	}
+	writeFile(t, filepath.Join(f.dir, "committed.key"), "private-material")
+	projectGit(t, f.dir, "add", "committed.key")
+	projectGit(t, f.dir, "commit", "-qm", "key")
+	if got := fact("git push https://example.com/x.git main"); !strings.HasPrefix(got, "credential files in Git: \"./committed.key\" (in a commit that is not pushed yet), ") || !strings.HasSuffix(got, ", and 4 more") {
+		t.Error(got)
+	}
 	if got := fact("git switch other && git push https://example.com/x.git HEAD"); !strings.HasPrefix(got, "credential files in Git could not be checked: an earlier part of the command changes the branch or its commits") {
 		t.Error(got)
 	}

@@ -220,3 +220,25 @@ func TestGitCredentialsOfAnotherBranch(t *testing.T) {
 		}
 	}
 }
+
+func TestGitCredentialOrder(t *testing.T) {
+	e, dir := credentialRepository(t)
+	writeProjectFile(t, filepath.Join(dir, "z", ".env"), "x\n")
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-qm", "env")
+	writeProjectFile(t, filepath.Join(dir, "y.key"), "x\n")
+	testGit(t, dir, "add", "-A")
+	for i := range 12 {
+		writeProjectFile(t, filepath.Join(dir, "a"+string(rune('a'+i))+".key"), "x\n")
+	}
+	for _, command := range []string{"git push", "git commit -m x && git push"} {
+		_, got := credentialsOf(t, e, command)
+		if len(got) != 14 || got[0] != "z/.env in a commit that is not pushed yet" || got[1] != "y.key staged" {
+			t.Errorf("%q: %q", command, got)
+		}
+	}
+	writeProjectFile(t, filepath.Join(dir, "x.key"), "x\n")
+	if route, got := credentialsOf(t, e, "git add x.key && git push"); route != RoutePerson || got[0] != "z/.env in a commit that is not pushed yet" || got[1] != "x.key untracked" || got[2] != "y.key staged" {
+		t.Errorf("a file the command adds: %s %q", route, got)
+	}
+}

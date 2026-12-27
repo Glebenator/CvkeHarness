@@ -186,6 +186,15 @@ func (x *Execution) checkGitPublish(ctx context.Context) error {
 		}
 		x.addCredentials(found)
 	}
+	rank := func(f CredentialFile) int {
+		if f.State != CredentialUnpushed && slices.Contains(staged, f.Path) {
+			return 1
+		}
+		return slices.Index([]CredentialState{CredentialUnpushed, "", CredentialStaged, CredentialChanged, CredentialUntracked}, f.State)
+	}
+	for _, found := range x.credentials {
+		slices.SortStableFunc(found.Files, func(f, g CredentialFile) int { return rank(f) - rank(g) })
+	}
 	for i, path := range staged {
 		if i == maxCredentialEffects {
 			break
