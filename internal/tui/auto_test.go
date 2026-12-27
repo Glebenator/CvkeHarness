@@ -143,7 +143,7 @@ func TestAutoProfileEntry(t *testing.T) {
 				t.Fatalf("%v: no project sandbox = %v is not shown correctly:\n%s", size, noSandbox, s.View())
 			}
 			sendKey(s, keyEnter)
-			if modal := flat(strings.NewReplacer("|", " ").Replace(s.View())); !strings.Contains(modal, "From Reasonable to Auto.") || strings.Contains(modal, "No project sandbox") != noSandbox {
+			if modal := flat(strings.NewReplacer("|", " ").Replace(s.View())); !strings.Contains(modal, "From Reasonable to Auto.") || strings.Contains(modal, "warning: No project sandbox") != noSandbox || strings.Contains(modal, "▲") {
 				t.Fatalf("%v: confirmation:\n%s", size, s.View())
 			}
 			s.Close()
@@ -376,7 +376,7 @@ func TestApproveReleasesTheLastBlockedCall(t *testing.T) {
 	finishCall(s, blockedCall("c1"))
 	finishCall(s, blockedCall("raw\tid 2"))
 	typeLine(s, "/approve")
-	if got := r.turn(t); got.prompt != approvePrompt || got.origin == agent.OriginTyped {
+	if got := r.turn(t); got.prompt != approvePrompt || got.origin != agent.OriginApprove {
 		t.Fatalf("turn = %+v; want the fixed prompt, not marked as typed by the user", got)
 	}
 	if !slices.Equal(*r.allowed, []string{"raw\tid 2"}) {

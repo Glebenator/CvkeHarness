@@ -731,7 +731,7 @@ func (s *Shell) approveBlocked() (tea.Model, tea.Cmd) {
 		s.chat.AppendNotice("Nothing to approve")
 		return s, nil
 	}
-	return s.startTurn("/approve", approveBlockedPrompt, agent.OriginPiped)
+	return s.startTurn("/approve", approveBlockedPrompt, agent.OriginApprove)
 }
 
 func (s *Shell) startTurn(shown, prompt string, origin agent.Origin) (tea.Model, tea.Cmd) {

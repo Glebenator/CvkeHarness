@@ -47,11 +47,14 @@ func noProjectSandboxRows(th Theme, opts ConfigOptions, pr sp.Profile, indent st
 	if pr != sp.ProfileAuto || !opts.NoProjectSandbox {
 		return nil
 	}
-	mark := "▲ "
+	return wrapSpanRows(indent, th.Warn, noProjectSandboxNote(th), w)
+}
+
+func noProjectSandboxNote(th Theme) string {
 	if th.Plain {
-		mark = "warning: "
+		return "warning: " + NoProjectSandboxText
 	}
-	return wrapSpanRows(indent, th.Warn, mark+NoProjectSandboxText, w)
+	return "▲ " + NoProjectSandboxText
 }
 
 func profileDescription(p sp.Profile) string {
@@ -453,7 +456,7 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 		profileDescription(chosen),
 	}
 	if chosen == sp.ProfileAuto && v.opts.NoProjectSandbox {
-		lines = append(lines, "▲ "+NoProjectSandboxText)
+		lines = append(lines, noProjectSandboxNote(v.theme))
 	}
 	lines = append(lines, "")
 	if len(overrides) > 0 {

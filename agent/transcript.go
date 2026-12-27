@@ -18,6 +18,7 @@ const (
 	OriginTyped     Origin = "typed"
 	OriginPiped     Origin = "piped"
 	OriginScheduled Origin = "scheduled"
+	OriginApprove   Origin = "approve"
 )
 
 const (
@@ -37,6 +38,7 @@ var originLabels = map[Origin]string{
 	OriginTyped:     "user",
 	OriginPiped:     "piped input",
 	OriginScheduled: "scheduled job",
+	OriginApprove:   "/approve command",
 }
 
 type originKey struct{}
@@ -143,7 +145,7 @@ func (t *transcript) render(limit int) string {
 		case e.origin == OriginTyped:
 			message(e, shownTyped, &atTyped, "user messages")
 		case e.origin != "":
-			message(e, shownOther, &atOther, "piped or scheduled messages")
+			message(e, shownOther, &atOther, "messages the user did not type")
 		case e.status == "":
 		case calls < hiddenCalls:
 			if calls == 0 {

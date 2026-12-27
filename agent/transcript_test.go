@@ -29,12 +29,12 @@ func transcriptLines(t *testing.T, rendered string) []map[string]any {
 }
 
 func TestTranscriptOrigins(t *testing.T) {
-	f := newFixture(t, fixtureConfig{}, say("one"), say("two"), say("three"), say("four"))
+	f := newFixture(t, fixtureConfig{}, say("one"), say("two"), say("three"), say("four"), say("five"))
 	a := f.agent(t)
 	for _, turn := range []struct {
 		origin Origin
 		text   string
-	}{{OriginTyped, "typed words"}, {OriginPiped, "piped words"}, {OriginScheduled, "scheduled words"}} {
+	}{{OriginTyped, "typed words"}, {OriginPiped, "piped words"}, {OriginScheduled, "scheduled words"}, {OriginApprove, "approve words"}} {
 		if _, err := a.Run(WithOrigin(t.Context(), turn.origin), turn.text); err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +46,7 @@ func TestTranscriptOrigins(t *testing.T) {
 	lines := transcriptLines(t, rendered)
 	want := []struct{ from, text string }{
 		{"user", "typed words"}, {"piped input", "piped words"},
-		{"scheduled job", "scheduled words"}, {"piped input", "unlabelled words"},
+		{"scheduled job", "scheduled words"}, {"/approve command", "approve words"}, {"piped input", "unlabelled words"},
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("transcript = %s", rendered)
