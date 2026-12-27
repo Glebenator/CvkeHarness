@@ -30,15 +30,22 @@ const (
 	CodexRefreshCommand = "codex"
 )
 
-var ErrCodexLogin = errors.New("codex login unusable")
+var (
+	ErrCodexLogin       = errors.New("codex login unusable")
+	ErrCodexNotSignedIn = errors.New("codex is not signed in")
+	ErrCodexAPIKeyMode  = errors.New("codex login is an API key")
+)
 
 type CodexLoginError struct {
 	Message string
+	Reason  error
 }
 
 func (e *CodexLoginError) Error() string { return e.Message }
 
 func (e *CodexLoginError) Unwrap() error { return ErrCodexLogin }
+
+func (e *CodexLoginError) Is(target error) bool { return e.Reason != nil && target == e.Reason }
 
 func codexLoginErr(format string, args ...any) error {
 	return &CodexLoginError{Message: fmt.Sprintf(format, args...)}
@@ -88,10 +95,10 @@ func ParseCodexAuth(path string, data []byte) (CodexAuth, error) {
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(raw.AuthMode), "apikey") || nonEmpty(raw.OpenAIAPIKey) || nonEmpty(raw.UpperOpenAIAPIKey) {
-		return CodexAuth{}, codexLoginErr("Codex CLI auth at %s is API-key mode; run `codex logout` then `codex login` and choose Sign in with ChatGPT", path)
+		return CodexAuth{}, &CodexLoginError{Reason: ErrCodexAPIKeyMode, Message: fmt.Sprintf("Codex CLI auth at %s is API-key mode; run `codex logout` then `codex login` and choose Sign in with ChatGPT", path)}
 	}
 	if raw.Tokens == nil || strings.TrimSpace(raw.Tokens.AccessToken) == "" {
-		return CodexAuth{}, codexLoginErr("Codex CLI auth at %s does not contain a ChatGPT access token; run `%s` and choose Sign in with ChatGPT, then try again.", path, CodexLoginCommand)
+		return CodexAuth{}, &CodexLoginError{Reason: ErrCodexNotSignedIn, Message: fmt.Sprintf("Codex CLI auth at %s does not contain a ChatGPT access token; run `%s` and choose Sign in with ChatGPT, then try again.", path, CodexLoginCommand)}
 	}
 	token := strings.TrimSpace(raw.Tokens.AccessToken)
 	if !secrets.RegisterLiteral(token) {

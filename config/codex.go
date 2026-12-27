@@ -46,7 +46,7 @@ func LoadCodexLogin(path string) (provider.CodexAuth, error) {
 	if err != nil {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return provider.CodexAuth{}, &provider.CodexLoginError{Message: fmt.Sprintf("No Codex CLI login found at %s; run `%s`, choose Sign in with ChatGPT, and try again.", path, provider.CodexLoginCommand)}
+			return provider.CodexAuth{}, &provider.CodexLoginError{Reason: provider.ErrCodexNotSignedIn, Message: fmt.Sprintf("No Codex CLI login found at %s; run `%s`, choose Sign in with ChatGPT, and try again.", path, provider.CodexLoginCommand)}
 		case errors.Is(err, safefs.ErrSymlink):
 			return provider.CodexAuth{}, &provider.CodexLoginError{Message: fmt.Sprintf("The Codex CLI login at %s is reached through a symlink; replace the link with the real file (or run `%s` to recreate it) and try again.", path, provider.CodexLoginCommand)}
 		}
@@ -70,12 +70,25 @@ func LoadCodexLogin(path string) (provider.CodexAuth, error) {
 
 const codexExpirySoon = 24 * time.Hour
 
+type CodexLoginState int
+
+const (
+	CodexUnreadable CodexLoginState = iota
+	CodexNotSignedIn
+	CodexSignedIn
+	CodexExpired
+	CodexAPIKeyMode
+)
+
 type CodexLoginStatus struct {
-	Path     string
-	OK       bool
-	Soon     bool
-	Message  string
-	NextStep string
+	Path        string
+	State       CodexLoginState
+	OK          bool
+	Soon        bool
+	SignInHelps bool
+	Expires     time.Time
+	Message     string
+	NextStep    string
 }
 
 func CheckCodexLogin(lookupEnv func(string) (string, bool), home string, now time.Time) CodexLoginStatus {
@@ -86,13 +99,20 @@ func CheckCodexLogin(lookupEnv func(string) (string, bool), home string, now tim
 	next := fmt.Sprintf("Run `%s`, choose Sign in with ChatGPT, then rerun cvkeharness doctor.", provider.CodexLoginCommand)
 	auth, err := LoadCodexLogin(path)
 	if err != nil {
-		return CodexLoginStatus{Path: path, Message: err.Error(), NextStep: next}
+		st := CodexLoginStatus{Path: path, Message: err.Error(), NextStep: next, SignInHelps: errors.Is(err, provider.ErrCodexLogin) && runtime.GOOS != "windows"}
+		switch {
+		case errors.Is(err, provider.ErrCodexNotSignedIn):
+			st.State = CodexNotSignedIn
+		case errors.Is(err, provider.ErrCodexAPIKeyMode):
+			st.State = CodexAPIKeyMode
+		}
+		return st
 	}
 	refresh := fmt.Sprintf("Run `%s` once so the Codex CLI refreshes its login (or `%s`).", provider.CodexRefreshCommand, provider.CodexLoginCommand)
 	if auth.ExpiredAt(now) {
-		return CodexLoginStatus{Path: path, Message: provider.CodexExpiredError(path, auth.Expires).Error(), NextStep: refresh}
+		return CodexLoginStatus{Path: path, State: CodexExpired, SignInHelps: true, Expires: auth.Expires, Message: provider.CodexExpiredError(path, auth.Expires).Error(), NextStep: refresh}
 	}
-	st := CodexLoginStatus{Path: path, OK: true, Message: "ChatGPT login found at " + path}
+	st := CodexLoginStatus{Path: path, State: CodexSignedIn, OK: true, SignInHelps: true, Expires: auth.Expires, Message: "ChatGPT login found at " + path}
 	if auth.Expires.IsZero() {
 		st.Message += "; the access token does not state when it expires"
 		return st
