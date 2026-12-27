@@ -780,3 +780,33 @@ func TestLoopbackTransfers(t *testing.T) {
 		t.Errorf("without a project sandbox: %s, %q, %v", route, x.OutputTaint(), err)
 	}
 }
+
+func TestTransferOutputTargets(t *testing.T) {
+	e, _ := autoEngine(t)
+	const at = " http://localhost:3000/config"
+	for command, want := range map[string]Route{
+		"curl -fsSo.env" + at: RoutePerson, "wget -O.env" + at: RoutePerson, "curl -fsSo .env" + at: RoutePerson, "curl -o .env" + at: RoutePerson,
+		"curl -so.env https://example.com/x": RoutePerson, "wget -qO.env" + at: RoutePerson, "wget -qO .env" + at: RoutePerson, "wget --output-document=.env" + at: RoutePerson,
+		"wget --output-document .env" + at: RoutePerson, "wget -o.env" + at: RoutePerson, "curl -sc.env" + at: RoutePerson, "curl -sD.env" + at: RoutePerson,
+		"curl -sO http://localhost/.env": RoutePerson, "curl --remote-name http://localhost/server.key": RoutePerson, "wget http://localhost/.env": RoutePerson,
+		"curl --output-dir .ssh -o config" + at: RoutePerson,
+		"curl -so\"$F\"" + at:                   RouteReview, "wget -O\"$F\"" + at: RouteReview, "curl -so../out" + at: RouteReview, "wget -O ../out" + at: RouteReview,
+		"curl -so '#1' 'http://localhost/{.env}'": RouteReview, "curl -sO 'http://localhost/{.env,a}'": RouteReview, "wget http://localhost/%2Eenv": RoutePerson, "wget http://localhost/a%20b": RouteSandbox, "wget http://localhost/a%2Fb": RouteReview,
+		"curl -JO" + at: RouteReview, "wget --output-doc=.env" + at: RoutePerson,
+		"curl -fsSoout.json" + at: RouteSandbox, "curl -sSL -o a -o.env" + at + at: RoutePerson, "curl -fsSo .env --max-time 5" + at: RoutePerson,
+		"curl --output-dir .. -o x https://example.com/x": RouteReview, "curl -sO \"http://localhost/$F\"": RouteReview, "curl -sO" + at: RouteSandbox, "wget -qO-" + at: RouteSandbox, "wget -qOout.json" + at: RouteSandbox,
+		"curl -so- " + at: RouteSandbox, "curl -so /dev/null" + at: RouteSandbox, "wget --spider http://localhost/.env": RoutePerson, "curl http://localhost/.env": RoutePerson,
+	} {
+		x, err := e.Preflight(command)
+		if err != nil {
+			t.Fatalf("%q: %v", command, err)
+		}
+		if route, reason := x.Route(); route != want {
+			t.Errorf("%q: route %s (%s), want %s", command, route, reason, want)
+		}
+	}
+	e.Policy = policyFor(t, sp.ProfileReasonable)
+	if x, err := e.Preflight("curl -fsSo.env" + at); err != nil || slices.ContainsFunc(x.Assessment().Effects, func(f sp.Effect) bool { return f.Setting == sp.SettingCredentialAccess }) {
+		t.Errorf("another profile changed: %+v, %v", x.Assessment().Effects, err)
+	}
+}

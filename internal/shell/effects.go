@@ -629,7 +629,11 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 			transfers()
 		}
 		if key == "curl" || key == "wget" {
-			for _, v := range optionTargets(args, "-o", "--output") {
+			outputs := optionTargets(args, "-o", "--output")
+			if a.policy.AutoReview() {
+				outputs = transferOutputs(key, args)
+			}
+			for _, v := range outputs {
 				a.writeEffect("download output", streamOperand(v), remote)
 			}
 			for _, file := range uploadedFiles(key, args) {
