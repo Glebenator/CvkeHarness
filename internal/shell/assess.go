@@ -363,9 +363,14 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 	movedBefore := a.branchMoved
 	for i, file := range files {
 		a.branchMoved = movedBefore
+		counted := a.segments
+		if i > 0 && a.policy.AutoReview() {
+			a.segments = before
+		}
 		if !a.walk(file, remote, depth, i == 0, calls, redirs, sshStages) {
 			return nil
 		}
+		a.segments = max(a.segments, counted)
 	}
 	a.branchMoved = a.branchMoved || a.result.facts.movesBranch
 	if a.segments == before {
@@ -430,7 +435,7 @@ func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch n := n.(type) {
 		case *syntax.CallExpr:
-			if primary {
+			if primary || a.policy.AutoReview() {
 				a.segments++
 				if a.segments > a.policy.Int(sp.SettingMaxSegments) {
 					a.block("command exceeds the policy segment limit")

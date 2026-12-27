@@ -810,3 +810,23 @@ func TestTransferOutputTargets(t *testing.T) {
 		t.Errorf("another profile changed: %+v, %v", x.Assessment().Effects, err)
 	}
 }
+
+func TestSegmentLimitCountsBothReadings(t *testing.T) {
+	e, _ := autoEngine(t)
+	limit := e.Policy.Int(sp.SettingMaxSegments)
+	tests := func(n int) string { return "[[ a" + strings.Repeat(" && b", n-1) + " ]]" }
+	if _, err := e.Preflight(tests(limit)); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	if x, err := e.Preflight(tests(limit + 1)); err == nil || !x.Assessment().Blocked {
+		t.Errorf("above the limit: %v", err)
+	}
+	if _, err := e.Preflight("export A=1" + strings.Repeat("; ls", limit-2)); err != nil {
+		t.Errorf("one reading below the limit was counted twice: %v", err)
+	}
+	e.Policy = policyFor(t, sp.ProfileMinimal)
+	limit = e.Policy.Int(sp.SettingMaxSegments)
+	if x, _ := e.Preflight(tests(limit + 1)); slices.Contains(x.Assessment().Reasons, "command exceeds the policy segment limit") {
+		t.Error("another profile counts both readings")
+	}
+}
