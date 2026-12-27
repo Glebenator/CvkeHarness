@@ -328,30 +328,35 @@ func TestCodexConnectionTypedModel(t *testing.T) {
 	}
 }
 
-func TestEnterCommitsTypedModelUnlessMovedOrExact(t *testing.T) {
+func TestEnterPicksHighlightedModel(t *testing.T) {
+	const asTyped = `Use "demo" as typed`
+	listed := []string{"demo-1-preview", "demo-2", "other-model"}
 	for _, c := range []struct {
-		name string
-		keys []tea.KeyMsg
-		want string
+		name   string
+		models []string
+		keys   []tea.KeyMsg
+		row    string
+		want   string
 	}{
-		{"prefix of a listed ID", []tea.KeyMsg{runeKey("demo-1")}, "demo-1"},
-		{"up clamped on the typed row", []tea.KeyMsg{runeKey("demo-1"), keyUp}, "demo-1"},
-		{"down from the typed row to the only match", []tea.KeyMsg{runeKey("demo-1"), keyDown}, "demo-1-preview"},
-		{"down clamped on the last match", []tea.KeyMsg{runeKey("demo-1"), keyDown, keyDown}, "demo-1-preview"},
-		{"moved down", []tea.KeyMsg{runeKey("demo"), keyDown}, "demo-1-preview"},
-		{"moved down twice", []tea.KeyMsg{runeKey("demo"), keyDown, keyDown}, "demo-2"},
-		{"exact ID", []tea.KeyMsg{runeKey("demo-1-preview")}, "demo-1-preview"},
-		{"exact ID then down", []tea.KeyMsg{runeKey("demo-2"), keyDown}, "demo-2"},
-		{"moved down and back up", []tea.KeyMsg{runeKey("demo"), keyDown, keyUp}, "demo"},
-		{"typed after moving", []tea.KeyMsg{keyDown, runeKey("demo-")}, "demo-"},
-		{"moved with an empty filter", []tea.KeyMsg{keyDown}, "demo-1-preview"},
-		{"no movement and no text", nil, "claude-sonnet-4-20250514"},
+		{"part of a listed ID", listed, []tea.KeyMsg{runeKey("demo")}, "demo-1-preview", "demo-1-preview"},
+		{"other letter case", listed, []tea.KeyMsg{runeKey("DEMO-2")}, "demo-2", "demo-2"},
+		{"up stays on the first match", listed, []tea.KeyMsg{runeKey("demo"), keyUp}, "demo-1-preview", "demo-1-preview"},
+		{"second match", listed, []tea.KeyMsg{runeKey("demo"), keyDown}, "demo-2", "demo-2"},
+		{"typed text is the last row", listed, []tea.KeyMsg{runeKey("demo"), keyDown, keyDown}, asTyped, "demo"},
+		{"down stays on the last row", listed, []tea.KeyMsg{runeKey("demo"), keyDown, keyDown, keyDown}, asTyped, "demo"},
+		{"typing again returns to the first match", listed, []tea.KeyMsg{runeKey("demo"), keyDown, keyDown, runeKey("-2")}, "demo-2", "demo-2"},
+		{"exact ID", listed, []tea.KeyMsg{runeKey("demo-2")}, "demo-2", "demo-2"},
+		{"exact ID behind another match", []string{"a-demo", "demo"}, []tea.KeyMsg{runeKey("demo")}, "demo", "demo"},
+		{"no match", listed, []tea.KeyMsg{runeKey("luna")}, "luna", "luna"},
+		{"no list", nil, []tea.KeyMsg{runeKey("sonnet")}, "sonnet", "sonnet"},
+		{"moved with an empty filter", listed, []tea.KeyMsg{keyDown}, "demo-1-preview", "demo-1-preview"},
+		{"no movement and no text", listed, nil, "claude-sonnet-4-20250514", "claude-sonnet-4-20250514"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home, cfgDir := privateTempHome(t)
 			writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
 			env := lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"})
-			s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: env, Check: stubCheck(false, []string{"demo-1-preview", "demo-2", "other-model"})}, plainTheme(), 100, 30)
+			s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: env, Check: stubCheck(false, c.models)}, plainTheme(), 100, 30)
 			focusTop(s)
 			sendKey(s, keyDown)
 			sendKey(s, keyDown)
@@ -359,16 +364,41 @@ func TestEnterCommitsTypedModelUnlessMovedOrExact(t *testing.T) {
 			for _, k := range c.keys {
 				sendKey(s, k)
 			}
-			highlighted := highlightedListRow(frameOf(s))
+			frame := frameOf(s)
+			if got := highlightedListRow(frame); got != c.row {
+				t.Fatalf("highlighted row = %q, want %q\n%s", got, c.row, frame)
+			}
 			sendKey(s, keyEnter)
 			got := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lineWith(frameOf(s), "Primary model")), "> "))
 			if want := "Primary model     " + c.want; got != want {
 				t.Fatalf("Primary row = %q, want %q\n%s", got, want, frameOf(s))
 			}
-			if highlighted != c.want {
-				t.Fatalf("the list highlighted %q but Enter committed %q", highlighted, c.want)
-			}
 		})
+	}
+}
+
+func TestTypedModelRowStaysVisible(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeAnthropicConfig(t, cfgDir, "env://ANTHROPIC_API_KEY", "")
+	env := lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"})
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: env}, plainTheme(), 80, 24)
+	focusTop(s)
+	sendKey(s, keyDown)
+	sendKey(s, keyDown)
+	sendKey(s, keyEnter)
+	if f := frameOf(s); strings.Contains(f, "as typed") || !strings.Contains(f, "Type the full model ID and press Enter.") {
+		t.Fatalf("an empty filter offers typed text:\n%s", f)
+	}
+	sendKey(s, runeKey("claude"))
+	for i := range len(anthropicModels) + 1 {
+		f := frameOf(s)
+		if !strings.Contains(f, `Use "claude" as typed`) || !strings.Contains(f, "Not listed? Choose the last row.") || highlightedListRow(f) == "" {
+			t.Fatalf("after %d moves the typed row or the highlight is missing:\n%s", i, f)
+		}
+		sendKey(s, keyDown)
+	}
+	if got := highlightedListRow(frameOf(s)); got != `Use "claude" as typed` {
+		t.Fatalf("last row = %q", got)
 	}
 }
 
@@ -614,6 +644,25 @@ func TestReopenedPrimaryHighlightsCurrentModel(t *testing.T) {
 	}
 }
 
+func TestUnconfiguredBindingIsNotTheFirstMatch(t *testing.T) {
+	home, cfgDir := privateTempHome(t)
+	writeRawConfig(t, cfgDir, "version: 2\nconnections:\n  anthropic:\n    provider: anthropic\n    api_key: env://ANTHROPIC_API_KEY\nmodels:\n  primary:\n    connection: anthropic\n    model: claude-sonnet-4-5\n  fast:\n    connection: spare\n    model: nova\n")
+	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, LookupEnv: lookupFrom(map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env-value-0123"}), Check: stubCheck(false, []string{"nova-lite", "other"})}, plainTheme(), 100, 30)
+	focusTop(s)
+	for range 3 {
+		sendKey(s, keyDown)
+	}
+	sendKey(s, keyEnter)
+	sendKey(s, runeKey("nova"))
+	if got := highlightedListRow(frameOf(s)); got != "nova-lite" {
+		t.Fatalf("highlighted row = %q, want the configured match", got)
+	}
+	sendKey(s, runeKey("-l"))
+	if f := frameOf(s); strings.Contains(f, "not configured") {
+		t.Fatalf("a binding that doesn't match is listed:\n%s", f)
+	}
+}
+
 func TestHighlightedRowIsWhatEnterCommits(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	cfg := &config.Config{
@@ -645,6 +694,9 @@ func TestHighlightedRowIsWhatEnterCommits(t *testing.T) {
 		highlighted := highlightedListRow(frameOf(s))
 		sendKey(s, keyEnter)
 		got := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lineWith(frameOf(s), "Fast model        ")), "> "))
+		if highlighted == `Use "nova" as typed` {
+			highlighted = "nova"
+		}
 		if want := "Fast model        " + highlighted; highlighted == "" || got != want {
 			t.Fatalf("after %d downs the list highlighted %q but Enter committed %q", downs, highlighted, got)
 		}

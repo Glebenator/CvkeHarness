@@ -7,10 +7,10 @@
     Provider          Anthropic API
     API key           ANTHROPIC_API_KEY                  ● Set in this process
   ▸ Primary model      sonnet-4▏                                 2 of 9 models
-                      ▸ sonnet-4                                                
-                        claude-sonnet-4-20250514
+                      ▸ claude-sonnet-4-20250514                                
                         claude-sonnet-4-5
-                      Not listed? Type the full model ID and press Enter.
+                        Use "sonnet-4" as typed
+                      Not listed? Choose the last row.
     Fast model        claude-haiku-4-5
     Reviewer model    Uses Fast
                       A different model family from Primary works best.

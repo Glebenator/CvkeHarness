@@ -219,7 +219,9 @@ func TestChatGPTPlanNewConnection(t *testing.T) {
 	if strings.Contains(f, "gpt-hidden") || strings.Index(f, "gpt-zeta") > strings.Index(f, "gpt-alpha") {
 		t.Fatalf("model list is not the listed entries in file order:\n%s", f)
 	}
-	r.key("gpt-typed")
+	r.key("alpha")
+	r.wants("> gpt-alpha", `Use "alpha" as typed`)
+	r.key("-typed")
 	r.key("enter")
 	r.enterOn(rowSave)
 	r.wants("Saved, not checked (the first message tests the sign-in).", "1 Go to chat")
@@ -227,7 +229,7 @@ func TestChatGPTPlanNewConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conn := cfg.Connections["codex"]; conn.Provider != "codex" || conn.APIKey != "" || conn.BaseURL != "" || cfg.Models.Primary.Model != "gpt-typed" {
+	if conn := cfg.Connections["codex"]; conn.Provider != "codex" || conn.APIKey != "" || conn.BaseURL != "" || cfg.Models.Primary.Model != "alpha-typed" {
 		t.Fatalf("saved %+v", cfg)
 	}
 	raw, _ := os.ReadFile(config.PathIn(r.cfgDir))
@@ -652,6 +654,29 @@ func TestChatGPTPlanPendingSignInOfNewConnection(t *testing.T) {
 	r.wants("Provider OpenAI API")
 	if len(r.ran) != 0 {
 		t.Fatal("the login took the terminal after a provider change")
+	}
+}
+
+func TestModelMatchesOfOtherConnections(t *testing.T) {
+	for _, tt := range []struct{ name, typed, model, conn string }{
+		{"part of a ChatGPT model", "zeta", "gpt-zeta", "codex"},
+		{"exact ChatGPT model", "gpt-alpha", "gpt-alpha", "codex"},
+		{"exact own model", "gpt-openai", "gpt-openai", ""},
+		{"no match", "luna", "luna", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newCodexRig(t)
+			r.login(codexLoginBody(time.Now().Add(240 * time.Hour)))
+			r.models()
+			r.mixedConfig(config.ModelsConfig{Primary: config.ModelBinding{Connection: "openai", Model: "gpt-openai"}})
+			r.open(NewTheme(true, nil), 80, 24)
+			r.enterOn(rowReviewer)
+			r.key(tt.typed)
+			r.key("enter")
+			if d := r.cv.conn.draft; d.reviewer != tt.model || d.reviewerConn != tt.conn {
+				t.Fatalf("reviewer = %q on %q, want %q on %q", d.reviewer, d.reviewerConn, tt.model, tt.conn)
+			}
+		})
 	}
 }
 

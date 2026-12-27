@@ -148,7 +148,10 @@ type (
 	}
 )
 
-type listEntry struct{ label, model, conn, note string }
+type listEntry struct {
+	label, model, conn, note string
+	aside, asTyped           bool
+}
 
 type listKey struct{ model, conn string }
 
@@ -1038,7 +1041,7 @@ func (p *ConnectionPage) otherEntries() []listEntry {
 			}
 		}
 		if typed != "" && !slices.Contains(known, typed) && !p.secretModel(typed) {
-			out = append(out, listEntry{label: label + " · " + typed, model: typed, conn: id})
+			out = append(out, listEntry{label: label + " · " + typed, model: typed, conn: id, aside: true})
 		}
 	}
 	return out
@@ -1048,7 +1051,7 @@ func (p *ConnectionPage) bindingEntry(k listKey) listEntry {
 	if p.connConfigured(k.conn) {
 		return listEntry{label: p.connLabel(k.conn) + " · " + k.model, model: k.model, conn: k.conn}
 	}
-	return listEntry{label: k.conn + " · " + k.model, model: k.model, conn: k.conn, note: "not configured"}
+	return listEntry{label: k.conn + " · " + k.model, model: k.model, conn: k.conn, note: "not configured", aside: true}
 }
 
 func (p *ConnectionPage) currentKey() listKey {
@@ -1104,7 +1107,27 @@ func (p *ConnectionPage) filtered() []listEntry {
 		return all
 	}
 	out := make([]listEntry, 0, len(all)+1)
-	if !seen[listKey{typed, ""}] {
+	own := seen[listKey{typed, ""}]
+	if p.modelsSt == modelsReady {
+		var rest []listEntry
+		for _, e := range all {
+			switch {
+			case !strings.Contains(strings.ToLower(e.label), f):
+			case e.aside:
+				rest = append(rest, e)
+			default:
+				out = append(out, e)
+			}
+		}
+		if len(out) > 0 {
+			out = append(out, rest...)
+			if !own {
+				out = append(out, listEntry{label: `Use "` + typed + `" as typed`, model: typed, asTyped: true})
+			}
+			return out
+		}
+	}
+	if !own {
 		out = append(out, listEntry{label: typed, model: typed})
 	}
 	for _, e := range all {
@@ -1125,7 +1148,31 @@ func (p *ConnectionPage) highlight(entries []listEntry) int {
 			return i
 		}
 	}
-	return max(0, keyIndex(entries, p.defaultKey()))
+	k := p.defaultKey()
+	if !endsAsTyped(entries) {
+		return max(0, keyIndex(entries, k))
+	}
+	return max(0, slices.IndexFunc(entries, func(e listEntry) bool { return e.model == k.model && !e.aside && !e.asTyped }))
+}
+
+func endsAsTyped(entries []listEntry) bool {
+	return len(entries) > 0 && entries[len(entries)-1].asTyped
+}
+
+func visibleEntries(entries []listEntry, hl, maxItems int) []int {
+	n, pinned := len(entries), endsAsTyped(entries)
+	if pinned {
+		n, maxItems, hl = n-1, maxItems-1, min(hl, n-2)
+	}
+	var rows []int
+	start := min(max(0, hl-maxItems+1), max(0, n-maxItems))
+	for i := start; i < min(n, start+maxItems); i++ {
+		rows = append(rows, i)
+	}
+	if pinned {
+		rows = append(rows, n)
+	}
+	return rows
 }
 
 func (p *ConnectionPage) keyList(k tea.KeyMsg, ks string) {
@@ -2191,9 +2238,8 @@ func (p *ConnectionPage) listSpanRows(rows [][]cellSpan, focused bool, label str
 		maxItems = 4
 	}
 	hl := p.highlight(entries)
-	start := min(max(0, hl-maxItems+1), max(0, len(entries)-maxItems))
 	focusLine := len(rows)
-	for i := start; i < min(len(entries), start+maxItems); i++ {
+	for _, i := range visibleEntries(entries, hl, maxItems) {
 		e, sel := entries[i], i == hl
 		st := p.theme.Body
 		if e.model == "" {
@@ -2233,7 +2279,11 @@ func (p *ConnectionPage) listSpanRows(rows [][]cellSpan, focused bool, label str
 	case modelsTypeOnly:
 		rows = append(rows, wrapSpanRows(indent, p.theme.Muted, "Type the full model ID and press Enter.", w)...)
 	case modelsReady, modelsIdle:
-		rows = append(rows, wrapSpanRows(indent, p.theme.Muted, "Not listed? Type the full model ID and press Enter.", w)...)
+		hint := "Not listed? Type the full model ID and press Enter."
+		if endsAsTyped(entries) {
+			hint = "Not listed? Choose the last row."
+		}
+		rows = append(rows, wrapSpanRows(indent, p.theme.Muted, hint, w)...)
 	}
 	if p.errNote != "" {
 		rows = append(rows, p.errorSpanRows(indent, p.errNote, w)...)
