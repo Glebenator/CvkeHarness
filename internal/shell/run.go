@@ -145,7 +145,10 @@ func (engine *Engine) preflight(command string, access Access) (*Execution, erro
 	if len(a.sudo) == 0 && (a.localPrivilege || slices.ContainsFunc(a.executables, x.isLauncher)) {
 		return x, fmt.Errorf("%w: run sudo as the first word of the command (sudo -n <command>); wrappers around sudo are not supported", ErrDenied)
 	}
-	if a.Blocked || a.Decision == sp.DecisionDeny {
+	if a.Blocked {
+		return x, fmt.Errorf("%w%s", ErrDenied, a.blockedWhy())
+	}
+	if a.Decision == sp.DecisionDeny {
 		return x, ErrDenied
 	}
 	if !filepath.IsAbs(snapshot.Options.Dir) {

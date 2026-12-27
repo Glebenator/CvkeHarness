@@ -147,6 +147,20 @@ func TestAutoSandboxSilent(t *testing.T) {
 	}
 }
 
+func TestAutoCommandsWithTwoReadings(t *testing.T) {
+	needsProjectSandbox(t)
+	f, judge := autoFixture(t, nil, shellStep(`export X=hi && echo "$X" > a.txt`), shellStep("[[ -f a.txt ]] && cat a.txt"), shellStep("if then"), say("ok"))
+	f.run(t, f.agent(t), "go")
+	wantStatus(t, f, ToolOK, ToolOK, ToolRefused)
+	f.wantCalls(t, judge, 0, 0)
+	if data, err := os.ReadFile(filepath.Join(f.work, "a.txt")); err != nil || string(data) != "hi\n" {
+		t.Errorf("a.txt = %q, %v", data, err)
+	}
+	if out := f.lastResult(t); !strings.Contains(out, "could not be parsed") || !strings.Contains(out, "for example CI=true npm test") {
+		t.Errorf("the agent was told %q", out)
+	}
+}
+
 func TestAutoReviewerApproves(t *testing.T) {
 	f, judge := autoFixture(t, []step{approves, approves}, shellStep("touch ../outside.txt"), callTool("c2", "deploy", `{}`), say("ok"))
 	tool := deploy("deploy")

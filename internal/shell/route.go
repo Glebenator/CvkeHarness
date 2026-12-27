@@ -74,7 +74,7 @@ func (a *analyzer) possibleTargets(setting, detail, value string, remote bool) {
 
 func (a Assessment) Route(home, dir string) (Route, string) {
 	if a.Blocked {
-		return RouteBlocked, "the command cannot be classified safely"
+		return RouteBlocked, "the command cannot be classified safely" + a.blockedWhy()
 	}
 	if len(a.facts.possible) > maxPossible {
 		return RouteBlocked, "it may change too many places to check"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,4 +217,69 @@ func manyNames(n int) string {
 		fmt.Fprintf(&b, " a%d", i)
 	}
 	return b.String()
+}
+
+func TestRouteOfBothReadings(t *testing.T) {
+	checkRoutes(t, map[Route][]string{
+		RouteSandbox: {
+			"export CI=true && npm test", "export CI=true; npm test", "[[ -f package.json ]] && npm test", "[[ a == b ]] || touch a",
+			"time go test ./...", "time npm test", "declare -x CI=true; npm test", "readonly X=1; touch a", "((1 + 2))", "time ls",
+			"if [[ -d build ]]; then make; fi", "touch a &> build.log",
+			"[ -f a ] && touch a", "[[ -f a ]] && rm a",
+		},
+		RouteReview: {
+			"export CI=true && git push origin main", "[[ -f a ]] && touch ../b", "time curl https://example.com", "[[ a > /etc/x ]] && ls",
+			"time git commit -m x", "export X=1 && touch ../b", "time cd .. && touch a", "touch a &> ../build.log",
+		},
+		RoutePerson: {"export X=1 && crontab -r", "[[ -f a ]] && gh auth token", "time crontab -r"},
+		RouteBlocked: {
+			"export X=1 && rm -rf ~", "[[ -f a ]] && rm -rf ~", "time rm -rf ~", "time cd ~ && rm -rf *", "[[ -f a ]] && cd ~ && rm -rf *",
+			"export X=1; cd ..; cd ..; rm -rf *", "time find ~ -delete", "[[ $(rm -rf ~) ]]", "export X=$(rm -rf ~)", "time diskutil eraseDisk APFS x disk2",
+			"f() { cd ~; }; time f; rm -rf *", "time eval 'rm -rf ~'",
+			"[ -d x ] && cd ~ && rm -rf *",
+		},
+	})
+}
+
+func TestRouteOfBothReadingsIsNoLooser(t *testing.T) {
+	skipWindowsPaths(t)
+	opts := linkedProject(t)
+	order := []Route{RouteRead, RouteSandbox, RouteReview, RoutePerson, RouteBlocked}
+	for _, command := range []string{
+		"rm -rf $X", "rm -rf ~", "touch a", "touch ../a", "git push", "cd ~; rm -rf *", "crontab -r", "curl https://example.com", "sh -c 'rm -rf ~'", "npm install", "cat .env", "rm -rf ./*",
+	} {
+		plain, _ := routeOf(t, "X=~; "+command, opts)
+		for _, prefix := range []string{"export X=~; ", "export X=~ && ", "declare X=~; ", "X=~; [[ -n x ]] && ", "X=~; time "} {
+			got, reason := routeOf(t, prefix+command, opts)
+			if slices.Index(order, got) < slices.Index(order, plain) {
+				t.Errorf("%q: %s (%s), but %s after a plain assignment", prefix+command, got, reason, plain)
+			}
+		}
+	}
+}
+
+func TestRouteSaysWhyACommandCannotBeRead(t *testing.T) {
+	opts := linkedProject(t)
+	for command, want := range map[string]string{
+		"cat 'README":       "could not be parsed",
+		"[[ a ) ]]":         "CI=true npm test",
+		"coproc=( 1 2; ls ": "could not be parsed",
+		"pwd\r":             "hidden control bytes",
+	} {
+		if got, reason := routeOf(t, command, opts); got != RouteBlocked || !strings.Contains(reason, want) {
+			t.Errorf("%q: %s (%s), want %q", command, got, reason, want)
+		}
+	}
+}
+
+func TestOtherProfilesStillRefuseTwoReadings(t *testing.T) {
+	skipWindowsPaths(t)
+	opts := linkedProject(t)
+	for _, profile := range []sp.Profile{sp.ProfileMinimal, sp.ProfileReasonable, sp.ProfileLessStrict, sp.ProfileExtraStrict, sp.ProfileLLMAdvisor} {
+		for _, command := range []string{"export CI=true && npm test", "[[ -f a ]] && ls", "time ls", "((1 + 2))"} {
+			if a := AssessShellCommand(command, policyFor(t, profile), opts); !a.Blocked || a.Decision != sp.DecisionDeny {
+				t.Errorf("%s: %q is %s", profile, command, a.Decision)
+			}
+		}
+	}
 }

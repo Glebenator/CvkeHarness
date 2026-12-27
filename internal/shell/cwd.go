@@ -317,6 +317,7 @@ func (w *dirWalk) call(call *syntax.CallExpr, in dirState) (ok, after dirState) 
 	args, functions := call.Args, true
 	for len(args) > 0 {
 		name, plain := w.literal(args[0])
+		plain = plain || w.a.policy.AutoReview() && args[0].Lit() == name.text && (name.text == "[" || name.text == "[[")
 		args = args[1:]
 		if !plain {
 			return w.lose(in)

@@ -3,6 +3,7 @@
 package shell
 
 import (
+	"cmp"
 	"errors"
 	"maps"
 	"path"
@@ -74,6 +75,7 @@ type Assessment struct {
 	Host     string
 	Blocked  bool
 
+	blockReason        string
 	bashOnly           bool
 	sudo               []string
 	paths              []string
@@ -160,12 +162,13 @@ func AssessShellCommand(command string, policy sp.EffectivePolicy, opts Options)
 		fresh := a
 		a.whole(command)
 		if len(a.dirFuncs) != 0 && a.dirMoved {
-			blocked := a.result.Blocked
+			blocked, reason := a.result.Blocked, a.result.blockReason
 			fresh.seen = make(map[sp.Effect]bool)
 			fresh.dirFuncs, fresh.dirFuncsLost, fresh.dirVisited = a.dirFuncs, true, a.dirVisited
 			a = fresh
 			a.whole(command)
 			a.result.Blocked = a.result.Blocked || blocked
+			a.result.blockReason = cmp.Or(a.result.blockReason, reason)
 		}
 	}
 	r := a.result
@@ -268,6 +271,7 @@ func (a *analyzer) unknown(reason string) {
 func (a *analyzer) block(reason string) {
 	a.unknown(reason)
 	a.result.Blocked = true
+	a.result.blockReason = cmp.Or(a.result.blockReason, reason)
 }
 
 func displayable(s string) bool {
@@ -287,6 +291,23 @@ func parse(s string, lang syntax.LangVariant) (*syntax.File, error) {
 	return syntax.NewParser(syntax.Variant(lang), syntax.KeepComments(true)).Parse(strings.NewReader(s), "")
 }
 
+const (
+	unparsedCommand   = "command could not be parsed"
+	posixOnlyCommand  = "command parses only as POSIX shell"
+	differentReadings = "Bash and POSIX parse the command differently"
+	rewriteAdvice     = "; write it in plain sh syntax, for example CI=true npm test"
+)
+
+func (a Assessment) blockedWhy() string {
+	switch a.blockReason {
+	case "":
+		return ""
+	case unparsedCommand, posixOnlyCommand, differentReadings:
+		return ": " + a.blockReason + rewriteAdvice
+	}
+	return ": " + a.blockReason
+}
+
 const nonDirectEffect = "runs unconfined (not a sandboxed read)"
 
 func (a *analyzer) source(command string, remote bool, depth int) *Plan {
@@ -301,14 +322,14 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 	switch {
 	case bashErr != nil && posixErr != nil:
 		if depth == 0 {
-			a.block("command could not be parsed")
+			a.block(unparsedCommand)
 		} else {
 			a.unknown("nested command could not be parsed")
 		}
 		return nil
 	case bashErr != nil:
 		if depth == 0 {
-			a.block("command parses only as POSIX shell")
+			a.block(posixOnlyCommand)
 		} else {
 			a.unknown("nested command parses only as POSIX shell")
 		}
@@ -320,9 +341,12 @@ func (a *analyzer) source(command string, remote bool, depth int) *Plan {
 		a.unknown("command uses non-POSIX syntax")
 		files = []*syntax.File{bash}
 	case !reflect.DeepEqual(bash, posix):
-		if depth == 0 {
-			a.block("Bash and POSIX parse the command differently")
-		} else {
+		switch {
+		case depth == 0 && a.policy.AutoReview():
+			a.unknown(differentReadings)
+		case depth == 0:
+			a.block(differentReadings)
+		default:
 			a.unknown("nested command differs between Bash and POSIX")
 		}
 		files = []*syntax.File{bash, posix}

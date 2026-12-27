@@ -84,7 +84,7 @@ With `approval.allowed_changes: ask`, mutations require approval. `package_manag
 - **What is refused and why:**
   - Invalid UTF-8 or hidden control/bidi/format characters.
   - Commands exceeding `limits.command_bytes` or `limits.command_segments`.
-  - Bash/POSIX parse differentials (e.g., ambiguous syntax parsed differently by `sh` vs `bash`).
+  - Bash/POSIX parse differentials (e.g., ambiguous syntax parsed differently by `sh` vs `bash`). `auto` accepts commands such as `export X=y && npm test`: it checks both readings, and the stricter one decides.
   - `rg` is excluded from the direct-exec subset (use `file_search`).
   - `ps` environment flags (`ps e`, `ps -E`, `ps --env`) emit `data.credential_access`.
   - On macOS, `ps` cannot run inside Seatbelt and requires UNCONFINED approval.
