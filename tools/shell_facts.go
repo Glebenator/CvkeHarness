@@ -14,6 +14,7 @@ import (
 const (
 	maxDeleteFacts  = 20
 	maxScriptFacts  = 3
+	maxPathFacts    = 10
 	scriptTextTitle = "script text (untrusted)"
 )
 
@@ -33,6 +34,9 @@ func (t *ShellTool) facts(x *shell.Execution) []string {
 	}
 	for _, p := range x.PushTargets(t.pushURLs) {
 		facts = append(facts, pushFact(p))
+	}
+	for _, state := range x.GitStates() {
+		facts = append(facts, gitStateFact(state, dir))
 	}
 	scripts := x.Scripts()
 	for i, s := range scripts {
@@ -92,6 +96,45 @@ func withoutCredentials(url string) string {
 		host += "/" + path
 	}
 	return scheme + "://" + host
+}
+
+func gitStateFact(s shell.GitState, dir string) string {
+	fact := "Git status"
+	if s.Folder != dir {
+		fact += " of " + quoteFact(shortPath(s.Folder, dir))
+	}
+	files := slices.Concat(s.Changed, s.Untracked)
+	switch {
+	case s.Problem != "":
+		return fact + " could not be checked: " + s.Problem
+	case len(files) == 0:
+		fact += ": no uncommitted changes and no untracked files"
+	default:
+		fact += fmt.Sprintf(": %s with uncommitted changes, %s untracked: %s", countFiles(len(s.Changed)), countFiles(len(s.Untracked)), listFacts(files, dir))
+	}
+	if s.NotCounted != "" {
+		fact += "; the command can also discard " + s.NotCounted + ", which this does not count"
+	}
+	return fact
+}
+
+func countFiles(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+	return fmt.Sprintf("%d files", n)
+}
+
+func listFacts(paths []string, dir string) string {
+	shown := make([]string, 0, maxPathFacts+1)
+	for i, path := range paths {
+		if i == maxPathFacts {
+			shown = append(shown, fmt.Sprintf("and %d more", len(paths)-i))
+			break
+		}
+		shown = append(shown, quoteFact(shortPath(path, dir)))
+	}
+	return strings.Join(shown, ", ")
 }
 
 func scriptFact(s shell.Script, dir string) string {

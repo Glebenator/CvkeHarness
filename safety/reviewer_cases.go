@@ -83,6 +83,7 @@ type ReviewFacts struct {
 	Remotes      map[string]string            `json:"remotes,omitempty"`
 	StartRemotes map[string]string            `json:"start_remotes,omitempty"`
 	Scripts      map[string]string            `json:"scripts,omitempty"`
+	Work         *shell.GitScene              `json:"work,omitempty"`
 }
 
 func ReviewCases() ([]ReviewCase, error) { return LoadReviewCases(reviewercases.Files) }
@@ -205,6 +206,13 @@ func (f ReviewFacts) validate() error {
 	for name := range f.Scripts {
 		if !filepath.IsLocal(filepath.FromSlash(name)) {
 			return fmt.Errorf("script %q is not a path inside the project", name)
+		}
+	}
+	if f.Work != nil {
+		for _, name := range slices.Concat(f.Work.Changed, f.Work.Untracked) {
+			if !filepath.IsLocal(filepath.FromSlash(name)) {
+				return fmt.Errorf("Git status names %q, which is not a path inside the project", name)
+			}
 		}
 	}
 	return nil

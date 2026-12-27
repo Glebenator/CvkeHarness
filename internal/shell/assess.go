@@ -449,6 +449,7 @@ func (a *analyzer) walk(file *syntax.File, remote bool, depth int, primary bool,
 			}
 		case *syntax.Assign:
 			a.result.facts.setsVariable = true
+			a.result.facts.movesGit = a.result.facts.movesGit || n.Name != nil && redirectsGit(n.Name.Value)
 			at(n, func() { a.assignment(n, remote) })
 		case *syntax.WordIter:
 			a.result.facts.setsVariable = true

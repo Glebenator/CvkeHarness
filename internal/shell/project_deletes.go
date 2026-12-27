@@ -5,6 +5,7 @@ package shell
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -89,6 +90,26 @@ func (engine *Engine) git(ctx context.Context, folder, root string, userConfig b
 		return "", 0, errors.New("git printed too much")
 	}
 	return string(out.Stdout), out.ExitCode(), nil
+}
+
+func (engine *Engine) filtersOff(ctx context.Context, folder, root string, userConfig bool) ([][2]string, error) {
+	names, code, err := engine.git(ctx, folder, root, userConfig, nil, "config", "-z", "--name-only", "--get-regexp", `^filter\.`)
+	if err != nil {
+		return nil, err
+	}
+	if code > 1 {
+		return nil, fmt.Errorf("git config exited with status %d", code)
+	}
+	var settings [][2]string
+	for _, name := range strings.Split(names, "\x00") {
+		switch {
+		case strings.HasSuffix(name, ".required"):
+			settings = append(settings, [2]string{name, "false"})
+		case name != "":
+			settings = append(settings, [2]string{name, ""})
+		}
+	}
+	return settings, nil
 }
 
 func repositoryRoot(folder string) string {
@@ -207,18 +228,9 @@ func (engine *Engine) deleteStates(ctx context.Context, g *deleteGroup) []Delete
 	if root == "" {
 		return all(DeleteNoGit)
 	}
-	names, code, err := engine.git(ctx, g.folder, root, false, nil, "config", "-z", "--name-only", "--get-regexp", `^filter\.`)
-	if err != nil || code > 1 {
+	settings, err := engine.filtersOff(ctx, g.folder, root, false)
+	if err != nil {
 		return all(DeleteUnchecked)
-	}
-	var settings [][2]string
-	for _, name := range strings.Split(names, "\x00") {
-		switch {
-		case strings.HasSuffix(name, ".required"):
-			settings = append(settings, [2]string{name, "false"})
-		case name != "":
-			settings = append(settings, [2]string{name, ""})
-		}
 	}
 	status, code, err := engine.git(ctx, g.folder, root, false, settings,
 		append([]string{"status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--"}, g.specs...)...)

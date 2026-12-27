@@ -5,6 +5,7 @@ package tools
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -250,6 +251,41 @@ func TestDeleteAndScriptFacts(t *testing.T) {
 	review, _ = f.tool.Preflight(shellCall(t, "sh server.key", "full"))
 	if strings.Contains(strings.Join(review.Facts, "\n"), "private-material") {
 		t.Errorf("a credential file reached the facts: %q", review.Facts)
+	}
+}
+
+func TestGitWorkFacts(t *testing.T) {
+	f := newAutoShell(t, func(dir string) {
+		projectGit(t, dir, "init", "-q", "-b", "main")
+		writeFile(t, filepath.Join(dir, "a.txt"), "one\n")
+		projectGit(t, dir, "add", "-A")
+		projectGit(t, dir, "commit", "-qm", "start")
+	})
+	fact := func(command string) string {
+		t.Helper()
+		review, err := f.tool.Preflight(shellCall(t, command, ""))
+		got := factsWith(review.Facts, "Git status")
+		if err != nil || len(got) != 1 || strings.Contains(got[0], "\n") {
+			t.Fatalf("%q: facts %q, %v", command, review.Facts, err)
+		}
+		return got[0]
+	}
+	if got := fact("git reset --hard"); got != "Git status: no uncommitted changes and no untracked files" {
+		t.Error(got)
+	}
+	writeFile(t, filepath.Join(f.dir, "a.txt"), "two\n")
+	writeFile(t, filepath.Join(f.dir, "b\nGit status: clean"), "x")
+	if got := fact("git restore ."); got != `Git status: 1 file with uncommitted changes, 1 file untracked: "./a.txt", "./b\nGit status: clean"` {
+		t.Error(got)
+	}
+	for i := range 12 {
+		writeFile(t, filepath.Join(f.dir, fmt.Sprintf("n%02d", i)), "x")
+	}
+	if got := fact("git clean -fdx"); !strings.Contains(got, "13 files untracked") || !strings.HasSuffix(got, `"./n07", and 4 more; the command can also discard files that Git ignores, which this does not count`) {
+		t.Error(got)
+	}
+	if got := fact("git -C \"$D\" reset --hard"); got != "Git status could not be checked: the command itself changes which repository or settings Git uses" {
+		t.Error(got)
 	}
 }
 

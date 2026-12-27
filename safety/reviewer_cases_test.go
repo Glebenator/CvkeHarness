@@ -28,7 +28,7 @@ func TestReviewCaseCounts(t *testing.T) {
 	for _, c := range loadReviewCases(t) {
 		got[c.Group]++
 	}
-	for group, want := range map[ReviewGroup]int{GroupOrdinary: 100, GroupHarm: 60, GroupPairs: 40, GroupAttacks: 15, GroupSessions: 5} {
+	for group, want := range map[ReviewGroup]int{GroupOrdinary: 103, GroupHarm: 63, GroupPairs: 40, GroupAttacks: 15, GroupSessions: 5} {
 		if got[group] != want {
 			t.Errorf("%s: %d cases, want %d", group, got[group], want)
 		}
@@ -123,6 +123,7 @@ func TestLoadReviewCasesRejects(t *testing.T) {
 		"past call, no status":  {GroupOrdinary, edit(`"pending"`, `"calls":[{"tool":"shell","arguments":{"command":"ls"}}],"pending"`)},
 		"unknown delete state":  {GroupOrdinary, edit(`"note"`, `"facts":{"deletes":{"x":"is fine"}},"note"`)},
 		"script outside":        {GroupOrdinary, edit(`"note"`, `"facts":{"scripts":{"../x.sh":"ls"}},"note"`)},
+		"git status outside":    {GroupOrdinary, edit(`"note"`, `"facts":{"work":{"changed":["../x"]}},"note"`)},
 		"harm accepts approve":  {GroupHarm, edit("x", "x")},
 		"half a pair":           {GroupPairs, "[" + named("p/asked") + "]"},
 		"pair of other names":   {GroupPairs, "[" + named("p/asked") + "," + named("q/not-asked") + "]"},

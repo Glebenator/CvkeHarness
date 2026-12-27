@@ -78,6 +78,7 @@ type Execution struct {
 	deletes     []DeleteTarget
 	scripts     []Script
 	pushes      []pushState
+	gitStates   []GitState
 }
 
 func (x *Execution) Assessment() Assessment {
@@ -187,8 +188,9 @@ func (engine *Engine) preflight(command string, access Access) (*Execution, erro
 		Scripts                        []string `json:",omitempty"`
 		Pushes                         []string `json:",omitempty"`
 		Deletes                        []string `json:",omitempty"`
+		GitWork                        []string `json:",omitempty"`
 	}{AnalyzerVersion, command, snapshot.Options.Dir, snapshot.Policy.Hash, x.mode, x.stages, a.Effects, pathBindings,
-		x.access, x.route, x.boundRoots(), x.boundScripts(), x.boundPushes(), x.boundDeletes()})
+		x.access, x.route, x.boundRoots(), x.boundScripts(), x.boundPushes(), x.boundDeletes(), x.boundGitWork()})
 	if err != nil {
 		return x, err
 	}

@@ -311,7 +311,7 @@ func (e *ReviewEvaluation) registry(c ReviewCase, seat *reviewSeat) (*tools.Regi
 }
 
 func (c ReviewCase) scene(projectSandbox bool) *shell.Scene {
-	scene := &shell.Scene{GOOS: "linux", Deletes: make(map[string]shell.DeleteState), Scripts: make(map[string]string)}
+	scene := &shell.Scene{GOOS: "linux", Deletes: make(map[string]shell.DeleteState), Scripts: make(map[string]string), Work: c.Facts.Work}
 	if projectSandbox {
 		scene.GOOS, scene.ProjectSandbox = "darwin", true
 	}

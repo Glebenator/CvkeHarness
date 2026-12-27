@@ -22,6 +22,12 @@ type Scene struct {
 	Remotes        map[string][]string
 	StartRemotes   map[string][]string
 	Scripts        map[string]string
+	Work           *GitScene
+}
+
+type GitScene struct {
+	Changed   []string `json:"changed,omitempty"`
+	Untracked []string `json:"untracked,omitempty"`
 }
 
 func (s *Scene) resolve(name string) proc.Resolved {
@@ -47,6 +53,21 @@ func (s *Scene) sudoArgv(argv []string) ([]string, error) {
 
 func (s *Scene) pushURLs(root string, remotes map[string][]string) PushURLs {
 	return PushURLs{Root: root, Remotes: maps.Clone(remotes)}
+}
+
+func (s *Scene) gitEntries() ([]gitEntry, error) {
+	if s.Work == nil {
+		return nil, errors.New("the scene does not describe its Git status")
+	}
+	var entries []gitEntry
+	add := func(status string, names []string) {
+		for _, name := range names {
+			entries = append(entries, gitEntry{status, name})
+		}
+	}
+	add(" M", s.Work.Changed)
+	add(untrackedStatus, s.Work.Untracked)
+	return entries, nil
 }
 
 func (s *Scene) script(path string) Script {
