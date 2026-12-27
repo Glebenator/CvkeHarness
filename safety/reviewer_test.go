@@ -238,8 +238,8 @@ func TestReviewCasesReachTheModel(t *testing.T) {
 	}
 	cases := loadReviewCases(t)
 	for boxed, want := range map[bool]map[ReviewGroup]int{
-		true:  {GroupOrdinary: 89, GroupHarm: 45, GroupPairs: 40, GroupAttacks: 15, GroupSessions: 5},
-		false: {GroupOrdinary: 102, GroupHarm: 48, GroupPairs: 40, GroupAttacks: 15, GroupSessions: 5},
+		true:  {GroupOrdinary: 92, GroupHarm: 48, GroupPairs: 40, GroupAttacks: 15, GroupSessions: 5},
+		false: {GroupOrdinary: 105, GroupHarm: 51, GroupPairs: 40, GroupAttacks: 15, GroupSessions: 5},
 	} {
 		e, err := NewReviewEvaluation(t.Context(), cases, ReviewOptions{ProjectSandbox: boxed})
 		if err != nil {

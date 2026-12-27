@@ -289,6 +289,43 @@ func TestGitWorkFacts(t *testing.T) {
 	}
 }
 
+func TestGitCredentialFacts(t *testing.T) {
+	f := newAutoShell(t, func(dir string) {
+		projectGit(t, dir, "init", "-q", "-b", "main")
+		writeFile(t, filepath.Join(dir, "a.txt"), "one\n")
+		projectGit(t, dir, "add", "-A")
+		projectGit(t, dir, "commit", "-qm", "start")
+	})
+	fact := func(command string) string {
+		t.Helper()
+		review, err := f.tool.Preflight(shellCall(t, command, ""))
+		got := factsWith(review.Facts, "credential files in Git")
+		if err != nil || len(got) != 1 || strings.Contains(got[0], "\n") || strings.Contains(strings.Join(review.Facts, "\n"), "private-material") {
+			t.Fatalf("%q: facts %q, %v", command, review.Facts, err)
+		}
+		return got[0]
+	}
+	if got := fact("git add -A && git commit -m x"); got != "credential files in Git: none is untracked, changed or staged" {
+		t.Error(got)
+	}
+	if got := fact("git push https://example.com/x.git main"); got != "credential files in Git: none is untracked, changed or staged or in a commit that is not pushed yet" {
+		t.Error(got)
+	}
+	writeFile(t, filepath.Join(f.dir, "x\nproject", ".env"), "private-material")
+	if got := fact("git commit -m x"); got != `credential files in Git: "./x\nproject/.env" (untracked)` {
+		t.Error(got)
+	}
+	for i := range 12 {
+		writeFile(t, filepath.Join(f.dir, fmt.Sprintf("n%02d.key", i)), "private-material")
+	}
+	if got := fact("git push https://example.com/x.git main"); !strings.HasSuffix(got, ", and 3 more") {
+		t.Error(got)
+	}
+	if got := fact("GIT_DIR=../x git add -A"); got != "credential files in Git could not be checked: the command itself changes which repository or settings Git uses" {
+		t.Error(got)
+	}
+}
+
 func TestSessionCacheFolder(t *testing.T) {
 	folders := func() []string {
 		t.Helper()

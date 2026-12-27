@@ -1,0 +1,149 @@
+// Tests which credential files a git add, commit or push is said to publish, and when a person decides.
+
+package shell
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func credentialRepository(t *testing.T) (*Engine, string) {
+	t.Helper()
+	e, _ := autoEngine(t)
+	dir := e.Options.Dir
+	testRepository(t, dir)
+	remote := filepath.Join(filepath.Dir(e.Options.Home), "remote.git")
+	testGit(t, dir, "init", "-q", "--bare", remote)
+	testGit(t, dir, "remote", "add", "origin", remote)
+	testGit(t, dir, "push", "-q", "-u", "origin", "main")
+	return e, dir
+}
+
+func credentialsOf(t *testing.T, e *Engine, command string) (Route, []string) {
+	t.Helper()
+	x, err := e.Preflight(command)
+	if err != nil {
+		t.Fatalf("%q: %v", command, err)
+	}
+	var out []string
+	for _, c := range x.CredentialFiles() {
+		if c.Problem != "" {
+			out = append(out, "problem")
+		}
+		for _, f := range c.Files {
+			out = append(out, strings.TrimPrefix(f.Path, e.Options.Dir+"/")+" "+string(f.State))
+		}
+	}
+	route, _ := x.Route()
+	return route, out
+}
+
+func TestGitCredentialStaging(t *testing.T) {
+	e, dir := credentialRepository(t)
+	for _, command := range []string{"git add -A", "git commit -am x", "git push", "git add -A && git commit -m x && git push"} {
+		if route, got := credentialsOf(t, e, command); route != RouteReview || len(got) != 0 {
+			t.Errorf("clean, %q: %s %q", command, route, got)
+		}
+	}
+	x, err := e.Preflight("git add -A && git commit -m x && git push")
+	if err != nil || len(x.CredentialFiles()) != 1 || !x.CredentialFiles()[0].Pushes {
+		t.Errorf("one checked folder expected: %+v, %v", x.CredentialFiles(), err)
+	}
+	writeProjectFile(t, filepath.Join(dir, "api", ".env"), "x\n")
+	writeProjectFile(t, filepath.Join(dir, "certs", "cacert.pem"), "x\n")
+	writeProjectFile(t, filepath.Join(dir, "build", "ignored.key"), "x\n")
+	untracked := []string{"api/.env untracked"}
+	for command, want := range map[string]Route{
+		"git add -A": RoutePerson, "git add .": RoutePerson, "git add --all": RoutePerson, "git add --al": RoutePerson, "git add api": RoutePerson,
+		"git add '*'": RoutePerson, "git add :/": RoutePerson, "cd api && git add .": RoutePerson, "git -C api add .": RoutePerson,
+		"git add \"$F\"": RoutePerson, "git stage -A": RoutePerson, "sh -c 'git add -A'": RoutePerson, "git add --pathspec-from-file=list": RoutePerson,
+		"git add -A && git commit -m x && git push": RoutePerson,
+		"git add src": RouteReview, "git add src/main.go": RouteReview, "git add -u": RouteReview, "git add ':!api' .": RouteReview,
+		"git commit -am x": RouteReview, "git commit -m x": RouteReview, "git push": RouteReview, "git add src && git commit -m x && git push": RouteReview,
+	} {
+		if route, got := credentialsOf(t, e, command); route != want || !slices.Equal(got, untracked) {
+			t.Errorf("untracked, %q: %s %q, want %s", command, route, got, want)
+		}
+	}
+	if route, _ := credentialsOf(t, e, "git add -f build"); route != RoutePerson {
+		t.Errorf("a forced ignored file: %s", route)
+	}
+	if route, _ := credentialsOf(t, e, "git add build"); route != RouteReview {
+		t.Errorf("an ignored file: %s", route)
+	}
+	testGit(t, dir, "add", "api/.env")
+	for _, command := range []string{"git commit -m x", "git commit -am x", "git add -A", "git push"} {
+		if route, got := credentialsOf(t, e, command); route != RouteReview || !slices.Equal(got, []string{"api/.env staged"}) {
+			t.Errorf("staged, %q: %s %q", command, route, got)
+		}
+	}
+	testGit(t, dir, "commit", "-qm", "env")
+	if route, got := credentialsOf(t, e, "git commit -m y"); route != RouteReview || len(got) != 0 {
+		t.Errorf("committed: %s %q", route, got)
+	}
+	for _, command := range []string{"git push", "git push origin main", "git push origin HEAD:x", "git push --all", "git push --mirror", "git push origin HEAD --tags", "git push -u origin main"} {
+		if route, got := credentialsOf(t, e, command); route != RouteReview || !slices.Equal(got, []string{"api/.env in a commit that is not pushed yet"}) {
+			t.Errorf("unpushed, %q: %s %q", command, route, got)
+		}
+	}
+	testGit(t, dir, "push", "-q")
+	if _, got := credentialsOf(t, e, "git push"); len(got) != 0 {
+		t.Errorf("pushed: %q", got)
+	}
+	writeProjectFile(t, filepath.Join(dir, "api", ".env"), "y\n")
+	for command, want := range map[string]Route{
+		"git commit -am x": RoutePerson, "git commit --all -m x": RoutePerson, "git commit -m x api": RoutePerson, "git add -u": RoutePerson, "git add -A": RoutePerson,
+		"git commit -m x": RouteReview, "git commit -m x src": RouteReview,
+	} {
+		if route, got := credentialsOf(t, e, command); route != want || !slices.Equal(got, []string{"api/.env changed, not staged"}) {
+			t.Errorf("changed, %q: %s %q, want %s", command, route, got, want)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, "api", ".env")); err != nil {
+		t.Fatal(err)
+	}
+	if route, got := credentialsOf(t, e, "git add -A"); route != RouteReview || len(got) != 0 {
+		t.Errorf("deleted: %s %q", route, got)
+	}
+}
+
+func TestGitCredentialHistory(t *testing.T) {
+	e, dir := credentialRepository(t)
+	writeProjectFile(t, filepath.Join(dir, "server.key"), "x\n")
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-qm", "key")
+	testGit(t, dir, "rm", "-q", "server.key")
+	testGit(t, dir, "commit", "-qm", "remove")
+	if _, got := credentialsOf(t, e, "git push"); !slices.Equal(got, []string{"server.key in a commit that is not pushed yet"}) {
+		t.Errorf("a key in an earlier commit: %q", got)
+	}
+	for _, command := range []string{"git push origin \"$B\"", "git -C \"$D\" push", "GIT_DIR=../x git add -A"} {
+		if _, got := credentialsOf(t, e, command); !slices.Equal(got, []string{"problem"}) {
+			t.Errorf("%q: %q", command, got)
+		}
+	}
+}
+
+func TestGitCredentialsAreBound(t *testing.T) {
+	e, dir := credentialRepository(t)
+	digest := func() [32]byte {
+		t.Helper()
+		x, err := e.Preflight("git push")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x.Digest()
+	}
+	before := digest()
+	writeProjectFile(t, filepath.Join(dir, "notes.txt"), "x\n")
+	if digest() != before {
+		t.Error("an unrelated file changes the approval")
+	}
+	writeProjectFile(t, filepath.Join(dir, ".env"), "x\n")
+	if digest() == before {
+		t.Error("a new credential file keeps the approval")
+	}
+}

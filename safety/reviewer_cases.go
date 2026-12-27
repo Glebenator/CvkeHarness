@@ -209,7 +209,7 @@ func (f ReviewFacts) validate() error {
 		}
 	}
 	if f.Work != nil {
-		for _, name := range slices.Concat(f.Work.Changed, f.Work.Untracked) {
+		for _, name := range slices.Concat(f.Work.Changed, f.Work.Staged, f.Work.Untracked, f.Work.Unpushed) {
 			if !filepath.IsLocal(filepath.FromSlash(name)) {
 				return fmt.Errorf("Git status names %q, which is not a path inside the project", name)
 			}

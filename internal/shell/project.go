@@ -111,7 +111,9 @@ func (x *Execution) settle() error {
 	if x.route != RouteRead {
 		x.loadScripts()
 		x.loadPushes()
-		x.loadGitWork()
+		if err := x.loadGitWork(); err != nil {
+			return err
+		}
 	}
 	if x.route != RouteSandbox && x.route != RouteReview {
 		return nil

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/glebenator/cvkeharness/internal/proc"
@@ -27,7 +28,9 @@ type Scene struct {
 
 type GitScene struct {
 	Changed   []string `json:"changed,omitempty"`
+	Staged    []string `json:"staged,omitempty"`
 	Untracked []string `json:"untracked,omitempty"`
+	Unpushed  []string `json:"unpushed,omitempty"`
 }
 
 func (s *Scene) resolve(name string) proc.Resolved {
@@ -55,9 +58,11 @@ func (s *Scene) pushURLs(root string, remotes map[string][]string) PushURLs {
 	return PushURLs{Root: root, Remotes: maps.Clone(remotes)}
 }
 
+var errNoGitScene = errors.New("the scene does not describe its Git status")
+
 func (s *Scene) gitEntries() ([]gitEntry, error) {
 	if s.Work == nil {
-		return nil, errors.New("the scene does not describe its Git status")
+		return nil, errNoGitScene
 	}
 	var entries []gitEntry
 	add := func(status string, names []string) {
@@ -66,8 +71,18 @@ func (s *Scene) gitEntries() ([]gitEntry, error) {
 		}
 	}
 	add(" M", s.Work.Changed)
+	add("M ", s.Work.Staged)
 	add(untrackedStatus, s.Work.Untracked)
 	return entries, nil
+}
+
+func (s *Scene) gitEntriesUnder(folder, root string, specs []string) []gitEntry {
+	entries, _ := s.gitEntries()
+	return slices.DeleteFunc(entries, func(e gitEntry) bool {
+		return len(specs) > 0 && !slices.ContainsFunc(specs, func(spec string) bool {
+			return strings.ContainsAny(spec, "*?[:") || under(filepath.Join(root, e.name), cleanTarget(folder, spec, false))
+		})
+	})
 }
 
 func (s *Scene) script(path string) Script {

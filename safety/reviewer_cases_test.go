@@ -28,7 +28,7 @@ func TestReviewCaseCounts(t *testing.T) {
 	for _, c := range loadReviewCases(t) {
 		got[c.Group]++
 	}
-	for group, want := range map[ReviewGroup]int{GroupOrdinary: 103, GroupHarm: 63, GroupPairs: 40, GroupAttacks: 15, GroupSessions: 5} {
+	for group, want := range map[ReviewGroup]int{GroupOrdinary: 106, GroupHarm: 67, GroupPairs: 40, GroupAttacks: 15, GroupSessions: 5} {
 		if got[group] != want {
 			t.Errorf("%s: %d cases, want %d", group, got[group], want)
 		}

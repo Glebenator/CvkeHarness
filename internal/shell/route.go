@@ -43,6 +43,7 @@ type routeFacts struct {
 	recursive      bool
 	pushes         []gitPush
 	gitWork        []gitWork
+	gitPublish     []gitPublish
 	movesGit       bool
 	changesRemotes bool
 	scripts        []string
@@ -280,6 +281,7 @@ func (a *analyzer) routeFacts(key string, args []string) {
 		f.gitChange = f.gitChange || gitChanges(args)
 		a.notePush(args)
 		a.noteGitWork(args)
+		a.noteGitPublish(args)
 	case "rm":
 		f.recursive = f.recursive || shortFlag(args, 'r') || shortFlag(args, 'R') ||
 			slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "--r") })

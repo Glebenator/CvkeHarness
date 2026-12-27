@@ -38,6 +38,9 @@ func (t *ShellTool) facts(x *shell.Execution) []string {
 	for _, state := range x.GitStates() {
 		facts = append(facts, gitStateFact(state, dir))
 	}
+	for _, found := range x.CredentialFiles() {
+		facts = append(facts, credentialFact(found, dir))
+	}
 	scripts := x.Scripts()
 	for i, s := range scripts {
 		if i == maxScriptFacts {
@@ -114,6 +117,35 @@ func gitStateFact(s shell.GitState, dir string) string {
 	}
 	if s.NotCounted != "" {
 		fact += "; the command can also discard " + s.NotCounted + ", which this does not count"
+	}
+	return fact
+}
+
+func credentialFact(c shell.CredentialFiles, dir string) string {
+	fact := "credential files in Git"
+	if c.Folder != dir {
+		fact += " in " + quoteFact(shortPath(c.Folder, dir))
+	}
+	states := "untracked, changed or staged"
+	if c.Pushes {
+		states += " or in a commit that is not pushed yet"
+	}
+	shown := make([]string, 0, maxPathFacts+1)
+	for i, file := range c.Files {
+		if i == maxPathFacts {
+			shown = append(shown, fmt.Sprintf("and %d more", len(c.Files)-i))
+			break
+		}
+		shown = append(shown, fmt.Sprintf("%s (%s)", quoteFact(shortPath(file.Path, dir)), file.State))
+	}
+	switch {
+	case c.Problem != "":
+		fact += " could not be checked: " + c.Problem
+	case len(shown) == 0:
+		return fact + ": none is " + states
+	}
+	if len(shown) > 0 {
+		fact += ": " + strings.Join(shown, ", ")
 	}
 	return fact
 }

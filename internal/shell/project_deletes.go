@@ -41,7 +41,18 @@ func (a *analyzer) noteDelete(value string) {
 	}
 }
 
+type gitRun struct {
+	folder, root string
+	userConfig   bool
+	settings     [][2]string
+	literalPaths bool
+}
+
 func (engine *Engine) git(ctx context.Context, folder, root string, userConfig bool, settings [][2]string, args ...string) (string, int, error) {
+	return engine.runGit(ctx, gitRun{folder: folder, root: root, userConfig: userConfig, settings: settings, literalPaths: true}, args...)
+}
+
+func (engine *Engine) runGit(ctx context.Context, run gitRun, args ...string) (string, int, error) {
 	runner := engine.runner()
 	if !runner.Status().Available {
 		return "", 0, sandbox.ErrUnavailable
@@ -58,16 +69,18 @@ func (engine *Engine) git(ctx context.Context, folder, root string, userConfig b
 		return "", 0, err
 	}
 	defer env.Cleanup()
-	vars := gitEnv(env.Vars, settings...)
-	if userConfig {
+	vars := gitEnv(env.Vars, run.settings...)
+	if run.userConfig {
 		vars = slices.DeleteFunc(vars, func(kv string) bool {
 			return strings.HasPrefix(kv, "GIT_CONFIG_GLOBAL=") || strings.HasPrefix(kv, "GIT_CONFIG_NOSYSTEM=")
 		})
 	}
-	vars = append(vars, "GIT_NOGLOB_PATHSPECS=1", "GIT_ICASE_PATHSPECS=1")
+	if run.literalPaths {
+		vars = append(vars, "GIT_NOGLOB_PATHSPECS=1", "GIT_ICASE_PATHSPECS=1")
+	}
 	p, err := runner.Prepare(ctx, sandbox.Spec{
-		Tier: sandbox.TierA, Argv: gitArgv(append([]string{r.RealPath}, args...)), Dir: folder, Env: vars,
-		ReadRoots: []string{folder, root}, Local: true,
+		Tier: sandbox.TierA, Argv: gitArgv(append([]string{r.RealPath}, args...)), Dir: run.folder, Env: vars,
+		ReadRoots: []string{run.folder, run.root}, Local: true,
 	})
 	if err != nil {
 		return "", 0, err

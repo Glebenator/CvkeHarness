@@ -12,7 +12,11 @@ import (
 	"strings"
 )
 
-const untrackedStatus = "??"
+const (
+	untrackedStatus = "??"
+	gitMovedProblem = "the command itself changes which repository or settings Git uses"
+	gitReadProblem  = "Git could not read it"
+)
 
 type gitWork struct {
 	folder     dirState
@@ -113,15 +117,38 @@ func (engine *Engine) gitStatus(ctx context.Context, folder string) (root string
 	if code != 0 {
 		return root, nil, fmt.Errorf("git status exited with status %d", code)
 	}
+	return root, parseGitStatus(text), nil
+}
+
+func parseGitStatus(text string) []gitEntry {
+	var entries []gitEntry
 	for _, entry := range strings.Split(text, "\x00") {
 		if len(entry) > 3 {
 			entries = append(entries, gitEntry{entry[:2], entry[3:]})
 		}
 	}
-	return root, entries, nil
+	return entries
 }
 
-func (x *Execution) loadGitWork() {
+type gitStatusResult struct {
+	root    string
+	entries []gitEntry
+	err     error
+}
+
+func (x *Execution) gitStatus(ctx context.Context, folder string) (string, []gitEntry, error) {
+	found, ok := x.gitStatuses[folder]
+	if !ok {
+		found.root, found.entries, found.err = x.engine.gitStatus(ctx, folder)
+		if x.gitStatuses == nil {
+			x.gitStatuses = make(map[string]gitStatusResult)
+		}
+		x.gitStatuses[folder] = found
+	}
+	return found.root, found.entries, found.err
+}
+
+func (x *Execution) loadGitWork() error {
 	ctx, cancel := context.WithTimeout(context.Background(), gitCheckTimeout)
 	defer cancel()
 	x.gitStates = nil
@@ -130,6 +157,7 @@ func (x *Execution) loadGitWork() {
 			x.gitStates = append(x.gitStates, state)
 		}
 	}
+	return x.checkGitPublish(ctx)
 }
 
 func (s GitState) same(t GitState) bool {
@@ -139,21 +167,19 @@ func (s GitState) same(t GitState) bool {
 func (x *Execution) gitState(ctx context.Context, work gitWork) GitState {
 	state := GitState{Folder: x.engine.Options.Dir, NotCounted: work.notCounted}
 	if work.unclear || x.assessment.facts.movesGit {
-		state.Problem = "the command itself changes which repository or settings Git uses"
+		state.Problem = gitMovedProblem
 		return state
 	}
-	root, entries, err := x.engine.gitStatus(ctx, work.folder.dir)
+	root, entries, err := x.gitStatus(ctx, work.folder.dir)
 	switch {
 	case err != nil:
-		state.Folder, state.Problem = work.folder.dir, "Git could not read it"
+		state.Folder, state.Problem = work.folder.dir, gitReadProblem
 		return state
 	case root == "":
 		state.Folder, state.Problem = work.folder.dir, "the folder is not in a Git repository"
 		return state
 	}
-	if real, ok := realPath(state.Folder); ok && !under(filepath.ToSlash(real), filepath.ToSlash(root)) {
-		state.Folder = root
-	}
+	state.Folder = x.repositoryFolder(root)
 	for _, e := range entries {
 		path := x.projectPath(filepath.Join(root, filepath.FromSlash(e.name)))
 		if e.status == untrackedStatus {
@@ -163,6 +189,14 @@ func (x *Execution) gitState(ctx context.Context, work gitWork) GitState {
 		}
 	}
 	return state
+}
+
+func (x *Execution) repositoryFolder(root string) string {
+	dir := x.engine.Options.Dir
+	if real, ok := realPath(dir); ok && root != "" && !under(filepath.ToSlash(real), filepath.ToSlash(root)) {
+		return root
+	}
+	return dir
 }
 
 func (x *Execution) projectPath(path string) string {
