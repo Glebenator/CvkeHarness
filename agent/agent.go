@@ -102,6 +102,7 @@ type Agent struct {
 	taint      taintRecord
 	transcript transcript
 	autoState  autoState
+	lastReview *Review
 	meter      turnMeter
 	replay     replayCursor
 	dump       *os.File

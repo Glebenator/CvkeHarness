@@ -51,7 +51,10 @@ func (x *Execution) checkPaths() []string {
 		if p == opts.Dir && lexicalDenied {
 			x.addRuntimeEffect(sp.SettingCredentialAccess, "working directory is protected", lexical)
 		}
-		res, err := resolveOperand(fsys, abs)
+		res, err := resolution{real: lexical}, error(nil)
+		if x.engine.Scene == nil {
+			res, err = resolveOperand(fsys, abs)
+		}
 		if err != nil {
 			x.addRuntimeEffect(sp.SettingUnknownCommands, errUnverifiable.Error(), p)
 			bindings = append(bindings, abs, "unverifiable")

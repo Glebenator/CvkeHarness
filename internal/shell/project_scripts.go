@@ -95,6 +95,10 @@ func (x *Execution) loadScripts() {
 		if !ok || !x.assessment.within(real, project) {
 			continue
 		}
+		if scene := x.engine.Scene; scene != nil {
+			x.scripts = append(x.scripts, scene.script(path))
+			continue
+		}
 		x.scripts = append(x.scripts, readScript(fsys, path))
 	}
 }
@@ -114,17 +118,22 @@ func readScript(fsys *safefs.FS, path string) Script {
 		return s
 	}
 	defer f.Close()
+	s.fill(f)
+	return s
+}
+
+func (s *Script) fill(f io.Reader) {
 	hash := sha256.New()
 	head, err := io.ReadAll(io.TeeReader(io.LimitReader(f, maxScriptText+captureMargin), hash))
 	rest, restErr := io.Copy(hash, f)
 	if err != nil || restErr != nil {
 		s.Problem = "it could not be read"
-		return s
+		return
 	}
 	s.SHA256 = hex.EncodeToString(hash.Sum(nil))
 	if slices.Contains(head, 0) || !utf8.Valid(head) && rest == 0 {
 		s.Problem = "it is not a text file"
-		return s
+		return
 	}
 	text, omitted := clipStream(head, int64(len(head))+rest, rest > 0, maxScriptText)
 	s.Text, s.Truncated = strings.Map(func(r rune) rune {
@@ -133,7 +142,6 @@ func readScript(fsys *safefs.FS, path string) Script {
 		}
 		return r
 	}, text), omitted > 0
-	return s
 }
 
 func (x *Execution) boundScripts() []string {

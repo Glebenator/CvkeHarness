@@ -169,6 +169,7 @@ func (a *Agent) autoApprove(ctx context.Context, ev *ToolEvent, target string, r
 		return "", ""
 	}
 	outcome, v, err := a.review(ctx, req.Card, call.facts)
+	a.lastReview = &Review{Risk: v.Risk, Authorization: v.Authorization, Reason: v.Reason, Err: err}
 	req.ExpiresAt = a.opts.Now().Add(approvalWindow)
 	reason := oneLine(v.Reason, maxAdviceReason)
 	record := func(decision string) error {

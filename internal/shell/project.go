@@ -115,7 +115,7 @@ func (x *Execution) settle() error {
 		return nil
 	}
 	unsafe := x.checkDeletes()
-	supported := projectSupported && x.runner().Status().Available
+	supported := x.engine.projectSandbox()
 	allowed := x.projectRootAllowed(x.engine.Options.Dir)
 	switch {
 	case x.route == RouteReview:

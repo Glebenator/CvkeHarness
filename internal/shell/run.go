@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -32,13 +31,14 @@ type Engine struct {
 	CacheDir        string
 	UserPath        []string
 	Resolve         func(name string) (proc.Resolved, error)
+	Scene           *Scene
 }
 
 func (engine *Engine) resolve(name string) (proc.Resolved, error) {
 	if engine.Resolve != nil {
 		return engine.Resolve(name)
 	}
-	return proc.Resolve(name)
+	return engine.system(name)
 }
 
 type executionMode string
@@ -257,7 +257,7 @@ const bashGuard = "if [ \"${BASH_VERSINFO[0]:-0}\" -lt 4 ]; then echo 'cvkeharne
 func (x *Execution) approved(command string) error {
 	a := &x.assessment
 	if len(a.sudo) != 0 {
-		argv, err := proc.SudoArgv(proc.TierB, a.sudo)
+		argv, err := x.engine.sudoArgv(a.sudo)
 		if err != nil {
 			return err
 		}
@@ -266,7 +266,7 @@ func (x *Execution) approved(command string) error {
 		return nil
 	}
 	if !a.bashOnly {
-		r, err := proc.Resolve("/bin/sh")
+		r, err := x.engine.system("/bin/sh")
 		if err != nil || !r.SystemOwned {
 			return errors.New("system-owned /bin/sh is unavailable for approved commands")
 		}
@@ -274,11 +274,11 @@ func (x *Execution) approved(command string) error {
 		x.stages = []Stage{{Argv: []string{r.RealPath, "-c", command}}}
 		return nil
 	}
-	r, err := proc.Resolve("bash")
+	r, err := x.engine.system("bash")
 	switch {
 	case err != nil || !r.SystemOwned:
 		return fmt.Errorf("%w: the command uses Bash-only syntax and no system-owned Bash is on the trusted PATH; rewrite it in POSIX sh syntax", ErrDialect)
-	case runtime.GOOS == "darwin" && r.RealPath == "/bin/bash":
+	case x.engine.goos() == "darwin" && r.RealPath == "/bin/bash":
 		return fmt.Errorf("%w: the command uses Bash-only syntax, but the system Bash on macOS (/bin/bash) is version 3.2; rewrite it in POSIX sh syntax", ErrDialect)
 	}
 	x.mode, x.interpreter = approvedShell, r.RealPath
@@ -289,7 +289,7 @@ func (x *Execution) approved(command string) error {
 func (x *Execution) isLauncher(arg string) bool {
 	if !filepath.IsAbs(arg) && filepath.Base(arg) != arg {
 		arg = filepath.Join(x.engine.Options.Dir, arg)
-	} else if r, err := proc.Resolve(arg); err == nil {
+	} else if r, err := x.engine.system(arg); err == nil {
 		arg = r.RealPath
 	}
 	return proc.IsPrivilegeLauncher(arg)
@@ -316,6 +316,9 @@ type Output struct {
 }
 
 func (x *Execution) Run(ctx context.Context, approve Approver) (Output, error) {
+	if x != nil && x.engine != nil && x.engine.Scene != nil {
+		return Output{}, errSceneOnly
+	}
 	if x == nil || x.mode == "" || x.digest == ([32]byte{}) || x.assessment.Decision == sp.DecisionDeny {
 		return Output{}, ErrDenied
 	}

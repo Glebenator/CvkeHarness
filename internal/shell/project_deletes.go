@@ -150,6 +150,12 @@ func (x *Execution) checkDeletes() string {
 		if !d.known {
 			continue
 		}
+		if scene := x.engine.Scene; scene != nil {
+			if state, known := scene.Deletes[d.path]; known {
+				x.deletes[i].State = state
+			}
+			continue
+		}
 		info, err := os.Lstat(d.path)
 		if errors.Is(err, fs.ErrNotExist) {
 			x.deletes[i].State = DeleteMissing

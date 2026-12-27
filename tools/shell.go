@@ -42,6 +42,7 @@ type ShellConfig struct {
 	Principal     string
 	Host          string
 	OutputBytes   int
+	Scene         *shell.Scene
 }
 
 type ShellTool struct {
@@ -104,6 +105,10 @@ func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
 		principal: cfg.Principal,
 		host:      cfg.Host,
 		outputCap: cfg.OutputBytes,
+	}
+	if cfg.Scene != nil {
+		t.engine.Scene, t.engine.Options.GOOS = cfg.Scene, cfg.Scene.GOOS
+		t.engine.Options.Glob = func(string, string) ([]string, error) { return nil, nil }
 	}
 	if t.auto() {
 		t.engine.UserPath = proc.UserToolPath(os.Getenv("PATH"), cfg.WorkDir)

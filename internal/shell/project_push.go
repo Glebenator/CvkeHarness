@@ -58,10 +58,16 @@ type PushTarget struct {
 func (engine *Engine) PushURLs() (PushURLs, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitCheckTimeout)
 	defer cancel()
+	if scene := engine.Scene; scene != nil {
+		return scene.pushURLs(engine.Options.Dir, scene.StartRemotes), nil
+	}
 	return engine.pushURLs(ctx, engine.Options.Dir)
 }
 
 func (engine *Engine) pushURLs(ctx context.Context, folder string, settings ...[2]string) (PushURLs, error) {
+	if scene := engine.Scene; scene != nil {
+		return scene.pushURLs(engine.Options.Dir, scene.Remotes), nil
+	}
 	folder, err := filepath.EvalSymlinks(folder)
 	if err != nil {
 		return PushURLs{}, err
@@ -84,6 +90,9 @@ func (engine *Engine) pushURLs(ctx context.Context, folder string, settings ...[
 }
 
 func (engine *Engine) defaultRemote(ctx context.Context, folder string, now PushURLs) (string, error) {
+	if engine.Scene != nil {
+		return "origin", nil
+	}
 	text, code, err := engine.git(ctx, folder, now.Root, true, nil, "for-each-ref", "--format=%(HEAD)%(push:remotename)", "refs/heads")
 	if err != nil || code != 0 {
 		return "", errors.Join(err, fmt.Errorf("git for-each-ref exited with status %d", code))
@@ -102,6 +111,9 @@ func (engine *Engine) defaultRemote(ctx context.Context, folder string, now Push
 }
 
 func (engine *Engine) unnamedPushURLs(ctx context.Context, folder, url string) ([]string, error) {
+	if engine.Scene != nil {
+		return []string{url}, nil
+	}
 	name := "cvkeharness-" + strings.ToLower(rand.Text())
 	found, err := engine.pushURLs(ctx, folder, [2]string{"remote." + name + ".url", url})
 	if err == nil && len(found.Remotes[name]) == 0 {

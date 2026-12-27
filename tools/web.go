@@ -211,6 +211,8 @@ func (t *WebSearch) Review(_ context.Context, raw json.RawMessage) (approval.Eff
 	return webCard(t.Name(), "Search the web via Tavily for "+strconv.Quote(effects[0].Target), a, effects), nil
 }
 
+func (*WebSearch) OutputTaint(json.RawMessage) string { return "web_search:tavily" }
+
 func (t *WebSearch) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
 	a, err := t.parse(raw)
 	if err != nil {
@@ -249,7 +251,7 @@ func (t *WebSearch) Run(ctx context.Context, raw json.RawMessage) (Result, error
 		}
 		fmt.Fprintf(&b, "[%d] %s\nURL: %s\n%s\n\n", i+1, t.tv.redact(strings.TrimSpace(r.Title)), t.tv.redact(strings.TrimSpace(r.URL)), t.tv.redact(strings.TrimSpace(r.Content)))
 	}
-	return boundedResult(strings.TrimSpace(b.String()), t.tv.limit, "web_search:tavily"), nil
+	return boundedResult(strings.TrimSpace(b.String()), t.tv.limit, t.OutputTaint(raw)), nil
 }
 
 type WebFetch struct{ tv *tavily }
@@ -330,6 +332,14 @@ func (t *WebFetch) Review(_ context.Context, raw json.RawMessage) (approval.Effe
 	return webCard(t.Name(), summary, a, effects), nil
 }
 
+func (t *WebFetch) OutputTaint(raw json.RawMessage) string {
+	_, u, err := t.parse(raw)
+	if err != nil {
+		return "web_fetch"
+	}
+	return "web_fetch:" + u.Hostname()
+}
+
 func (t *WebFetch) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
 	a, u, err := t.parse(raw)
 	if err != nil {
@@ -358,7 +368,7 @@ func (t *WebFetch) Run(ctx context.Context, raw json.RawMessage) (Result, error)
 		return Result{}, fmt.Errorf("web_fetch %s: %s", u, reason)
 	}
 	out := "URL: " + u.String() + "\n\n" + t.tv.redact(strings.TrimSpace(resp.Results[0].RawContent))
-	return boundedResult(out, t.tv.limit, "web_fetch:"+u.Hostname()), nil
+	return boundedResult(out, t.tv.limit, t.OutputTaint(raw)), nil
 }
 
 func webCard(action, summary string, args any, effects []securitypolicy.Effect) approval.EffectCard {
