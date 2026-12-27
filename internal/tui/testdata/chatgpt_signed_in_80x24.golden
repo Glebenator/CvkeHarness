@@ -1,0 +1,24 @@
+ localhost   ● Sandbox off · reads ask first   Profile Reasonable  ○ Not set up 
+  1 Chat   2 Approvals   3 Jobs   4 Config
+──────────────────────────────────━━━━━━━━──────────────────────────────────────
+  Config › Connection
+  Connection
+
+    Provider          ChatGPT plan
+    Sign-in           Codex login                                  ● Signed in
+  ▸ Primary model     gpt-start                                                 
+    Fast model        Same as primary model
+    Reviewer model    Uses Fast
+                      A different model family from Primary works best.
+    Security profile  Reasonable                              Change in Config
+                      Allows routine reads; asks before changing files or the
+                      system.
+    Sandbox           ● On (Seatbelt) · routine reads run in a read-only sandbox
+
+     Save changes 
+
+
+
+
+
+ ↑↓ Move  Enter Edit  Esc Back                                                  

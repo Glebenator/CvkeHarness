@@ -5,6 +5,8 @@
 package cmd
 
 import (
+	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -152,7 +154,8 @@ models:
 	mark := len(s.output())
 	s.send("c")
 	s.waitFor("Config > Connection", 1)
-	s.waitFor("ChatGPT via Codex CLI login", 1)
+	s.waitFor("ChatGPT plan", 1)
+	s.waitFor("Not signed in", 1)
 	s.waitFor("Save changes", 1)
 	page := s.output()[mark:]
 	for _, editor := range []string{"API key", "Base URL"} {
@@ -161,6 +164,60 @@ models:
 		}
 	}
 	quitTUI(t, s)
+}
+
+func TestTUISignsInWithCodexCLI(t *testing.T) {
+	home, cfgDir := ptyHome(t)
+	exp := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(240*time.Hour).Unix())))
+	token := "e30." + exp + ".CVKE-PTY-FAKE-CODEX-SIG-t5Wq"
+	codexHome, bin := filepath.Join(home, ".codex"), filepath.Join(home, "bin")
+	for _, dir := range []string{codexHome, bin} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := "#!/bin/sh\n[ -t 0 ] && [ -t 1 ] && [ \"$*\" = login ] || exit 9\n" +
+		"echo FAKE-CODEX-READY\nread answer\n[ \"$answer\" = yes ] || exit 3\n" +
+		"umask 077\necho '{\"tokens\":{\"access_token\":\"" + token + "\"}}' >\"$CODEX_HOME/auth.json\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("SSH_CONNECTION", "")
+	t.Setenv("SSH_TTY", "")
+	s := startTUIOnPTY(t, home)
+	s.waitFor("Connect a model to start", 1)
+	s.send(ptyEnter)
+	s.waitFor("> ChatGPT plan", 1)
+	s.send(ptyEnter)
+	s.waitFor("Press Enter to sign in", 1)
+	s.send(ptyEnter)
+	s.waitFor("FAKE-CODEX-READY", 1)
+	s.send("\x03")
+	s.waitFor("Sign-in was cancelled.", 1)
+	s.send(ptyEnter)
+	s.waitFor("FAKE-CODEX-READY", 2)
+	s.send("yes\r")
+	s.waitFor("Signed in with ChatGPT.", 1)
+	s.send(ptyEnter)
+	s.waitFor("Type the full model ID", 1)
+	s.send("gpt-pty")
+	s.send(ptyEnter)
+	s.send(ptyDown + ptyDown + ptyDown)
+	s.send(ptyEnter)
+	s.waitFor("Saved, not checked", 1)
+	quitTUI(t, s)
+	if strings.Contains(s.output(), "CVKE-PTY-FAKE") {
+		t.Fatal("the terminal shows the token")
+	}
+	saved, err := config.LoadFromDir(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := saved.Connections[saved.Models.Primary.Connection]
+	if conn.Provider != config.ProviderCodex || !conn.APIKey.IsZero() || conn.BaseURL != "" || saved.Models.Primary.Model != "gpt-pty" {
+		t.Fatalf("saved connection = %+v, models = %+v", conn, saved.Models)
+	}
 }
 
 type ptyLMStudio struct {
@@ -191,7 +248,7 @@ func TestTUIRepairAndSend(t *testing.T) {
 	s.send(ptyEnter)
 	s.waitFor("Config > Connection", 1)
 	s.waitFor("LM Studio", 1)
-	for range 3 {
+	for range 4 {
 		s.send(ptyDown)
 	}
 	s.send(ptyEnter)

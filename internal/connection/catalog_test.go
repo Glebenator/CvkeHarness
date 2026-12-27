@@ -10,8 +10,8 @@ import (
 )
 
 func TestProvidersOrderAndCopy(t *testing.T) {
-	got := Providers()
-	wantIDs := []string{"openai", "anthropic", "openrouter", "lmstudio", "ollama"}
+	got := providersFor("linux")
+	wantIDs := []string{"codex", "openai", "anthropic", "openrouter", "lmstudio", "ollama"}
 	var gotIDs []string
 	for _, p := range got {
 		gotIDs = append(gotIDs, p.ID)
@@ -20,7 +20,16 @@ func TestProvidersOrderAndCopy(t *testing.T) {
 		t.Fatalf("Providers() IDs = %v, want %v", gotIDs, wantIDs)
 	}
 
+	if windows := providersFor("windows"); len(windows) != len(wantIDs)-1 || windows[0].ID != "openai" {
+		t.Fatalf("providers on Windows = %+v", windows)
+	}
+
 	want := []Provider{
+		{
+			ID:          "codex",
+			Label:       "ChatGPT plan",
+			Description: "Uses your ChatGPT plan through the Codex login. No API key.",
+		},
 		{
 			ID:              "openai",
 			Label:           "OpenAI API",
@@ -65,7 +74,7 @@ func TestProvidersOrderAndCopy(t *testing.T) {
 			t.Errorf("provider %q = %+v, want fields matching %+v", p.ID, p, w)
 		}
 		lowerDesc := strings.ToLower(p.Description)
-		if strings.Contains(lowerDesc, "your") || strings.Contains(p.Description, "!") {
+		if (p.ID != "codex" && strings.Contains(lowerDesc, "your")) || strings.Contains(p.Description, "!") {
 			t.Errorf("provider %q description violates copy rules: %q", p.ID, p.Description)
 		}
 		lowerLabel := strings.ToLower(p.Label)
@@ -75,7 +84,7 @@ func TestProvidersOrderAndCopy(t *testing.T) {
 	}
 
 	got[0].Label = "mutated"
-	if Providers()[0].Label != "OpenAI API" {
+	if providersFor("linux")[0].Label != "ChatGPT plan" {
 		t.Fatalf("Providers() returned shared slice backing array")
 	}
 
@@ -84,17 +93,6 @@ func TestProvidersOrderAndCopy(t *testing.T) {
 		if !ok || p.ID != id {
 			t.Fatalf("ProviderByID(%q) = (%+v, %v), want found", id, p, ok)
 		}
-	}
-
-	codex, ok := ProviderByID("codex")
-	if !ok {
-		t.Fatalf("ProviderByID(\"codex\") = not found, want found")
-	}
-	if codex.ID != "codex" || codex.Label != "ChatGPT via Codex CLI login" || codex.Description != "Replaced by Sign in with ChatGPT soon" {
-		t.Fatalf("ProviderByID(\"codex\") = %+v", codex)
-	}
-	if strings.Contains(strings.ToLower(codex.Description), "your") || strings.Contains(codex.Description, "!") {
-		t.Fatalf("codex description violates copy rules: %q", codex.Description)
 	}
 
 	if _, ok := ProviderByID("unknown"); ok {

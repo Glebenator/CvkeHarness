@@ -76,6 +76,7 @@ type (
 		cfg       *config.Config
 		hash      string
 		backup    string
+		login     *config.CodexLoginStatus
 		keyLeft   bool
 		err       error
 	}
@@ -104,6 +105,7 @@ type saveInput struct {
 	keyRef                  config.SecretRef
 	pasted                  []byte
 	skipCheck               bool
+	login                   func() config.CodexLoginStatus
 	now                     time.Time
 }
 
@@ -257,6 +259,9 @@ func (p *ConnectionPage) buildConfig() (*config.Config, string) {
 	if prov.EditableBaseURL {
 		conn.BaseURL = strings.TrimSpace(d.baseURL)
 	}
+	if p.usesCodex() {
+		conn.BaseURL = ""
+	}
 	switch d.keyMode {
 	case keyNone, keyPaste:
 		conn.APIKey = ""
@@ -312,6 +317,9 @@ func (p *ConnectionPage) save() tea.Cmd {
 	case keyKeep:
 		in.skipCheck = true
 	}
+	if p.usesCodex() {
+		in.login = p.codexStatusFn()
+	}
 	p.saving, p.saveGen, p.checkGen = true, connGen.Add(1), connGen.Add(1)
 	in.gen = p.saveGen
 	return func() tea.Msg { return ConnectionSaveStartedMsg{input: &in} }
@@ -324,6 +332,12 @@ func runSave(in saveInput) connSaveMsg {
 	out := connSaveMsg{gen: in.gen}
 	check, key := connection.CheckResult{State: connection.SavedNotChecked}, ""
 	switch {
+	case in.login != nil:
+		st := in.login()
+		if out.login = &st; !st.OK {
+			return out
+		}
+		check.Detail = codexSaveDetail
 	case in.skipCheck:
 	case len(in.pasted) > 0:
 		key = string(in.pasted)
@@ -404,7 +418,16 @@ func (p *ConnectionPage) applySave(m connSaveMsg) tea.Cmd {
 		p.draft.keyMode, p.draft.filePath = keyFile, refPath(m.storedRef)
 		cmd = p.checkFileCmd()
 	}
+	if m.login != nil && p.codex != nil {
+		p.codex.status = *m.login
+	}
 	switch {
+	case m.login != nil && !m.login.OK:
+		res := saveResult{tone: connection.ToneDanger, text: loginSaveProblem(*m.login)}
+		if m.login.SignInHelps {
+			res.action = "Sign in"
+		}
+		p.setResult(res)
 	case m.rejected:
 		p.rejectedPaste = p.draft.keyMode == keyPaste
 		text := prov.Label + " rejected the key"
@@ -555,6 +578,9 @@ func (p *ConnectionPage) activateAction() tea.Cmd {
 			return p.setKeyMode(keyPaste)
 		}
 		p.bumpKey()
+	case "Sign in":
+		p.result, p.focus = saveResult{}, rowLogin
+		return p.activateLogin()
 	case "Check again":
 		return p.recheck()
 	case "Reload":
@@ -580,7 +606,11 @@ func (p *ConnectionPage) resultMarkSpan(tone connection.Tone) cellSpan {
 
 func (p *ConnectionPage) resultSpans() (mark cellSpan, text string, action []cellSpan) {
 	if p.saving {
-		return p.resultMarkSpan(connection.ToneMuted), "Checking the key and saving…", nil
+		text := "Checking the key and saving…"
+		if p.usesCodex() {
+			text = "Checking the sign-in and saving…"
+		}
+		return p.resultMarkSpan(connection.ToneMuted), text, nil
 	}
 	r := p.result
 	if r.text == "" {

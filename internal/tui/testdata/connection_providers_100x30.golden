@@ -5,14 +5,14 @@
   Config › Connection
   Connect a model
 
-  ▸ OpenAI API         API key, or any OpenAI-compatible gateway                                    
+  ▸ ChatGPT plan       Uses your ChatGPT plan through the Codex login. No API key.                  
+    OpenAI API         API key, or any OpenAI-compatible gateway
     Anthropic API      API key from the Anthropic console               ● Key found in environment
     OpenRouter         One API key for many providers
     LM Studio          Local server on this machine. No key.                ● Running on port 1234
     Ollama             Local models on port 11434. No key.
 
      Continue 
-
 
 
 

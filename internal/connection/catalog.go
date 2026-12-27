@@ -4,9 +4,12 @@ package connection
 
 import (
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 )
+
+const codexID = "codex"
 
 type Provider struct {
 	ID              string
@@ -20,6 +23,11 @@ type Provider struct {
 }
 
 var catalog = []Provider{
+	{
+		ID:          codexID,
+		Label:       "ChatGPT plan",
+		Description: "Uses your ChatGPT plan through the Codex login. No API key.",
+	},
 	{
 		ID:              "openai",
 		Label:           "OpenAI API",
@@ -62,14 +70,10 @@ var catalog = []Provider{
 	},
 }
 
-var legacyCodexProvider = Provider{
-	ID:          "codex",
-	Label:       "ChatGPT via Codex CLI login",
-	Description: "Replaced by Sign in with ChatGPT soon",
-}
+func Providers() []Provider { return providersFor(runtime.GOOS) }
 
-func Providers() []Provider {
-	return slices.Clone(catalog)
+func providersFor(goos string) []Provider {
+	return slices.DeleteFunc(slices.Clone(catalog), func(p Provider) bool { return goos == "windows" && p.ID == codexID })
 }
 
 func ProviderByID(id string) (Provider, bool) {
@@ -78,9 +82,6 @@ func ProviderByID(id string) (Provider, bool) {
 		if p.ID == norm {
 			return p, true
 		}
-	}
-	if norm == legacyCodexProvider.ID {
-		return legacyCodexProvider, true
 	}
 	return Provider{}, false
 }

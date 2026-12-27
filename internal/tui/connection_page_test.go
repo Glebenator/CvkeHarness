@@ -129,13 +129,13 @@ func TestConnectionPageProvidersFromEmpty(t *testing.T) {
 			t.Fatalf("provider list lacks %q:\n%s", want, frame)
 		}
 	}
-	for _, label := range []string{"OpenAI API", "Anthropic API", "OpenRouter", "LM Studio"} {
+	for _, label := range []string{"ChatGPT plan   ", "OpenAI API", "Anthropic API", "OpenRouter", "LM Studio"} {
 		if n := strings.Count(frame, label); n != 1 {
 			t.Fatalf("%q appears %d times:\n%s", label, n, frame)
 		}
 	}
-	if strings.Contains(frame, "ChatGPT") || strings.Contains(frame, "sk-ant-env") {
-		t.Fatalf("provider list shows ChatGPT or an env value:\n%s", frame)
+	if strings.Contains(frame, "soon") || strings.Contains(frame, "sk-ant-env") {
+		t.Fatalf("provider list shows old copy or an env value:\n%s", frame)
 	}
 	if l := lineWith(frame, "Anthropic API"); !strings.Contains(l, "Key found in environment") {
 		t.Fatalf("env note is not on the Anthropic row: %q", l)
@@ -288,7 +288,7 @@ func TestRepairModeOnParseError(t *testing.T) {
 	}
 }
 
-func TestCodexConnectionReadOnly(t *testing.T) {
+func TestCodexConnectionTypedModel(t *testing.T) {
 	home, cfgDir := privateTempHome(t)
 	writeConnConfig(t, cfgDir, config.Connection{Provider: config.ProviderCodex}, "gpt-6.2-sol", "")
 	calls := 0
@@ -300,7 +300,7 @@ func TestCodexConnectionReadOnly(t *testing.T) {
 	}
 	s := openConnectionPage(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home, Check: check}, colorTheme(true), 100, 30)
 	frame := frameOf(s)
-	if !strings.Contains(frame, "ChatGPT via Codex CLI login · replaced by Sign in with ChatGPT soon") {
+	if !strings.Contains(frame, "ChatGPT plan") || strings.Contains(frame, "soon") {
 		t.Fatalf("codex provider row missing:\n%s", frame)
 	}
 	if strings.Contains(frame, "API key") || strings.Contains(frame, "Base URL") {
@@ -308,15 +308,11 @@ func TestCodexConnectionReadOnly(t *testing.T) {
 	}
 	focusTop(s)
 	frame = frameOf(s)
-	if l := lineWith(frame, "Primary model"); !strings.Contains(l, "▸") {
-		t.Fatalf("focus did not stop on Primary model: %q\n%s", l, frame)
+	if l := lineWith(frame, "Provider"); !strings.Contains(l, "▸") || !strings.Contains(flat(frame), "Change provider") {
+		t.Fatalf("the Provider row cannot be changed: %q\n%s", l, frame)
 	}
-	if l := lineWith(frame, "Provider"); strings.Contains(l, "▸") {
-		t.Fatalf("the read-only Provider row took focus: %q", l)
-	}
-	if strings.Contains(flat(frame), "Change provider") {
-		t.Fatalf("hints offer Change provider:\n%s", frame)
-	}
+	sendKey(s, keyDown)
+	sendKey(s, keyDown)
 	sendKey(s, keyEnter)
 	frame = frameOf(s)
 	if calls != 0 || strings.Contains(frame, "Loading models") || strings.Contains(frame, "Connect a model") {
@@ -329,14 +325,6 @@ func TestCodexConnectionReadOnly(t *testing.T) {
 	sendKey(s, keyEnter)
 	if l := lineWith(frameOf(s), "Primary model"); !strings.Contains(l, "gpt-6.2-sol-typed") {
 		t.Fatalf("typed codex model not applied: %q", l)
-	}
-	for range 8 {
-		sendKey(s, keyUp)
-		sendKey(s, keyEnter)
-		sendKey(s, keyEsc)
-	}
-	if f := frameOf(s); strings.Contains(f, "Connect a model") || !strings.Contains(f, "ChatGPT via Codex CLI login") {
-		t.Fatalf("the codex Provider row opened the provider list:\n%s", f)
 	}
 }
 

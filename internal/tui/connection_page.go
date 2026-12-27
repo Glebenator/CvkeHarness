@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -58,6 +59,7 @@ type editRow int
 const (
 	rowProvider editRow = iota
 	rowKey
+	rowLogin
 	rowBaseURL
 	rowPrimary
 	rowFast
@@ -159,6 +161,11 @@ type ConnectionPage struct {
 	sandboxFn func() sandbox.Status
 	busy      func() string
 
+	execProcess            func(*exec.Cmd, tea.ExecCallback) tea.Cmd
+	codex                  *codexInfo
+	codexGen               uint64
+	signingIn, signInFirst bool
+
 	rewriteNoted          *bool
 	saving, rejectedPaste bool
 	saveGen, checkGen     uint64
@@ -202,7 +209,7 @@ func newConnectionPage(opts ConfigOptions, theme Theme) *ConnectionPage {
 	p := &ConnectionPage{
 		opts: opts, theme: theme, ctx: opts.Context, lookupEnv: opts.LookupEnv,
 		check: opts.Check, sandboxFn: opts.SandboxStatus, loading: true, rewriteNoted: new(bool),
-		homes: []string{operatorHome(opts.HomeDir)},
+		homes: []string{operatorHome(opts.HomeDir)}, execProcess: tea.ExecProcess,
 	}
 	if p.ctx == nil {
 		p.ctx = context.Background()
@@ -220,7 +227,8 @@ func newConnectionPage(opts ConfigOptions, theme Theme) *ConnectionPage {
 }
 
 func (p *ConnectionPage) Load() tea.Cmd {
-	p.loadGen, p.saveGen, p.checkGen = connGen.Add(1), connGen.Add(1), connGen.Add(1)
+	p.loadGen, p.saveGen, p.checkGen, p.codexGen = connGen.Add(1), connGen.Add(1), connGen.Add(1), connGen.Add(1)
+	p.codex, p.signingIn, p.signInFirst = nil, false, false
 	p.loading, p.saving, p.rejectedPaste, p.result = true, false, false, saveResult{}
 	gen, dir, lookup, sbFn, home := p.loadGen, configDirOf(p.opts), p.lookupEnv, p.sandboxFn, p.opts.HomeDir
 	return func() tea.Msg {
@@ -258,10 +266,11 @@ func (p *ConnectionPage) Hints() []KeyHint {
 		return []KeyHint{{"Enter", "Use URL"}, {"Esc", "Cancel"}}
 	}
 	label := "Edit"
-	if p.providerEditable() && p.normFocus() == rowProvider {
-		label = "Change provider"
-	}
 	switch p.normFocus() {
+	case rowProvider:
+		label = "Change provider"
+	case rowLogin:
+		label = p.loginEnterLabel()
 	case rowSave:
 		label = "Save changes"
 	case rowDiscard:
@@ -296,6 +305,14 @@ func (p *ConnectionPage) Update(msg tea.Msg) (*ConnectionPage, tea.Cmd) {
 		if m.gen == p.fileGen {
 			p.fileReason, p.fileChecked = m.reason, true
 		}
+	case codexInfoMsg:
+		if m.gen == p.codexGen {
+			return p, p.applyCodex(m)
+		}
+	case codexRanMsg:
+		if m.gen == p.codexGen {
+			return p, p.readCodex(codexInfoMsg{step: codexDone, runErr: m.err})
+		}
 	case connSaveMsg:
 		if m.gen == p.saveGen && p.saving {
 			p.saving = false
@@ -323,6 +340,7 @@ func (p *ConnectionPage) Update(msg tea.Msg) (*ConnectionPage, tea.Cmd) {
 			}
 			return p, nil
 		}
+		p.signInFirst = false
 		return p, p.handleKey(m)
 	}
 	return p, nil
@@ -351,7 +369,7 @@ func (p *ConnectionPage) applyLoaded(m connectionLoadedMsg) tea.Cmd {
 		p.enterDraftMode()
 	}
 	p.bumpKey()
-	return tea.Batch(p.probeLMStudio(), p.checkFileCmd())
+	return tea.Batch(p.probeLMStudio(), p.checkFileCmd(), p.loadCodex())
 }
 
 func (p *ConnectionPage) enterDraftMode() {
@@ -363,8 +381,11 @@ func (p *ConnectionPage) enterDraftMode() {
 		return
 	}
 	p.mode, p.focus = modeEdit, rowPrimary
-	if p.hasKeyRow() && p.keyMissing() {
+	switch {
+	case p.hasKeyRow() && p.keyMissing():
 		p.focus = rowKey
+	case p.usesCodex() && (p.codex == nil || !p.codex.status.OK):
+		p.focus, p.signInFirst = rowLogin, p.codex == nil
 	}
 }
 
@@ -426,7 +447,7 @@ func (p *ConnectionPage) knownProvider() bool {
 }
 
 func (p *ConnectionPage) hasKeyRow() bool {
-	return p.draft.providerID != config.ProviderCodex && p.knownProvider() && !p.provider().Keyless
+	return !p.usesCodex() && p.knownProvider() && !p.provider().Keyless
 }
 
 func (p *ConnectionPage) keyReady() bool {
@@ -590,6 +611,9 @@ func (p *ConnectionPage) fetchModels() tea.Cmd {
 	prov := p.provider()
 	if prov.ID == config.ProviderCodex {
 		p.modelsSt = modelsTypeOnly
+		if p.codex != nil && len(p.codex.models) > 0 {
+			p.applyModels(connection.CheckResult{State: connection.KeyWorks, Models: p.codex.models})
+		}
 		return nil
 	}
 	key, why := p.keyForCheck(prov)
@@ -728,7 +752,7 @@ func (p *ConnectionPage) chooseProvider(pr connection.Provider) tea.Cmd {
 			d.reviewer, d.reviewerConn = p.draft.reviewer, p.draft.reviewerConn
 		}
 		switch {
-		case pr.Keyless:
+		case pr.Keyless, pr.ID == config.ProviderCodex:
 			d.keyMode = keyNone
 		case p.envKeys[pr.ID]:
 			d.keyMode = keyEnv
@@ -737,7 +761,7 @@ func (p *ConnectionPage) chooseProvider(pr connection.Provider) tea.Cmd {
 	}
 	p.bumpKey()
 	p.enterDraftMode()
-	return p.checkFileCmd()
+	return tea.Batch(p.checkFileCmd(), p.loadCodex())
 }
 
 func (p *ConnectionPage) keyRepair(ks string) tea.Cmd {
@@ -765,14 +789,10 @@ func (p *ConnectionPage) shorten(path string) string {
 	return shortenWith(p.homes, path)
 }
 
-func (p *ConnectionPage) providerEditable() bool {
-	return p.draft.providerID != config.ProviderCodex
-}
-
 func (p *ConnectionPage) focusables() []editRow {
-	var rows []editRow
-	if p.providerEditable() {
-		rows = append(rows, rowProvider)
+	rows := []editRow{rowProvider}
+	if p.usesCodex() {
+		rows = append(rows, rowLogin)
 	}
 	if p.hasKeyRow() {
 		rows = append(rows, rowKey)
@@ -832,15 +852,14 @@ func (p *ConnectionPage) activate(row editRow) tea.Cmd {
 	}
 	switch row {
 	case rowProvider:
-		if !p.providerEditable() {
-			return nil
-		}
 		p.mode = modeProviders
 		p.provSel = max(0, slices.IndexFunc(connection.Providers(), func(pr connection.Provider) bool { return pr.ID == p.draft.providerID }))
 	case rowKey:
 		p.cursor = 0
 		p.mode = modeKey
 		p.keySel = max(0, slices.Index(p.keyOptions(), p.draft.keyMode))
+	case rowLogin:
+		return p.activateLogin()
 	case rowBaseURL:
 		p.cursor = 0
 		p.editing, p.editBuf = true, p.draft.baseURL
@@ -1005,6 +1024,14 @@ func (p *ConnectionPage) otherEntries() []listEntry {
 		sort.Strings(known)
 		for _, m := range known {
 			out = append(out, listEntry{label: label + " · " + m, model: m, conn: id})
+		}
+		if p.codex != nil && p.cfg.Connections[id].Provider == config.ProviderCodex {
+			for _, m := range p.codex.models {
+				if !slices.Contains(known, m) {
+					known = append(known, m)
+					out = append(out, listEntry{label: label + " · " + m, model: m, conn: id, note: "cached"})
+				}
+			}
 		}
 		if typed != "" && !slices.Contains(known, typed) && !p.secretModel(typed) {
 			out = append(out, listEntry{label: label + " · " + typed, model: typed, conn: id})
@@ -2013,8 +2040,6 @@ func (p *ConnectionPage) viewEdit(rows [][]cellSpan, w, h int) ([][]cellSpan, in
 	provVal := SafeLine(prov.Label)
 	var provRight []cellSpan
 	switch {
-	case prov.ID == config.ProviderCodex:
-		provVal = prov.Label + " · " + strings.ToLower(prov.Description[:1]) + prov.Description[1:]
 	case !p.knownProvider():
 		provRight = p.statusSpans(connection.ToneDanger, "Not supported")
 	case prov.ID == "lmstudio" && (p.draft.baseURL == "" || p.draft.baseURL == prov.DefaultBaseURL):
@@ -2027,6 +2052,8 @@ func (p *ConnectionPage) viewEdit(rows [][]cellSpan, w, h int) ([][]cellSpan, in
 		rows = append(rows, p.kvSpanRows(false, "API key", "No key needed", p.theme.Muted, nil, w)...)
 	case p.hasKeyRow():
 		rows = append(rows, p.keySpanRow(at(rowKey), w)...)
+	case p.usesCodex():
+		rows = append(rows, p.loginSpanRows(at(rowLogin), w)...)
 	}
 
 	if prov.EditableBaseURL {
@@ -2141,7 +2168,11 @@ func (p *ConnectionPage) listSpanRows(rows [][]cellSpan, focused bool, label str
 				n++
 			}
 		}
-		right = []cellSpan{span(fmt.Sprintf("%d of %d models", n, len(p.models)), p.theme.Muted)}
+		kind := "models"
+		if p.usesCodex() {
+			kind = "cached models"
+		}
+		right = []cellSpan{span(fmt.Sprintf("%d of %d %s", n, len(p.models), kind), p.theme.Muted)}
 	}
 	first := append(p.markSpans(focused), span(padTo(label, labelWidth), p.theme.Muted), spanPlain("  "), p.fieldSpan(p.maskKeys(p.filter), min(32, max(8, w-valueCol-8))))
 	rows = append(rows, withRightSpans(first, right, indent, w)...)

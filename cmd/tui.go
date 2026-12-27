@@ -258,7 +258,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	})
 	jobsView.SetSchedulerError(schedErr)
 	cfgView := tui.NewConfigView(tui.ConfigOptions{
-		Theme: theme, Context: ctx, NoHostProbes: tuiNoHostProbes(), NoProjectSandbox: !hasProjectSandbox(newSandboxRunner().Status()),
+		Theme: theme, Context: ctx, WorkDir: o.workDir, NoHostProbes: tuiNoHostProbes(), NoProjectSandbox: !hasProjectSandbox(newSandboxRunner().Status()),
 		PinnedJobsCount: func(cctx context.Context, oldHash string) int {
 			mu.Lock()
 			current := sched

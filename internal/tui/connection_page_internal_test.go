@@ -118,7 +118,7 @@ func TestPastedKeyZeroedOnDiscardCloseAndModeChange(t *testing.T) {
 		if p.mode != modeProviders {
 			t.Fatalf("mode = %v, want providers", p.mode)
 		}
-		p.provSel = 0
+		p.provSel = slices.IndexFunc(connection.Providers(), func(pr connection.Provider) bool { return pr.ID == "openai" })
 		p.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		if p.draft.providerID != "openai" {
 			t.Fatalf("provider = %q", p.draft.providerID)
@@ -393,7 +393,7 @@ func TestStaleModelResultsDropped(t *testing.T) {
 	p.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	p.focus = rowProvider
 	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	p.provSel = 3
+	p.provSel = slices.IndexFunc(connection.Providers(), func(pr connection.Provider) bool { return pr.ID == "lmstudio" })
 	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if p.draft.providerID != "lmstudio" {
 		t.Fatalf("provider = %q", p.draft.providerID)
@@ -608,26 +608,6 @@ func lineWith(frame, substr string) string {
 		}
 	}
 	return ""
-}
-
-func TestCodexProviderRowInert(t *testing.T) {
-	p := loadedTestPageWith(t, NewTheme(true, nil), &config.Config{
-		Version:     config.SchemaVersion,
-		Connections: map[string]config.Connection{"codex": {Provider: config.ProviderCodex}},
-		Models:      config.ModelsConfig{Primary: config.ModelBinding{Connection: "codex", Model: "gpt-6.2-sol"}},
-	})
-	if slices.Contains(p.focusables(), rowProvider) {
-		t.Fatal("the codex Provider row is focusable")
-	}
-	p.activate(rowProvider)
-	if p.mode != modeEdit {
-		t.Fatalf("activating the codex Provider row changed the mode to %v", p.mode)
-	}
-	for _, h := range p.Hints() {
-		if h.Label == "Change provider" {
-			t.Fatal("hints offer Change provider for codex")
-		}
-	}
 }
 
 func TestShellCloseZeroesPastedKey(t *testing.T) {

@@ -4,8 +4,10 @@
   Config › Connection
   Connect a model
 
-  ▸ OpenAI API                                                                  
-    API key, or any OpenAI-compatible gateway                                   
+  ▸ ChatGPT plan                                                                
+    Uses your ChatGPT plan through the Codex login. No API key.                 
+    OpenAI API
+    API key, or any OpenAI-compatible gateway
     Anthropic API                                   ● Key found in environment
     API key from the Anthropic console
     OpenRouter
@@ -16,8 +18,6 @@
     Local models on port 11434. No key.
 
      Continue 
-
-
 
 
 

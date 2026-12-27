@@ -180,10 +180,32 @@ Model setup and editing live on **Config › Connection**. Open it from anywhere
 
 The Connection page edits the connection bound to `models.primary`. Use `←` and `→` inside a URL, model filter, variable name or key file path to fix a typo. `Ctrl+A` and `Ctrl+E` jump to either end. The masked key field supports backspace and `Ctrl+U` to clear.
 
-1. **Provider:** choose **OpenAI API** (including OpenAI-compatible gateways), **Anthropic API**, **OpenRouter**, **LM Studio** or **Ollama** (local servers, no key). [Local Ollama setup](configuration.md#local-ollama) uses a tool-capable model on port 11434 by default. Providers whose standard environment variable is already set in the TUI process show `Key found in environment`; LM Studio shows whether it is reachable on port 1234. An existing `provider: codex` connection keeps working and appears read-only with editable model IDs.
+1. **Provider:** choose **ChatGPT plan** (see [below](#using-a-chatgpt-plan)), **OpenAI API** (including OpenAI-compatible gateways), **Anthropic API**, **OpenRouter**, **LM Studio** or **Ollama** (local servers, no key). [Local Ollama setup](configuration.md#local-ollama) uses a tool-capable model on port 11434 by default. Providers whose standard environment variable is already set in the TUI process show `Key found in environment`; LM Studio shows whether it is reachable on port 1234.
 2. **API key:** pick **Paste key** (masked input written to an owner-only file under `~/.cvkeharness/keys/` and referenced as `file://`), **Environment variable** (shows whether the variable is visible to the running TUI process), or **File** (absolute path, `~` allowed; checked as soon as it's entered with the same rules used to read the key, so a file that can't be read, such as an empty file or one other users can change, blocks **Save changes**). Plaintext keys are never written to `config.yaml`.
 3. **Models:** **Primary model** and **Fast model** open an inline filterable list fetched from the provider; typing any full model ID is always allowed. The Fast row can also pick a model from another existing connection in `config.yaml`. **Reviewer model** works the same way. The `auto` profile uses it, and it shows `Uses Fast` until you set it. A different model family from Primary works best.
 4. **Save changes:** edits stay in an in-memory draft until **Save changes** (with **Discard changes** available). Saving checks the key against the provider before writing `config.yaml`: a rejected key is not saved, and an unreachable host saves as `Saved, not checked` with **Check again**. Before overwriting an existing `config.yaml`, a backup is written to `config.yaml.bak-YYYYMMDD-HHMMSS` (rewriting `config.yaml` does not preserve comments). If `config.yaml` changed on disk since the page loaded, saving stops and offers **Reload**.
+
+### Using a ChatGPT plan
+
+**ChatGPT plan** uses the ChatGPT login of the Codex CLI, so it needs no API key. In `config.yaml` it is `provider: codex`. It isn't offered on Windows, where the login can't be read safely.
+
+1. Install the Codex CLI if it isn't on your `PATH`.
+2. Choose **ChatGPT plan** under **Provider**. The **Sign-in** row shows the state of the login and the next step.
+3. Press `Enter` on **Sign-in**. CvkeHarness hands the terminal to `codex login` and checks the login again when it ends. Over SSH it uses `codex login --device-auth` if the installed version offers it. If you cancel, the page says so and keeps your changes.
+4. Choose a model and save.
+
+| Sign-in | What to do |
+| :--- | :--- |
+| `Signed in` | Nothing. `Enter` asks before it signs in again. |
+| `Signed in, expires in …` | Run `codex` once to renew the login, or sign in again. |
+| `Not signed in`, `Expired` | Press `Enter` to sign in. |
+| `API-key mode` | Press `Enter` to sign in with ChatGPT. This replaces the API key that the Codex CLI uses. |
+| `Can't read the login` | Follow the text under the row. |
+
+- The model list comes from `models_cache.json`, which the Codex CLI keeps next to its login. It is marked as cached and can be out of date. You can type any model ID. Without a usable list, type the full ID.
+- **Save changes** needs a working sign-in and otherwise saves nothing. A save doesn't contact ChatGPT, so the page shows `Saved, not checked` until your first message.
+- Sign-in waits while a turn is running or an approval is pending.
+- CvkeHarness doesn't start a `codex` that is inside the project folder.
 
 If `config.yaml` parses with validation errors, **Config › Connection** opens prefilled with a banner listing each problem by field label so it can be fixed in place. If the YAML cannot be parsed, the page shows the parse error with **Start fresh** (opens provider selection; saving a new connection keeps a backup of the current file) and **Edit config.yaml**.
 

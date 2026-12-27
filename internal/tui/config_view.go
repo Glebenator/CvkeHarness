@@ -89,6 +89,7 @@ type ConfigOptions struct {
 	Check           func(ctx context.Context, p connection.Provider, baseURL, key string) connection.CheckResult
 	SandboxStatus   func() sandbox.Status
 	NoHostProbes    bool
+	WorkDir         string
 
 	NoProjectSandbox bool
 }
