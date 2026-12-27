@@ -31,7 +31,9 @@ func TestGitWorkCommands(t *testing.T) {
 		"git clean -fd": "", "git clean -fdx": "files that Git ignores", "git stash drop": "stashed changes", "git stash clear": "stashed changes",
 		"git push --force": "commits that exist only in the remote repository", "git push -f origin main": "commits that exist only in the remote repository",
 		"git push origin +main": "commits that exist only in the remote repository", "cd src && git reset --hard": "", "git -C src reset --hard": "",
-		"export CI=true && git reset --hard": "", "GIT_AUTHOR_NAME=x git rebase main": "", "git -c user.name=x rebase main": "", "npm test; git checkout .": "",
+		"export CI=true && git reset --hard": "", "GIT_AUTHOR_NAME=x git rebase main": "", "GIT_EDITOR=true git rebase main": "",
+		"GIT_OPTIONAL_LOCKS=0 git status && git reset --hard": "", "export GIT_TRACE=1; git reset --hard": "", "env GIT_PAGER=cat git reset --hard": "",
+		"git config --get user.name; git reset --hard": "", "git config user.name; git reset --hard": "", "git config list && git reset --hard": "", "npm test; git checkout .": "",
 		"sh -c 'git reset --hard'": "",
 	} {
 		got := gitStatesOf(t, e, command)
@@ -46,7 +48,11 @@ func TestGitWorkCommands(t *testing.T) {
 		}
 	}
 	for _, command := range []string{"GIT_DIR=../x git reset --hard", "export GIT_WORK_TREE=/x; git reset --hard", "git --git-dir=/x reset --hard",
-		"git -c core.worktree=/x reset --hard", "git -C \"$D\" reset --hard", "git -C .. reset --hard"} {
+		"git -c core.worktree=/x reset --hard", "git -C \"$D\" reset --hard", "git -C .. reset --hard",
+		"GIT_INDEX_FILE=x git reset --hard", "GIT_OBJECT_DIRECTORY=x git reset --hard", "GIT_COMMON_DIR=x git reset --hard", "GIT_NAMESPACE=x git reset --hard",
+		"GIT_CONFIG_GLOBAL=x git reset --hard", "GIT_CONFIG_COUNT=1 git reset --hard", "HOME=/x git reset --hard", "XDG_CONFIG_HOME=x git reset --hard",
+		"env GIT_DIR=x git reset --hard", "git -c user.name=x reset --hard", "git config core.worktree /x && git reset --hard",
+		"git config set core.worktree /x && git reset --hard", "git config --unset core.excludesFile; git reset --hard"} {
 		if got := gitStatesOf(t, e, command); len(got) != 1 || got[0].Problem == "" {
 			t.Errorf("%q: %+v", command, got)
 		}
@@ -90,5 +96,20 @@ func TestGitWorkIsBound(t *testing.T) {
 	}
 	if digest(fetch) != unrelated {
 		t.Error("the state of the project is bound to a command that discards nothing")
+	}
+}
+
+func TestHarmlessGitSettingKeepsTheBinding(t *testing.T) {
+	for _, command := range []string{"GIT_OPTIONAL_LOCKS=0 git status && git reset --hard", "GIT_EDITOR=true git rebase main"} {
+		e, _ := autoEngine(t)
+		testRepository(t, e.Options.Dir)
+		before, err := e.Preflight(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeProjectFile(t, filepath.Join(e.Options.Dir, "src", "main.go"), "package edited\n")
+		if after, err := e.Preflight(command); err != nil || after.Digest() == before.Digest() {
+			t.Errorf("%q keeps its digest after a file changed, %v", command, err)
+		}
 	}
 }

@@ -148,9 +148,6 @@ func (x *Execution) checkGitPublish(ctx context.Context) error {
 	var staged []string
 	for _, p := range x.assessment.facts.gitPublish {
 		found, adds := x.credentialFiles(ctx, p)
-		if found.Folder == "" {
-			continue
-		}
 		for _, path := range adds {
 			if !slices.Contains(staged, path) {
 				staged = append(staged, path)
@@ -199,7 +196,8 @@ func (x *Execution) credentialFiles(ctx context.Context, p gitPublish) (found Cr
 		err = nil
 	}
 	if err == nil && root == "" {
-		return CredentialFiles{}, nil
+		found.Problem = noRepositoryProblem
+		return found, nil
 	}
 	if err == nil && p.stages {
 		adds, err = x.stagedBy(ctx, p, root, entries)
@@ -210,9 +208,11 @@ func (x *Execution) credentialFiles(ctx context.Context, p gitPublish) (found Cr
 			found.Files = append(found.Files, CredentialFile{x.projectPath(filepath.Join(root, filepath.FromSlash(e.name))), state})
 		}
 	}
-	if err == nil && p.push >= 0 {
+	if err == nil && p.push >= 0 && !x.pushes[p.push].read {
+		found.Problem = x.pushes[p.push].target.Problem
+	} else if err == nil && p.push >= 0 {
 		var names []string
-		names, err = x.engine.unpushedCredentials(ctx, p, root, x.pushes[p.push].target)
+		names, err = x.engine.unpushedCredentials(ctx, p, root, x.pushes[p.push].remote)
 		for _, name := range names {
 			found.Files = append(found.Files, CredentialFile{x.projectPath(filepath.Join(root, filepath.FromSlash(name))), CredentialUnpushed})
 		}
@@ -263,14 +263,14 @@ func (engine *Engine) gitStatusOf(ctx context.Context, folder, root string, spec
 	return parseGitStatus(text), err
 }
 
-func (engine *Engine) unpushedCredentials(ctx context.Context, p gitPublish, root string, target PushTarget) ([]string, error) {
+func (engine *Engine) unpushedCredentials(ctx context.Context, p gitPublish, root, remote string) ([]string, error) {
 	if scene := engine.Scene; scene != nil {
 		if scene.Work == nil {
 			return nil, nil
 		}
 		return slices.DeleteFunc(slices.Clone(scene.Work.Unpushed), func(name string) bool { return !credentialFile(name) }), nil
 	}
-	if target.Problem != "" || strings.ContainsAny(target.Remote, "*?[") {
+	if strings.ContainsAny(remote, "*?[") {
 		return nil, errors.New("the push destination is not known")
 	}
 	for _, ref := range p.refs {
@@ -284,8 +284,8 @@ func (engine *Engine) unpushedCredentials(ctx context.Context, p gitPublish, roo
 	}
 	names := func(refs []string) (string, int, error) {
 		args := append([]string{"log", "-c", "-z", "--format=", "--name-only", "--no-renames", "--diff-filter=d"}, refs...)
-		if target.Remote != "" {
-			args = append(args, "--not", "--remotes="+target.Remote)
+		if remote != "" {
+			args = append(args, "--not", "--remotes="+remote)
 		}
 		return engine.git(ctx, folder, root, true, nil, append(args, "--")...)
 	}

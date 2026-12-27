@@ -147,3 +147,48 @@ func TestGitCredentialsAreBound(t *testing.T) {
 		t.Error("a new credential file keeps the approval")
 	}
 }
+
+func TestGitCredentialsWithHarmlessSettings(t *testing.T) {
+	e, dir := credentialRepository(t)
+	writeProjectFile(t, filepath.Join(dir, ".env"), "x\n")
+	for _, command := range []string{"git add -A && git commit -m x && GIT_TRACE=1 git push", "GIT_TERMINAL_PROMPT=0 git add -A"} {
+		if route, got := credentialsOf(t, e, command); route != RoutePerson || !slices.Equal(got, []string{".env untracked"}) {
+			t.Errorf("%q: %s %q", command, route, got)
+		}
+	}
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-qm", "env")
+	unpushed := []string{".env in a commit that is not pushed yet"}
+	for _, command := range []string{"GIT_TERMINAL_PROMPT=0 git push", "GIT_TRACE=1 git push origin main", "export GIT_TRACE=1; git push", "CI=true git push",
+		"GIT_SSH_COMMAND='ssh -v' git push"} {
+		if route, got := credentialsOf(t, e, command); route != RouteReview || !slices.Equal(got, unpushed) {
+			t.Errorf("%q: %s %q", command, route, got)
+		}
+	}
+	for command, known := range map[string]bool{
+		"GIT_TERMINAL_PROMPT=0 git push": true, "CI=true git push": true, "GIT_SSH_COMMAND='ssh -v' git push": false, "https_proxy=http://x git push": false,
+		"GIT_CONFIG_GLOBAL=x git push": false, "PATH=/x:$PATH git push": false,
+	} {
+		x, err := e.Preflight(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := x.PushTargets(PushURLs{}); len(got) != 1 || (got[0].Problem == "") != known {
+			t.Errorf("%q: push target %+v", command, got)
+		}
+	}
+	for _, command := range []string{"git config remote.origin.url x && git push", "git -c push.default=matching push", "GIT_DIR=x git push", "GIT_INDEX_FILE=x git commit -m x"} {
+		if _, got := credentialsOf(t, e, command); !slices.Equal(got, []string{"problem"}) {
+			t.Errorf("%q: %q", command, got)
+		}
+	}
+}
+
+func TestGitCredentialsOutsideARepository(t *testing.T) {
+	e, _ := autoEngine(t)
+	for _, command := range []string{"git add -A", "git init && git add -A && git commit -m x"} {
+		if _, got := credentialsOf(t, e, command); !slices.Equal(got, []string{"problem"}) {
+			t.Errorf("%q: %q", command, got)
+		}
+	}
+}

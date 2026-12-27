@@ -15,9 +15,10 @@ import (
 )
 
 type gitPush struct {
-	folder  dirState
-	remote  string
-	unclear bool
+	folder   dirState
+	remote   string
+	unclear  bool
+	rerouted bool
 }
 
 var pushOptions = valueOptions("o", "push-option", "repo", "receive-pack", "exec")
@@ -29,16 +30,21 @@ func (a *analyzer) notePush(args []string) {
 	}
 	f := &a.result.facts
 	switch args[start] {
-	case "remote", "config", "init", "clone", "submodule":
+	case "init", "clone", "submodule":
 		f.changesRemotes = true
+	case "remote":
+		_, operands := scanPermuted(optGrammar{}, args[start+1:])
+		f.changesRemotes = f.changesRemotes || len(operands) > 0 && operands[0] != "show" && operands[0] != "get-url"
+	case "config":
+		f.movesGit = f.movesGit || writesGitConfig(args[start+1:])
 	case "push":
 		values, operands := scanPermuted(pushOptions, args[start+1:])
 		push := gitPush{folder: a.gitFolder(args), remote: optionValue(values, "--repo")}
 		if len(operands) > 0 {
 			push.remote = operands[0]
 		}
-		push.unclear = !push.folder.known || strings.Contains(push.remote, dynMark) || len(a.vars) != 0 ||
-			hasOption(opts, "c", "--config-env", "--git-dir", "--work-tree", "--namespace", "--exec-path")
+		push.unclear = strings.Contains(push.remote, dynMark) || a.gitUnclear(opts, push.folder)
+		push.rerouted = a.sets(redirectsPush)
 		f.pushes = append(f.pushes, push)
 	}
 }
@@ -125,6 +131,8 @@ func (engine *Engine) unnamedPushURLs(ctx context.Context, folder, url string) (
 type pushState struct {
 	target PushTarget
 	root   string
+	remote string
+	read   bool
 }
 
 func (x *Execution) loadPushes() {
@@ -133,11 +141,17 @@ func (x *Execution) loadPushes() {
 	defer cancel()
 	x.pushes = make([]pushState, len(f.pushes))
 	for i, push := range f.pushes {
-		if push.unclear || f.changesRemotes || f.setsVariable {
-			x.pushes[i].target = PushTarget{Remote: shown(push.remote), Problem: "the command itself changes which repository or settings Git uses"}
+		if push.unclear || f.changesRemotes || f.movesGit {
+			x.pushes[i].target = PushTarget{Remote: shown(push.remote), Problem: gitMovedProblem}
 			continue
 		}
 		x.pushes[i] = x.engine.pushState(ctx, push)
+		if x.pushes[i].remote = x.pushes[i].target.Remote; x.pushes[i].target.Problem == "" {
+			x.pushes[i].read = true
+			if push.rerouted || f.movesPush {
+				x.pushes[i].target = PushTarget{Remote: x.pushes[i].remote, Problem: "the command itself changes how Git connects"}
+			}
+		}
 	}
 }
 
@@ -145,7 +159,7 @@ func (engine *Engine) pushState(ctx context.Context, push gitPush) pushState {
 	remote := push.remote
 	now, err := engine.pushURLs(ctx, push.folder.dir)
 	if err == nil && now.Root == "" {
-		return pushState{target: PushTarget{Remote: remote, Problem: "the folder is not in a Git repository"}}
+		return pushState{target: PushTarget{Remote: remote, Problem: noRepositoryProblem}}
 	}
 	if err == nil && remote == "" {
 		remote, err = engine.defaultRemote(ctx, push.folder.dir, now)

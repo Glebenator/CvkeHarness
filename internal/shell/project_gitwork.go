@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	untrackedStatus = "??"
-	gitMovedProblem = "the command itself changes which repository or settings Git uses"
-	gitReadProblem  = "Git could not read it"
+	untrackedStatus     = "??"
+	gitMovedProblem     = "the command itself changes which repository or settings Git uses"
+	noRepositoryProblem = "the folder is not in a Git repository"
+	gitReadProblem      = "Git could not read it"
 )
 
 type gitWork struct {
@@ -34,27 +35,42 @@ type GitState struct {
 	Problem    string
 }
 
-var gitIdentityVariables = []string{"GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_MERGE_AUTOEDIT", "GIT_PAGER", "GIT_SSH", "GIT_TERMINAL_PROMPT"}
-
-var harmlessGitSettings = []string{"user.", "commit.", "gpg.", "tag.", "rebase.", "merge.", "pull.", "push.", "init.", "advice.", "color.", "core.editor"}
+var redirectingVariables = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
+	"GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_EXEC_PATH", "GIT_REPLACE_REF_BASE", "GIT_LITERAL_PATHSPECS",
+	"GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "HOME", "XDG_CONFIG_HOME"}
 
 func redirectsGit(variable string) bool {
-	return strings.HasPrefix(variable, "GIT_") &&
-		!slices.ContainsFunc(gitIdentityVariables, func(prefix string) bool { return strings.HasPrefix(variable, prefix) })
+	return slices.Contains(redirectingVariables, variable) || strings.HasPrefix(variable, "GIT_CONFIG")
 }
 
-func (a *analyzer) gitUnclear(opts []option, folder dirState) bool {
+func redirectsPush(variable string) bool {
+	return variable == "PATH" || strings.HasPrefix(variable, "GIT_SSH") || variable == "GIT_PROXY_COMMAND" || strings.HasSuffix(strings.ToLower(variable), "_proxy")
+}
+
+func (a *analyzer) sets(matches func(string) bool) bool {
 	for name := range a.vars {
-		if redirectsGit(name) {
+		if matches(name) {
 			return true
 		}
 	}
-	return !folder.known || hasOption(opts, "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path") ||
-		slices.ContainsFunc(opts, func(o option) bool {
-			return o.name == "c" && !slices.ContainsFunc(harmlessGitSettings, func(prefix string) bool {
-				return strings.HasPrefix(strings.ToLower(o.value), prefix)
-			})
-		})
+	return false
+}
+
+func (a *analyzer) gitUnclear(opts []option, folder dirState) bool {
+	return !folder.known || a.sets(redirectsGit) || hasOption(opts, "c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path")
+}
+
+var gitConfigOptions = valueOptions("ft", "file", "blob", "type", "default", "comment", "value", "url")
+
+func writesGitConfig(args []string) bool {
+	opts, operands := scanPermuted(gitConfigOptions, args)
+	switch {
+	case hasOption(opts, "e", "--edit", "--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section"):
+		return true
+	case hasOption(opts, "l", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool"):
+		return false
+	}
+	return len(operands) != 1 && (len(operands) == 0 || operands[0] != "get" && operands[0] != "list") || len(operands) == 1 && operands[0] == "edit"
 }
 
 func (a *analyzer) noteGitWork(args []string) {
@@ -176,7 +192,7 @@ func (x *Execution) gitState(ctx context.Context, work gitWork) GitState {
 		state.Folder, state.Problem = work.folder.dir, gitReadProblem
 		return state
 	case root == "":
-		state.Folder, state.Problem = work.folder.dir, "the folder is not in a Git repository"
+		state.Folder, state.Problem = work.folder.dir, noRepositoryProblem
 		return state
 	}
 	state.Folder = x.repositoryFolder(root)

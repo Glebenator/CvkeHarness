@@ -45,6 +45,7 @@ type routeFacts struct {
 	gitWork        []gitWork
 	gitPublish     []gitPublish
 	movesGit       bool
+	movesPush      bool
 	changesRemotes bool
 	scripts        []string
 }
