@@ -61,6 +61,7 @@ const (
 	rowBaseURL
 	rowPrimary
 	rowFast
+	rowReviewer
 	rowSave
 	rowDiscard
 	rowAction
@@ -90,10 +91,16 @@ const (
 	keyLabelWidth  = 20
 )
 
+const (
+	unsetReviewer = "Uses Fast"
+	reviewerHint  = "A different model family from Primary works best."
+)
+
 var connGen atomic.Uint64
 
 type draft struct {
 	providerID, baseURL, primary, fast, fastConn string
+	reviewer, reviewerConn                       string
 	keyMode                                      keyMode
 	envVar, filePath                             string
 	pasted                                       []byte
@@ -101,7 +108,7 @@ type draft struct {
 
 func sameFields(a, b draft) bool {
 	if a.providerID != b.providerID || a.baseURL != b.baseURL || a.primary != b.primary ||
-		a.fast != b.fast || a.fastConn != b.fastConn || a.keyMode != b.keyMode {
+		a.fast != b.fast || a.fastConn != b.fastConn || a.reviewer != b.reviewer || a.reviewerConn != b.reviewerConn || a.keyMode != b.keyMode {
 		return false
 	}
 	switch a.keyMode {
@@ -374,12 +381,15 @@ func (p *ConnectionPage) draftFromConfig(cfg *config.Config) draft {
 	p.connID = b.Connection
 	d.providerID = strings.ToLower(strings.TrimSpace(conn.Provider))
 	d.baseURL, d.primary = strings.TrimSpace(conn.BaseURL), strings.TrimSpace(b.Model)
-	if f := cfg.Models.Fast; strings.TrimSpace(f.Model) != "" {
-		d.fast = strings.TrimSpace(f.Model)
-		if f.Connection != "" && f.Connection != b.Connection {
-			d.fastConn = f.Connection
+	optional := func(m config.ModelBinding) (model, conn string) {
+		model = strings.TrimSpace(m.Model)
+		if model != "" && m.Connection != b.Connection {
+			conn = m.Connection
 		}
+		return model, conn
 	}
+	d.fast, d.fastConn = optional(cfg.Models.Fast)
+	d.reviewer, d.reviewerConn = optional(cfg.Models.Reviewer)
 	prov := providerOf(d.providerID)
 	d.envVar = prov.EnvVar
 	ref := strings.TrimSpace(string(conn.APIKey))
@@ -714,6 +724,9 @@ func (p *ConnectionPage) chooseProvider(pr connection.Provider) tea.Cmd {
 		if p.draft.fastConn != "" {
 			d.fast, d.fastConn = p.draft.fast, p.draft.fastConn
 		}
+		if p.draft.reviewerConn != "" {
+			d.reviewer, d.reviewerConn = p.draft.reviewer, p.draft.reviewerConn
+		}
 		switch {
 		case pr.Keyless:
 			d.keyMode = keyNone
@@ -767,7 +780,7 @@ func (p *ConnectionPage) focusables() []editRow {
 	if p.provider().EditableBaseURL {
 		rows = append(rows, rowBaseURL)
 	}
-	rows = append(rows, rowPrimary, rowFast, rowSave)
+	rows = append(rows, rowPrimary, rowFast, rowReviewer, rowSave)
 	if p.Dirty() {
 		rows = append(rows, rowDiscard)
 	}
@@ -800,7 +813,7 @@ func (p *ConnectionPage) keyEdit(ks string) tea.Cmd {
 	case "right":
 		// Opening an editor is safe. Only Enter can save, discard or retry.
 		switch rows[i] {
-		case rowProvider, rowKey, rowBaseURL, rowPrimary, rowFast:
+		case rowProvider, rowKey, rowBaseURL, rowPrimary, rowFast, rowReviewer:
 			return p.activate(rows[i])
 		}
 	case "enter":
@@ -831,7 +844,7 @@ func (p *ConnectionPage) activate(row editRow) tea.Cmd {
 	case rowBaseURL:
 		p.cursor = 0
 		p.editing, p.editBuf = true, p.draft.baseURL
-	case rowPrimary, rowFast:
+	case rowPrimary, rowFast, rowReviewer:
 		return p.openList(row)
 	case rowSave:
 		return p.save()
@@ -860,10 +873,12 @@ func (p *ConnectionPage) draftProblem() string {
 		return "API key: " + p.fileReason
 	case strings.TrimSpace(d.primary) == "":
 		return "Primary model isn't set. Choose one, then save."
-	case p.secretModel(d.primary) || p.secretModel(d.fast):
+	case p.secretModel(d.primary) || p.secretModel(d.fast) || p.secretModel(d.reviewer):
 		return "A model ID contains the API key. Choose another model, then save."
 	case d.fast != "" && d.fastConn != "" && !p.connConfigured(d.fastConn):
 		return "Fast model can't be saved: connection " + p.maskKeys(d.fastConn) + " isn't configured. Choose another Fast model, then save."
+	case d.reviewer != "" && d.reviewerConn != "" && !p.connConfigured(d.reviewerConn):
+		return "Reviewer model can't be saved: connection " + p.maskKeys(d.reviewerConn) + " isn't configured. Choose another Reviewer model, then save."
 	}
 	return ""
 }
@@ -979,7 +994,10 @@ func (p *ConnectionPage) otherEntries() []listEntry {
 	for _, id := range p.otherConnIDs() {
 		label := p.connLabel(id)
 		var known []string
-		for _, b := range []config.ModelBinding{p.cfg.Models.Primary, p.cfg.Models.Fast, {Connection: p.draft.fastConn, Model: p.draft.fast}} {
+		for _, b := range []config.ModelBinding{
+			p.cfg.Models.Primary, p.cfg.Models.Fast, p.cfg.Models.Reviewer,
+			{Connection: p.draft.fastConn, Model: p.draft.fast}, {Connection: p.draft.reviewerConn, Model: p.draft.reviewer},
+		} {
 			if m := strings.TrimSpace(b.Model); b.Connection == id && m != "" && !slices.Contains(known, m) {
 				known = append(known, m)
 			}
@@ -1003,8 +1021,11 @@ func (p *ConnectionPage) bindingEntry(k listKey) listEntry {
 }
 
 func (p *ConnectionPage) currentKey() listKey {
-	if p.listRow == rowFast {
+	switch p.listRow {
+	case rowFast:
 		return listKey{p.draft.fast, p.draft.fastConn}
+	case rowReviewer:
+		return listKey{p.draft.reviewer, p.draft.reviewerConn}
 	}
 	return listKey{p.draft.primary, ""}
 }
@@ -1019,7 +1040,7 @@ func (p *ConnectionPage) defaultKey() listKey {
 func (p *ConnectionPage) filtered() []listEntry {
 	typed := strings.TrimSpace(p.filter)
 	f := strings.ToLower(typed)
-	fast := p.listRow == rowFast
+	optional := p.listRow != rowPrimary
 	var all []listEntry
 	seen := map[listKey]bool{}
 	add := func(e listEntry) {
@@ -1028,8 +1049,8 @@ func (p *ConnectionPage) filtered() []listEntry {
 			all = append(all, e)
 		}
 	}
-	if fast && f == "" {
-		add(listEntry{label: "Same as primary model"})
+	if optional && f == "" {
+		add(listEntry{label: unsetModelLabel(p.listRow)})
 	}
 	cur := p.currentKey()
 	if cur.model != "" && cur.conn == "" && !p.modelSet[cur.model] {
@@ -1040,7 +1061,7 @@ func (p *ConnectionPage) filtered() []listEntry {
 			add(listEntry{label: m, model: m})
 		}
 	}
-	if fast {
+	if optional {
 		for _, e := range p.otherEntries() {
 			add(e)
 		}
@@ -1105,12 +1126,15 @@ func (p *ConnectionPage) pick() {
 		p.errNote = refusalText(refusedSecret, fieldModel)
 		return
 	}
-	if p.listRow == rowPrimary {
+	switch p.listRow {
+	case rowFast:
+		p.draft.fast, p.draft.fastConn = e.model, e.conn
+	case rowReviewer:
+		p.draft.reviewer, p.draft.reviewerConn = e.model, e.conn
+	default:
 		if e.model != "" {
 			p.draft.primary = e.model
 		}
-	} else {
-		p.draft.fast, p.draft.fastConn = e.model, e.conn
 	}
 	p.closeList()
 }
@@ -1281,8 +1305,11 @@ func fieldLabel(path string) string {
 		}
 		return "Connection"
 	case "models":
-		if strings.HasPrefix(rest, "fast") {
+		switch {
+		case strings.HasPrefix(rest, "fast"):
 			return "Fast model"
+		case strings.HasPrefix(rest, "reviewer"):
+			return "Reviewer model"
 		}
 		return "Primary model"
 	case "security":
@@ -1473,7 +1500,7 @@ func replaceUnquotedInlinePaths(s string) string {
 		}
 		return label + m[len(tok):]
 	})
-	for _, l := range []string{"Primary model", "Fast model", "API key", "Base URL", "Provider", "Connection", genericFieldLabel} {
+	for _, l := range []string{"Primary model", "Fast model", "Reviewer model", "API key", "Base URL", "Provider", "Connection", genericFieldLabel} {
 		s = strings.ReplaceAll(s, l+" and "+l, l)
 	}
 	return s
@@ -1842,6 +1869,16 @@ func (p *ConnectionPage) keyPathDisplay() string {
 	return SafeLine(p.shorten(filepath.Join(operatorHome(p.opts.HomeDir), config.DirName, "keys")))
 }
 
+func unsetModelLabel(row editRow) string {
+	switch row {
+	case rowFast:
+		return "Same as primary model"
+	case rowReviewer:
+		return unsetReviewer
+	}
+	return "Not set"
+}
+
 func keyModeLabel(m keyMode) string {
 	switch m {
 	case keyPaste:
@@ -1942,6 +1979,8 @@ func profileTitle(pr sp.Profile) string {
 		return "Less strict"
 	case sp.ProfileMinimal:
 		return "Minimal"
+	case sp.ProfileAuto:
+		return "Auto"
 	}
 	return SafeLine(string(pr))
 }
@@ -2003,27 +2042,30 @@ func (p *ConnectionPage) viewEdit(rows [][]cellSpan, w, h int) ([][]cellSpan, in
 		}
 	}
 
-	for _, row := range []editRow{rowPrimary, rowFast} {
-		focused := at(row)
-		label, value, st := "Primary model", p.maskKeys(p.draft.primary), p.theme.Body
-		if row == rowFast {
-			label = "Fast model"
-			switch {
-			case p.draft.fast == "":
-				value, st = "Same as primary model", p.theme.Muted
-			case p.draft.fastConn != "":
-				value = p.maskKeys(p.connLabel(p.draft.fastConn) + " · " + p.draft.fast)
-			default:
-				value = p.maskKeys(p.draft.fast)
-			}
-		} else if value == "" {
-			value, st = "Not set", p.theme.Muted
+	for _, m := range []struct {
+		row                editRow
+		label, model, conn string
+	}{
+		{rowPrimary, "Primary model", p.draft.primary, ""},
+		{rowFast, "Fast model", p.draft.fast, p.draft.fastConn},
+		{rowReviewer, "Reviewer model", p.draft.reviewer, p.draft.reviewerConn},
+	} {
+		focused := at(m.row)
+		value, st := p.maskKeys(m.model), p.theme.Body
+		switch {
+		case m.model == "":
+			value, st = unsetModelLabel(m.row), p.theme.Muted
+		case m.conn != "":
+			value = p.maskKeys(p.connLabel(m.conn) + " · " + m.model)
 		}
-		if !p.listOpen || p.listRow != row {
-			rows = append(rows, p.kvSpanRows(focused, label, value, st, nil, w)...)
-			continue
+		if p.listOpen && p.listRow == m.row {
+			rows, focusLine = p.listSpanRows(rows, focused, m.label, w, h)
+		} else {
+			rows = append(rows, p.kvSpanRows(focused, m.label, value, st, nil, w)...)
 		}
-		rows, focusLine = p.listSpanRows(rows, focused, label, w, h)
+		if m.row == rowReviewer {
+			rows = append(rows, wrapSpanRows(strings.Repeat(" ", valueCol), p.theme.Muted, reviewerHint, w-2)...)
+		}
 	}
 
 	prof := sp.ProfileReasonable
@@ -2032,6 +2074,7 @@ func (p *ConnectionPage) viewEdit(rows [][]cellSpan, w, h int) ([][]cellSpan, in
 	}
 	rows = append(rows, p.kvSpanRows(false, "Security profile", profileTitle(prof), p.theme.Body, []cellSpan{span("Change in Config", p.theme.Muted)}, w)...)
 	rows = append(rows, wrapSpanRows(strings.Repeat(" ", valueCol), p.theme.Muted, profileDescription(prof), w-2)...)
+	rows = append(rows, noProjectSandboxRows(p.theme, p.opts, prof, strings.Repeat(" ", valueCol), w-2)...)
 	rows = append(rows, p.sandboxSpanRows(w)...)
 
 	rows = append(rows, nil)
@@ -2176,6 +2219,8 @@ func (p *ConnectionPage) sandboxSpanRows(w int) [][]cellSpan {
 		note = "routine reads run in a read-only sandbox"
 	case mode == config.SandboxRequired:
 		st, note = p.statusSpans(connection.ToneWarn, "Off"), "commands that need it are blocked"
+	case p.cfg != nil && p.cfg.Security != nil && p.cfg.Security.Profile == sp.ProfileAuto:
+		st, note = p.statusSpans(connection.ToneWarn, "Off"), autoReadsNote
 	default:
 		st, note = p.statusSpans(connection.ToneWarn, "Off"), "reads ask first"
 	}

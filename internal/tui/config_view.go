@@ -37,7 +37,21 @@ var securityProfiles = []profileInfo{
 	{sp.ProfileReasonable, "reasonable", "Reasonable", "Allows routine reads; asks before changing files or the system.", true},
 	{sp.ProfileLLMAdvisor, "llm_advisor", "LLM advisor", "Same rules as reasonable, plus the Fast model adds untrusted advice on approval cards.", false},
 	{sp.ProfileLessStrict, "less_strict", "Less strict", "Like reasonable, but credential access can be approved instead of denied, with larger limits; every change still asks.", false},
+	{sp.ProfileAuto, "auto", "Auto", "Runs project work in a sandbox without asking. A second model approves or blocks other actions and asks when unsure. Home wipes and disk erasure are always blocked.", false},
 	{sp.ProfileMinimal, "minimal", "Minimal", "For disposable machines and labs: runs the changes it allows without asking (tainted sessions, scheduled changes, irreversible PROD changes and critical system paths still ask); raw devices and credentials can be approved; largest limits.", false},
+}
+
+const NoProjectSandboxText = "No project sandbox on this system. The reviewer checks project commands too, and approved ones run unconfined."
+
+func noProjectSandboxRows(th Theme, opts ConfigOptions, pr sp.Profile, indent string, w int) [][]cellSpan {
+	if pr != sp.ProfileAuto || !opts.NoProjectSandbox {
+		return nil
+	}
+	mark := "▲ "
+	if th.Plain {
+		mark = "warning: "
+	}
+	return wrapSpanRows(indent, th.Warn, mark+NoProjectSandboxText, w)
 }
 
 func profileDescription(p sp.Profile) string {
@@ -72,6 +86,8 @@ type ConfigOptions struct {
 	Check           func(ctx context.Context, p connection.Provider, baseURL, key string) connection.CheckResult
 	SandboxStatus   func() sandbox.Status
 	NoHostProbes    bool
+
+	NoProjectSandbox bool
 }
 
 func configDirOf(opts ConfigOptions) string {
@@ -435,8 +451,11 @@ func (v *ConfigView) confirmProfileChangeCmd(chosen sp.Profile) tea.Cmd {
 	lines := []string{
 		fmt.Sprintf("From %s to %s.", profileTitle(oldProf), profileTitle(chosen)),
 		profileDescription(chosen),
-		"",
 	}
+	if chosen == sp.ProfileAuto && v.opts.NoProjectSandbox {
+		lines = append(lines, "▲ "+NoProjectSandboxText)
+	}
+	lines = append(lines, "")
 	if len(overrides) > 0 {
 		lines = append(lines, fmt.Sprintf("Custom overrides that will be cleared (%d):", len(overrides)))
 		for _, o := range overrides {
@@ -486,7 +505,7 @@ func (v *ConfigView) View(width, height int) string {
 	pathDisp := SafeLine(shortenWith(v.homes, cfgPath))
 
 	rows := [][]cellSpan{nil}
-	focusLine := -1
+	focusLine, focusEnd := -1, -1
 
 	rows = append(rows, titledRuleSpans(th, "Settings", pathDisp, width, 2, th.Bold))
 
@@ -541,9 +560,9 @@ func (v *ConfigView) View(width, height int) string {
 			spanPlain("  "), span("c", th.Key), span(" Connect a model", th.AccentPlain),
 		}, width))
 	default:
-		settingsRows, fl := v.renderSettings(width, w)
+		settingsRows, fl, end := v.renderSettings(width, w)
 		if fl >= 0 {
-			focusLine = len(rows) + fl
+			focusLine, focusEnd = len(rows)+fl, len(rows)+end
 		}
 		rows = append(rows, settingsRows...)
 	}
@@ -583,6 +602,9 @@ func (v *ConfigView) View(width, height int) string {
 		} else if focusLine > v.scroll+height-4 {
 			v.scroll = focusLine - height + 4
 		}
+		if v.pickerOpen && focusEnd >= v.scroll+height {
+			v.scroll = min(focusEnd-height+1, focusLine-1)
+		}
 	}
 	v.scroll = min(max(0, v.scroll), v.maxScroll)
 
@@ -594,25 +616,29 @@ func (v *ConfigView) View(width, height int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (v *ConfigView) renderSettings(cols, w int) ([][]cellSpan, int) {
+func (v *ConfigView) renderSettings(cols, w int) (_ [][]cellSpan, focusLine, focusEnd int) {
 	th := v.theme
 	c := v.cfg
 	rows := [][]cellSpan{nil}
-	focusLine := -1
+	focusLine = -1
 
 	hint := func(k, l string) []cellSpan {
 		return []cellSpan{span(k, th.Key), span(" "+l, th.Muted), spanPlain("  ")}
 	}
 
-	primary, fast := "(not set)", "Fast uses Primary"
+	primary, fast, reviewer := "(not set)", "Fast uses Primary", unsetReviewer
 	if !c.Models.Primary.IsZero() {
 		primary = SafeLine(c.Models.Primary.Connection + " / " + c.Models.Primary.Model)
 	}
 	if !c.Models.Fast.IsZero() {
 		fast = SafeLine(c.Models.Fast.Connection + " / " + c.Models.Fast.Model)
 	}
+	if !c.Models.Reviewer.IsZero() {
+		reviewer = SafeLine(c.Models.Reviewer.Connection + " / " + c.Models.Reviewer.Model)
+	}
 	rows = append(rows, kvSpans(th, "  ", "Primary model", cfgLabelWidth, primary, th.Body, w, kvOpts{})...)
 	rows = append(rows, kvSpans(th, "  ", "Fast model", cfgLabelWidth, fast, th.Body, w, kvOpts{})...)
+	rows = append(rows, kvSpans(th, "  ", "Reviewer model", cfgLabelWidth, reviewer, th.Body, w, kvOpts{})...)
 
 	ids := make([]string, 0, len(c.Connections))
 	for id := range c.Connections {
@@ -660,6 +686,7 @@ func (v *ConfigView) renderSettings(cols, w int) ([][]cellSpan, int) {
 	valCol := strings.Repeat(" ", 2+cfgLabelWidth)
 	if !v.pickerOpen {
 		rows = append(rows, wrapSpanRows(valCol, th.Muted, profileDescription(prof), w)...)
+		rows = append(rows, noProjectSandboxRows(th, v.opts, prof, valCol, w)...)
 	} else {
 		sel := clampIdx(v.pickerSel, len(securityProfiles))
 		v.pickerSel = sel
@@ -703,12 +730,19 @@ func (v *ConfigView) renderSettings(cols, w int) ([][]cellSpan, int) {
 			}
 			rows = append(rows, row)
 			rows = append(rows, wrapSpanRows(strings.Repeat(" ", cfgLabelWidth+6), th.Muted, p.Description, w)...)
+			rows = append(rows, noProjectSandboxRows(th, v.opts, p.Profile, strings.Repeat(" ", cfgLabelWidth+6), w)...)
+			if isSel {
+				focusEnd = len(rows) - 1
+			}
 		}
 	}
 
 	sbMode := func(m config.SandboxMode) string {
 		if m == config.SandboxRequired {
 			return "required (blocks unconfined reads)"
+		}
+		if prof == sp.ProfileAuto {
+			return "preferred (runs reads unconfined if needed)"
 		}
 		return "preferred (asks before unconfined reads)"
 	}
@@ -721,7 +755,7 @@ func (v *ConfigView) renderSettings(cols, w int) ([][]cellSpan, int) {
 		mem = SafeLine(fmt.Sprintf("On · %s (%s)", c.Target.ID, c.Target.Environment))
 	}
 	rows = append(rows, kvSpans(th, "  ", "Memory", cfgLabelWidth, mem, th.Body, w, kvOpts{})...)
-	return rows, focusLine
+	return rows, focusLine, focusEnd
 }
 
 const maxDoctorText = 400

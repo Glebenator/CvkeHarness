@@ -118,6 +118,7 @@ func pickPrimary(s *tui.Shell, rowsBefore int, model string) {
 func pressSave(s *tui.Shell) {
 	sendKey(s, keyDown)
 	sendKey(s, keyDown)
+	sendKey(s, keyDown)
 	sendKey(s, keyEnter)
 }
 
@@ -778,6 +779,7 @@ func TestShellRefusesSaveStartedDuringTurn(t *testing.T) {
 	pickPrimary(r.s, 2, "claude-opus-4-5")
 	sendKey(r.s, keyDown)
 	sendKey(r.s, keyDown)
+	sendKey(r.s, keyDown)
 	_, accepted := r.s.Update(keyEnter)
 	started := msgsOf(accepted)
 	r.s.Update(tui.SubmitPromptMsg{Prompt: "queued before the start message"})
@@ -892,6 +894,7 @@ func TestTurnsWaitForSaveAndRebuild(t *testing.T) {
 	}, plainTheme(), 100, 30)
 	r.open()
 	pickPrimary(r.s, 2, "claude-opus-4-5")
+	sendKey(r.s, keyDown)
 	sendKey(r.s, keyDown)
 	sendKey(r.s, keyDown)
 	_, cmd := r.s.Update(keyEnter)
@@ -1365,6 +1368,7 @@ func TestQuitDuringSaveWaitsForTheSave(t *testing.T) {
 			r := newSaveRig(t, tui.ConfigOptions{ConfigDir: cfgDir, HomeDir: home}, tui.Options{}, plainTheme(), 100, 30)
 			r.open()
 			pickPrimary(r.s, 2, "claude-opus-4-5")
+			sendKey(r.s, keyDown)
 			sendKey(r.s, keyDown)
 			sendKey(r.s, keyDown)
 			_, started := r.s.Update(keyEnter)

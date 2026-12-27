@@ -22,6 +22,7 @@ import (
 	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/internal/tui"
 	"github.com/glebenator/cvkeharness/memory"
 	"github.com/glebenator/cvkeharness/provider"
 	"github.com/glebenator/cvkeharness/recovery"
@@ -43,6 +44,10 @@ func localHostName() string {
 var closeWait = 5 * time.Second
 
 var newSandboxRunner = sandbox.Default
+
+var projectSandboxSupported = sandbox.ProjectSupported
+
+func hasProjectSandbox(st sandbox.Status) bool { return projectSandboxSupported && st.Available }
 
 var newRegistry = tools.NewDefaultRegistry
 
@@ -204,6 +209,9 @@ func openAgentSession(ctx context.Context, cfg *config.Config, o sessionOptions)
 	s.target = approval.Target{Host: host, Environment: env, Verified: s.targetVerified}
 	s.sandbox, s.mode = runner.Status(), cfg.EffectiveSandboxMode(o.unattended)
 	s.policy, s.model = policy, bindings.Primary.ID
+	if policy.AutoReview() && !o.unattended && !o.noOperator && !hasProjectSandbox(s.sandbox) {
+		s.notices = append(s.notices, tui.NoProjectSandboxText)
+	}
 	return s, nil
 }
 

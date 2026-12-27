@@ -258,7 +258,7 @@ func runTUI(c *cobra.Command, o tuiOptions) error {
 	})
 	jobsView.SetSchedulerError(schedErr)
 	cfgView := tui.NewConfigView(tui.ConfigOptions{
-		Theme: theme, Context: ctx, NoHostProbes: tuiNoHostProbes(),
+		Theme: theme, Context: ctx, NoHostProbes: tuiNoHostProbes(), NoProjectSandbox: !hasProjectSandbox(newSandboxRunner().Status()),
 		PinnedJobsCount: func(cctx context.Context, oldHash string) int {
 			mu.Lock()
 			current := sched
@@ -433,7 +433,7 @@ var openTUISessionForConfig = func(ctx context.Context, cfg *config.Config, o tu
 		Taint: s.agent.Taint(), Profile: live.Profile, PolicyHash: live.Hash, Model: s.model,
 	}
 	if !s.sandbox.Available {
-		s.notices = append(s.notices, sandboxUnavailableNotice(s.sandbox, s.mode))
+		s.notices = append(s.notices, sandboxUnavailableNotice(s.sandbox, s.mode, live))
 	}
 	return s, status, nil
 }
@@ -448,13 +448,16 @@ func (t tuiTurns) Run(ctx context.Context, prompt string) (agent.TurnResult, err
 
 func (t tuiTurns) Taint() []approval.TaintSource { return t.s.agent.Taint() }
 
-func sandboxUnavailableNotice(st sandbox.Status, mode config.SandboxMode) string {
+func sandboxUnavailableNotice(st sandbox.Status, mode config.SandboxMode, policy sp.EffectivePolicy) string {
 	msg := "Sandbox unavailable (UNCONFINED)"
 	if st.Reason != "" {
 		msg += ": " + st.Reason
 	}
 	if mode == config.SandboxRequired {
 		return msg + "; sandbox mode is required, so confined reads are refused"
+	}
+	if policy.AutoReview() {
+		return msg + "; local reads run unconfined"
 	}
 	return msg + "; reads require approval"
 }

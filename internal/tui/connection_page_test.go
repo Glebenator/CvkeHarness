@@ -574,6 +574,7 @@ func TestFastKeepsBindingToMissingConnection(t *testing.T) {
 		t.Fatalf("Enter changed the Fast binding: %q", l)
 	}
 	sendKey(s, keyDown)
+	sendKey(s, keyDown)
 	sendKey(s, keyEnter)
 	frame = frameOf(s)
 	if !strings.Contains(flat(frame), "Fast model can't be saved: connection spare isn't configured. Choose another Fast model, then save.") {

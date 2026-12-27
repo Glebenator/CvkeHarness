@@ -1,0 +1,30 @@
+ web-01 · Staging   ● Sandbox on   Profile Reasonable                                     ● Working 
+  1 Chat   2 Approvals   3 Jobs   4 Config                                         ◆ claude-sonnet  
+──────────────────────────────────━━━━━━━━──────────────────────────────────────────────────────────
+
+  Settings ──────────────────────────────────────────────────────────── ~/.cvkeharness/config.yaml  
+
+  Primary model     openrouter / anthropic/claude-sonnet-4.6
+  Fast model        Fast uses Primary
+  Reviewer model    Uses Fast
+  Connection        openrouter · env://OPENROUTER_API_KEY                                 c Edit  
+  Security profile  Reasonable · policy c8a54ba392b2                                     p Close  
+                    ○ Extra strict
+                        Denies most changes and unknown commands; asks before file creation or
+                        network access.
+                    ◉ Reasonable  (current)
+                        Allows routine reads; asks before changing files or the system.
+                    ○ LLM advisor
+                        Same rules as reasonable, plus the Fast model adds untrusted advice on
+                        approval cards.
+                    ○ Less strict
+                        Like reasonable, but credential access can be approved instead of denied,
+                        with larger limits; every change still asks.
+                  ▸ ○ Auto                                                                          
+                        Runs project work in a sandbox without asking. A second model approves or
+                        blocks other actions and asks when unsure. Home wipes and disk erasure are
+                        always blocked.
+                    ○ Minimal
+                        For disposable machines and labs: runs the changes it allows without
+                        asking (tainted sessions, scheduled changes, irreversible PROD changes and
+  ↑↓  Choose   Enter  Review change   Esc  Close                                                    

@@ -29,6 +29,8 @@ type StatusInfo struct {
 	Conn        connection.State
 }
 
+const autoReadsNote = "reads run unconfined"
+
 // RenderStatusBar renders a single-row status bar at every width using priority drop:
 // 0 full · 1 no environment text · 2 no "reads ask first" · 3 no "Profile" label ·
 // 4 no taint count · 5 no profile name · 6 host clipped to fit · 7 short safety words ·
@@ -41,8 +43,11 @@ func RenderStatusBar(info StatusInfo, theme Theme, width int) string {
 	env := envDisplayInfo(info.Target.Environment, info.Target.Verified)
 	sbxOn := info.Sandbox.Available
 	sbxNote := "reads ask first"
-	if info.SandboxMode == config.SandboxRequired {
+	switch {
+	case info.SandboxMode == config.SandboxRequired:
 		sbxNote = "reads are blocked"
+	case info.Profile == sp.ProfileAuto:
+		sbxNote = autoReadsNote
 	}
 	taintN := len(info.Taint)
 	profName := profileTitle(info.Profile)

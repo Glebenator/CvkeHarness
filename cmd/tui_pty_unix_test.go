@@ -208,6 +208,7 @@ func TestTUIRepairAndSend(t *testing.T) {
 	s.send(ptyEnter)
 	s.send(ptyDown)
 	s.send(ptyDown)
+	s.send(ptyDown)
 	s.send(ptyEnter)
 	s.waitFor("Saved. Chat is ready.", 1)
 	s.send("1")

@@ -13,13 +13,13 @@
                         claude-sonnet-4-5
                       Not listed? Type the full model ID and press Enter.
     Fast model        claude-haiku-4-5
+    Reviewer model    Uses Fast
+                      A different model family from Primary works best.
     Security profile  Reasonable                                                  Change in Config
                       Allows routine reads; asks before changing files or the system.
     Sandbox           ● On (Seatbelt) · routine reads run in a read-only sandbox
 
      Save changes 
-
-
 
 
 

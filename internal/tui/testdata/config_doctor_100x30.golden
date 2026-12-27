@@ -6,6 +6,7 @@
 
   Primary model     openrouter / anthropic/claude-sonnet-4.6
   Fast model        Fast uses Primary
+  Reviewer model    Uses Fast
 > Connection        openrouter · env://OPENROUTER_API_KEY                                 c Edit  
   Security profile  Reasonable · policy c8a54ba392b2                                    p Change  
                     Allows routine reads; asks before changing files or the system.
@@ -18,7 +19,6 @@
   Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers.
 
     ▸ ok: 12 checks passed  (d to show all)
-
 
 
 

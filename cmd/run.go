@@ -385,9 +385,12 @@ func statusHeader(st sandbox.Status, mode config.SandboxMode, policy sp.Effectiv
 	}
 	if !st.Available {
 		box = "sandbox UNCONFINED"
-		if mode == config.SandboxRequired {
+		switch {
+		case mode == config.SandboxRequired:
 			box += " (required: confined reads are refused)"
-		} else {
+		case policy.AutoReview():
+			box += " (local reads run unconfined)"
+		default:
 			box += " (reads need approval)"
 		}
 	}

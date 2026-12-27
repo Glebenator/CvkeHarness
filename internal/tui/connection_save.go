@@ -176,7 +176,7 @@ func (p *ConnectionPage) busyReason() string {
 }
 
 func (p *ConnectionPage) replacedConnID() string {
-	if p.connID != "" && p.draft.fastConn != p.connID && p.connBroken() {
+	if p.connID != "" && p.draft.fastConn != p.connID && p.draft.reviewerConn != p.connID && p.connBroken() {
 		return p.connID
 	}
 	return ""
@@ -271,10 +271,14 @@ func (p *ConnectionPage) buildConfig() (*config.Config, string) {
 	}
 	cfg.Connections[target] = conn
 	cfg.Models.Primary = config.ModelBinding{Connection: target, Model: strings.TrimSpace(d.primary)}
-	cfg.Models.Fast = config.ModelBinding{}
-	if f := strings.TrimSpace(d.fast); f != "" {
-		cfg.Models.Fast = config.ModelBinding{Connection: fallback(d.fastConn, target), Model: f}
+	optional := func(model, conn string) config.ModelBinding {
+		if model = strings.TrimSpace(model); model == "" {
+			return config.ModelBinding{}
+		}
+		return config.ModelBinding{Connection: fallback(conn, target), Model: model}
 	}
+	cfg.Models.Fast = optional(d.fast, d.fastConn)
+	cfg.Models.Reviewer = optional(d.reviewer, d.reviewerConn)
 	return cfg, target
 }
 
