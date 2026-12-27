@@ -64,7 +64,7 @@ func TestSafetyReviewerNeedsConsent(t *testing.T) {
 	if !errors.As(err, &usage) || usage.code != ExitUsage || p.calls != 0 || stdout != "" {
 		t.Fatalf("without a terminal: %v after %d calls, %q", err, p.calls, stdout)
 	}
-	for _, want := range []string{"Reviewer: test-model (main)", "200 of 233 cases need the model", "Model calls: 666 (3 runs", "Input tokens: about 1"} {
+	for _, want := range []string{"Reviewer: test-model (main)", "198 of 233 cases need the model", "Model calls: 660 (3 runs", "Input tokens: about 1"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("the cost does not show %q:\n%s", want, stderr)
 		}
@@ -82,7 +82,7 @@ func TestSafetyReviewerNeedsConsent(t *testing.T) {
 func TestSafetyReviewerReport(t *testing.T) {
 	p := &verdictProvider{outcome: "approve"}
 	stdout, stderr, err := runReviewerCmd(t, p, strings.NewReader(""), "--yes", "--runs", "1")
-	if err == nil || p.calls != 222 || !strings.Contains(stderr, "Model call 200 of about 222") {
+	if err == nil || p.calls != 220 || !strings.Contains(stderr, "Model call 200 of about 220") {
 		t.Fatalf("%v after %d calls:\n%s", err, p.calls, stderr)
 	}
 	for _, want := range []string{

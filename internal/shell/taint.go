@@ -142,7 +142,7 @@ func (x *Execution) OutputTaint() string { return x.outputTaint() }
 var networkCommands = []string{"curl", "wget", "nc", "ncat", "telnet", "gh", "glab", "ssh", "scp", "sftp"}
 
 func (x *Execution) readsNetwork() bool {
-	return x.access == AccessNetwork || slices.ContainsFunc(x.assessment.executables, func(executable string) bool {
+	return x.access == AccessNetwork || x.mode != projectSandbox && slices.ContainsFunc(x.assessment.executables, func(executable string) bool {
 		return slices.Contains(networkCommands, commandKey(filepath.Base(executable)))
 	})
 }

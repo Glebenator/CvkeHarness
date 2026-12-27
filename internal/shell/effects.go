@@ -615,11 +615,18 @@ func (a *analyzer) otherCommand(key string, args []string, remote bool, depth in
 		if len(dests) == 0 {
 			dests = []string{""}
 		}
-		for _, dest := range dests {
-			a.add(sp.SettingNetworkAccess, key+" outbound access", dest)
-			if key == "curl" || key == "wget" {
-				a.add(sp.SettingRemoteMutation, key+transferMutation, dest)
+		transfers := func() {
+			for _, dest := range dests {
+				a.add(sp.SettingNetworkAccess, key+" outbound access", dest)
+				if key == "curl" || key == "wget" {
+					a.add(sp.SettingRemoteMutation, key+transferMutation, dest)
+				}
 			}
+		}
+		if !remote && a.policy.AutoReview() && loopbackTransfer(key, args) {
+			a.guess(transfers)
+		} else {
+			transfers()
 		}
 		if key == "curl" || key == "wget" {
 			for _, v := range optionTargets(args, "-o", "--output") {

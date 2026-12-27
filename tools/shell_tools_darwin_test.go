@@ -6,6 +6,9 @@ package tools
 
 import (
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,4 +121,15 @@ func TestProjectGoTest(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "go.mod"), "module example.test/app\n\ngo 1.21\n")
 	writeFile(t, filepath.Join(dir, "app_test.go"), "package app\n\nimport \"testing\"\n\nfunc TestTemp(t *testing.T) { t.TempDir() }\n")
 	run("go test ./...", "ok")
+}
+
+func TestProjectLoopbackTransfer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(r.Method + " got " + string(body)))
+	}))
+	defer srv.Close()
+	run, _ := realProjectShell(t)
+	run("curl -sS -d hello "+srv.URL+"/echo", "POST got hello")
+	run("curl -sS -o reply.txt "+srv.URL+" && cat reply.txt", "GET got")
 }

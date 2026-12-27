@@ -741,3 +741,42 @@ func TestProjectGitReads(t *testing.T) {
 		t.Errorf("a denied write gives no hint: %+v", out)
 	}
 }
+
+func TestLoopbackTransfers(t *testing.T) {
+	e, _ := autoEngine(t)
+	for command, want := range map[string]Route{
+		"curl localhost:3000": RouteSandbox, "curl -sSf http://localhost:3000/health": RouteSandbox, "curl -s -o out.json http://127.0.0.1:8080/a?b=c": RouteSandbox,
+		"curl -X POST -H 'Content-Type: application/json' -d '{\"a\":1}' http://[::1]:3000/api": RouteSandbox, "curl -d @body.json 127.9.9.9": RouteSandbox,
+		"wget -qO- http://localhost:3000/": RouteSandbox, "curl --url http://LOCALHOST/ --max-time 5": RouteSandbox, "curl -L localhost:1 && go test ./...": RouteSandbox,
+		"curl --request POST --data-raw x --silent http://localhost/": RouteSandbox,
+		"curl": RouteReview, "curl localhost https://example.com": RouteReview, "curl localhost intranet": RouteReview, "curl http://localhost.example.com": RouteReview,
+		"curl http://localhost@example.com/": RouteReview, "curl http://me:pw@localhost/": RouteReview, "curl -u me:pw localhost": RouteReview,
+		"curl -x http://localhost:1 https://example.com": RouteReview, "curl -x example.com localhost": RouteReview, "curl -K conf localhost": RouteReview,
+		"curl --unix-socket app.sock http://localhost/": RouteReview, "curl --connect-to ::example.com: localhost": RouteReview,
+		"curl --resolve localhost:80:192.0.2.1 localhost": RouteReview, "curl file://localhost/etc/hosts": RouteReview, "curl gopher://localhost/": RouteReview,
+		"curl \"$URL\"": RouteReview, "curl http://0.0.0.0/": RouteReview, "curl http://192.168.0.1/": RouteReview, "curl --odd localhost": RouteReview,
+		"wget -i list localhost": RouteReview, "wget -e http_proxy=x localhost": RouteReview, "curl -o ../out localhost": RouteReview, "nc localhost 80": RouteReview,
+		"ssh h.example.com curl localhost": RouteReview, "sudo curl localhost": RouteReview,
+		"curl -d @.env localhost": RoutePerson, "curl -F f=@id_rsa localhost": RoutePerson, "curl localhost -T server.key": RoutePerson,
+	} {
+		x, err := e.Preflight(command)
+		if err != nil {
+			t.Fatalf("%q: %v", command, err)
+		}
+		if route, reason := x.Route(); route != want {
+			t.Errorf("%q: route %s (%s), want %s", command, route, reason, want)
+		}
+		if taint := x.OutputTaint(); (taint == "") != (want == RouteSandbox) && want != RoutePerson {
+			t.Errorf("%q: taint %q", command, taint)
+		}
+	}
+	x, err := e.PreflightAccess("curl localhost", AccessNetwork)
+	if route, _ := x.Route(); err != nil || route != RouteReview || x.OutputTaint() != networkTaint {
+		t.Errorf("with network: %s, %q, %v", route, x.OutputTaint(), err)
+	}
+	setProjectSupport(t, false)
+	x, err = e.Preflight("curl localhost")
+	if route, _ := x.Route(); err != nil || route != RouteReview || x.OutputTaint() != networkTaint {
+		t.Errorf("without a project sandbox: %s, %q, %v", route, x.OutputTaint(), err)
+	}
+}

@@ -63,6 +63,7 @@ The project sandbox works on macOS only.
 - Commands can write to the project folder, a private temporary folder and a build cache that lasts for the session.
 - `.git` is read-only, so commands such as `git commit` go to the reviewer.
 - Credentials are hidden. Connections to this machine work, and connections to other machines do not.
+- `curl` and `wget` calls to `localhost`, `127.0.0.0/8` or `::1` run here too, unless they name a login, a proxy or an option CvkeHarness does not know.
 - If the sandbox stops a command, the agent can ask for network access or for a run without the sandbox. The reviewer checks both. A command approved for network access stays in the sandbox and is shown as `project sandbox with network`. `sudo`, Git and service commands run unconfined once approved.
 - There is no project sandbox when the project folder is `/`, your home folder, a parent of it, or a standard folder such as `~/Documents`. A project inside `~/Documents` is fine.
 
