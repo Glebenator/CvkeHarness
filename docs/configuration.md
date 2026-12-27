@@ -10,6 +10,21 @@ The YAML decoder rejects unknown fields. Secret reference fields reject plaintex
 - **Linux and macOS permissions:** The current user must own the real `0700` configuration directory and its regular, single-link `0600` config file. Ancestor directories must be owned by the current user or root and have neither group nor world write permission.
 - **Windows permissions:** CvkeHarness relies on the Windows profile ACL for config privacy. Both `env://` and `file://` secret references are supported; `file://` requires a regular, owner-only file readable only by the current user. `exec://` and `keychain://` remain refused on Windows.
 - **Size and schema:** maximum 1 MiB, strict decoder (`KnownFields(true)`), `version: 2`.
+- **Upgrading from v1:** v2.0 is a clean rewrite with no backward compatibility or migration path. v1 config files, state databases, and markdown memory files are not read; start fresh with `cvkeharness tui` or `cvkeharness config init`.
+
+### State directory layout
+
+The paths below are defaults. Recovery can use a separate database with `--state`, and `--prompt-dump` takes an explicit file path. Modes shown are Unix modes; Windows relies on profile ACLs.
+
+| Path | Mode | Contents |
+| :--- | :--- | :--- |
+| `~/.cvkeharness/` | `0700` | Private state directory (owner-only) |
+| `~/.cvkeharness/config.yaml` | `0600` | Strict v2 YAML configuration (no plaintext secrets) |
+| `~/.cvkeharness/keys/` | `0700` (`0600` files) | Pasted API keys saved from the TUI (referenced as `file://` in `config.yaml`) |
+| `~/.cvkeharness/authority.key` | `0600` | 32-byte HMAC-SHA256 key authenticating grants, job pins, policy acks, and memory records |
+| `~/.cvkeharness/state.db` (`-wal`, `-shm`) | `0600` | SQLite (WAL mode) storing grants, scheduled jobs, runs, approvals, operational memory, and the recovery journal |
+| `~/.cvkeharness/audit.jsonl` | `0600` | Fallback JSONL audit trail when events cannot be delivered to `/run/systemd/journal/socket`, and on non-Linux systems |
+| `~/.cvkeharness/recovery/` | `0700` | Private backups, candidates, and quarantined files managed by the recovery engine alongside its database |
 
 ### CLI commands
 
