@@ -235,8 +235,9 @@ models:
     model: gpt-6.2-sol
 ```
 
-- Sign in once with the Codex CLI: run `codex login` and choose **Sign in with ChatGPT**.
+- Sign in from the terminal UI: open **Config › Connection**, choose **ChatGPT plan** and press `Enter` on **Sign-in**. This runs `codex login`, so the Codex CLI must be installed. You can also run `codex login` yourself and choose **Sign in with ChatGPT**. See [Using a ChatGPT plan](tui.md#using-a-chatgpt-plan).
 - CvkeHarness reads the login from `$CODEX_HOME/auth.json`, or `~/.codex/auth.json` when `CODEX_HOME` is unset, each time it calls the model. The file must be a regular file you own with mode `0600` or `0400`. `CODEX_HOME` must be an absolute path to a directory named `.codex`.
+- The terminal UI lists the models from `models_cache.json` in the same folder. You must own the file, and no other user may be able to write to it. Without it, type the model ID.
 - The connection takes no `api_key` and no `base_url`; both are refused.
 - CvkeHarness never copies, stores, or refreshes the login. When the access token expires, run `codex` once so the Codex CLI refreshes it.
 - Which model IDs work depends on your subscription; the ID above is an example.

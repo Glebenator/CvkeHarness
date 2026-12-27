@@ -41,7 +41,7 @@ security:
   profile: reasonable
 ```
 
-Providers: `openai` (and compatible gateways), `openrouter`, `anthropic`, `ollama`, `lmstudio`, and `codex` (ChatGPT subscription via `codex login`, Unix only). Check your setup and run a read-only prompt:
+Providers: `openai` (and compatible gateways), `openrouter`, `anthropic`, `ollama`, `lmstudio`, and `codex`, which uses your ChatGPT plan (Linux and macOS). To sign in, run `cvkeharness tui`, open **Config › Connection** and choose **ChatGPT plan**; it needs the Codex CLI. Check your setup and run a read-only prompt:
 
 ```sh
 cvkeharness doctor
