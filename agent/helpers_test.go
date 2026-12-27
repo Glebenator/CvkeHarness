@@ -350,6 +350,11 @@ func newFixture(t *testing.T, fc fixtureConfig, steps ...step) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := reg.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	f := &fixture{
 		store: store, home: home, work: work, auth: auth, reg: reg, runner: runner,
 		model: &scriptedProvider{steps: steps}, broker: &scriptedBroker{},
