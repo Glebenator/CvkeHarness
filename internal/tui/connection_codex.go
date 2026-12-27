@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -26,6 +27,7 @@ const (
 	codexCancelStatus = 130
 	codexDeviceFlag   = "--device-auth"
 	codexSaveDetail   = "the first message tests the sign-in"
+	codexPreparing    = "Checking the sign-in…"
 	codexInstallHint  = "Install the Codex CLI, then run codex login."
 )
 
@@ -153,7 +155,21 @@ func (in codexInfo) offersDeviceLogin(ctx context.Context) bool {
 	return err == nil && codexDeviceRe.Match(out)
 }
 
+func (p *ConnectionPage) dropSignIn() {
+	if !p.preparing {
+		return
+	}
+	p.preparing, p.signingIn = false, false
+	if p.note == codexPreparing {
+		p.note = ""
+	}
+}
+
 func (p *ConnectionPage) applyCodex(m codexInfoMsg) tea.Cmd {
+	prepared := p.preparing
+	if prepared {
+		p.dropSignIn()
+	}
 	p.codex, p.signingIn = &m.info, false
 	st := m.info.status
 	if p.usesCodex() {
@@ -164,7 +180,9 @@ func (p *ConnectionPage) applyCodex(m codexInfoMsg) tea.Cmd {
 	}
 	switch m.step {
 	case codexStart:
-		return p.startSignIn(m)
+		if prepared {
+			return p.startSignIn(m)
+		}
 	case codexDone:
 		p.reportSignIn(st, m.runErr)
 	default:
@@ -196,7 +214,10 @@ func (p *ConnectionPage) requestSignIn(again bool) tea.Cmd {
 		p.note = waitsText(reason)
 		return nil
 	}
-	p.signingIn = true
+	p.signingIn, p.preparing = true, true
+	if !p.usesCodex() {
+		p.note = codexPreparing
+	}
 	return p.readCodex(codexInfoMsg{step: codexStart, again: again})
 }
 
@@ -210,12 +231,12 @@ func (p *ConnectionPage) startSignIn(m codexInfoMsg) tea.Cmd {
 		return nil
 	}
 	if in.cliErr != nil {
-		p.errNote = codexMissingText(in.cliErr)
+		p.signInProblem(connection.ToneDanger, codexMissingText(in.cliErr))
 		return nil
 	}
 	if in.homeSet != "" {
 		if fi, err := os.Stat(in.homeSet); err != nil || !fi.IsDir() {
-			p.errNote = "The CODEX_HOME folder doesn't exist. Create it, then try again."
+			p.signInProblem(connection.ToneDanger, "The CODEX_HOME folder doesn't exist. Create it, then try again.")
 			return nil
 		}
 	}
@@ -240,24 +261,54 @@ func (p *ConnectionPage) reportSignIn(st config.CodexLoginStatus, runErr error) 
 	switch {
 	case runErr == nil && st.OK:
 		p.note, p.focus = "Signed in with ChatGPT.", rowPrimary
+		if !p.usesCodex() {
+			p.focus = rowSave
+		}
 	case runErr == nil:
-		p.errNote = "Codex finished, but there's no usable sign-in. Press Enter to try again."
+		p.signInProblem(connection.ToneDanger, "Codex finished, but there's no usable sign-in. Press Enter to try again.")
 	case signInCancelled(runErr):
-		p.note = "Sign-in was cancelled."
+		p.signInProblem(connection.ToneMuted, "Sign-in was cancelled.")
 	default:
-		p.errNote = signInFailure(runErr)
+		p.signInProblem(connection.ToneDanger, signInFailure(runErr))
+	}
+}
+
+func (p *ConnectionPage) signInProblem(tone connection.Tone, text string) {
+	switch {
+	case !p.usesCodex():
+		p.setResult(saveResult{tone: tone, text: text, action: "Sign in"})
+	case tone == connection.ToneDanger:
+		p.errNote = text
+	default:
+		p.note = text
 	}
 }
 
 func signInCancelled(err error) bool {
 	var exit *exec.ExitError
-	return errors.As(err, &exit) && (exit.ExitCode() == -1 || exit.ExitCode() == codexCancelStatus)
+	if !errors.As(err, &exit) {
+		return false
+	}
+	sig, stopped := stopSignal(exit)
+	return stopped && sig == syscall.SIGINT || exit.ExitCode() == codexCancelStatus
+}
+
+func stopSignal(exit *exec.ExitError) (syscall.Signal, bool) {
+	ws, ok := exit.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() {
+		return 0, false
+	}
+	return ws.Signal(), true
 }
 
 func signInFailure(err error) string {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return fmt.Sprintf("Sign-in didn't finish (exit code %d). Press Enter to try again, or run codex login in another terminal to see why.", exit.ExitCode())
+		reason := fmt.Sprintf("exit code %d", exit.ExitCode())
+		if sig, stopped := stopSignal(exit); stopped {
+			reason = "stopped by a signal: " + sig.String()
+		}
+		return "Sign-in didn't finish (" + reason + "). Press Enter to try again, or run codex login in another terminal to see why."
 	}
 	return "Couldn't start the Codex CLI. Run codex login in another terminal."
 }
@@ -341,4 +392,36 @@ func loginSaveProblem(st config.CodexLoginStatus) string {
 		return "The Codex CLI uses an API key, not a ChatGPT plan. Not saved."
 	}
 	return "Can't read the Codex login. Not saved."
+}
+
+func loginSaveDetail(st config.CodexLoginStatus) string {
+	switch st.State {
+	case config.CodexSignedIn:
+		return codexSaveDetail
+	case config.CodexNotSignedIn:
+		return "the ChatGPT sign-in is missing"
+	case config.CodexExpired:
+		return "the ChatGPT sign-in has expired"
+	case config.CodexAPIKeyMode:
+		return "the Codex CLI uses an API key"
+	}
+	return "the Codex login can't be read"
+}
+
+func codexBindingsChanged(old, next *config.Config) bool {
+	if old == nil {
+		old = &config.Config{}
+	}
+	for _, b := range [][2]config.ModelBinding{
+		{old.Models.Primary, next.Models.Primary},
+		{old.Models.Fast, next.Models.Fast},
+		{old.Models.Reviewer, next.Models.Reviewer},
+	} {
+		was, now := b[0], b[1]
+		if !now.IsZero() && next.Connections[now.Connection].Provider == config.ProviderCodex &&
+			(was != now || old.Connections[was.Connection].Provider != config.ProviderCodex) {
+			return true
+		}
+	}
+	return false
 }

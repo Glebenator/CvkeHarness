@@ -45,6 +45,7 @@ type codexRig struct {
 	env               map[string]string
 	ran               []*exec.Cmd
 	busy              string
+	keyCheck          bool
 	seen              strings.Builder
 }
 
@@ -114,8 +115,10 @@ func (r *codexRig) open(th Theme, w, h int) {
 		SandboxStatus: func() sandbox.Status { return sandbox.Status{Available: true, Mechanism: "seatbelt"} },
 		RunDoctor:     func(context.Context, bool) doctor.Report { return doctor.Report{} },
 		Check: func(context.Context, connection.Provider, string, string) connection.CheckResult {
-			r.t.Error("the ChatGPT plan ran a key check")
-			return connection.CheckResult{}
+			if !r.keyCheck {
+				r.t.Error("the ChatGPT plan ran a key check")
+			}
+			return connection.CheckResult{State: connection.KeyWorks, Models: []string{"gpt-openai"}}
 		},
 	})
 	r.s = New(Options{Views: map[ViewID]View{ViewConfig: r.cv}, Theme: &th, Width: w, Height: h})
@@ -346,6 +349,7 @@ func TestChatGPTPlanSignInFailures(t *testing.T) {
 	}{
 		{"cancelled by signal", "kill -INT $$", []string{"Sign-in was cancelled.", "Not signed in"}},
 		{"cancelled by code", "exit 130", []string{"Sign-in was cancelled.", "Not signed in"}},
+		{"killed", "kill -TERM $$", []string{"Sign-in didn't finish (stopped by a signal: terminated).", "run codex login in another terminal", "Not signed in"}},
 		{"failed", "exit 3", []string{"Sign-in didn't finish (exit code 3).", "Not signed in"}},
 		{"no login written", "exit 0", []string{"Codex finished, but there's no usable sign-in.", "Not signed in"}},
 	} {
@@ -479,6 +483,176 @@ func TestChatGPTPlanSaveNeedsLogin(t *testing.T) {
 		r.enterOn(rowSave)
 		r.wants("Saved, not checked", "Signed in")
 	})
+}
+
+func (r *codexRig) mixedConfig(m config.ModelsConfig) {
+	r.keyCheck = true
+	r.env["OPENAI_API_KEY"] = "sk-fixture-not-a-real-key-000000000000"
+	r.t.Setenv("OPENAI_API_KEY", r.env["OPENAI_API_KEY"])
+	r.config(&config.Config{
+		Connections: map[string]config.Connection{
+			"codex":  {Provider: config.ProviderCodex},
+			"openai": {Provider: "openai", APIKey: "env://OPENAI_API_KEY"},
+		},
+		Models: m,
+	})
+}
+
+func (r *codexRig) saved() config.ModelsConfig {
+	r.t.Helper()
+	cfg, err := config.LoadFromDir(r.cfgDir)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return cfg.Models
+}
+
+func TestChatGPTPlanSaveChecksChangedBindings(t *testing.T) {
+	on := func(conn, model string) config.ModelBinding {
+		return config.ModelBinding{Connection: conn, Model: model}
+	}
+	expired := codexLoginBody(time.Now().Add(-time.Hour))
+	for _, row := range []editRow{rowFast, rowReviewer} {
+		t.Run("new model "+unsetModelLabel(row), func(t *testing.T) {
+			r := newCodexRig(t)
+			r.signsIn()
+			r.login(expired)
+			r.models()
+			r.mixedConfig(config.ModelsConfig{Primary: on("openai", "gpt-openai")})
+			r.open(NewTheme(true, nil), 80, 24)
+			r.enterOn(row)
+			for range 9 {
+				r.key("down")
+			}
+			for !strings.Contains(r.frame(), "> ChatGPT plan · gpt-zeta") {
+				r.key("up")
+			}
+			r.key("enter")
+			r.enterOn(rowSave)
+			r.wants("ChatGPT sign-in has expired. Not saved.", "> Sign in")
+			if m := r.saved(); !m.Fast.IsZero() || !m.Reviewer.IsZero() {
+				t.Fatalf("saved %+v", m)
+			}
+			r.codex("exit 3")
+			r.key("enter")
+			r.wants("Sign-in didn't finish (exit code 3).", "> Sign in")
+			r.codex("exit 130")
+			r.key("enter")
+			r.wants("Sign-in was cancelled.", "> Sign in")
+			r.signsIn()
+			r.key("enter")
+			r.wants("Signed in with ChatGPT.", "> [ Save changes ]")
+			r.key("enter")
+			r.wants("Saved. Chat is ready.")
+			if m := r.saved(); m.Fast.Connection != "codex" && m.Reviewer.Connection != "codex" {
+				t.Fatalf("saved %+v", m)
+			}
+		})
+	}
+	for _, tt := range []struct {
+		name   string
+		models config.ModelsConfig
+		edit   func(*draft)
+		want   string
+	}{
+		{"other model beside a ChatGPT reviewer", config.ModelsConfig{Primary: on("openai", "gpt-openai"), Reviewer: on("codex", "gpt-zeta")}, func(d *draft) { d.primary = "gpt-next" }, "Saved. Chat is ready."},
+		{"other key variable", config.ModelsConfig{Primary: on("openai", "gpt-openai"), Reviewer: on("codex", "gpt-zeta")}, func(d *draft) { d.envVar = "OPENAI_API_KEY_2" }, "Saved"},
+		{"ChatGPT reviewer removed", config.ModelsConfig{Primary: on("openai", "gpt-openai"), Reviewer: on("codex", "gpt-zeta")}, func(d *draft) { d.reviewer, d.reviewerConn = "", "" }, "Saved. Chat is ready."},
+		{"other reviewer beside a ChatGPT primary", config.ModelsConfig{Primary: on("codex", "gpt-zeta")}, func(d *draft) { d.reviewer, d.reviewerConn = "gpt-openai", "openai" }, "Saved, not checked (the ChatGPT sign-in has expired)."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newCodexRig(t)
+			r.signsIn()
+			r.login(expired)
+			r.mixedConfig(tt.models)
+			r.open(NewTheme(true, nil), 100, 30)
+			tt.edit(&r.cv.conn.draft)
+			r.enterOn(rowSave)
+			r.wants(tt.want)
+			if strings.Contains(r.frame(), "Not saved") {
+				t.Fatalf("an unchanged ChatGPT binding blocked the save:\n%s", r.frame())
+			}
+		})
+	}
+}
+
+func TestChatGPTPlanPendingSignInIsDropped(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		leave func(r *codexRig)
+	}{
+		{"provider change", func(r *codexRig) {
+			r.enterOn(rowProvider)
+			r.key("down")
+			r.key("enter")
+		}},
+		{"provider change and back", func(r *codexRig) {
+			r.enterOn(rowProvider)
+			r.key("down")
+			r.key("enter")
+			r.enterOn(rowProvider)
+			r.key("up")
+			r.key("enter")
+		}},
+		{"provider list opened", func(r *codexRig) { r.enterOn(rowProvider) }},
+		{"discard", func(r *codexRig) {
+			r.cv.conn.draft.primary = "gpt-other"
+			r.enterOn(rowDiscard)
+		}},
+		{"save", func(r *codexRig) { r.enterOn(rowSave) }},
+		{"page closed", func(r *codexRig) { r.key("esc") }},
+		{"page closed and opened", func(r *codexRig) {
+			r.key("esc")
+			r.key("c")
+		}},
+		{"other tab", func(r *codexRig) { r.key("2") }},
+		{"other tab and back", func(r *codexRig) {
+			r.key("2")
+			r.key("4")
+		}},
+		{"help", func(r *codexRig) { r.key("?") }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newCodexRig(t)
+			r.signsIn()
+			r.codexConfig()
+			r.open(NewTheme(true, nil), 80, 24)
+			page := r.cv.conn
+			page.focus = rowLogin
+			_, prepared := r.s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			tt.leave(r)
+			r.drive(prepared)
+			if len(r.ran) != 0 || r.calls() != "" {
+				t.Fatalf("the login took the terminal: %q", r.calls())
+			}
+			if r.cv.conn == page && tt.name != "save" {
+				if page.signingIn {
+					t.Fatal("the page still waits for the dropped sign-in")
+				}
+				r.key("4")
+				if page.usesCodex() && page.mode == modeEdit && r.s.inline == nil {
+					r.enterOn(rowLogin)
+					r.wants("Signed in with ChatGPT.")
+				}
+			}
+		})
+	}
+}
+
+func TestChatGPTPlanPendingSignInOfNewConnection(t *testing.T) {
+	r := newCodexRig(t)
+	r.signsIn()
+	r.open(NewTheme(true, nil), 80, 24)
+	r.key("enter")
+	_, prepared := r.s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	r.enterOn(rowProvider)
+	r.key("down")
+	r.key("enter")
+	r.drive(prepared)
+	r.wants("Provider OpenAI API")
+	if len(r.ran) != 0 {
+		t.Fatal("the login took the terminal after a provider change")
+	}
 }
 
 func TestChatGPTPlanWithoutCacheIsTyped(t *testing.T) {

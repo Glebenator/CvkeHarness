@@ -203,8 +203,8 @@ The Connection page edits the connection bound to `models.primary`. Use `←` an
 | `Can't read the login` | Follow the text under the row. |
 
 - The model list comes from `models_cache.json`, which the Codex CLI keeps next to its login. It is marked as cached and can be out of date. You can type any model ID. Without a usable list, type the full ID.
-- **Save changes** needs a working sign-in and otherwise saves nothing. A save doesn't contact ChatGPT, so the page shows `Saved, not checked` until your first message.
-- Sign-in waits while a turn is running or an approval is pending.
+- **Save changes** needs a working sign-in when you choose or change a ChatGPT model for Primary, Fast or Reviewer, and otherwise saves nothing. Other changes save without it. A save doesn't contact ChatGPT, so with a ChatGPT primary model the page shows `Saved, not checked` until your first message.
+- Sign-in waits while a turn is running or an approval is pending. If you leave the page or start another action before `codex login` opens, it doesn't open.
 - CvkeHarness doesn't start a `codex` that is inside the project folder.
 
 If `config.yaml` parses with validation errors, **Config › Connection** opens prefilled with a banner listing each problem by field label so it can be fixed in place. If the YAML cannot be parsed, the page shows the parse error with **Start fresh** (opens provider selection; saving a new connection keeps a backup of the current file) and **Edit config.yaml**.

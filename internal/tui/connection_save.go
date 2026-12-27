@@ -69,16 +69,17 @@ var (
 
 type (
 	connSaveMsg struct {
-		gen       uint64
-		check     connection.CheckResult
-		rejected  bool
-		storedRef config.SecretRef
-		cfg       *config.Config
-		hash      string
-		backup    string
-		login     *config.CodexLoginStatus
-		keyLeft   bool
-		err       error
+		gen          uint64
+		check        connection.CheckResult
+		rejected     bool
+		storedRef    config.SecretRef
+		cfg          *config.Config
+		hash         string
+		backup       string
+		login        *config.CodexLoginStatus
+		loginRefused bool
+		keyLeft      bool
+		err          error
 	}
 	connRecheckMsg struct {
 		gen uint64
@@ -106,6 +107,7 @@ type saveInput struct {
 	pasted                  []byte
 	skipCheck               bool
 	login                   func() config.CodexLoginStatus
+	loginRequired           bool
 	now                     time.Time
 }
 
@@ -291,6 +293,7 @@ func (p *ConnectionPage) save() tea.Cmd {
 	if p.saving {
 		return nil
 	}
+	p.dropSignIn()
 	p.note, p.errNote, p.result = "", "", saveResult{}
 	if reason := p.busyReason(); reason != "" {
 		p.note = waitsText(reason)
@@ -317,7 +320,8 @@ func (p *ConnectionPage) save() tea.Cmd {
 	case keyKeep:
 		in.skipCheck = true
 	}
-	if p.usesCodex() {
+	in.loginRequired = codexBindingsChanged(p.cfg, cfg)
+	if in.loginRequired || p.usesCodex() {
 		in.login = p.codexStatusFn()
 	}
 	p.saving, p.saveGen, p.checkGen = true, connGen.Add(1), connGen.Add(1)
@@ -331,13 +335,17 @@ func runSave(in saveInput) connSaveMsg {
 	defer clear(in.pasted)
 	out := connSaveMsg{gen: in.gen}
 	check, key := connection.CheckResult{State: connection.SavedNotChecked}, ""
-	switch {
-	case in.login != nil:
+	if in.login != nil {
 		st := in.login()
-		if out.login = &st; !st.OK {
+		out.login = &st
+		out.loginRefused = in.loginRequired && !st.OK
+		if out.loginRefused {
 			return out
 		}
-		check.Detail = codexSaveDetail
+	}
+	switch {
+	case in.prov.ID == config.ProviderCodex:
+		check.Detail = loginSaveDetail(*out.login)
 	case in.skipCheck:
 	case len(in.pasted) > 0:
 		key = string(in.pasted)
@@ -422,7 +430,7 @@ func (p *ConnectionPage) applySave(m connSaveMsg) tea.Cmd {
 		p.codex.status = *m.login
 	}
 	switch {
-	case m.login != nil && !m.login.OK:
+	case m.loginRefused:
 		res := saveResult{tone: connection.ToneDanger, text: loginSaveProblem(*m.login)}
 		if m.login.SignInHelps {
 			res.action = "Sign in"
@@ -579,7 +587,10 @@ func (p *ConnectionPage) activateAction() tea.Cmd {
 		}
 		p.bumpKey()
 	case "Sign in":
-		p.result, p.focus = saveResult{}, rowLogin
+		p.result, p.focus = saveResult{}, rowSave
+		if p.usesCodex() {
+			p.focus = rowLogin
+		}
 		return p.activateLogin()
 	case "Check again":
 		return p.recheck()

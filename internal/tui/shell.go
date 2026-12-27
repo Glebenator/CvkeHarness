@@ -427,6 +427,9 @@ func (s *Shell) Init() tea.Cmd {
 
 func (s *Shell) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := s.update(msg)
+	if cv, ok := s.views[ViewConfig].(*ConfigView); ok && cv.conn != nil && (s.activeView != ViewConfig || s.inline != nil || len(s.modals) > 0) {
+		cv.conn.dropSignIn()
+	}
 	if s.quitAfterSave && !s.saveInFlight() {
 		s.quitAfterSave = false
 		s.Close()

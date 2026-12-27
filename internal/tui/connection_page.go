@@ -165,6 +165,7 @@ type ConnectionPage struct {
 	codex                  *codexInfo
 	codexGen               uint64
 	signingIn, signInFirst bool
+	preparing              bool
 
 	rewriteNoted          *bool
 	saving, rejectedPaste bool
@@ -228,7 +229,7 @@ func newConnectionPage(opts ConfigOptions, theme Theme) *ConnectionPage {
 
 func (p *ConnectionPage) Load() tea.Cmd {
 	p.loadGen, p.saveGen, p.checkGen, p.codexGen = connGen.Add(1), connGen.Add(1), connGen.Add(1), connGen.Add(1)
-	p.codex, p.signingIn, p.signInFirst = nil, false, false
+	p.codex, p.signingIn, p.signInFirst, p.preparing = nil, false, false, false
 	p.loading, p.saving, p.rejectedPaste, p.result = true, false, false, saveResult{}
 	gen, dir, lookup, sbFn, home := p.loadGen, configDirOf(p.opts), p.lookupEnv, p.sandboxFn, p.opts.HomeDir
 	return func() tea.Msg {
@@ -843,6 +844,9 @@ func (p *ConnectionPage) keyEdit(ks string) tea.Cmd {
 }
 
 func (p *ConnectionPage) activate(row editRow) tea.Cmd {
+	if row != rowLogin {
+		p.dropSignIn()
+	}
 	p.note, p.errNote = "", ""
 	if row == rowAction {
 		return p.activateAction()
