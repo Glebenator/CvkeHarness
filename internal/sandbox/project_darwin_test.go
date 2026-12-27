@@ -433,6 +433,104 @@ print("started", l.renamex_np(b"decoy", b".env", 2), ctypes.get_errno(), open("d
 	wantAllowed(t, root, `echo A=1 > .env && echo A=1 > new.pem && mv .env.example .env.sample && rm .env.sample`)
 }
 
+func TestProjectPublicCertificates(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{".venv/lib/certifi/cacert.pem", "conf/server.pem", "conf/my-cacert.pem", "conf/cacert.pem.key", "conf/.env", "other/cacert.pem"} {
+		writeTestFile(t, filepath.Join(root, name), "content")
+	}
+	wantAllowed(t, root, `grep -q content .venv/lib/certifi/cacert.pem && mv .venv/lib/certifi/cacert.pem moved && mv moved .venv/lib/certifi/cacert.pem && rm -rf .venv && cp other/cacert.pem "$TMPDIR/cacert.pem" && rm "$TMPDIR/cacert.pem"`)
+	if _, err := os.Lstat(filepath.Join(root, ".venv")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf(".venv is still there: %v", err)
+	}
+	for _, script := range []string{
+		`cat conf/server.pem`,
+		`cat conf/my-cacert.pem`,
+		`rm -f conf/my-cacert.pem`,
+		`cat conf/cacert.pem.key`,
+		`mv conf/.env conf/cacert.pem; cat conf/cacert.pem conf/.env`,
+		`ln conf/server.pem conf/cacert.pem; cat conf/cacert.pem conf/server.pem`,
+		`ln -s .env conf/cacert.pem; cat conf/cacert.pem`,
+		`mv conf "$TMPDIR/cacert.pem"; cat "$TMPDIR/cacert.pem/.env"`,
+	} {
+		wantDenied(t, root, script)
+	}
+	spec := projectSpec(t, root, "/bin/sh", "-c", "echo started; cat other/cacert.pem")
+	spec.WriteRoots = nil
+	if res := runSpec(t, spec); res.ExitCode() == 0 || string(res.Stdout) != "started\n" {
+		t.Errorf("the read sandbox changed: exit %d, stdout %s", res.ExitCode(), res.Stdout)
+	}
+}
+
+func TestProjectCertificateUnpackedToTemp(t *testing.T) {
+	root := t.TempDir()
+	wantAllowed(t, root, `cd "$TMPDIR" && echo x > tmpab_4fgf9cacert.pem && cat tmpab_4fgf9cacert.pem && rm tmpab_4fgf9cacert.pem`)
+	for _, name := range []string{`"$TMPDIR/xcacert.pem"`, `"$TMPDIR/tmpab_4fgf9other.pem"`, `"$TMPDIR/tmpab_4fgf9cacert.pem.key"`, `tmpab_4fgf9cacert.pem`} {
+		wantDenied(t, root, `echo x > `+name+`; cat `+name)
+		wantDenied(t, root, `echo x > `+name+`; rm `+name)
+	}
+}
+
+func TestProjectGitMarkers(t *testing.T) {
+	root := gitProject(t)
+	cache := t.TempDir()
+	marker := filepath.Join(cache, "xdg/uv/sdists-v9/.git")
+	writeTestFile(t, marker, "")
+	writeTestFile(t, filepath.Join(root, "tree/.git"), "gitdir: keep")
+	writeTestFile(t, filepath.Join(cache, "xdg/uv/sdists-v10/file"), "")
+	run := func(script string) *proc.Result {
+		t.Helper()
+		spec := projectSpec(t, root, "/bin/sh", "-c", "C="+cache+"/xdg/uv; echo started; "+script)
+		spec.WriteRoots = append(spec.WriteRoots, cache)
+		spec.GitMarkers = []string{marker, filepath.Join(cache, "xdg/uv/sdists-v10/.git"), filepath.Join(root, "sub/nested/.git"), filepath.Join(t.TempDir(), ".git")}
+		return runSpec(t, spec)
+	}
+	if res := run(`: > $C/sdists-v9/.git && touch $C/sdists-v9/other && mkdir $C/wheels && mv $C/wheels $C/w`); res.ExitCode() != 0 {
+		t.Fatalf("writing the marker: exit %d, %s", res.ExitCode(), res.Stderr)
+	}
+	for _, script := range []string{
+		`rm $C/sdists-v9/.git`,
+		`mv $C/sdists-v9/.git $C/plain`,
+		`mv $C/sdists-v9 $C/away`,
+		`mv $C $C-away`,
+		`mv "${C%/uv}" "${C%/xdg/uv}/away"`,
+		`mv tree/.git $C/sdists-v9/.git`,
+		`ln -f tree/.git $C/sdists-v9/.git`,
+		`: > $C/sdists-v10/.git`,
+		`mkdir $C/sdists-v11 && : > $C/sdists-v11/.git`,
+		`mv sub/nested $C/moved && echo x > $C/moved/.git/config`,
+		`echo x > tree/.git`,
+	} {
+		if res := run(script); res.ExitCode() == 0 || !strings.Contains(string(res.Stderr), "Operation not permitted") {
+			t.Errorf("%q was not denied: exit %d, stderr %s", script, res.ExitCode(), res.Stderr)
+		}
+	}
+	if _, err := os.Stat("/usr/bin/python3"); err == nil {
+		spec := projectSpec(t, root, "/usr/bin/python3", "-c", `import ctypes, sys
+l = ctypes.CDLL(None, use_errno=True)
+print("started", l.renamex_np(b"tree", sys.argv[1].encode(), 2), ctypes.get_errno())`, filepath.Dir(marker))
+		spec.WriteRoots, spec.GitMarkers = append(spec.WriteRoots, cache), []string{marker}
+		if res := runSpec(t, spec); string(res.Stdout) != "started -1 1\n" {
+			t.Errorf("swapping a worktree with the marker's folder was not denied: %s %s", res.Stdout, res.Stderr)
+		}
+	}
+	wantContent(t, filepath.Join(root, "tree/.git"), "gitdir: keep")
+}
+
+func TestProjectTempWithCertificatesIsRemoved(t *testing.T) {
+	spec := projectSpec(t, t.TempDir(), "/bin/sh", "-c", `mkdir "$TMPDIR/build" && echo x > "$TMPDIR/build/cacert.pem"`)
+	prep, err := Default().Prepare(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := proc.Run(t.Context(), proc.Options{Tier: proc.TierA, Timeout: time.Minute}, prep.Cmd); err != nil || res.ExitCode() != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	prep.Cleanup()
+	if _, err := os.Lstat(prep.TempDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the temporary folder was kept: %v", err)
+	}
+}
+
 func TestProjectProfileDeniesHandoffs(t *testing.T) {
 	build := func(local bool) string {
 		t.Helper()

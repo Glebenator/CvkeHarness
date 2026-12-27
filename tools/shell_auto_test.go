@@ -293,7 +293,22 @@ func TestSessionCacheFolder(t *testing.T) {
 	if _, err := tool.Preflight(shellCall(t, "touch a", "")); err == nil || len(folders()) != 0 {
 		t.Errorf("a closed tool made a new cache: %v", err)
 	}
-	for _, name := range []string{".git/HEAD", "moved/.env"} {
+	reg, _, dir = open()
+	const marker = "xdg/uv/sdists-v9/.git"
+	if info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(marker))); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Errorf("uv's marker: %v, %v", info, err)
+	}
+	bundle := filepath.Join(dir, "xdg", "uv", "archive-v0", "x", "certifi", "cacert.pem")
+	if err := os.MkdirAll(filepath.Dir(bundle), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundle, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Close(); err != nil || len(folders()) != 0 {
+		t.Errorf("after uv used the cache: %v, %v", folders(), err)
+	}
+	for _, name := range []string{".git/HEAD", "moved/.env", marker, "xdg/uv/sdists-v99/.git/HEAD", "xdg/uv/sdists-v9/x/.git", "certifi/cacert.pem/.env"} {
 		reg, _, dir := open()
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

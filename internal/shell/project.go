@@ -33,6 +33,7 @@ const (
 	noProjectSandbox = "no project sandbox on this system"
 	folderTooBroad   = "this folder is too broad for the project sandbox"
 	sessionCache     = "session cache"
+	uvSourceCaches   = 20
 )
 
 var projectSupported = sandbox.ProjectSupported
@@ -212,7 +213,18 @@ func (x *Execution) projectEnv(vars []string) []string {
 		vars = append(vars, "GOCACHE="+filepath.Join(cache, "go-build"),
 			"XDG_CACHE_HOME="+filepath.Join(cache, "xdg"), "npm_config_cache="+filepath.Join(cache, "npm"))
 	}
+	if x.mode == projectSandbox {
+		vars = append(vars, "npm_config_fetch_retries=0")
+	}
 	return vars
+}
+
+func UVMarkers(cache string) []string {
+	markers := make([]string, uvSourceCaches)
+	for i := range markers {
+		markers[i] = filepath.Join(cache, "xdg", "uv", fmt.Sprintf("sdists-v%d", i+1), ".git")
+	}
+	return markers
 }
 
 func (x *Execution) sandboxSpec(argv, vars []string) sandbox.Spec {
@@ -225,6 +237,9 @@ func (x *Execution) sandboxSpec(argv, vars []string) sandbox.Spec {
 		spec.WriteRoots = slices.Clone(x.writeRoots)
 		spec.Local = x.mode == projectSandbox
 		spec.LocalServer = spec.Local
+		if x.engine.CacheDir != "" {
+			spec.GitMarkers = UVMarkers(x.engine.CacheDir)
+		}
 	}
 	return spec
 }

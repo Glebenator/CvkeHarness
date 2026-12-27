@@ -246,6 +246,7 @@ func (r platformRunner) prepareTierA(ctx context.Context, spec Spec) (*Prepared,
 		HostTempDirs:   hostTemps,
 		ReadRoots:      spec.ReadRoots,
 		WriteRoots:     writeRoots,
+		GitMarkers:     gitMarkers(spec.GitMarkers, writeRoots),
 		Local:          spec.Local,
 		Loopback:       spec.Loopback,
 		LocalServer:    spec.LocalServer,
@@ -319,11 +320,12 @@ var (
 	errHoldsKeptFile = errors.New("sandbox: temporary folder holds a git repository or a credential file")
 
 	credentialNames   = regexp.MustCompile(strings.Join(credentialReadDenyRegexes, "|"))
+	publicCerts       = regexp.MustCompile(publicCertRegex + "|" + tempCertRegex)
 	credentialSamples = regexp.MustCompile(strings.Join(credentialReadAllowRegexes, "|"))
 )
 
 func isCredentialName(p string) bool {
-	return credentialNames.MatchString(p) && !credentialSamples.MatchString(p)
+	return !publicCerts.MatchString(p) && credentialNames.MatchString(p) && !credentialSamples.MatchString(p)
 }
 
 func removeProjectTemp(dir string) error {
@@ -367,6 +369,42 @@ func resolveWriteRoots(roots, homes []string) ([]string, error) {
 		out = append(out, real)
 	}
 	return out, nil
+}
+
+func gitMarkers(names, writeRoots []string) []string {
+	var out []string
+	for _, name := range names {
+		folder, err := filepath.EvalSymlinks(filepath.Dir(name))
+		if err != nil || filepath.Base(name) != ".git" {
+			continue
+		}
+		name = filepath.Join(folder, ".git")
+		inRoot := slices.ContainsFunc(writeRoots, func(root string) bool { return strings.HasPrefix(folder, root+"/") })
+		if fi, err := os.Lstat(name); err == nil && fi.Mode().IsRegular() && inRoot {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func writeMarkerRules(sb *strings.Builder, addParam func(key, val string), markers, writeRoots []string) {
+	var folders []string
+	sb.WriteString("(allow file-write-data\n")
+	for i, marker := range markers {
+		key := "G" + strconv.Itoa(i)
+		addParam(key, marker)
+		sb.WriteString("  (literal (param \"" + key + "\"))\n")
+		for dir := filepath.Dir(marker); !slices.Contains(writeRoots, dir) && !slices.Contains(folders, dir) && dir != "/"; dir = filepath.Dir(dir) {
+			folders = append(folders, dir)
+		}
+	}
+	sb.WriteString(")\n(deny file-write-unlink\n")
+	for i, dir := range folders {
+		key := "F" + strconv.Itoa(i)
+		addParam(key, dir)
+		sb.WriteString("  (literal (param \"" + key + "\"))\n")
+	}
+	sb.WriteString(")\n")
 }
 
 func holdsPath(dir fs.FileInfo, p string) bool {
@@ -442,6 +480,7 @@ type seatbeltProfileConfig struct {
 	HostTempDirs   []string
 	ReadRoots      []string
 	WriteRoots     []string
+	GitMarkers     []string
 	Local          bool
 	Loopback       bool
 	LocalServer    bool
@@ -450,6 +489,9 @@ type seatbeltProfileConfig struct {
 const (
 	dataVolume      = "/System/Volumes/Data"
 	gitWriteRegex   = `/\.[gG][iI][tT](/|$)`
+	publicCertRegex = `/cacert\.pem$`
+	tempCertRegex   = `/tmp[a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_]cacert\.pem$`
+	tempCertRule    = `(require-all (subpath (param "TMPDIR")) (regex #"` + tempCertRegex + `"))`
 	nameServiceRule = `(allow network-outbound (remote unix-socket (literal "/private/var/run/mDNSResponder")))`
 	engineTCPDeny   = `(deny network-outbound (remote ip "*:2375") (remote ip "*:2376") (with no-log))`
 )
@@ -707,6 +749,9 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 		}
 		sb.WriteString("  (literal \"/dev/stdout\")\n  (literal \"/dev/stderr\")\n  (regex #\"^/dev/fd/[0-9]+$\"))\n")
 		sb.WriteString("(deny file-write* (regex #\"" + gitWriteRegex + "\"))\n")
+		if len(cfg.GitMarkers) > 0 {
+			writeMarkerRules(&sb, addParam, cfg.GitMarkers, cfg.WriteRoots)
+		}
 		sb.WriteString("(deny file-write-unlink\n")
 		for i := range cfg.WriteRoots {
 			sb.WriteString("  (literal (param \"W" + strconv.Itoa(i) + "\"))\n")
@@ -717,9 +762,10 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 			sb.WriteString("      (regex #\"" + rx + "\")\n")
 		}
 		sb.WriteString("    )\n")
-		for _, rx := range credentialReadAllowRegexes {
+		for _, rx := range append([]string{publicCertRegex}, credentialReadAllowRegexes...) {
 			sb.WriteString("    (require-not (regex #\"" + rx + "\"))\n")
 		}
+		sb.WriteString("    (require-not " + tempCertRule + ")\n")
 		sb.WriteString("  ))\n")
 	}
 
@@ -775,6 +821,9 @@ func buildSeatbeltArgs(cfg seatbeltProfileConfig) ([]string, string, error) {
 	}
 	for _, line := range trustStoreAllow {
 		sb.WriteString(line + "\n")
+	}
+	if len(cfg.WriteRoots) > 0 {
+		sb.WriteString("  (regex #\"" + publicCertRegex + "\")\n  " + tempCertRule + "\n")
 	}
 	sb.WriteString(")\n")
 

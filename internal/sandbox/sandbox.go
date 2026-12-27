@@ -27,6 +27,7 @@ type Spec struct {
 	Env         []string
 	ReadRoots   []string
 	WriteRoots  []string
+	GitMarkers  []string
 	Local       bool
 	Loopback    bool
 	LocalServer bool

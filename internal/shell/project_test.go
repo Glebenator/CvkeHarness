@@ -256,14 +256,17 @@ func TestProjectEnvironment(t *testing.T) {
 	env := vars("touch a", AccessDefault)
 	for name, want := range map[string]string{
 		"PATH": path, "GOCACHE": filepath.Join(e.CacheDir, "go-build"), "XDG_CACHE_HOME": filepath.Join(e.CacheDir, "xdg"),
-		"npm_config_cache": filepath.Join(e.CacheDir, "npm"), "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_OPTIONAL_LOCKS": "0", "OPS_TOKEN_NAME": "",
+		"npm_config_cache": filepath.Join(e.CacheDir, "npm"), "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_OPTIONAL_LOCKS": "0", "OPS_TOKEN_NAME": "", "npm_config_fetch_retries": "0",
 	} {
 		if env[name] != want {
 			t.Errorf("project sandbox %s = %q, want %q", name, env[name], want)
 		}
 	}
+	if online, set := vars("npm install", AccessDefault)["npm_config_fetch_retries"]; set {
+		t.Errorf("npm retries %q times with network access", online)
+	}
 	full := vars("env > a; cat a", AccessFull)
-	if full["PATH"] != path || full["OPS_TOKEN_NAME"] != "passed-through" || full["GOCACHE"] != "" || full["GIT_CONFIG_GLOBAL"] != "" {
+	if full["npm_config_fetch_retries"] != "" || full["PATH"] != path || full["OPS_TOKEN_NAME"] != "passed-through" || full["GOCACHE"] != "" || full["GIT_CONFIG_GLOBAL"] != "" {
 		t.Errorf("unconfined environment: %v", full)
 	}
 	e.Policy = policyFor(t, sp.ProfileReasonable)

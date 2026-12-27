@@ -91,6 +91,8 @@ func redactCapture(s string, pattern *regexp.Regexp) string {
 	return out.finish(s)
 }
 
+const PublicCertificates = "cacert.pem"
+
 func IsCredentialTarget(target string) bool {
 	normalized := FoldName(strings.ReplaceAll(target, `\`, "/"))
 	drive := len(normalized) >= 2 && normalized[0] >= 'a' && normalized[0] <= 'z' && normalized[1] == ':'

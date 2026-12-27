@@ -8,11 +8,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/glebenator/cvkeharness/internal/osroot"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/shell"
 )
 
 type sessionCache struct {
@@ -38,7 +40,19 @@ func (c *sessionCache) open() (string, error) {
 		dir = real
 	}
 	c.dir = dir
-	return dir, nil
+	return dir, addUVMarkers(dir)
+}
+
+func addUVMarkers(cache string) error {
+	for _, marker := range shell.UVMarkers(cache) {
+		if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *sessionCache) close() error {
@@ -61,13 +75,23 @@ func (c *sessionCache) close() error {
 }
 
 func onlyCacheFiles(dir string) error {
+	markers := shell.UVMarkers(dir)
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if strings.EqualFold(d.Name(), ".git") || secrets.IsCredentialTarget(strings.TrimPrefix(path, dir)) {
+		name := strings.TrimPrefix(path, dir)
+		if d.Type().IsRegular() && (d.Name() == secrets.PublicCertificates || slices.Contains(markers, path) && emptyFile(d)) {
+			return nil
+		}
+		if strings.EqualFold(d.Name(), ".git") || secrets.IsCredentialTarget(name) {
 			return errors.New("it holds a Git repository or a credential file")
 		}
 		return nil
 	})
+}
+
+func emptyFile(d fs.DirEntry) bool {
+	info, err := d.Info()
+	return err == nil && info.Size() == 0
 }
