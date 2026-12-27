@@ -11,6 +11,7 @@ import (
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/authority"
 	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/tui"
 	"github.com/glebenator/cvkeharness/scheduler"
 	"github.com/glebenator/cvkeharness/state"
 	"github.com/spf13/cobra"
@@ -77,7 +78,12 @@ func policyCommand(c *cobra.Command, review bool) error {
 		profile += fmt.Sprintf(" + %d %s", n, pluralize(n, "override", "overrides"))
 	}
 	fmt.Fprintln(out, safeText(profile))
-	if auth.Policy().RunsAllowedChanges() {
+	if auth.Policy().AutoReview() {
+		fmt.Fprintln(out, "Changes: project work runs in a sandbox; a reviewer model decides the rest. Still asked: credentials, scheduled changes, and risky changes on a PROD target.")
+		if !hasProjectSandbox(newSandboxRunner().Status()) {
+			fmt.Fprintln(out, tui.NoProjectSandboxText)
+		}
+	} else if auth.Policy().RunsAllowedChanges() {
 		fmt.Fprintln(out, "Allowed changes: run. Changes the policy allows run without asking, for disposable machines and labs only.")
 		fmt.Fprintln(out, "  Still asked: tainted sessions, scheduled (cron) changes, changes that cannot be undone on a PROD target, critical system paths.")
 	} else {

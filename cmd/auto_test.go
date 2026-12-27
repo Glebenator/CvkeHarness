@@ -4,6 +4,8 @@ package cmd
 
 import (
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -111,5 +113,45 @@ func TestTerminalUICanAllowBlockedCalls(t *testing.T) {
 	var runner tui.TurnRunner = tuiTurns{}
 	if _, ok := runner.(tui.BlockedCallAllower); !ok {
 		t.Fatal("/approve cannot reach the agent")
+	}
+}
+
+func TestPolicyShowUnderAuto(t *testing.T) {
+	const changes = "Changes: project work runs in a sandbox; a reviewer model decides the rest. Still asked: credentials, scheduled changes, and risky changes on a PROD target.\n"
+	srv := httptest.NewServer(&fakeChat{})
+	defer srv.Close()
+	for name, c := range map[string]struct {
+		profile   string
+		overrides string
+		supported bool
+		auto      bool
+	}{
+		"auto":                               {"auto", "", true, true},
+		"auto without a project sandbox":     {"auto", "", false, true},
+		"auto ignores allowed changes: run":  {"auto", "  overrides:\n    approval.allowed_changes: run\n", true, true},
+		"another profile keeps its own line": {"reasonable", "", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, _ := setupRunHome(t, srv, c.overrides)
+			path := config.PathIn(filepath.Join(home, ".cvkeharness"))
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "profile: reasonable", "profile: "+c.profile, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			setProjectSandbox(t, c.supported)
+			code, out, stderr := runRootCmd(t, "policy", "show")
+			if code != ExitOK {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if strings.Contains(out, changes) != c.auto || strings.Contains(out, "Allowed changes:") == c.auto {
+				t.Errorf("changes line:\n%s", out)
+			}
+			if want := c.auto && !c.supported; strings.Contains(out, noProjectSandboxNotice) != want {
+				t.Errorf("sandbox line shown = %v, want %v:\n%s", !want, want, out)
+			}
+		})
 	}
 }
