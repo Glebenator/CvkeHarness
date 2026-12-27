@@ -81,10 +81,14 @@ func TestPromptOrigins(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("interactive session", agent.OriginTyped, agent.OriginTyped)
-	if _, err := (tuiTurns{s}).Run(t.Context(), "hello"); err != nil {
+	if _, err := (tuiTurns{s}).Run(agent.WithOrigin(t.Context(), agent.OriginTyped), "hello"); err != nil {
 		t.Fatal(err)
 	}
 	expect("terminal UI", agent.OriginTyped)
+	if _, err := (tuiTurns{s}).Run(t.Context(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	expect("terminal UI, fixed message", agent.OriginPiped)
 
 	db, store, err := openJobs(t.Context())
 	if err != nil {

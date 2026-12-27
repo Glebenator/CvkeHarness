@@ -42,6 +42,7 @@ var chatSlashCommands = func() []slashCommand {
 		{cmd: "/help", desc: "Open keyboard shortcuts"},
 		{cmd: "/clear", desc: "Clear visible transcript (history stays)"},
 		{cmd: "/approvals", desc: "Switch to Approvals tab"},
+		{cmd: "/approve", desc: "Review the blocked action and allow it once"},
 		{cmd: "/jobs", desc: "Switch to Jobs tab"},
 		{cmd: "/config", desc: "Switch to Config tab"},
 	}
@@ -81,7 +82,7 @@ type approvalRecord struct {
 
 type toolRecord struct {
 	callID, name, summary, confinement, decision, detail, taint string
-	unapproved                                                  string
+	unapproved, review, rawID                                   string
 	status                                                      agent.ToolStatus
 	bytes, lines                                                int
 	truncated, running, expanded                                bool
@@ -96,6 +97,10 @@ type chatItem struct {
 }
 
 type SubmitPromptMsg struct{ Prompt string }
+
+type approveBlockedMsg struct{}
+
+const approveHint = "Type /approve to review this action and allow it once."
 
 type ChatView struct {
 	md                                 mdView
@@ -124,6 +129,7 @@ type ChatView struct {
 	historyDraft                       string
 	editSelected, toolSelected         bool
 	jobsSummary                        string
+	blocked                            *toolRecord
 	paletteDismissed                   bool
 	statusCtx                          StatusInfo
 	pendingApprovals                   int
@@ -365,6 +371,10 @@ func (c *ChatView) ApplyEvent(e agent.Event) {
 		rec.status, rec.detail = e.Tool.Status, SafeLine(e.Tool.Detail)
 		rec.bytes, rec.lines, rec.truncated = e.Tool.Bytes, e.Tool.Lines, e.Tool.Truncated
 		rec.taint, rec.running, c.activeToolIdx = SafeLine(e.Tool.Taint), false, -1
+		rec.review, rec.rawID = SafeLine(e.Tool.Review), e.Tool.CallID
+		if rec.status == agent.ToolBlocked && rec.rawID != "" {
+			c.blocked = rec
+		}
 		c.markDirty()
 	case agent.EventApprovalRequested:
 		if e.Approval != nil {
@@ -409,6 +419,15 @@ func (c *ChatView) findTool(callID, name string) *toolRecord {
 	return nil
 }
 
+func (c *ChatView) takeBlocked() string {
+	if c.blocked == nil {
+		return ""
+	}
+	id := c.blocked.rawID
+	c.blocked, c.dirty = nil, true
+	return id
+}
+
 func (c *ChatView) slashMatches(input string) []slashCommand {
 	if !strings.HasPrefix(input, "/") {
 		return nil
@@ -421,7 +440,7 @@ func (c *ChatView) slashMatches(input string) []slashCommand {
 	q := strings.ToLower(input)
 	var out []slashCommand
 	for _, cmd := range chatSlashCommands {
-		if strings.HasPrefix(cmd.cmd, q) && (c.block.Kind == ChatReady || cmd.draft == "") {
+		if strings.HasPrefix(cmd.cmd, q) && (c.block.Kind == ChatReady || (cmd.draft == "" && cmd.cmd != "/approve")) {
 			out = append(out, cmd)
 		}
 	}
@@ -526,6 +545,9 @@ func (c *ChatView) submitCommandOrPrompt(raw string) (View, tea.Cmd) {
 		return c, openHelpCmd
 	case "/approvals":
 		return c, func() tea.Msg { return SwitchViewMsg{ID: ViewApprovals} }
+	case "/approve":
+		c.jumpToBottom()
+		return c, func() tea.Msg { return approveBlockedMsg{} }
 	case "/jobs":
 		return c, func() tea.Msg { return SwitchViewMsg{ID: ViewJobs} }
 	case "/config":
@@ -1125,6 +1147,8 @@ func (c *ChatView) toolOutcome(t *toolRecord) toolOutcomeInfo {
 		return toolOutcomeInfo{glyph: "✗", word: w, style: th.Err, pillStyle: th.ChipDanger}
 	case agent.ToolDenied:
 		return toolOutcomeInfo{glyph: "✗", word: "denied by policy", style: th.Err, pillStyle: th.ChipDanger}
+	case agent.ToolBlocked:
+		return toolOutcomeInfo{glyph: "✗", word: "blocked", style: th.Warn, pillStyle: th.ChipWarn}
 	case agent.ToolRefused:
 		return toolOutcomeInfo{glyph: "✗", word: "refused", style: th.Err, pillStyle: th.ChipDanger}
 	case agent.ToolRejected:
@@ -1140,6 +1164,18 @@ func (c *ChatView) toolOutcome(t *toolRecord) toolOutcomeInfo {
 	default:
 		return toolOutcomeInfo{glyph: "✗", word: "error", style: th.Err, pillStyle: th.ChipDanger}
 	}
+}
+
+func (t *toolRecord) ran() bool {
+	return t.running || t.status == agent.ToolOK || t.status == agent.ToolFailed
+}
+
+func (t *toolRecord) note() string {
+	where := ""
+	if t.ran() && (t.confinement == "project sandbox with network" || (t.confinement == "project sandbox" && t.review != "")) {
+		where = t.confinement
+	}
+	return joinNonEmpty(" · ", where, t.review)
 }
 
 func (c *ChatView) renderToolLines(t *toolRecord, selected bool, cols int) []string {
@@ -1186,6 +1222,11 @@ func (c *ChatView) renderToolLines(t *toolRecord, selected bool, cols int) []str
 			right = append(right, span(" · ", th.Subtle))
 		}
 		right = append(right, span("confined", th.Subtle))
+	} else if t.confinement == "project sandbox" && t.review == "" && t.ran() {
+		if len(right) > 0 {
+			right = append(right, span(" · ", th.Subtle))
+		}
+		right = append(right, span(t.confinement, th.Subtle))
 	}
 	if !t.running && t.lines > 0 {
 		if len(right) > 0 {
@@ -1229,6 +1270,17 @@ func (c *ChatView) renderToolLines(t *toolRecord, selected bool, cols int) []str
 		row = selRowSpans(th, row, cols)
 	}
 	out := []string{clampFrame(renderSpans(th, row), cols)}
+	addNote := func(text string, st lipgloss.Style) {
+		for _, r := range wrapSpanRows("      ", st, text, max(16, min(cols-2, 78))) {
+			out = append(out, clampFrame(renderSpans(th, r), cols))
+		}
+	}
+	if note := t.note(); note != "" {
+		addNote(note, th.Muted)
+	}
+	if t == c.blocked && !c.running {
+		addNote(approveHint, th.Body)
+	}
 	if !t.expanded {
 		return out
 	}
@@ -1249,6 +1301,7 @@ func (c *ChatView) renderToolLines(t *toolRecord, selected bool, cols int) []str
 	add("Confinement", fallback(t.confinement, "n/a"), confSt)
 	add("Decision", fallback(t.decision, "none"), th.Body)
 	add("Approval", t.unapproved, th.Body)
+	add("Review", t.review, th.Body)
 	if !t.running {
 		outcome := string(t.status)
 		if outcome == "" {
@@ -1360,7 +1413,7 @@ func (c *ChatView) renderRail(height int) []string {
 			toolTaints++
 		}
 		switch tl.status {
-		case agent.ToolDenied, agent.ToolRefused, agent.ToolRejected:
+		case agent.ToolDenied, agent.ToolRefused, agent.ToolRejected, agent.ToolBlocked:
 			denied++
 		default:
 			if !tl.running && tl.status != "" && tl.status != agent.ToolOK {

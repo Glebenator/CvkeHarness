@@ -303,6 +303,7 @@ var helpSections = []helpSection{
 			{"Enter", "Load draft, send or run command"},
 			{"Shift+Enter / Ctrl+J", "Insert a newline in the prompt"},
 			{"/", "Open inline command palette above the composer"},
+			{"/approve", "Review the last blocked action and allow it once"},
 			{"[ / ]  (or Ctrl+P/N)", "Select previous or next tool call"},
 			{"e  (or Ctrl+E)", "Toggle selected tool details"},
 			{"Esc", "Cancel running turn, close palette, or focus transcript"},

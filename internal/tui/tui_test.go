@@ -83,7 +83,7 @@ func TestTabSwitchingAndInputCapture(t *testing.T) {
 
 func TestHelpInlineViewAndCustomModalLayer(t *testing.T) {
 	th := plainTheme()
-	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 90, Height: 42})
+	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 90, Height: 43})
 
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 	if !s.HasInline() || s.HasModal() {
@@ -684,7 +684,7 @@ func TestChatSlashCommandPaletteAndWideRail(t *testing.T) {
 	// Open inline slash command palette.
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
 	pal := ansi.Strip(s.View())
-	for _, want := range []string{"Commands", "1 of 14", "/connect", "/help", "/clear"} {
+	for _, want := range []string{"Commands", "1 of 15", "/connect", "/help", "/clear"} {
 		if !strings.Contains(pal, want) {
 			t.Fatalf("slash palette missing %q:\n%s", want, pal)
 		}
@@ -711,7 +711,7 @@ func TestChatSlashCommandPaletteAndWideRail(t *testing.T) {
 		t.Fatalf("slash palette did not reopen:\n%s", ansi.Strip(s.View()))
 	}
 	s.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if strings.Contains(ansi.Strip(s.View()), "1 of 14") {
+	if strings.Contains(ansi.Strip(s.View()), "1 of 15") {
 		t.Fatalf("Esc did not dismiss slash palette:\n%s", ansi.Strip(s.View()))
 	}
 }

@@ -721,7 +721,11 @@ func (m *ApprovalModal) renderBody(w int) [][]cellSpan {
 
 	if advice := cardBlock(req.Advice, maxCardAdvice); advice != "" {
 		out = append(out, nil)
-		head("Advisor note (model advice, untrusted)")
+		if strings.HasPrefix(advice, "Reviewer: ") || advice == "Reviewer gave no verdict" {
+			head("Reviewer note (model advice, untrusted)")
+		} else {
+			head("Advisor note (model advice, untrusted)")
+		}
 		bar := "  │ "
 		if th.Plain {
 			bar = "  | "

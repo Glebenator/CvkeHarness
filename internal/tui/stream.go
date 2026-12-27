@@ -23,6 +23,10 @@ type TurnRunner interface {
 	Taint() []approval.TaintSource
 }
 
+type BlockedCallAllower interface {
+	AllowBlocked(callID string) bool
+}
+
 type AgentEventsMsg struct {
 	Events                      []agent.Event
 	DroppedEvents, DroppedBytes int

@@ -92,6 +92,8 @@ func (r *renderer) OnEvent(e agent.Event) {
 			line += " (confined)"
 		case "unconfined":
 			line += " (UNCONFINED)"
+		case "project sandbox", "project sandbox with network":
+			line += " (" + e.Tool.Confinement + ")"
 		}
 		_, _ = fmt.Fprintln(r.errOut, r.paint("2", line))
 	case agent.EventToolFinished:
@@ -118,6 +120,9 @@ func (r *renderer) finishedLine(t *agent.ToolEvent) string {
 	if t.Unapproved != "" {
 		lines += " · " + safeLine(t.Unapproved)
 	}
+	if t.Review != "" && t.Status != agent.ToolBlocked {
+		lines += " · " + safeLine(t.Review)
+	}
 	switch t.Status {
 	case agent.ToolOK:
 		return r.paint("32", "✓ "+lines)
@@ -129,7 +134,7 @@ func (r *renderer) finishedLine(t *agent.ToolEvent) string {
 	case agent.ToolDenied:
 		return r.paint("31", "✗ denied by policy: "+detail)
 	case agent.ToolBlocked:
-		return r.paint("31", "✗ blocked by the reviewer: "+detail)
+		return r.paint("31", "✗ blocked by reviewer: "+safeLine(t.Detail))
 	case agent.ToolRefused:
 		return r.paint("31", "✗ refused: "+detail)
 	case agent.ToolRejected:

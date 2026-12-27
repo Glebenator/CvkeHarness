@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/glebenator/cvkeharness/agent"
 	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/internal/tui"
 	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
@@ -74,5 +76,40 @@ func TestSandboxTextUnderAuto(t *testing.T) {
 				t.Errorf("%s: %q lacks %q", profile, text, want)
 			}
 		}
+	}
+}
+
+func TestReviewerOnActivityLines(t *testing.T) {
+	const network = "project sandbox with network"
+	for _, c := range []struct {
+		event agent.ToolEvent
+		want  []string
+	}{
+		{agent.ToolEvent{Confinement: "project sandbox", Status: agent.ToolOK, Lines: 2}, []string{"→ shell: npm test (project sandbox)", "✓ 2 lines"}},
+		{agent.ToolEvent{Confinement: network, Status: agent.ToolOK, Lines: 2, Review: "approved by reviewer: Routine install."},
+			[]string{"(" + network + ")", "✓ 2 lines · approved by reviewer: Routine install."}},
+		{agent.ToolEvent{Confinement: network, Status: agent.ToolFailed, Detail: "exit status 1", Lines: 1, Review: "approved by reviewer: Routine install."},
+			[]string{"✗ exit status 1 · 1 line · approved by reviewer: Routine install."}},
+		{agent.ToolEvent{Confinement: "unconfined", Status: agent.ToolBlocked, Detail: "Not asked for.", Review: "blocked by reviewer: Not asked for."},
+			[]string{"(UNCONFINED)", "✗ blocked by reviewer: Not asked for."}},
+	} {
+		var out strings.Builder
+		r := newRenderer(&out, &out)
+		c.event.Name, c.event.Summary = "shell", "npm test"
+		for _, kind := range []agent.EventKind{agent.EventToolStarted, agent.EventToolFinished} {
+			r.OnEvent(agent.Event{Kind: kind, Tool: &c.event})
+		}
+		for _, want := range c.want {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%q lacks %q", out.String(), want)
+			}
+		}
+	}
+}
+
+func TestTerminalUICanAllowBlockedCalls(t *testing.T) {
+	var runner tui.TurnRunner = tuiTurns{}
+	if _, ok := runner.(tui.BlockedCallAllower); !ok {
+		t.Fatal("/approve cannot reach the agent")
 	}
 }

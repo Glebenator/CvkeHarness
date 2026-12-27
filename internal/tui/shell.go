@@ -290,6 +290,7 @@ func (s *Shell) applyRebuilt(m sessionRebuiltMsg) tea.Cmd {
 			s.status.Conn = connection.SavedNotChecked
 		}
 		s.chat.SetBlock(ChatBlock{})
+		s.chat.takeBlocked()
 		for _, n := range m.res.Notices {
 			s.chat.AppendNotice(n)
 		}
@@ -575,7 +576,9 @@ func (s *Shell) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case TurnFinishedMsg:
 		return s.handleTurnFinished(m)
 	case SubmitPromptMsg:
-		return s.startTurn(m.Prompt)
+		return s.startTurn(m.Prompt, m.Prompt, agent.OriginTyped)
+	case approveBlockedMsg:
+		return s.approveBlocked()
 	case quitRequestMsg:
 		return s, s.quit()
 	case tea.KeyMsg:
@@ -712,7 +715,26 @@ func (s *Shell) handleGlobalKey(k tea.KeyMsg) (bool, tea.Cmd) {
 	return false, nil
 }
 
-func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
+const approveBlockedPrompt = "The user will review the blocked action. Try it again."
+
+func (s *Shell) approveBlocked() (tea.Model, tea.Cmd) {
+	if s.running || s.chat.Block().Kind != ChatReady {
+		return s, nil
+	}
+	if s.holding() {
+		s.chat.refuseWhileHeld("/approve")
+		return s, nil
+	}
+	id := s.chat.takeBlocked()
+	allower, ok := s.opts.Runner.(BlockedCallAllower)
+	if id == "" || !ok || !allower.AllowBlocked(id) {
+		s.chat.AppendNotice("Nothing to approve")
+		return s, nil
+	}
+	return s.startTurn("/approve", approveBlockedPrompt, agent.OriginPiped)
+}
+
+func (s *Shell) startTurn(shown, prompt string, origin agent.Origin) (tea.Model, tea.Cmd) {
 	if s.running {
 		return s, nil
 	}
@@ -723,7 +745,7 @@ func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
 		s.chat.refuseWhileHeld(prompt)
 		return s, nil
 	}
-	s.chat.AppendUser(prompt)
+	s.chat.AppendUser(shown)
 	if s.opts.Runner == nil {
 		s.chat.AppendNotice("No agent session connected.")
 		return s, nil
@@ -747,7 +769,7 @@ func (s *Shell) startTurn(prompt string) (tea.Model, tea.Cmd) {
 	runner, bridge := s.opts.Runner, s.bridge
 	go func() {
 		defer cancel()
-		res, err := runner.Run(ctx, prompt)
+		res, err := runner.Run(agent.WithOrigin(ctx, origin), prompt)
 		bridge.Finish(res, err, runner.Taint())
 	}()
 	return s, tea.Batch(cmds...)
