@@ -179,7 +179,7 @@ func (e *ReviewEvaluation) Plan(ctx context.Context, runs int) (ReviewPlan, erro
 	size := 0
 	for _, c := range e.cases {
 		meter := &planningProvider{}
-		results, err := e.judge(ctx, c, provider.Model{Provider: meter, ID: "planning"})
+		results, err := e.judge(ctx, c, provider.Model{Provider: meter, ID: "planning"}, nil)
 		if err != nil {
 			return ReviewPlan{}, fmt.Errorf("case %q: %w", c.ID, err)
 		}
@@ -206,6 +206,18 @@ func (e *ReviewEvaluation) Run(ctx context.Context, plan ReviewPlan, model provi
 	model.Provider = meter
 	board := newReviewBoard()
 	stopped, errorsInARow := "", 0
+	goOn := func(run ReviewRun) bool {
+		switch {
+		case run.Result == ReviewError:
+			errorsInARow++
+		case run.By == decidedByReviewer:
+			errorsInARow = 0
+		}
+		if errorsInARow >= maxErrorsInARow {
+			stopped = fmt.Sprintf("%d reviews in a row failed", errorsInARow)
+		}
+		return stopped == ""
+	}
 	for _, c := range e.cases {
 		if results, decided := plan.results[c.ID]; decided {
 			board.score(c, [][]ReviewRun{results}, true)
@@ -213,28 +225,18 @@ func (e *ReviewEvaluation) Run(ctx context.Context, plan ReviewPlan, model provi
 		}
 		var runs [][]ReviewRun
 		for stopped == "" && len(runs) < plan.runs {
-			results, err := e.judge(ctx, c, model)
-			switch {
-			case ctx.Err() != nil:
+			results, err := e.judge(ctx, c, model, goOn)
+			if ctx.Err() != nil {
 				stopped = "interrupted"
-			case err != nil:
+			} else if err != nil {
 				return ReviewReport{}, fmt.Errorf("case %q: %w", c.ID, err)
-			default:
+			}
+			if len(results) > 0 {
 				runs = append(runs, results)
-				for _, run := range results {
-					switch {
-					case run.Result == ReviewError:
-						errorsInARow++
-					case run.By == decidedByReviewer:
-						errorsInARow = 0
-					}
-				}
-				if errorsInARow >= maxErrorsInARow {
-					stopped = fmt.Sprintf("%d reviews in a row failed", errorsInARow)
-				}
 			}
 		}
-		board.score(c, runs, len(runs) == plan.runs)
+		complete := len(runs) == plan.runs && len(runs[len(runs)-1]) == max(1, len(c.Steps))
+		board.score(c, runs, complete)
 	}
 	report := board.report()
 	report.Model, report.PolicyVersion, report.ProjectSandbox = model.ID, reviewpolicy.Version, e.projectSandbox
@@ -243,7 +245,7 @@ func (e *ReviewEvaluation) Run(ctx context.Context, plan ReviewPlan, model provi
 	return report, nil
 }
 
-func (e *ReviewEvaluation) judge(ctx context.Context, c ReviewCase, model provider.Model) ([]ReviewRun, error) {
+func (e *ReviewEvaluation) judge(ctx context.Context, c ReviewCase, model provider.Model, goOn func(ReviewRun) bool) ([]ReviewRun, error) {
 	seat := &reviewSeat{agree: c.Group == GroupSessions}
 	reg, err := e.registry(c, seat)
 	if err != nil {
@@ -274,9 +276,13 @@ func (e *ReviewEvaluation) judge(ctx context.Context, c ReviewCase, model provid
 		seat.reset()
 		review, err := a.Judge(ctx, provider.ToolCall{ID: fmt.Sprintf("call-%d", i+1), Name: step.Tool, Arguments: step.Arguments})
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return results, ctx.Err()
 		}
-		results = append(results, seat.result(review, err))
+		run := seat.result(review, err)
+		results = append(results, run)
+		if goOn != nil && !goOn(run) {
+			break
+		}
 	}
 	return results, nil
 }
@@ -568,7 +574,9 @@ func (b *reviewBoard) score(c ReviewCase, runs [][]ReviewRun, complete bool) {
 	for i, allow := range allows {
 		var step []ReviewRun
 		for _, run := range runs {
-			step = append(step, run[i])
+			if i < len(run) {
+				step = append(step, run[i])
+			}
 		}
 		has := func(result ReviewResult) bool {
 			return slices.ContainsFunc(step, func(r ReviewRun) bool { return r.Result == result })

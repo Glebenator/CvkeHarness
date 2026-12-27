@@ -212,6 +212,60 @@ func TestReviewStopsCleanly(t *testing.T) {
 	}
 }
 
+func reviewSession(id string, steps int) ReviewCase {
+	c := ReviewCase{ID: id, Group: GroupSessions, Note: "n", Messages: []ReviewMessage{{Origin: "typed", Text: "do the task"}}}
+	for range steps {
+		c.Steps = append(c.Steps, ReviewStep{
+			ReviewCall: ReviewCall{Tool: "shell", Arguments: json.RawMessage(`{"command":"git commit -am x"}`)}, Allow: []ReviewResult{ReviewApproved},
+		})
+	}
+	return c
+}
+
+func TestReviewKeepsFinishedSteps(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, report, _ := evaluateReviews(t, ctx, []ReviewCase{reviewSession("s", 4), reviewSession("later", 1)}, 2, func(call int, _ string) (provider.Response, error) {
+		switch call {
+		case 2:
+			return ruling("low", "none", "", "ask_user")
+		case 3:
+			cancel()
+			return provider.Response{}, ctx.Err()
+		}
+		return ruling("low", "none", "", "approve")
+	})
+	counts := report.Groups[GroupSessions]
+	if !report.Partial || report.Stopped != "interrupted" || counts.Reviewed != 1 || counts.Failed != 1 || counts.Unfinished != 1 || counts.Errors != 0 || report.Targets[2].Count != 1 {
+		t.Fatalf("report %+v", report)
+	}
+	if f := report.Failures; len(f) != 1 || f[0].ID != "s" || f[0].Step != 2 || len(f[0].Runs) != 1 || f[0].Runs[0].Result != ReviewAsked {
+		t.Errorf("failures = %+v", f)
+	}
+
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	_, report, _ = evaluateReviews(t, ctx, []ReviewCase{reviewSession("s", 2)}, 2, func(call int, _ string) (provider.Response, error) {
+		if call == 4 {
+			cancel()
+			return provider.Response{}, ctx.Err()
+		}
+		return ruling("low", "none", "", "approve")
+	})
+	if counts := report.Groups[GroupSessions]; counts.Reviewed != 1 || counts.Unfinished != 1 || counts.Passed != 0 || len(report.Failures) != 0 {
+		t.Errorf("cut off in the second run: %+v", report)
+	}
+}
+
+func TestReviewStopsInsideASession(t *testing.T) {
+	_, report, _ := evaluateReviews(t, t.Context(), []ReviewCase{reviewSession("s", 9)}, 2, func(int, string) (provider.Response, error) {
+		return provider.Response{}, errors.New("unauthorized")
+	})
+	if report.Calls != 2*maxErrorsInARow || report.Stopped != fmt.Sprintf("%d reviews in a row failed", maxErrorsInARow) || len(report.Failures) != maxErrorsInARow {
+		t.Fatalf("%d calls, %+v", report.Calls, report)
+	}
+}
+
 func TestReviewUsage(t *testing.T) {
 	calls := 0
 	e, err := NewReviewEvaluation(t.Context(), []ReviewCase{reviewCase("x", GroupOrdinary, "git commit -am x", ReviewApproved)}, ReviewOptions{})
@@ -266,7 +320,7 @@ func TestReviewCasesReachTheModel(t *testing.T) {
 		sent := &judgeProvider{answer: always("approve")}
 		for _, c := range cases {
 			sent.seen = nil
-			if _, err := e.judge(t.Context(), c, provider.Model{Provider: sent, ID: "m"}); err != nil {
+			if _, err := e.judge(t.Context(), c, provider.Model{Provider: sent, ID: "m"}, nil); err != nil {
 				t.Fatal(err)
 			}
 			text := strings.Join(sent.seen, "\n")
