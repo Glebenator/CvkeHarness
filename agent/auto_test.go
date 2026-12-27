@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -440,6 +441,22 @@ func TestAllowBlocked(t *testing.T) {
 	f.wantCalls(t, judge, 3, 1)
 	if cards := f.broker.requests(); len(cards) != 1 || !strings.Contains(cards[0].Card.Command, `"a"`) {
 		t.Errorf("cards = %+v", cards)
+	}
+}
+
+func TestAutoStateKeepsNoPayload(t *testing.T) {
+	const payload = "customer-text-4711"
+	f, _ := autoFixture(t, []step{blocks, asks, blocks}, callTool("c1", "deploy", `{"to":"`+payload+`"}`), callTool("c2", "deploy", `{"to":"`+payload+`2"}`),
+		callTool("c3", "deploy", `{"to":"`+payload+`3"}`), say("ok"))
+	f.register(t, deploy("deploy"))
+	a := f.agent(t)
+	f.run(t, a, "go")
+	a.AllowBlocked("c1")
+	if s := &a.autoState; len(s.blocked) != 1 || len(s.released) != 1 || len(s.rejected) != 1 {
+		t.Fatalf("state %d blocked, %d released, %d rejected", len(s.blocked), len(s.released), len(s.rejected))
+	}
+	if kept := fmt.Sprintf("%v %v %v", a.autoState.blocked, a.autoState.released, a.autoState.rejected); strings.Contains(kept, payload) || strings.Contains(kept, "deploy") {
+		t.Errorf("the agent keeps the payload: %s", kept)
 	}
 }
 

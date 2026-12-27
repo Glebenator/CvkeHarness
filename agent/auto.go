@@ -5,12 +5,15 @@ package agent
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/glebenator/cvkeharness/approval"
@@ -56,8 +59,13 @@ func callKeys(scope authority.GrantScope) (action, binding string) {
 	if err != nil {
 		args = scope.Payload
 	}
-	action = scope.ActionKind + "\x00" + string(args)
-	return action, scope.EffectDigest + "\x00" + action
+	action = stateKey(scope.ActionKind, string(args))
+	return action, stateKey(scope.EffectDigest, action)
+}
+
+func stateKey(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
 }
 
 func (a *Agent) auto() bool { return a.opts.Authority.Policy().AutoReview() }
