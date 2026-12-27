@@ -51,7 +51,7 @@ The first matching row applies.
 | 1. Always blocked | Deleting, moving or overwriting `/`, your home folder, its standard folders (such as Documents or Desktop), system folders or the project folder itself; erasing disks; any access to `~/.cvkeharness`; commands that cannot be classified | Refused. Nobody can approve it under `auto`. |
 | 2. Local reads | Commands and tools that only read local data | Run without asking. In `sandbox: preferred`, reads that cannot be confined run unconfined. |
 | 3. Project work | Builds, tests, scripts and file changes inside the project | Run in the project sandbox without asking. |
-| 4. Your decision | Credentials and startup files, scheduled changes, commands that start CvkeHarness, and on a PROD target service changes and changes that may not be undone | You get an Effect Card. |
+| 4. Your decision | Credentials and startup files, `git add` or `git commit -a` when it would take a credential file, scheduled changes, commands that start CvkeHarness, and on a PROD target service changes and changes that may not be undone | You get an Effect Card. |
 | 5. Everything else | Network access, installs, `sudo`, services, files outside the project, commands that change a Git repository, and deletes that Git cannot restore | The reviewer approves, blocks or asks you. |
 
 Step 1 catches the plain spellings of a harmful command. A script can hide what it does, and then only the sandbox limits it.
@@ -65,13 +65,15 @@ The project sandbox works on macOS only.
 - Credentials are hidden. Connections to this machine work, and connections to other machines do not.
 - `curl` and `wget` calls to `localhost`, `127.0.0.0/8` or `::1` run here too, unless they name a login, a proxy or an option CvkeHarness does not know.
 - If the sandbox stops a command, the agent can ask for network access or for a run without the sandbox. The reviewer checks both. A command approved for network access stays in the sandbox and is shown as `project sandbox with network`. `sudo`, Git and service commands run unconfined once approved.
+- The sandbox looks for tools in the system folders first, then in the folders of your `PATH`. If macOS has its own `python3`, that one runs, not the one from pyenv. To use another version, put its folder first or give the full path: `PATH="$HOME/.nvm/versions/node/v24.13.0/bin:$PATH" npm test`.
+- Plain `uv init` and `uvx` fail in the sandbox, because they write `.git` or your home folder. Use `uv init --vcs none`, or let the agent ask for full access.
 - There is no project sandbox when the project folder is `/`, your home folder, a parent of it, or a standard folder such as `~/Documents`. A project inside `~/Documents` is fine.
 
 Without a project sandbox, the reviewer checks project commands too, and approved ones run unconfined.
 
 ### The reviewer
 
-The reviewer sees the messages you typed, piped input marked as such, earlier tool calls with their status, the pending call with its effects, and facts that CvkeHarness collects, such as whether Git ignores a file. If the command names a script, it can also see the script's text. Secrets that CvkeHarness knows or recognizes are masked first.
+The reviewer sees the messages you typed, piped input marked as such, earlier tool calls with their status, the pending call with its effects, and facts that CvkeHarness collects. These include whether Git ignores a file, which uncommitted changes a command such as `git reset` could discard, and the names of credential files that a commit or push could publish. If the command names a script, it can also see the script's text. Secrets that CvkeHarness knows or recognizes are masked first.
 It never sees the agent's explanations, its reasoning or any tool output.
 
 It rates the risk and says whether you asked for the action. CvkeHarness then checks the answer in code:
@@ -105,8 +107,9 @@ The reviewer is not used when standard input is not a terminal, with `--unattend
 - **Linux and Windows have no project sandbox yet.** On Linux, approved project commands run unconfined. On Windows, the `shell` tool cannot run commands at all.
 - **Uncommitted work can be lost.** A direct delete of work that Git cannot restore goes to the reviewer. A script in the sandbox can still delete anything in the project except `.git` and credential files. Commit often.
 - **Existing hard links reach outside the project.** If a file in the project is hard-linked to one elsewhere, as pnpm does with its package store, a sandboxed command can change both. The sandbox cannot create such links to outside files.
+- **The credential check goes by file name.** It does not find a password inside `settings.py`, and it lists a key file as changed when Git needs to read the file to tell. A script that runs `git push` itself is not checked either.
 - **A local server may be visible to others.** A server started in the sandbox may be reachable from your local network, like any development server.
-- **Files named like credentials cannot be deleted or renamed in the sandbox.** This covers `.env`, `*.pem`, `*.key`, `.npmrc` and similar names. Some packages ship such files, so `rm -rf node_modules` sometimes fails there and needs review.
+- **Files named like credentials cannot be deleted or renamed in the sandbox.** This covers `.env`, `*.pem`, `*.key`, `.npmrc` and similar names, but not `cacert.pem`, which holds public certificates. Some packages ship such files, so `rm -rf node_modules` sometimes fails there and needs review.
 - **The reviewer misses some cases.** It is a model and can approve something harmful or block something you wanted.
 - **An approved command without the sandbox has your full access.** It may also run project files that a sandboxed command changed earlier.
 - **Your main model's provider still sees what the agent reads.**

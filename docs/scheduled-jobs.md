@@ -87,6 +87,8 @@ Every action the run already executed, approved or run without a card under `app
 
 The reviewer model does not approve anything in a scheduled job. Local reads run. A job that pins `shell` can also run project commands in the project sandbox without asking. Every other action is queued for you as described above. Once a job has read untrusted content, actions outside the sandbox are denied.
 
+On macOS, a daemon that launchd starts gets a short `PATH`. Jobs may then not find tools that your shell adds, such as `node` from nvm. Set `PATH` under `EnvironmentVariables` in the launchd file, or let the job start its commands with `PATH=<folder>:$PATH`.
+
 The project sandbox works on macOS only, so on Linux a job queues project commands too. See [The `auto` profile](security-profiles.md#the-auto-profile).
 
 ### Run statuses

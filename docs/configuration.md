@@ -104,7 +104,7 @@ A different model family from Primary works best, because two models of the same
 
 The reviewer must answer in a fixed form. Some Claude models, such as `claude-opus-5-6` and `claude-sonnet-5-6`, cannot be forced to do that. They are asked to instead. If no valid answer comes back after one retry, you are asked. A model that can be forced to answer in that form causes fewer questions.
 
-The reviewer model is part of the policy hash. After you change it, run `cvkeharness policy ack` and repin your scheduled jobs. See [The `auto` profile](security-profiles.md#the-auto-profile) for what the reviewer sees and its limits.
+Under `auto`, the reviewer model is part of the policy hash. After you change it, run `cvkeharness policy ack` and repin your scheduled jobs. See [The `auto` profile](security-profiles.md#the-auto-profile) for what the reviewer sees and its limits.
 
 ## Secret references (`secret_ref`)
 

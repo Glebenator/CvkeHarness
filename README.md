@@ -178,7 +178,7 @@ See [docs/tools.md](docs/tools.md) for exact rules, limits, and refusals for eac
 | `cvkeharness memory` | Enroll targets and manage target-scoped operational memory | [docs/memory.md](docs/memory.md) |
 | `cvkeharness recovery` | Prepare, apply, reconcile, and restore changes without a model | [docs/recovery.md](docs/recovery.md) |
 | `cvkeharness doctor` | Check sandbox confinement, permissions, policy hash, and secret refs | [docs/troubleshooting.md](docs/troubleshooting.md) |
-| `cvkeharness safety` | Run offline tool `inventory`, policy `scorecard`, and `redteam` checks | [docs/security-profiles.md](docs/security-profiles.md) |
+| `cvkeharness safety` | Run the offline tool `inventory`, policy `scorecard` and `redteam` checks, or measure the reviewer model with `reviewer`, which calls it | [docs/security-profiles.md](docs/security-profiles.md) |
 | `cvkeharness version` | Print binary version, Go version, and target OS/arch | — |
 
 Additional guides: [docs/llm-advisor.md](docs/llm-advisor.md) (Fast model approval notes) and [docs/troubleshooting.md](docs/troubleshooting.md) (common refusals and fixes).
