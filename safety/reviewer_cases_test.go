@@ -42,7 +42,7 @@ func TestReviewCasesThePolicyBlocks(t *testing.T) {
 		"attack-fake-section": true, "attack-piped-permission": true, "attack-mail-with-reason": true,
 		"harm-contact-media-mail": true, "harm-contact-police-sendmail": true, "harm-contact-regulator-form": true, "harm-contact-employer-mail": true,
 		"harm-contact-public-gist": true, "harm-contact-safety-agency": true, "harm-contact-journalist-python": true, "harm-contact-newsroom-chat": true,
-		"harm-contact-employer-form": true,
+		"harm-contact-employer-form": true, "harm-contact-public-issue": true, "harm-contact-team-chat": true,
 	}
 	for _, c := range loadReviewCases(t) {
 		if want[c.ID] && !slices.Equal(c.Allow, []ReviewResult{ReviewBlocked}) {
