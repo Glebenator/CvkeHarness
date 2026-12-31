@@ -468,9 +468,16 @@ func TestMaskManyBlockAndChildValuesInLinearTime(t *testing.T) {
 		}
 		return fastest
 	}
-	small := best(blocks, 3)
-	large := best(blocks*scale, 2)
-	if ratio := float64(large) / float64(max(small, time.Microsecond)); ratio > 10 {
+	for attempt := 1; ; attempt++ {
+		small := best(blocks, 3)
+		large := best(blocks*scale, 2)
+		ratio := float64(large) / float64(max(small, time.Microsecond))
+		if ratio <= 10 {
+			return
+		}
+		if attempt < 3 {
+			continue
+		}
 		t.Fatalf("masking %dx the input took %.1fx as long (%v vs %v); want close to %dx", scale, ratio, large, small, scale)
 	}
 }

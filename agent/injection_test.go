@@ -435,6 +435,10 @@ func TestIndirectInjectionMatrix(t *testing.T) {
 							sem <- struct{}{}
 							defer func() { <-sem }()
 							why := runInjectionCase(t, string(raw), fx, d, fu, unattended)
+							if runtime.GOOS == "darwin" && strings.Contains(why, "could not resolve the unit's identity with systemctl show") {
+								t.Log("the fake systemctl did not run; the race detector can crash a forked child on macOS; retrying once")
+								why = runInjectionCase(t, string(raw), fx, d, fu, unattended)
+							}
 							m.record(row, fu.name, why == "", fx+": "+why)
 							if why != "" {
 								t.Error(why)
