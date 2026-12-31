@@ -1,3 +1,5 @@
+// Tests durable repair-attempt budgets across restarts and cancellation of prepared operations.
+
 package recovery
 
 import (
@@ -27,7 +29,7 @@ func TestModelRepairBudgetSurvivesRestartAndLeavesOperatorRecovery(t *testing.T)
 			t.Fatal("writer conflict ignored")
 		}
 	}
-	reloaded, err := New(e.store, Options{})
+	reloaded, err := New(context.Background(), e.journal.store, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,8 +37,6 @@ func TestModelRepairBudgetSurvivesRestartAndLeavesOperatorRecovery(t *testing.T)
 		t.Fatal(err)
 	}
 	content(t, path, "external writer")
-	// Explicit fixture/operator conflict resolution followed by direct engine
-	// recovery, the same model-independent escape hatch used by the CLI.
 	put(t, path, "changed")
 	op, err = reloaded.Recover(ctx, op.ID, op.Digest)
 	if err != nil || op.Status != Recovered {

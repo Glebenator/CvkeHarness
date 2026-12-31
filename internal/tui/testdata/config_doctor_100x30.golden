@@ -1,0 +1,30 @@
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  1 Chat  2 Approvals  3 Jobs  [4 Config]                                             claude-sonnet 
+-------------------------------==========-----------------------------------------------------------
+
+  Settings ------------------------------------------------------------ ~/.cvkeharness/config.yaml  
+
+  Primary model     openrouter / anthropic/claude-sonnet-4.6
+  Fast model        Fast uses Primary
+  Reviewer model    Uses Fast
+> Connection        openrouter · env://OPENROUTER_API_KEY                                 c Edit  
+  Security profile  Reasonable · policy c8a54ba392b2                                    p Change  
+                    Allows routine reads; asks before changing files or the system.
+  Sandbox           Interactive: preferred (asks before unconfined reads) · Unattended: required
+                    (blocks unconfined reads)
+  Memory            On · web-01 (staging)
+
+  ------------------------------------------------------------------------------------------------
+  Doctor (darwin/arm64)  ·  12 passed                                        r Refresh · v Helpers  
+  Checked env:// and file:// references. Press v to also run exec:// and keychain:// helpers.
+
+    ▸ ok: 12 checks passed  (d to show all)
+
+
+
+
+
+
+
+
+ ↑↓ Move | Enter Connection | ←→ Tabs | r Refresh | ? Help

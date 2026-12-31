@@ -1,15 +1,15 @@
-// Package recovery executes explicitly prepared, bounded system changes and
-// restores them without relying on model-generated compensation commands.
+// Package recovery prepares, applies, reconciles, and restores bounded local
+// and fleet changes across files, NGINX services, Btrfs snapshots, and SSH.
 package recovery
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"time"
-
-	"github.com/glebenator/cvkeharness/state"
 )
 
 const (
@@ -53,22 +53,19 @@ func (l Limits) validate() error {
 }
 
 type Change struct {
-	Action         string `json:"action"` // replace, create, delete
+	Action         string `json:"action"`
 	Path           string `json:"path"`
 	Content        string `json:"content,omitempty"`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
-	Mode           uint32 `json:"mode,omitempty"` // create only; octal permissions encoded as JSON integer
+	Mode           uint32 `json:"mode,omitempty"`
 }
 
 type Request struct {
 	Changes    []Change `json:"changes"`
-	Service    string   `json:"service,omitempty"` // operator-defined NGINX instance
+	Service    string   `json:"service,omitempty"`
 	SSHService string   `json:"ssh_service,omitempty"`
 }
 
-// Fingerprint includes content and the metadata this backend can restore.
-// Unsupported xattrs, ACLs, special mode bits, hardlinks and nonregular files
-// are rejected rather than silently stripped.
 type Fingerprint struct {
 	Exists     bool   `json:"exists"`
 	SHA256     string `json:"sha256,omitempty"`
@@ -105,9 +102,9 @@ type Manifest struct {
 }
 
 type Operation struct {
-	state.RecoveryOperation
-	Plan   Manifest              `json:"plan"`
-	Checks []state.RecoveryCheck `json:"checks,omitempty"`
+	OperationRecord
+	Plan   Manifest `json:"plan"`
+	Checks []Check  `json:"checks,omitempty"`
 }
 
 func sum(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
@@ -125,3 +122,5 @@ func encodePlan(op *Operation) error {
 	op.Manifest = b
 	return err
 }
+
+func isNotExist(err error) bool { return errors.Is(err, fs.ErrNotExist) }

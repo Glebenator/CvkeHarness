@@ -1,893 +1,517 @@
+// Implements the shell tool bridging command preflight, effect cards, grants, and execution.
+
 package tools
 
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os/exec"
+	"io"
+	"os"
+	"os/user"
+	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
-	"time"
+	"unicode/utf8"
 
-	"github.com/glebenator/cvkeharness/internal/log"
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/osroot"
+	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/protected"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/internal/secrets"
-	"github.com/glebenator/cvkeharness/internal/telemetry"
-	"github.com/glebenator/cvkeharness/provider"
-	"github.com/glebenator/cvkeharness/securitypolicy"
-	"github.com/glebenator/cvkeharness/state"
+	"github.com/glebenator/cvkeharness/internal/shell"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// ShellTool runs restricted shell commands on the host.
+const ShellActionKind = "shell"
+
+type ShellConfig struct {
+	Mode          config.SandboxMode
+	Sandbox       sandbox.Runner
+	Home, WorkDir string
+	Protected     *protected.Set
+	ReadRoots     []string
+	Env           proc.EnvOptions
+	Authority     authority.Authority
+	Principal     string
+	Host          string
+	OutputBytes   int
+	Scene         *shell.Scene
+}
+
 type ShellTool struct {
-	allowedCommands  map[string]bool
-	approvedCommands map[string]bool
-	sessionGrants    map[string]bool
-	timeout          time.Duration
-	approver         ShellApprover
-	primaryModel     string
-	approvalStore    *state.Store
-	approvalRequired bool
-	unrestricted     bool
-	securityPolicy   *securitypolicy.EffectivePolicy
-	humanApprover    ShellApprover
-	llmApprover      ShellApprover
-	maxOutput        int
+	engine    shell.Engine
+	authority authority.Authority
+	principal string
+	host      string
+	outputCap int
+	pushURLs  shell.PushURLs
+	cache     sessionCache
 }
 
-// ShellArgs represents the LLM-provided arguments for the shell tool.
-type ShellArgs struct {
-	Command string `json:"command"`
-}
+var _ Tool = (*ShellTool)(nil)
+var _ Reviewer = (*ShellTool)(nil)
+var _ Prechecker = (*ShellTool)(nil)
 
-// ShellSegment is one shell command segment between control operators.
-type ShellSegment struct {
-	Command    string
-	Normalized string
-	Heredoc    bool
-}
-
-// ParsedShellCommand captures the supported chained command structure.
-type ParsedShellCommand struct {
-	Segments  []ShellSegment
-	Operators []string
-}
-
-type streamCaptureWriter struct {
-	ctx       context.Context
-	limit     int
-	mu        sync.Mutex
-	buf       bytes.Buffer
-	truncated bool
-}
-
-func newStreamCaptureWriter(ctx context.Context, limit int) *streamCaptureWriter {
-	return &streamCaptureWriter{
-		ctx:   ctx,
-		limit: limit,
+func NewShellTool(cfg ShellConfig) (*ShellTool, error) {
+	if cfg.Authority == nil {
+		return nil, errors.New("shell tool requires an Authority to consume approval grants")
 	}
-}
-
-func (w *streamCaptureWriter) Write(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
+	if cfg.Home == "" {
+		cfg.Home, _ = osroot.Home()
 	}
-
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	// Keep bounded look-ahead so a secret split at the visible truncation
-	// boundary is redacted before any output event is emitted.
-	remaining := w.limit + 1024 - w.buf.Len()
-	if remaining <= 0 {
-		w.truncated = true
-		return len(p), nil
+	if cfg.WorkDir == "" {
+		cfg.WorkDir, _ = os.Getwd()
 	}
-	if len(p) > remaining {
-		_, _ = w.buf.Write(p[:remaining])
-		w.truncated = true
-		return len(p), nil
+	if !filepath.IsAbs(cfg.WorkDir) {
+		return nil, errors.New("shell tool requires an absolute working directory")
 	}
-	_, _ = w.buf.Write(p)
-	return len(p), nil
-}
-
-func (w *streamCaptureWriter) Result() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	result := secrets.Mask(w.buf.String())
-	if len(result) > w.limit {
-		result = result[:w.limit]
-		w.truncated = true
+	cfg.WorkDir = filepath.Clean(cfg.WorkDir)
+	if cfg.Home != "" {
+		cfg.Home = filepath.Clean(cfg.Home)
 	}
-	if w.truncated {
-		result += "\n... (output truncated)"
+	var set protected.Set
+	switch {
+	case cfg.Protected != nil:
+		set = *cfg.Protected
+	case filepath.IsAbs(cfg.Home):
+		set = protected.New(cfg.Home)
 	}
-	if result != "" {
-		EmitEvent(w.ctx, Event{Type: EventShellOutput, Output: result})
+	if set.Home() == "" {
+		return nil, errors.New("shell tool requires a protected set with a home directory")
 	}
-	return result
-}
-
-// NewShellTool creates a shell tool constrained to an allowlist and LLM judge.
-func NewShellTool(allowed []string, judge provider.Provider, safetyModel, primaryModel string) *ShellTool {
-	return NewShellToolWithApprovals(allowed, nil, NewLLMJudgeApprover(judge, safetyModel), primaryModel, nil)
-}
-
-// NewShellToolWithApprover creates a shell tool with a configurable approval path.
-func NewShellToolWithApprover(allowed []string, approver ShellApprover, primaryModel string) *ShellTool {
-	return NewShellToolWithApprovals(allowed, nil, approver, primaryModel, nil)
-}
-
-// NewShellToolWithApprovals creates a shell tool with both static and learned
-// approved command lists.
-func NewShellToolWithApprovals(allowed, approved []string, approver ShellApprover, primaryModel string, approvalStore *state.Store) *ShellTool {
-	amap := make(map[string]bool)
-	for _, a := range allowed {
-		amap[a] = true
-	}
-	pmap := make(map[string]bool)
-	for _, item := range approved {
-		normalized := normalizeApprovedShellCommand(item)
-		if normalized == "" {
-			continue
+	if cfg.Principal == "" {
+		u, err := user.Current()
+		if err != nil || u.Username == "" {
+			return nil, fmt.Errorf("shell tool: no principal configured and the OS user is unknown: %v", err)
 		}
-		pmap[normalized] = true
+		cfg.Principal = u.Username
 	}
-	return &ShellTool{
-		allowedCommands:  amap,
-		approvedCommands: pmap,
-		sessionGrants:    make(map[string]bool),
-		timeout:          30 * time.Duration(time.Second),
-		approver:         approver,
-		primaryModel:     primaryModel,
-		approvalStore:    approvalStore,
-		maxOutput:        4096,
-	}
-}
-
-func (s *ShellTool) applySecurityPolicy(policy securitypolicy.EffectivePolicy, human, llm ShellApprover) {
-	copyPolicy := policy
-	s.securityPolicy = &copyPolicy
-	s.humanApprover = human
-	s.llmApprover = llm
-	s.timeout = time.Duration(policy.Int(securitypolicy.SettingTimeoutSeconds)) * time.Second
-	s.maxOutput = policy.Int(securitypolicy.SettingMaxOutputBytes)
-}
-
-func (s *ShellTool) Name() string {
-	return "shell_execute"
-}
-
-func (s *ShellTool) Description() string {
-	return "Executes shell commands on the host via an allowlist plus a configurable approval gate."
-}
-
-func (s *ShellTool) Parameters() json.RawMessage {
-	return json.RawMessage(`{
-		"type": "object",
-		"properties": {
-			"command": {
-				"type": "string",
-				"description": "The exact shell command to execute"
-			}
+	cfg.Env.Passthrough = slices.Clone(cfg.Env.Passthrough)
+	cfg.Env.Scrub = slices.Clone(cfg.Env.Scrub)
+	t := &ShellTool{
+		engine: shell.Engine{
+			Options: shell.Options{Dir: cfg.WorkDir, Home: cfg.Home, Protected: set},
+			Sandbox: cfg.Sandbox, AllowUnconfined: cfg.Mode == config.SandboxPreferred,
+			ReadRoots: slices.Clone(cfg.ReadRoots), Env: cfg.Env,
 		},
-		"required": ["command"]
-	}`)
-}
-
-// ValidateShellCommand rejects unsupported shell syntax while allowing simple
-// command chaining through newlines, &&, ||, ;, and pipelines.
-func ValidateShellCommand(command string) error {
-	_, err := ParseShellCommand(command)
-	return err
-}
-
-// ValidateAllowedShellCommand applies syntax checks plus the shell tool's
-// command allowlist without executing anything.
-func ValidateAllowedShellCommand(command string, allowed []string) error {
-	allowedCommands := make(map[string]bool, len(allowed))
-	for _, item := range allowed {
-		allowedCommands[item] = true
+		authority: cfg.Authority,
+		principal: cfg.Principal,
+		host:      cfg.Host,
+		outputCap: cfg.OutputBytes,
 	}
-
-	_, err := validateAllowedShellCommand(command, allowedCommands, nil)
-	return err
+	if cfg.Scene != nil {
+		t.engine.Scene, t.engine.Options.GOOS = cfg.Scene, cfg.Scene.GOOS
+		t.engine.Options.Glob = func(string, string) ([]string, error) { return nil, nil }
+	}
+	if t.auto() {
+		t.engine.UserPath = proc.UserToolPath(os.Getenv("PATH"), cfg.WorkDir)
+		t.pushURLs, _ = t.engine.PushURLs()
+	}
+	return t, nil
 }
 
-func validateAllowedShellCommand(command string, allowedCommands, approvedCommands map[string]bool) (ParsedShellCommand, error) {
-	parsed, err := ParseShellCommand(command)
+func (t *ShellTool) auto() bool { return t.authority.Policy().AutoReview() }
+
+func (t *ShellTool) Close() error { return t.cache.close() }
+
+func (*ShellTool) LocalReadOnly() bool { return false }
+
+func (*ShellTool) Name() string { return ShellActionKind }
+
+type grantRequiredKey struct{}
+
+func WithGrantRequired(ctx context.Context) context.Context {
+	return context.WithValue(ctx, grantRequiredKey{}, true)
+}
+
+type allowedChangeKey struct{}
+
+func WithAllowedChange(ctx context.Context, digest [32]byte) context.Context {
+	return context.WithValue(ctx, allowedChangeKey{}, digest)
+}
+
+func allowedChange(ctx context.Context) [32]byte {
+	v, _ := ctx.Value(allowedChangeKey{}).([32]byte)
+	return v
+}
+
+func grantRequired(ctx context.Context) bool {
+	v, _ := ctx.Value(grantRequiredKey{}).(bool)
+	return v
+}
+
+type preapprovalKey struct{}
+
+func WithPreapprovalGate(ctx context.Context, allows func(sp.Effect) bool) context.Context {
+	return context.WithValue(ctx, preapprovalKey{}, allows)
+}
+
+func preapproved(ctx context.Context, effect sp.Effect) bool {
+	if grantRequired(ctx) {
+		return true
+	}
+	allows, ok := ctx.Value(preapprovalKey{}).(func(sp.Effect) bool)
+	return !ok || allows(effect)
+}
+
+func (t *ShellTool) preflight(args json.RawMessage) (*shell.Execution, string, error) {
+	command, access, err := shellArgs(args, t.auto())
 	if err != nil {
-		return ParsedShellCommand{}, err
+		return nil, "", err
 	}
-
-	for idx, segment := range parsed.Segments {
-		if _, err := validateShellSegment(segment, allowedCommands, approvedCommands); err != nil {
-			if len(parsed.Segments) > 1 {
-				return ParsedShellCommand{}, fmt.Errorf("command segment %d %q is not in the auto-approved command list", idx+1, segment.Normalized)
-			}
-			return ParsedShellCommand{}, err
+	engine := t.engine
+	engine.Policy = t.authority.Policy()
+	if engine.Policy.AutoReview() {
+		if engine.CacheDir, err = t.cache.open(); err != nil {
+			return nil, "", fmt.Errorf("session cache folder: %w", err)
 		}
 	}
-
-	return parsed, nil
+	x, err := engine.PreflightAccess(command, access)
+	return x, command, err
 }
 
-func validateShellSegment(segment ShellSegment, allowedCommands, approvedCommands map[string]bool) (string, error) {
-	if !segment.Heredoc {
-		if _, redirects, err := tokenizePolicySegment(segment.Command); err != nil {
-			return "", err
-		} else if len(redirects) > 0 {
-			return "", fmt.Errorf("command %q uses redirection and requires effect-aware approval", segment.Normalized)
-		}
+func (t *ShellTool) Description() string {
+	const description = "Run a shell command under the operator's policy. Simple read-only commands and pipelines can run directly. Other commands may require human approval."
+	if t.auto() {
+		return description + ` Project commands run in a sandbox without outside network. Use access only after a sandboxed command failed because of the sandbox: "network" adds network access, "full" runs the command without the sandbox. Both are reviewed first.`
 	}
-	parts := strings.Fields(segment.Command)
-	if len(parts) == 0 {
-		return "", fmt.Errorf("command cannot be empty")
-	}
-
-	baseCmd := parts[0]
-	if baseCmd == "systemctl" && !systemctlReadOnly(parts[1:]) {
-		return "", fmt.Errorf("systemctl mutation requires effect-aware approval")
-	}
-	if baseCmd == "journalctl" && (hasPrefixArg(parts[1:], "--vacuum") || containsArg(parts[1:], "--rotate", "--sync", "--flush", "--relinquish-var")) {
-		return "", fmt.Errorf("journalctl mutation requires effect-aware approval")
-	}
-
-	// Handle composed commands like 'systemctl status' if the composite form is
-	// explicitly allowlisted.
-	if len(parts) > 1 && (parts[0] == "systemctl" || parts[0] == "journalctl") {
-		composite := parts[0] + " " + parts[1]
-		if allowedCommands[composite] {
-			baseCmd = composite
-		}
-	}
-
-	if allowedCommands[baseCmd] {
-		if segment.Heredoc && (approvedCommands == nil || !approvedCommands[segment.Normalized]) {
-			return "", fmt.Errorf("command %q uses a quoted heredoc and requires secondary approval", segment.Normalized)
-		}
-		return baseCmd, nil
-	}
-	if approvedCommands != nil && approvedCommands[segment.Normalized] {
-		return baseCmd, nil
-	}
-
-	return "", fmt.Errorf("command %q is not in the auto-approved command list", segment.Normalized)
+	return description
 }
 
-// ParseShellCommand tokenizes a shell command into approved segments and
-// control operators while rejecting unsupported shell features. Unquoted line
-// breaks are command separators, matching normal shell behavior; line breaks
-// inside quotes are preserved as command content.
-func ParseShellCommand(command string) (ParsedShellCommand, error) {
-	cmd := trimShellBoundaryWhitespace(command)
-	if cmd == "" {
-		return ParsedShellCommand{}, fmt.Errorf("command cannot be empty")
+func (t *ShellTool) Schema() json.RawMessage {
+	if t.auto() {
+		return json.RawMessage(`{"type":"object","required":["command"],"additionalProperties":false,"properties":{"command":{"type":"string","minLength":1},"access":{"type":"string","enum":["network","full"]}}}`)
 	}
+	return json.RawMessage(`{"type":"object","required":["command"],"additionalProperties":false,"properties":{"command":{"type":"string","minLength":1}}}`)
+}
 
-	var parsed ParsedShellCommand
-	var current strings.Builder
-	inSingle := false
-	inDouble := false
-	escaped := false
-	currentHeredoc := false
+func shellArgs(raw json.RawMessage, auto bool) (string, shell.Access, error) {
+	invalid := errors.New("shell arguments must be an object with exactly one non-empty command string")
+	if auto {
+		invalid = errors.New(`shell arguments must be an object with one non-empty command string and, if needed, access set to "network" or "full"`)
+	}
+	if !utf8.Valid(raw) {
+		return "", "", invalid
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	open, err := dec.Token()
+	if err != nil || open != json.Delim('{') {
+		return "", "", invalid
+	}
+	values := make(map[string]string)
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return "", "", invalid
+		}
+		name, _ := key.(string)
+		if _, repeated := values[name]; repeated || name != "command" && (name != "access" || !auto) {
+			return "", "", invalid
+		}
+		token, err := dec.Token()
+		value, ok := token.(string)
+		if err != nil || !ok {
+			return "", "", invalid
+		}
+		values[name] = value
+	}
+	if _, err := dec.Token(); err != nil {
+		return "", "", invalid
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "", "", invalid
+	}
+	command := values["command"]
+	if strings.TrimSpace(command) == "" || strings.ContainsRune(command, utf8.RuneError) {
+		return "", "", invalid
+	}
+	text, given := values["access"]
+	access := shell.Access(text)
+	if given && access != shell.AccessNetwork && access != shell.AccessFull {
+		return "", "", invalid
+	}
+	return command, access, nil
+}
 
-	flush := func(operator string) error {
-		raw := trimShellBoundaryWhitespace(current.String())
-		if raw == "" {
-			if operator == "" && len(parsed.Segments) == 0 {
-				return fmt.Errorf("command cannot be empty")
-			}
-			if operator != "" {
-				return fmt.Errorf("malformed shell command near %q", operator)
-			}
-			return nil
-		}
-		normalized := normalizeShellWhitespace(raw)
-		if currentHeredoc {
-			// Heredoc bodies can be whitespace-sensitive programs or data.
-			// Remembered approval must bind to the exact body, not a collapsed
-			// representation that could alias a different script.
-			normalized = raw
-		}
-		parsed.Segments = append(parsed.Segments, ShellSegment{
-			Command:    raw,
-			Normalized: normalized,
-			Heredoc:    currentHeredoc,
-		})
-		current.Reset()
-		currentHeredoc = false
-		if operator != "" {
-			parsed.Operators = append(parsed.Operators, operator)
-		}
+type ShellReview struct {
+	Assessment      shell.Assessment
+	Card            approval.EffectCard
+	ExecutionDigest [32]byte
+	NeedsApproval   bool
+	Scope           authority.GrantScope
+	Interpreter     string
+	Taint           string
+	Route           shell.Route
+	RouteReason     string
+	Facts           []string
+	Sandbox         string
+}
+
+func (t *ShellTool) Preflight(args json.RawMessage) (ShellReview, error) {
+	x, command, err := t.preflight(args)
+	if x == nil {
+		return ShellReview{}, err
+	}
+	a := x.Assessment()
+	review := ShellReview{
+		Assessment: a, ExecutionDigest: x.Digest(), NeedsApproval: x.NeedsApproval(),
+		Interpreter: x.Interpreter(),
+		Scope:       t.scope(args, a.Host, x.Digest()),
+		Taint:       x.OutputTaint(),
+		Sandbox:     x.SandboxName(),
+	}
+	review.Route, review.RouteReason = x.Route()
+	if err == nil {
+		review.Facts = t.facts(x)
+	}
+	review.Card = t.card(command, review, x, err)
+	return review, refusal(err)
+}
+
+func (t *ShellTool) GrantScope(args json.RawMessage) (authority.GrantScope, error) {
+	review, err := t.Preflight(args)
+	if err != nil {
+		return authority.GrantScope{}, err
+	}
+	return review.Scope, nil
+}
+
+func (t *ShellTool) scope(args json.RawMessage, host string, digest [32]byte) authority.GrantScope {
+	return authority.GrantScope{
+		AnalyzerVersion: shell.AnalyzerVersion,
+		ActionKind:      ShellActionKind,
+		Host:            t.targetHost(host),
+		Principal:       t.principal,
+		Cwd:             t.engine.Options.Dir,
+		EffectDigest:    hex.EncodeToString(digest[:]),
+		Payload:         bytes.Clone(args),
+	}
+}
+
+func (t *ShellTool) targetHost(analyzed string) string {
+	if analyzed == "localhost" && t.host != "" {
+		return t.host
+	}
+	return analyzed
+}
+
+func refusal(err error) error {
+	if err == nil {
 		return nil
 	}
-
-	for i := 0; i < len(cmd); i++ {
-		ch := cmd[i]
-
-		switch {
-		case escaped:
-			if ch == '\n' || ch == '\r' {
-				return ParsedShellCommand{}, fmt.Errorf("blocked shell syntax %q", "line continuation")
-			}
-			current.WriteByte(ch)
-			escaped = false
-			continue
-		case inSingle:
-			current.WriteByte(ch)
-			if ch == '\'' {
-				inSingle = false
-			}
-			continue
-		case inDouble:
-			switch ch {
-			case '`':
-				return ParsedShellCommand{}, fmt.Errorf("blocked shell syntax %q", "`")
-			case '$':
-				if i+1 < len(cmd) && cmd[i+1] == '(' {
-					return ParsedShellCommand{}, fmt.Errorf("blocked shell syntax %q", "$(")
-				}
-			case '\\':
-				current.WriteByte(ch)
-				escaped = true
-				continue
-			case '"':
-				inDouble = false
-			}
-			current.WriteByte(ch)
-			continue
-		}
-
-		switch ch {
-		case ' ', '\t':
-			current.WriteByte(ch)
-		case '\\':
-			current.WriteByte(ch)
-			escaped = true
-		case '\'':
-			current.WriteByte(ch)
-			inSingle = true
-		case '"':
-			current.WriteByte(ch)
-			inDouble = true
-		case '\n', '\r':
-			// Treat line breaks like semicolons, but tolerate blank lines and
-			// line breaks after another operator (for example, "cmd &&\nnext").
-			// A CRLF pair represents one separator.
-			if ch == '\r' && i+1 < len(cmd) && cmd[i+1] == '\n' {
-				i++
-			}
-			if strings.TrimSpace(current.String()) != "" {
-				if err := flush("\n"); err != nil {
-					return ParsedShellCommand{}, err
-				}
-			}
-		case '`':
-			return ParsedShellCommand{}, fmt.Errorf("blocked shell syntax %q", "`")
-		case '$':
-			if i+1 < len(cmd) && cmd[i+1] == '(' {
-				return ParsedShellCommand{}, fmt.Errorf("blocked shell syntax %q", "$(")
-			}
-			current.WriteByte(ch)
-		case '>':
-			if i+1 < len(cmd) && cmd[i+1] == '(' {
-				return ParsedShellCommand{}, fmt.Errorf("blocked shell syntax %q", ">(")
-			}
-			current.WriteByte(ch)
-			if i+1 < len(cmd) && cmd[i+1] == '>' {
-				current.WriteByte(cmd[i+1])
-				i++
-			}
-		case '<':
-			if i+1 < len(cmd) && cmd[i+1] == '(' {
-				return ParsedShellCommand{}, fmt.Errorf("blocked shell syntax %q", "<(")
-			}
-			if i+1 < len(cmd) && cmd[i+1] == '<' {
-				heredoc, end, err := parseQuotedHeredoc(cmd, i)
-				if err != nil {
-					return ParsedShellCommand{}, err
-				}
-				current.WriteString(heredoc)
-				// The heredoc body is opaque input, so shell-looking text inside it
-				// is intentionally not interpreted as another command segment.
-				currentHeredoc = true
-				i = end
-				continue
-			}
-			current.WriteByte(ch)
-		case '|':
-			if i+1 < len(cmd) && cmd[i+1] == '|' {
-				if err := flush("||"); err != nil {
-					return ParsedShellCommand{}, err
-				}
-				i++
-				continue
-			}
-			if err := flush("|"); err != nil {
-				return ParsedShellCommand{}, err
-			}
-		case '&':
-			currentCommand := current.String()
-			if len(currentCommand) > 0 && currentCommand[len(currentCommand)-1] == '>' {
-				current.WriteByte(ch)
-				continue
-			}
-			if i+1 < len(cmd) && cmd[i+1] == '&' {
-				if err := flush("&&"); err != nil {
-					return ParsedShellCommand{}, err
-				}
-				i++
-				continue
-			}
-			return ParsedShellCommand{}, fmt.Errorf("blocked shell syntax %q", "&")
-		case ';':
-			if err := flush(";"); err != nil {
-				return ParsedShellCommand{}, err
-			}
-		default:
-			current.WriteByte(ch)
-		}
-	}
-
-	if escaped {
-		return ParsedShellCommand{}, fmt.Errorf("unterminated escape sequence")
-	}
-	if inSingle || inDouble {
-		return ParsedShellCommand{}, fmt.Errorf("unterminated quoted string")
-	}
-	if err := flush(""); err != nil {
-		return ParsedShellCommand{}, err
-	}
-	if len(parsed.Operators) >= len(parsed.Segments) {
-		return ParsedShellCommand{}, fmt.Errorf("malformed shell command near %q", parsed.Operators[len(parsed.Operators)-1])
-	}
-
-	return parsed, nil
+	return &RefusalError{Tool: ShellActionKind, Reason: secrets.Mask(err.Error()), Cause: err}
 }
 
-func normalizeApprovedShellCommand(command string) string {
-	parsed, err := ParseShellCommand(command)
-	if err == nil && len(parsed.Segments) == 1 && len(parsed.Operators) == 0 {
-		return parsed.Segments[0].Normalized
-	}
-	return normalizeShellWhitespace(command)
+func (t *ShellTool) Precheck(args json.RawMessage) error {
+	_, err := t.Preflight(args)
+	return err
 }
 
-// parseQuotedHeredoc accepts the deliberately narrow heredoc form used to
-// pass literal scripts or data to a command: <<'TAG' or <<"TAG", followed by a
-// newline and a line containing only TAG. Quoting the delimiter disables shell
-// expansion in the body. Other redirection forms remain unsupported.
-func parseQuotedHeredoc(command string, start int) (string, int, error) {
-	if start+2 >= len(command) || command[start:start+2] != "<<" || command[start+2] == '<' {
-		return "", 0, fmt.Errorf("blocked shell syntax %q", "<")
-	}
+func (t *ShellTool) Effects(args json.RawMessage) ([]sp.Effect, error) {
+	review, err := t.Preflight(args)
+	return review.Assessment.Effects, err
+}
 
-	i := start + 2
-	for i < len(command) && (command[i] == ' ' || command[i] == '\t') {
-		i++
-	}
-	if i >= len(command) || (command[i] != '\'' && command[i] != '"') {
-		return "", 0, fmt.Errorf("blocked shell syntax %q", "unquoted heredoc")
-	}
-	quote := command[i]
-	delimiterStart := i + 1
-	delimiterEnd := strings.IndexByte(command[delimiterStart:], quote)
-	if delimiterEnd < 0 {
-		return "", 0, fmt.Errorf("unterminated quoted heredoc delimiter")
-	}
-	delimiterEnd += delimiterStart
-	delimiter := command[delimiterStart:delimiterEnd]
-	if delimiter == "" || strings.ContainsAny(delimiter, " \t\r\n\\`$<>&|;\"'") {
-		return "", 0, fmt.Errorf("unsupported heredoc delimiter %q", delimiter)
-	}
+func (t *ShellTool) Review(_ context.Context, args json.RawMessage) (approval.EffectCard, error) {
+	review, err := t.Preflight(args)
+	return review.Card, err
+}
 
-	headerEnd := delimiterEnd + 1
-	for headerEnd < len(command) && (command[headerEnd] == ' ' || command[headerEnd] == '\t') {
-		headerEnd++
+func (t *ShellTool) card(command string, review ShellReview, x *shell.Execution, err error) approval.EffectCard {
+	confined, resolved := x.Confined(), x.ResolvedPaths()
+	a := review.Assessment
+	card := approval.EffectCard{
+		Action: t.Name(), Command: secrets.Mask(command), Effects: a.Effects,
+		Target: approval.Target{Host: secrets.Mask(t.targetHost(a.Host))}, Confined: confined,
 	}
-	if headerEnd >= len(command) || (command[headerEnd] != '\n' && command[headerEnd] != '\r') {
-		return "", 0, fmt.Errorf("quoted heredoc delimiter must end the command line")
+	via := ""
+	if review.Interpreter != "" {
+		via = " via " + review.Interpreter
 	}
-	if command[headerEnd] == '\r' && headerEnd+1 < len(command) && command[headerEnd+1] == '\n' {
-		headerEnd++
-	}
-
-	bodyStart := headerEnd + 1
-	lineStart := bodyStart
-	for lineStart <= len(command) {
-		lineEnd := lineStart
-		for lineEnd < len(command) && command[lineEnd] != '\n' && command[lineEnd] != '\r' {
-			lineEnd++
+	readOnly := a.ReadOnly()
+	for _, effect := range a.Effects {
+		kind, action := changeFromEffect(effect)
+		if action != "" {
+			readOnly = false
+			change := approval.Change{Kind: kind, Subject: t.subject(effect, kind, a.Host, card.Target.Host), Action: action}
+			if real, ok := resolved[effect.Target]; ok && kind == approval.ChangeFile && a.Host == "localhost" {
+				change.Via, change.Subject = change.Subject, shortPath(real, t.engine.Options.Dir)
+			}
+			card.Changes = append(card.Changes, change)
 		}
-		if command[lineStart:lineEnd] == delimiter {
-			return command[start:lineEnd], lineEnd - 1, nil
+	}
+	switch {
+	case err != nil:
+		card.Summary = "Shell execution refused"
+	case confined && review.NeedsApproval:
+		card.Summary = "Confined shell read (policy requires approval)"
+	case confined:
+		card.Summary = "Confined shell read"
+	case x.SandboxNote() != "":
+		card.Summary = "Shell execution " + x.SandboxNote()
+	case readOnly && a.Host != "localhost":
+		card.Summary = "UNCONFINED read on " + card.Target.Host + via
+	case readOnly:
+		card.Summary = "UNCONFINED read" + via
+	case a.Host != "localhost":
+		card.Summary = "UNCONFINED shell execution on " + card.Target.Host + via
+	default:
+		card.Summary = "UNCONFINED shell execution" + via
+	}
+	if readOnly {
+		card.Reversibility = approval.Reversible
+		if !confined && x.SandboxNote() == "" {
+			card.ReversibilityNote = "Read-only — runs unconfined"
 		}
-		if lineEnd == len(command) {
+	}
+	if a.Host == "localhost" {
+		card.Effects = slices.Clone(a.Effects)
+		for i, effect := range card.Effects {
+			if !filepath.IsAbs(effect.Target) {
+				continue
+			}
+			if real, ok := resolved[effect.Target]; ok {
+				card.Effects[i].Target = shortPath(real, t.engine.Options.Dir)
+			} else {
+				card.Effects[i].Target = shortPath(effect.Target, t.engine.Options.Dir)
+			}
+		}
+	}
+	card.SalientTarget = approval.SalientTarget(card)
+	card.Tier = approval.MinimumTier(card)
+	if review.NeedsApproval && card.Tier < approval.Tier1 {
+		card.Tier = approval.Tier1
+	}
+	return card
+}
+
+const maxSubjectBytes = 64
+
+func (t *ShellTool) subject(effect sp.Effect, kind approval.ChangeKind, host, maskedHost string) string {
+	target := effect.Target
+	if kind == approval.ChangeFile && host == "localhost" {
+		if target == "" {
+			target = t.engine.Options.Dir
+		}
+		return shortPath(target, t.engine.Options.Dir)
+	}
+	if target != "" {
+		if kind == approval.ChangeFile && len(target) > maxSubjectBytes {
+			return shortPath(target, "")
+		}
+		return target
+	}
+	return maskedHost
+}
+
+func shortPath(p, dir string) string {
+	if dir != "" {
+		if rel, err := filepath.Rel(dir, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			s := "./" + filepath.ToSlash(rel)
+			if rel == "." {
+				s = "."
+			}
+			if len(s) <= maxSubjectBytes && s != "." {
+				return s
+			}
+		}
+	}
+	if len(p) <= maxSubjectBytes {
+		return p
+	}
+	parts := strings.Split(filepath.ToSlash(p), "/")
+	tail := parts[len(parts)-1]
+	for i := len(parts) - 2; i > 0; i-- {
+		next := parts[i] + "/" + tail
+		if len(".../"+next) > maxSubjectBytes {
 			break
 		}
-		if command[lineEnd] == '\r' && lineEnd+1 < len(command) && command[lineEnd+1] == '\n' {
-			lineEnd++
-		}
-		lineStart = lineEnd + 1
+		tail = next
 	}
-
-	return "", 0, fmt.Errorf("unterminated quoted heredoc %q", delimiter)
+	if len(parts) > 2 && parts[0] == "" && tail != parts[1] && !strings.HasPrefix(tail, parts[1]+"/") &&
+		approval.RiskRank("/"+parts[1], false) == approval.RankSystemPath {
+		if rooted := "/" + parts[1] + "/.../" + tail; len(rooted) <= maxSubjectBytes {
+			return rooted
+		}
+		for t := tail; strings.Contains(t, "/"); {
+			t = t[strings.IndexByte(t, '/')+1:]
+			if rooted := "/" + parts[1] + "/.../" + t; len(rooted) <= maxSubjectBytes {
+				return rooted
+			}
+		}
+	}
+	if len(".../"+tail) <= maxSubjectBytes {
+		return ".../" + tail
+	}
+	return tail
 }
 
-func normalizeShellWhitespace(segment string) string {
-	trimmed := trimShellBoundaryWhitespace(segment)
-	if trimmed == "" {
-		return ""
-	}
-
-	var normalized strings.Builder
-	inSingle := false
-	inDouble := false
-	escaped := false
-	pendingSpace := false
-
-	for i := 0; i < len(trimmed); i++ {
-		ch := trimmed[i]
-
-		switch {
-		case escaped:
-			if pendingSpace && normalized.Len() > 0 {
-				normalized.WriteByte(' ')
-				pendingSpace = false
-			}
-			normalized.WriteByte(ch)
-			escaped = false
-			continue
-		case inSingle:
-			normalized.WriteByte(ch)
-			if ch == '\'' {
-				inSingle = false
-			}
-			continue
-		case inDouble:
-			normalized.WriteByte(ch)
-			if ch == '\\' {
-				escaped = true
-				continue
-			}
-			if ch == '"' {
-				inDouble = false
-			}
-			continue
+func changeFromEffect(effect sp.Effect) (approval.ChangeKind, string) {
+	switch effect.Setting {
+	case sp.SettingFileCreate:
+		return approval.ChangeFile, "create"
+	case sp.SettingFileOverwrite:
+		return approval.ChangeFile, "overwrite"
+	case sp.SettingFileAppend:
+		return approval.ChangeFile, "append"
+	case sp.SettingFileDelete:
+		if effect.Detail == shell.ContainerStorageDeletion {
+			return approval.ChangeContainer, "delete"
 		}
-
-		switch ch {
-		case ' ', '\t':
-			pendingSpace = normalized.Len() > 0
-		case '\\':
-			if pendingSpace && normalized.Len() > 0 {
-				normalized.WriteByte(' ')
-				pendingSpace = false
-			}
-			normalized.WriteByte(ch)
-			escaped = true
-		case '\'':
-			if pendingSpace && normalized.Len() > 0 {
-				normalized.WriteByte(' ')
-				pendingSpace = false
-			}
-			normalized.WriteByte(ch)
-			inSingle = true
-		case '"':
-			if pendingSpace && normalized.Len() > 0 {
-				normalized.WriteByte(' ')
-				pendingSpace = false
-			}
-			normalized.WriteByte(ch)
-			inDouble = true
-		default:
-			if pendingSpace && normalized.Len() > 0 {
-				normalized.WriteByte(' ')
-				pendingSpace = false
-			}
-			normalized.WriteByte(ch)
-		}
+		return approval.ChangeFile, "delete"
+	case sp.SettingRemoteMutation, sp.SettingCloudChanges:
+		return approval.ChangeRemote, "change"
+	case sp.SettingPackageChanges:
+		return approval.ChangePackage, "change"
+	case sp.SettingServiceChanges:
+		return approval.ChangeService, "change"
+	case sp.SettingContainerChanges:
+		return approval.ChangeContainer, "change"
+	case sp.SettingScheduledChanges:
+		return approval.ChangeSchedule, "change"
+	case sp.SettingRawDeviceAccess:
+		return approval.ChangeOther, "access device"
+	case sp.SettingDatabaseDestructive:
+		return approval.ChangeOther, "delete"
+	default:
+		return "", ""
 	}
-
-	return trimShellBoundaryWhitespace(normalized.String())
 }
 
-// trimShellBoundaryWhitespace removes unquoted command separators and padding
-// without erasing an escaped trailing byte. Preserving escaped spaces keeps the
-// normalized approval identity semantically exact; preserving an escaped
-// newline lets ParseShellCommand reject it as a blocked line continuation.
-func trimShellBoundaryWhitespace(command string) string {
-	command = strings.TrimLeft(command, " \t\r\n")
-	// Trailing whitespace can be part of a heredoc body or an invalid
-	// delimiter. Trimming it could turn rejected input into a different valid
-	// program before policy assessment and execution.
-	if strings.Contains(command, "<<") {
-		return command
+func (t *ShellTool) Run(ctx context.Context, args json.RawMessage) (Result, error) {
+	x, _, err := t.preflight(args)
+	if x == nil {
+		return Result{}, err
 	}
-	for len(command) > 0 {
-		last := len(command) - 1
-		if !strings.ContainsRune(" \t\r\n", rune(command[last])) {
-			break
-		}
-		backslashes := 0
-		for i := last - 1; i >= 0 && command[i] == '\\'; i-- {
-			backslashes++
-		}
-		if backslashes%2 == 1 {
-			break
-		}
-		command = command[:last]
-	}
-	return command
-}
-
-func (s *ShellTool) Execute(ctx context.Context, args json.RawMessage) (resultStr string, execErr error) {
-	logger := log.FromContext(ctx)
-
-	var parsedArgs ShellArgs
-	if err := json.Unmarshal(args, &parsedArgs); err != nil {
-		return "", fmt.Errorf("failed to parse arguments: %w", err)
-	}
-
-	cmdStr := trimShellBoundaryWhitespace(parsedArgs.Command)
-
-	start := time.Now()
-	approvalMode := "allowlist"
-	historyNote := ""
-	exitCode := 0
-	exitCodeKnown := false
-
-	if cmdStr != "" {
-		maskedCommand := secrets.Mask(cmdStr)
-		EmitEvent(ctx, Event{
-			Type:    EventShellCommandStarted,
-			Command: maskedCommand,
-			Success: true,
-		})
-		defer func() {
-			EmitEvent(ctx, Event{
-				Type:          EventShellCommandFinished,
-				Command:       maskedCommand,
-				ApprovalMode:  approvalMode,
-				Success:       execErr == nil,
-				ExitCode:      exitCode,
-				ExitCodeKnown: exitCodeKnown,
-				Duration:      time.Since(start),
-				ErrorMessage:  errorString(execErr),
-			})
-		}()
-	}
-
-	parsedCommand, err := ParseShellCommand(cmdStr)
 	if err != nil {
-		return "", fmt.Errorf("security violation: %w", err)
+		return Result{}, refusal(err)
 	}
-
-	if s.securityPolicy != nil {
-		assessment, policyErr := AssessShellCommand(cmdStr, *s.securityPolicy)
-		if policyErr != nil {
-			return "", fmt.Errorf("security violation: %w", policyErr)
-		}
-		approvalMode = "profile:" + string(s.securityPolicy.Profile)
-		if assessment.Decision == securitypolicy.DecisionDeny {
-			return "", PrerequisiteError{Reason: fmt.Sprintf("security violation: %s", assessment.Reason)}
-		}
-		if (assessment.Decision == securitypolicy.DecisionAsk || assessment.Decision == securitypolicy.DecisionLLMReview) && s.approvalStore != nil && s.approvalStore.Available() {
-			grant, _, grantErr := shellSecurityGrantBinding(cmdStr, *s.securityPolicy)
-			if grantErr != nil {
-				return "", fmt.Errorf("security grant binding: %w", grantErr)
-			}
-			consumed, consumeErr := s.approvalStore.ConsumeSecurityActionGrant(ctx, grant, time.Now().UTC())
-			if consumeErr != nil {
-				return "", fmt.Errorf("security grant lookup: %w", consumeErr)
-			}
-			if consumed {
-				assessment.Decision = securitypolicy.DecisionAllow
-				approvalMode = "scoped_one_time_grant"
-			}
-		}
-		if assessment.Decision == securitypolicy.DecisionAsk {
-			grant, _, grantErr := shellSecurityGrantBinding(cmdStr, *s.securityPolicy)
-			if grantErr != nil {
-				return "", fmt.Errorf("session grant binding: %w", grantErr)
-			}
-			if s.sessionGrants[grant.Digest] {
-				assessment.Decision = securitypolicy.DecisionAllow
-				approvalMode = "session_scoped_grant"
-			}
-		}
-		if assessment.Decision == securitypolicy.DecisionAsk || assessment.Decision == securitypolicy.DecisionLLMReview {
-			approver := s.humanApprover
-			requestGrant, _, grantErr := shellSecurityGrantBinding(cmdStr, *s.securityPolicy)
-			if grantErr != nil {
-				return "", fmt.Errorf("security grant binding: %w", grantErr)
-			}
-			request := ShellApprovalRequest{
-				Command:         cmdStr,
-				ValidationError: assessment.Reason,
-				Effects:         assessment.Effects,
-				ActionKind:      "shell_execute",
-				ActionPayload:   cmdStr,
-				GrantDigest:     requestGrant.Digest,
-				Grant:           requestGrant,
-			}
-			if assessment.Decision == securitypolicy.DecisionLLMReview {
-				if s.llmApprover != nil {
-					advisory := request
-					advisory.Command = secrets.Mask(advisory.Command)
-					if _, advisoryErr := s.llmApprover.Approve(ctx, advisory); advisoryErr != nil {
-						return "", advisoryErr
-					}
-					request.ValidationError = "advisory model found no immediate hazard; human approval is still required; " + request.ValidationError
-				}
-			}
-			logger.Warn("shell effects require approval", "command", secrets.Mask(cmdStr), "decision", assessment.Decision, "reason", assessment.Reason)
-			payload, _ := json.Marshal(map[string]any{
-				"tool_name": "shell_execute",
-				"command":   secrets.Mask(cmdStr),
-				"decision":  assessment.Decision,
-				"reason":    assessment.Reason,
-				"effects":   assessment.Effects,
-				"policy":    s.securityPolicy.Hash,
-			})
-			_ = telemetry.Record(ctx, telemetry.Event{Type: telemetry.EventApprovalRequested, Payload: payload})
-			if approver == nil {
-				return "", ApprovalRequiredError{Request: request}
-			}
-			decision, approvalErr := approver.Approve(ctx, request)
-			if approvalErr != nil {
-				return "", approvalErr
-			}
-			if !decision.Approved {
-				return "", PrerequisiteError{Reason: "security violation: approval gate did not approve command"}
-			}
-			approvalMode = decision.Mode
-			historyNote = strings.TrimSpace(decision.HistoryNote)
-			if decision.Remember && s.securityPolicy.Bool(securitypolicy.SettingRememberApprovals) && assessment.Decision == securitypolicy.DecisionAsk {
-				grant, _, grantErr := shellSecurityGrantBinding(cmdStr, *s.securityPolicy)
-				if grantErr != nil {
-					return "", fmt.Errorf("session grant binding: %w", grantErr)
-				}
-				s.sessionGrants[grant.Digest] = true
-			}
-		}
-	} else if s.unrestricted {
-		approvalMode = SafetyModeUnrestricted
-	} else {
-		_, err = validateAllowedShellCommand(cmdStr, s.allowedCommands, s.approvedCommands)
+	if grantRequired(ctx) {
+		x.RequireApproval()
 	}
-	if s.securityPolicy == nil && !s.unrestricted && (err != nil || s.approvalRequired) {
-		validationMessage := "safety mode requires user approval before every command"
-		if err != nil {
-			validationMessage = err.Error()
-		}
-		logger.Warn("command not in auto-approved command list, asking approval gate", "command", cmdStr)
-		payload, _ := json.Marshal(map[string]any{
-			"tool_name": "shell_execute",
-			"command":   cmdStr,
-			"reason":    validationMessage,
-		})
-		_ = telemetry.Record(ctx, telemetry.Event{
-			Type:    telemetry.EventApprovalRequested,
-			Payload: payload,
-		})
-		if s.approver == nil {
-			if err != nil {
-				return "", fmt.Errorf("security violation: %w (and no approval path is configured)", err)
-			}
-			return "", fmt.Errorf("security violation: %s (and no approval path is configured)", validationMessage)
-		}
-
-		decision, approvalErr := s.approver.Approve(ctx, ShellApprovalRequest{
-			Command:         cmdStr,
-			ValidationError: validationMessage,
-		})
-		if approvalErr != nil {
-			return "", approvalErr
-		}
-		if !decision.Approved {
-			return "", PrerequisiteError{Reason: "security violation: approval gate did not approve command"}
-		}
-		approvalMode = decision.Mode
-		historyNote = strings.TrimSpace(decision.HistoryNote)
-		logger.Info("command approved by secondary gate", "command", cmdStr, "mode", decision.Mode, "remember", decision.Remember)
-		if decision.Remember && !s.approvalRequired {
-			s.rememberApprovedSegments(ctx, parsedCommand, decision)
-		}
+	assessment := x.Assessment()
+	host := assessment.Host
+	var silent [32]byte
+	if reviewed := allowedChange(ctx); !grantRequired(ctx) && reviewed != silent && reviewed == x.Digest() &&
+		!assessment.Blocked && assessment.Verdict.Decision == sp.DecisionAllow && t.authority.Policy().RunsAllowedChanges() {
+		silent = reviewed
 	}
-	EmitEvent(ctx, Event{
-		Type:         EventShellApproval,
-		Command:      secrets.Mask(cmdStr),
-		ApprovalMode: approvalMode,
-		Success:      true,
+	out, err := x.Run(ctx, func(ctx context.Context, digest [32]byte) (bool, error) {
+		if silent != ([32]byte{}) && digest == silent {
+			return true, nil
+		}
+		return t.authority.ConsumeGrant(ctx, t.scope(args, host, digest))
 	})
-	payload, _ := json.Marshal(map[string]any{
-		"tool_name":     "shell_execute",
-		"command":       secrets.Mask(cmdStr),
-		"approval_mode": approvalMode,
-	})
-	_ = telemetry.Record(ctx, telemetry.Event{
-		Type:    telemetry.EventApprovalResolved,
-		Payload: payload,
-	})
-
-	logger.Info("executing shell command", "command", secrets.Mask(cmdStr))
-
-	// Wrap context with timeout
-	cmdCtx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(cmdCtx, "sh", "-c", cmdStr)
-	maxOutput := s.maxOutput
-	if maxOutput <= 0 {
-		maxOutput = 4096
+	text, truncated := out.Text, out.Truncated
+	if t.outputCap > 0 && len(text) > t.outputCap {
+		text, truncated = clipHead(text, t.outputCap), true
 	}
-	stream := newStreamCaptureWriter(ctx, maxOutput)
-	cmd.Stdout = stream
-	cmd.Stderr = stream
-
-	err = cmd.Run()
-	if cmd.ProcessState != nil {
-		if code := cmd.ProcessState.ExitCode(); code >= 0 {
-			exitCode = code
-			exitCodeKnown = true
-		}
-	}
-	result := stream.Result()
-	if historyNote != "" {
-		if result == "" {
-			result = historyNote
-		} else {
-			result = historyNote + "\n\n" + result
-		}
-	}
-
-	if err != nil {
-		if cmdCtx.Err() == context.DeadlineExceeded {
-			return result, fmt.Errorf("command timed out after %v: %s", s.timeout, result)
-		}
-		return result, fmt.Errorf("command exited with error: %w. Output: %s", err, result)
-	}
-
-	return result, nil
-}
-
-func (s *ShellTool) rememberApprovedSegments(_ context.Context, parsed ParsedShellCommand, _ ShellApprovalDecision) {
-	for _, segment := range parsed.Segments {
-		if segment.Normalized == "" {
-			continue
-		}
-		s.approvedCommands[segment.Normalized] = true
-		if s.securityPolicy != nil {
-			// New policy approvals are deliberately process-local. Legacy durable
-			// command strings lack target, policy, and expiry binding.
-			continue
-		}
-
-		// Legacy durable command strings are audit history only. They lack the
-		// exact policy, effect, host, principal, working-directory, expiry, and
-		// single-use bindings required by the current authorization model.
-	}
-}
-
-func allSegmentsApproved(parsed ParsedShellCommand, approved map[string]bool) bool {
-	if len(parsed.Segments) == 0 {
-		return false
-	}
-	for _, segment := range parsed.Segments {
-		if !approved[segment.Normalized] {
-			return false
-		}
-	}
-	return true
-}
-
-func errorString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
+	return Result{Output: text, Truncated: truncated, Taint: out.Taint, Failed: out.Failed, FailDetail: out.FailDetail}, err
 }

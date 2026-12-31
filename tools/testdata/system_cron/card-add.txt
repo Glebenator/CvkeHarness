@@ -1,0 +1,35 @@
+========================================================================
+!! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!
+========================================================================
+Target:        ops-box · unknown env (unverified)
+Reversibility: Cannot be undone automatically
+Undo:          Remove entry id 3bbd6642581e to stop future runs. Removing it does not undo runs that
+               already happened.
+Why Tier 2:    scheduled change
+Targets:       disk-report (re-type), /tmp/disk-report.txt
+Action:        system_cron_manage — Add to your crontab, run every 15 minutes. cron runs it as you
+               UNATTENDED and UNCONFINED, with no further approval, until it is removed. Tier 2: the
+               crontab sets PATH (non-default), changing what it runs. Classifier: Overwrite files:
+               ask (r… (175 more characters)
+Plan SHA-256:  6add3f4ebc2c3792b5e1617efb70cd9fc7b098afe2345145da3fd7ab781b2942
+
+Changes:
+  1. [schedule] add disk-report
+     after: */15 * * * * df -h > /tmp/disk-report.txt
+
+Command:
+  */15 * * * * df -h > /tmp/disk-report.txt
+  # crontab environment in effect for this entry (set above it):
+  #   MAILTO=ops@example.com
+  #   PATH=/usr/local/bin:/usr/bin:/bin   <- non-default: changes what the command runs
+
+Effects:
+  1. autonomy.scheduled_changes: add entry in your crontab (runs unattended after this session)
+     (disk-report)
+  2. commands.read: df read
+  3. filesystem.overwrite: output redirection may overwrite (/tmp/disk-report.txt)
+  4. filesystem.create: output redirection may create a file (see effect 3)
+  5. commands.unknown: runs unconfined (not a sandboxed read)
+
+Scope:         Single-use approval.
+========================================================================

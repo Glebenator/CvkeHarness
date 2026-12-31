@@ -1,74 +1,58 @@
-# LLM advisor
+# LLM Advisor (`llm_advisor` Profile)
 
-The `llm_advisor` security profile adds an explanation to each action that needs
-human approval. Its policy defaults match Reasonable. You can customize its
-individual controls in Settings as with other profiles.
+The `llm_advisor` security profile attaches a brief, second-opinion review note from your configured `models.fast` model to interactive Effect Cards.
+Its policy decisions and limits are **identical** to `reasonable` — the advisor can never approve, deny, or downgrade a prompt.
+All advisor output is treated as untrusted text, masked for secrets, bounded to 600 bytes, and skipped completely in unattended or budgeted scheduled runs.
 
-1. Open `cvkeharness settings` and select **Security → Security profile →
-   llm_advisor**. Confirm the profile choice; applying a preset clears prior
-   per-control overrides.
-2. In **Models → Safety advisor**, choose a saved connection and model, or inherit
-   Primary. The advisor can use a different provider from the agent and judge.
-3. Save. Start a new console session with `/new`, or start a new CLI run.
+## How to enable it
 
-First-run setup also offers LLM advisor and opens its model picker immediately
-after the safety choice.
-
-The corresponding configuration fields are:
+Set `security.profile: llm_advisor` in `~/.cvkeharness/config.yaml` and configure a fast, inexpensive model under `models.fast` (if `models.fast` is omitted, CvkeHarness falls back to `models.primary`):
 
 ```yaml
-security:
-  profile: llm_advisor
+version: 2
+
+connections:
+  main:
+    provider: anthropic
+    api_key: env://ANTHROPIC_API_KEY
+
 models:
-  safety_advisor:
-    inherit: primary
-# Or choose an existing named connection:
-#   safety_advisor:
-#     connection: review-api
-#     model: your-provider-native-model-id
+  primary:
+    connection: main
+    model: claude-sonnet-4-5
+  fast:
+    connection: main
+    model: claude-haiku-4-5
+
+security:
+  version: 2
+  profile: llm_advisor
 ```
 
-For older configurations without a `security` section, `safety_mode:
-llm_advisor` migrates to this profile. The `security` section is authoritative
-when both are present.
+## How it works
 
-## Reviewing an action
+When an interactive action requires Tier 1 or Tier 2 approval under `llm_advisor`:
 
-Before approval, the advisor receives the full command or tool action, detected
-effects, policy reason, and local working directory. It is prompted to explain
-the sequence, affected files and destinations, network transfers, privileges,
-destructive changes, and unknowns. The prompt targets at most 60 words for simple
-commands and 120 for complex actions: one sentence about the outcome and an
-**approve** or **reject** recommendation with a short reason. Steps appear only
-for complex actions; risks and uncertainty appear only when material to the
-decision. Generic caveats and repeated facts are discouraged. These are prompt
-instructions, not hard truncation limits. The explanation describes expected behavior; the advisor does not run
-commands or inspect the environment.
+1. CvkeHarness sends the structured Effect Card metadata (never raw secrets) to `models.fast` with a strict **20-second** timeout and asks for up to **3 short sentences** summarizing risk and things to double-check.
+2. The response is sanitized, masked, and capped at **600 bytes**.
+3. The note appears on the Effect Card clearly labeled as untrusted:
 
-The console places the exact command first in a bold, highlighted block, with
-advisor explanations in regular-weight text underneath. The full review remains
-scrollable. Arrow/Page keys, Home, and End navigate the review; `d` shows policy
-details. `a` grants one exact approval and continues the turn. Escape closes the
-dialog without approving, and Ctrl+X interrupts the pending turn. Terminal
-prompts show the same advice with Reject selected by default. Deferred jobs keep
-the advice in their blocked-work reason for later inspection.
+```text
+Advisor note (untrusted):
+  Deletes the database file directly without a backup. Confirm you have a recent
+  ↳ snapshot before proceeding.
+```
 
-## Authorization and failures
+## Safety guarantees
 
-The advisor cannot grant approval, change policy, execute tools, or widen a
-grant. Either recommendation still requires a human decision. Already allowed
-actions need no advice; denied actions remain denied. In this mode even controls
-set to `llm_review` use the explanatory advisor followed by human approval.
-An existing exact approval grant is consumed normally without a second review.
+- **Policy parity:** `llm_advisor` has the exact same 26 policy values as `reasonable` (verified by the `advisor parity` invariant in `cvkeharness safety scorecard`).
+- **No authority:** The advisor cannot auto-approve an action, skip a Tier 2 re-type prompt, override a policy `deny`, or clear session taint.
+- **No silent blocking:** If `models.fast` is unreachable, slow (> 20 s), or returns an error, the Effect Card renders normally without an advisor note.
+- **Skipped unattended:** When a turn runs with a token budget (`TokenBudget > 0`, as in scheduled probe diagnosis) or without an interactive operator, advisor calls are not made.
+- **Prompt dump visibility:** Passing `--prompt-dump <file>` to `cvkeharness run` or `cvkeharness tui` logs masked advisor requests and responses alongside primary model calls.
 
-The review has a 45-second timeout. Provider errors, missing responses, tool-call
-responses, and malformed or incomplete advice display **Advice unavailable** and
-fall back to the same human gate. Canceling the run stops the review. An advisor
-failure never runs the command or silently substitutes an approve recommendation.
+## Troubleshooting
 
-Recognized credential patterns are masked before the review request. This is
-pattern-based redaction, not a guarantee that arbitrary private data is removed:
-the selected provider receives the remaining command and policy context. The
-advisor sees that content as untrusted data and has no execution tools. Its
-explanation can still be wrong, especially when behavior depends on remote
-scripts, environment variables, filesystem state, or unavailable context.
+- **No `Advisor note (untrusted)` appears on cards:** Confirm `security.profile` is set to `llm_advisor` (check with `cvkeharness policy show`), verify `models.fast` works with `cvkeharness doctor`, and note that Tier 0 auto-allowed reads and scheduled/unattended runs do not call the advisor.
+- **Effect Card takes several seconds to appear:** The advisor waits up to 20 seconds for `models.fast`. Point `models.fast` at a low-latency model, or switch `security.profile` back to `reasonable` to remove the extra round-trip.
+- **Switching from `reasonable` to `llm_advisor` changes `policy_hash`:** Acknowledge the new hash with `cvkeharness policy ack` and repin any scheduled jobs with `cvkeharness jobs repin <id>`.

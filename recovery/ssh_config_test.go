@@ -1,7 +1,10 @@
+// Tests that managed SSH config validation allows only valid unprivileged port changes.
+
 package recovery
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -13,6 +16,9 @@ func sshConfigFixture() (SSHService, string) {
 }
 
 func TestManagedSSHOnlyChangesThePort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	s, before := sshConfigFixture()
 	after := strings.Replace(before, "Port 22", "Port 2223", 1)
 	oldPort, newPort, err := validateManagedSSHChange(s, []byte(before), []byte(after))

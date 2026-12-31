@@ -1,3 +1,5 @@
+// Runs model turns, tracks tool replies, and records model traffic when prompt dumps are enabled.
+
 package agent
 
 import (
@@ -5,1118 +7,461 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/glebenator/cvkeharness/core"
-	"github.com/glebenator/cvkeharness/internal/log"
-	"github.com/glebenator/cvkeharness/internal/promptdump"
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/internal/protected"
 	"github.com/glebenator/cvkeharness/internal/secrets"
-	"github.com/glebenator/cvkeharness/internal/telemetry"
-	"github.com/glebenator/cvkeharness/memory"
 	"github.com/glebenator/cvkeharness/provider"
-	"github.com/glebenator/cvkeharness/state"
 	"github.com/glebenator/cvkeharness/tools"
 )
 
-// ProviderResolver resolves a concrete provider client by name.
-type ProviderResolver interface {
-	Resolve(provider string) (provider.Provider, error)
-}
+const (
+	DefaultMaxSteps          = 24
+	DefaultMaxToolCalls      = 48
+	DefaultMaxOutputBytes    = 32 << 10
+	DefaultMaxContextBytes   = 512 << 10
+	DefaultToolTimeout       = 5 * time.Minute
+	DefaultModelTimeout      = 5 * time.Minute
+	DefaultGrantTTL          = 10 * time.Second
+	DefaultBudgetedMaxTokens = 8192
+	approvalWindow           = authority.MaxGrantTTL
+)
 
-// ModelProviderResolver can resolve a named connection without confusing its
-// identity with the provider protocol used by that connection.
-type ModelProviderResolver interface {
-	ResolveModel(core.ModelRef) (provider.Provider, error)
-}
+var ErrStepLimit = errors.New("reached the model-step limit")
 
-// Router picks a model for a routed phase.
-type Router interface {
-	Select(ctx context.Context, phase core.Phase, task string, taskClass core.TaskClass, toolNames []string) (core.RoutingSelection, error)
-}
+var ErrToolCallLimit = errors.New("reached the tool-call limit")
 
-// MemoryRetriever loads the current memory context for a phase.
-type MemoryRetriever interface {
-	Retrieve(ctx context.Context, input core.RetrievalContext) (memory.RetrievalResult, error)
-}
+var ErrContextBudget = errors.New("agent: conversation exceeds the context budget")
 
-// MemoryCurator persists newly learned lessons.
-type MemoryCurator interface {
-	PersistLessons(ctx context.Context, lessons []memory.Lesson) error
-}
+var ErrIncompleteAnswer = errors.New("incomplete answer")
 
-type memoryTargetResolver interface {
-	ResolveTarget(ctx context.Context, input memory.TargetResolutionInput) (memory.TargetResolution, error)
-}
+var ErrApprovalDeferred = errors.New("scheduled action is waiting for approval")
 
-type structuredMemoryCurator interface {
-	CurateRunOutcome(ctx context.Context, outcome memory.RunOutcome) error
-}
+var ErrProbeActionDenied = errors.New("unattended probe action denied by the taint lock")
 
-// RunRecorder stores a structured run record.
-type RunRecorder interface {
-	RecordRun(ctx context.Context, record state.RunRecord) error
-}
+var ErrTokenBudget = errors.New("scheduled turn reached its model token budget")
 
-// BlockedWorkStore persists resumable user-action waits.
-type BlockedWorkStore interface {
-	SaveBlockedWork(ctx context.Context, work state.BlockedWork) (string, error)
-	ResolveBlockedWork(ctx context.Context, id string, nextState state.TaskState) error
-}
-
-// Options configures a new agent.
 type Options struct {
-	Provider           provider.Provider
-	ProviderName       string
-	ProviderResolver   ProviderResolver
-	ToolRegistry       *tools.Registry
-	EventObserver      tools.EventObserver
-	DefaultModel       string
-	MaxIterations      int
-	MaxTokens          int
-	MaxRepairAttempts  int
-	RoutingConfig      core.RoutingConfig
-	Router             Router
-	MemoryRetriever    MemoryRetriever
-	MemoryCapture      string
-	MemoryCurator      MemoryCurator
-	RunRecorder        RunRecorder
-	BlockedWorkStore   BlockedWorkStore
-	PromptDumper       *promptdump.Dumper
-	TelemetryWriter    *telemetry.Writer
-	SafetyMode         string
-	SafetyModel        string
-	ClassifierProvider provider.Provider
-	ClassifierModel    string
-	// A zero verifier model inherits the actual execution selection at runtime.
-	VerifierModel core.ModelRef
-	// AwaitManualApprovals keeps interactive chat turns alive while the UI
-	// records a persisted, exact-action approval. Non-interactive runs continue
-	// returning a resumable blocked-work result instead of waiting indefinitely.
-	AwaitManualApprovals bool
-	// DisableCompletionVerification is intended for focused tests and special
-	// harnesses that already evaluate completion externally.
-	DisableCompletionVerification bool
+	Model          provider.Model
+	Advisor        provider.Model
+	Reviewer       provider.Model
+	Registry       *tools.Registry
+	Authority      authority.Authority
+	Broker         approval.Broker
+	ResumeApproval func(context.Context, approval.Request) (string, error)
+	Observer       Observer
+	TaintLock      TaintLock
+	NoTaintLock    bool
+
+	Host           string
+	Environment    string
+	TargetVerified bool
+	WorkDir        string
+	Principal      string
+	SystemPrompt   string
+	Reference      func(context.Context) (string, error)
+	Unattended     bool
+	NoOperator     bool
+
+	MaxSteps, MaxToolCalls                    int
+	MaxOutputBytes                            int
+	MaxContextBytes                           int
+	MaxTokens                                 int
+	TokenBudget                               int
+	ToolTimeout, ModelTimeout, AdvisorTimeout time.Duration
+	ReviewerTimeout                           time.Duration
+	GrantTTL                                  time.Duration
+
+	PromptDumpPath string
+	Protected      *protected.Set
+
+	Now func() time.Time
 }
 
-func (a *Agent) maxRepairAttempts() int {
-	if a != nil && a.opts.MaxRepairAttempts > 0 {
-		return a.opts.MaxRepairAttempts
-	}
-	return 2
+type TurnResult struct {
+	Text             string
+	Steps, ToolCalls int
+	Usage            provider.Usage
+	UsageUnreported  bool
+	FinishReason     string
 }
 
-func (a *Agent) repairAttemptLimit() int {
-	if a == nil || a.opts.MaxIterations <= 1 {
-		return 0
-	}
-	return minInt(a.maxRepairAttempts(), a.opts.MaxIterations-1)
-}
-
-// Agent orchestrates routed model execution and tool use.
 type Agent struct {
-	opts Options
+	opts       Options
+	mu         sync.Mutex
+	messages   []provider.Message
+	specs      []provider.ToolSpec
+	taint      taintRecord
+	transcript transcript
+	autoState  autoState
+	lastReview *Review
+	meter      turnMeter
+	replay     replayCursor
+	dump       *os.File
+	dumpMu     sync.Mutex
 }
 
-// BlockedApproval is the redacted operator-facing context for work that is
-// waiting on an exact, one-use approval.
-type BlockedApproval struct {
-	Action           string
-	Reason           string
-	ActionKind       string
-	Effects          []tools.ShellEffect
-	Host             string
-	Principal        string
-	WorkingDirectory string
-}
-
-// RunResult contains the user-facing output plus structured execution details.
-type RunResult struct {
-	Output          string
-	Run             state.RunRecord
-	Routing         []core.RoutingSelection
-	Verification    CompletionVerification
-	Target          memory.TargetResolution
-	BlockedWorkID   string
-	BlockedApproval *BlockedApproval
-}
-
-// New creates a new Agent.
-func New(opts Options) *Agent {
-	return &Agent{opts: opts}
-}
-
-// Run executes the harness loop for a given prompt.
-func (a *Agent) Run(ctx context.Context, prompt string) (result RunResult, err error) {
-	logger := log.FromContext(ctx)
-	ctx = a.withRunTelemetry(ctx)
-	ctx = tools.WithEventObserver(ctx, a.opts.EventObserver)
-	classification := a.classifyTask(ctx, prompt, classificationContext{})
-	taskClass := classification.Class
-	toolDefs := a.toolDefinitionsForTask(taskClass, prompt)
-	toolNames := toolNamesFromDefs(toolDefs)
-
-	startedAt := time.Now().UTC()
-	runRecord := state.RunRecord{
-		StartedAt:      startedAt,
-		Provider:       a.opts.ProviderName,
-		Task:           prompt,
-		TaskClass:      taskClass,
-		TaskState:      state.TaskStateRunning,
-		RoutingEnabled: a.opts.RoutingConfig.Enabled,
-	}
-
-	defer func() {
-		runRecord.FinishedAt = time.Now().UTC()
-		runRecord.TaskState = taskStateForError(err)
-		runRecord.Success = runRecord.TaskState == state.TaskStateCompleted
-		if err != nil {
-			runRecord.ErrorMessage = err.Error()
-		}
-		result.Run = runRecord
-		if a.opts.RunRecorder != nil {
-			if recErr := a.opts.RunRecorder.RecordRun(ctx, runRecord); recErr != nil {
-				logger.Warn("failed to record run", "error", recErr)
-			}
-		}
-		_ = telemetry.Record(telemetry.WithFields(ctx, telemetry.Fields{TaskState: string(runRecord.TaskState)}), telemetry.Event{
-			Type:      telemetry.EventTaskCompleted,
-			TaskState: string(runRecord.TaskState),
-		})
-	}()
-
-	logger.Info("CvkeHarness starting task", "task", prompt, "task_class", taskClass)
-
-	var routingSelections []core.RoutingSelection
-	var planningNotes string
-	if a.opts.RoutingConfig.Enabled && a.opts.Router != nil {
-		planningSelection, planRecord, planText, planErr := a.runPlanningPhase(ctx, prompt, taskClass, toolNames)
-		routingSelections = append(routingSelections, planningSelection)
-		if planRecord.Provider != "" {
-			runRecord.Phases = append(runRecord.Phases, planRecord)
-		}
-		if planErr != nil {
-			logger.Warn("planning phase failed, continuing with execution", "error", planErr)
-		}
-		planningNotes = planText
-	}
-
-	execSelection := core.RoutingSelection{
-		Phase:       core.PhaseExecution,
-		Requested:   core.NewModelRef(a.opts.ProviderName, a.opts.DefaultModel),
-		UsedDefault: true,
-		Reason:      "routing disabled; using the configured default model",
-	}
-	if a.opts.Router != nil {
-		execSelection, err = a.opts.Router.Select(ctx, core.PhaseExecution, prompt, taskClass, toolNames)
-		if err != nil {
-			return result, err
-		}
-	}
-	routingSelections = append(routingSelections, execSelection)
-
-	output, phaseRecord, verificationRecord, verification, toolOutcomes, observedCalls, targetResolution, execErr := a.runExecutionPhase(ctx, prompt, taskClass, toolDefs, toolNames, planningNotes, execSelection)
-	runRecord.Phases = append(runRecord.Phases, phaseRecord)
-	if verificationRecord.Provider != "" {
-		runRecord.Phases = append(runRecord.Phases, verificationRecord)
-		verificationRef := execSelection.Requested
-		if !a.opts.VerifierModel.IsZero() {
-			verificationRef = a.opts.VerifierModel
-		}
-		routingSelections = append(routingSelections, core.RoutingSelection{
-			Phase:     core.PhaseVerification,
-			Requested: verificationRef,
-			Reason:    verificationRecord.Explanation,
-		})
-	}
-	runRecord.Tools = append(runRecord.Tools, toolOutcomes...)
-	runRecord.FinalOutput = output
-	runRecord.VerificationStatus = verification.Status
-	runRecord.VerificationReason = verification.Reason
-	runRecord.VerificationMissingActions = verification.missingActionsText()
-	runRecord.VerificationRepairTriggered = verification.RepairTriggered
-	result.Output = output
-	result.Routing = routingSelections
-	result.Verification = verification
-	runRecord.TargetID = targetResolution.TargetID
-	runRecord.TargetEnvironment = targetResolution.Environment
-	runRecord.TargetAmbiguous = targetResolution.Ambiguous
-	result.Target = targetResolution
-	if execErr != nil {
-		err = execErr
-		if isBlockedTaskError(execErr) {
-			var blocked blockedTaskError
-			if errors.As(execErr, &blocked) {
-				result.BlockedWorkID = blocked.workID
-				result.BlockedApproval = redactedBlockedApproval(blocked.request)
-			}
-		}
-	}
-
-	if a.opts.MemoryCurator != nil && !isBlockedTaskError(execErr) {
-		if curator, ok := a.opts.MemoryCurator.(structuredMemoryCurator); ok {
-			if curErr := curator.CurateRunOutcome(ctx, memory.RunOutcome{
-				Task:                 prompt,
-				TaskClass:            taskClass,
-				Target:               targetResolution,
-				Output:               output,
-				ExecutionError:       errString(execErr),
-				VerifiedOutcome:      verification.satisfied(),
-				VerificationEvidence: verification.Reason,
-				ToolCalls:            observedCalls,
-			}); curErr != nil {
-				logger.Warn("failed to curate run outcome", "error", curErr)
-			}
-		} else {
-			var curationLessons []memory.Lesson
-			if a.opts.RoutingConfig.Enabled && a.opts.Router != nil {
-				curationSelection, curationRecord, modelLessons, curErr := a.runCurationPhase(ctx, prompt, taskClass, output, toolOutcomes, execErr)
-				routingSelections = append(routingSelections, curationSelection)
-				result.Routing = routingSelections
-				if curationRecord.Provider != "" {
-					runRecord.Phases = append(runRecord.Phases, curationRecord)
-				}
-				if curErr == nil && len(modelLessons) > 0 {
-					curationLessons = modelLessons
-				}
-			}
-			if len(curationLessons) > 0 {
-				if persistErr := a.opts.MemoryCurator.PersistLessons(ctx, curationLessons); persistErr != nil {
-					logger.Warn("failed to persist lessons", "error", persistErr)
-				}
-			}
-		}
-	}
-
-	return result, err
-}
-
-// ResumeBlockedWork retries the stored task after the required user action has occurred.
-func (a *Agent) ResumeBlockedWork(ctx context.Context, work state.BlockedWork) (RunResult, error) {
-	if a.opts.BlockedWorkStore != nil {
-		if err := a.opts.BlockedWorkStore.ResolveBlockedWork(ctx, work.ID, state.TaskStateRunning); err != nil {
-			return RunResult{}, err
-		}
-	}
-	resumeCtx := ctx
-	if a.opts.TelemetryWriter != nil {
-		resumeCtx = telemetry.WithWriter(resumeCtx, a.opts.TelemetryWriter)
-	}
-	payload, _ := json.Marshal(map[string]any{"blocked_work_id": work.ID})
-	_ = telemetry.Record(resumeCtx, telemetry.Event{
-		Type:      telemetry.EventTaskResumed,
-		TaskState: string(state.TaskStateRunning),
-		Payload:   payload,
-	})
-	return a.Run(ctx, work.Task)
-}
-
-func (a *Agent) runPlanningPhase(ctx context.Context, prompt string, taskClass core.TaskClass, toolNames []string) (core.RoutingSelection, state.PhaseRecord, string, error) {
-	selection, err := a.opts.Router.Select(ctx, core.PhasePlanning, prompt, taskClass, nil)
-	if err != nil {
-		return core.RoutingSelection{}, state.PhaseRecord{}, "", err
-	}
-
-	planPrompt := "Write a concise 3-step plan for the task below. Do not call tools. Do not answer the user directly.\n\nTask:\n" + prompt
-	content, record, _, err := a.singleModelCall(ctx, core.PhasePlanning, selection, taskClass, toolNames, planPrompt)
-	if err != nil {
-		return selection, record, "", err
-	}
-	return selection, record, strings.TrimSpace(content), nil
-}
-
-func (a *Agent) runExecutionPhase(ctx context.Context, prompt string, taskClass core.TaskClass, toolDefs []provider.ToolDef, toolNames []string, planningNotes string, selection core.RoutingSelection) (string, state.PhaseRecord, state.PhaseRecord, CompletionVerification, []state.ToolOutcome, []memory.ObservedToolCall, memory.TargetResolution, error) {
-	logger := log.FromContext(ctx)
-	targetResolution := a.resolveTarget(ctx, memory.TargetResolutionInput{Task: prompt})
-	execCtx := core.RetrievalContext{
-		Task:          prompt,
-		TaskClass:     taskClass,
-		Phase:         core.PhaseExecution,
-		ActiveModel:   selection.Requested,
-		RuntimeHostID: targetResolution.RuntimeHostID,
-		TargetID:      targetResolution.TargetID,
-		TargetKind:    targetResolution.TargetKind,
-		ToolNames:     toolNames,
-	}
-	retrieved, err := a.retrieveMemory(ctx, execCtx)
-	if err != nil {
-		return "", state.PhaseRecord{}, state.PhaseRecord{}, CompletionVerification{}, nil, nil, targetResolution, err
-	}
-	emitMemoryInjection(ctx, core.PhaseExecution, retrieved)
-
-	volatileMessages := []provider.Message{{Role: "user", Content: prompt}}
-	plan := buildPromptPlan(retrieved, planningNotes, volatileMessages, toolDefs)
-	chat := NewChatState(append(append([]provider.Message(nil), plan.SystemMessages...), volatileMessages...)...)
-
-	phaseRecord := state.PhaseRecord{
-		Connection:     selection.Requested.Connection,
-		Phase:          core.PhaseExecution,
-		Provider:       selection.Requested.Provider,
-		RequestedModel: selection.Requested.Model,
-		Confidence:     selection.Confidence,
-		Explanation:    selectionExplanation(selection),
-	}
-
-	execProvider, err := a.resolveModelProvider(selection.Requested)
-	if err != nil {
-		return "", phaseRecord, state.PhaseRecord{}, CompletionVerification{}, nil, nil, targetResolution, err
-	}
-
-	var toolOutcomes []state.ToolOutcome
-	var observedCalls []memory.ObservedToolCall
-	var output string
-	var actualModel = selection.Requested.Model
-	var refreshed bool
-	var repairAttempts int
-	repairLimit := a.repairAttemptLimit()
-	var lastRepairFingerprint string
-	var capabilitiesEvaluated bool
-	var capabilitiesChanged bool
-	var latestVerification CompletionVerification
-	var latestVerificationRecord state.PhaseRecord
-	failuresByTool := make(map[string]int)
-
-	for iter := 1; iter <= a.opts.MaxIterations; iter++ {
-		iterCtx := log.WithIteration(ctx, iter)
-		req := &provider.ChatRequest{
-			Model:       selection.Requested.Model,
-			Messages:    chat.Messages(),
-			Tools:       toolDefs,
-			Temperature: 0.2,
-			MaxTokens:   a.opts.MaxTokens,
-		}
-		iterPlan := plan
-		iterPlan.PromptHash = hashJSON([]any{req.Messages, req.Tools})
-		emitPromptPlanned(iterCtx, core.PhaseExecution, iter, selection.Requested.Provider, selection.Requested.Model, iterPlan, len(req.Messages), selection.Requested.Connection)
-		dump := a.dumpPrompt(iterCtx, promptdump.Metadata{
-			Phase:     core.PhaseExecution,
-			Provider:  selection.Requested.Provider,
-			Model:     selection.Requested.Model,
-			TaskClass: taskClass,
-			Iteration: iter,
-			Label:     "execution-loop",
-		}, req)
-
-		start := time.Now()
-		resp, err := execProvider.ChatCompletion(iterCtx, req)
-		a.finishPromptDump(dump, resp, err)
-		duration := time.Since(start)
-		emitModelCallCompleted(iterCtx, core.PhaseExecution, iter, selection.Requested.Provider, selection.Requested.Model, resp, duration.Milliseconds(), err)
-		phaseRecord.LatencyMs += duration.Milliseconds()
-		if resp != nil {
-			phaseRecord.PromptTokens += resp.Usage.PromptTokens
-			phaseRecord.CompletionTokens += resp.Usage.CompletionTokens
-			phaseRecord.TotalTokens += resp.Usage.TotalTokens
-			if cachedTokens, ok := resp.Usage.CachedTokens(); ok {
-				phaseRecord.CachedTokens += cachedTokens
-				phaseRecord.CachedTokensKnown = true
-			}
-		}
-
-		if err != nil {
-			return "", phaseRecord, latestVerificationRecord, latestVerification, toolOutcomes, observedCalls, targetResolution, fmt.Errorf("LLM API error on iteration %d: %w", iter, err)
-		}
-
-		if resp.Model != "" {
-			actualModel = resp.Model
-		}
-		phaseRecord.ActualModel = actualModel
-
-		chat.Add(resp.Message)
-		if len(resp.Message.ToolCalls) == 0 {
-			output = resp.Message.Content
-			if a.opts.DisableCompletionVerification {
-				logger.Info("agent finished task")
-				phaseRecord.Success = true
-				return output, phaseRecord, latestVerificationRecord, latestVerification, toolOutcomes, observedCalls, targetResolution, nil
-			}
-			checking := latestVerification
-			checking.Status = "pending"
-			checking.RepairTriggered = repairAttempts > 0
-			checking.RepairAttempts = repairAttempts
-			checking.RepairLimit = repairLimit
-			checking.CapabilitiesEvaluated = capabilitiesEvaluated
-			checking.CapabilitiesChanged = capabilitiesChanged
-			checking.StopReason = tools.VerificationStopNone
-			emitVerificationActivity(iterCtx, checking, tools.VerificationPhaseChecking, false)
-			verification, verificationRecord, err := a.verifyCompletion(iterCtx, selection, taskClass, prompt, output, observedCalls, nil)
-			verification.RepairTriggered = repairAttempts > 0
-			verification.RepairAttempts = repairAttempts
-			verification.RepairLimit = repairLimit
-			verification.CapabilitiesEvaluated = capabilitiesEvaluated
-			verification.CapabilitiesChanged = capabilitiesChanged
-			latestVerification = verification
-			latestVerificationRecord = verificationRecord
-			if err != nil {
-				verification.Status = "unavailable"
-				verification.Reason = "completion verifier was unavailable"
-				verification.StopReason = tools.VerificationStopVerifierUnavailable
-				latestVerification = verification
-				emitVerificationActivity(iterCtx, verification, tools.VerificationPhaseStopped, true)
-				return output, phaseRecord, verificationRecord, verification, toolOutcomes, observedCalls, targetResolution, fmt.Errorf("completion verification failed: %w", err)
-			}
-			if verification.satisfied() {
-				emitVerificationActivity(iterCtx, verification, tools.VerificationPhaseCompleted, true)
-				logger.Info("agent finished task after verification")
-				phaseRecord.Success = true
-				return output, phaseRecord, verificationRecord, verification, toolOutcomes, observedCalls, targetResolution, nil
-			}
-			if requiredPrerequisiteRejected(verification, observedCalls) {
-				verification.StopReason = tools.VerificationStopCapabilityUnavailable
-				emitVerificationActivity(iterCtx, verification, tools.VerificationPhaseStopped, true)
-				return output, phaseRecord, verificationRecord, verification, toolOutcomes, observedCalls, targetResolution, incompleteTaskError{verification: verification}
-			}
-			fingerprint := repairFingerprint(output, toolNames, len(observedCalls), verification)
-			noProgress := lastRepairFingerprint != "" && fingerprint == lastRepairFingerprint
-			if repairAttempts < repairLimit && iter < a.opts.MaxIterations && !noProgress {
-				verification.RepairTriggered = true
-				verification.RepairAttempts = repairAttempts + 1
-				verification.CapabilitiesEvaluated = false
-				verification.CapabilitiesChanged = false
-				emitVerificationActivity(iterCtx, verification, tools.VerificationPhaseRepairing, false)
-				reclassified := a.classifyTask(iterCtx, prompt, classificationContext{
-					PreviousActionablePrompt: prompt,
-					PreviousActionableClass:  taskClass,
-					PreviousToolNames:        uniqueObservedToolNames(observedCalls),
-					RepairInstruction:        verification.repairPrompt(),
-				})
-				newToolDefs := a.toolDefinitionsForTask(reclassified.Class, prompt+"\n"+verification.repairPrompt())
-				newToolNames := toolNamesFromDefs(newToolDefs)
-				capabilitiesChanged = core.ToolsetKey(newToolNames) != core.ToolsetKey(toolNames)
-				capabilityUnavailable := requiredCapabilityUnavailable(verification, newToolNames)
-				repairAttempts++
-				capabilitiesEvaluated = true
-				verification.RepairAttempts = repairAttempts
-				verification.CapabilitiesEvaluated = true
-				verification.CapabilitiesChanged = capabilitiesChanged
-				emitRepairAttempt(iterCtx, repairAttempts, verification.Reason, capabilitiesChanged, false, capabilityUnavailable, newToolNames)
-				if capabilityUnavailable {
-					verification.StopReason = tools.VerificationStopCapabilityUnavailable
-					latestVerification = verification
-					emitVerificationActivity(iterCtx, verification, tools.VerificationPhaseStopped, true)
-					phaseRecord.Success = false
-					return output, phaseRecord, verificationRecord, verification, toolOutcomes, observedCalls, targetResolution, incompleteTaskError{verification: verification}
-				}
-				if capabilitiesChanged {
-					messages := chat.Messages()
-					if len(messages) >= len(plan.SystemMessages) {
-						volatile := append([]provider.Message(nil), messages[len(plan.SystemMessages):]...)
-						plan = buildPromptPlan(retrieved, planningNotes, volatile, newToolDefs)
-						chat = NewChatState(append(append([]provider.Message(nil), plan.SystemMessages...), volatile...)...)
-					}
-					toolDefs, toolNames, taskClass = newToolDefs, newToolNames, reclassified.Class
-				}
-				lastRepairFingerprint = fingerprint
-				latestVerification = verification
-				emitVerificationActivity(iterCtx, verification, tools.VerificationPhaseRepairing, false)
-				chat.AddSystem(verification.repairPrompt())
-				continue
-			}
-			emitRepairAttempt(iterCtx, repairAttempts, verification.Reason, false, noProgress, false, toolNames)
-			verification.StopReason = verificationStopReason(noProgress, repairAttempts, repairLimit, iter, a.opts.MaxIterations)
-			latestVerification = verification
-			emitVerificationActivity(iterCtx, verification, tools.VerificationPhaseStopped, true)
-			phaseRecord.Success = false
-			return output, phaseRecord, verificationRecord, verification, toolOutcomes, observedCalls, targetResolution, incompleteTaskError{verification: verification}
-		}
-
-		for _, call := range resp.Message.ToolCalls {
-			command := commandForToolCall(call)
-			if command != "" {
-				targetResolution = a.resolveTarget(ctx, memory.TargetResolutionInput{
-					Task:    prompt,
-					Command: command,
-				})
-			}
-			toolStart := time.Now()
-			toolCtx := tools.WithToolCallContext(telemetry.WithFields(telemetry.WithModel(iterCtx, actualModel), telemetry.Fields{
-				ToolCallID: call.ID,
-				TargetID:   targetResolution.TargetID,
-			}), call.ID, call.Function.Name)
-			toolCtx = tools.WithExecutionTarget(toolCtx, tools.ExecutionTarget{RuntimeID: targetResolution.RuntimeHostID, TargetID: targetResolution.TargetID, Kind: targetResolution.TargetKind, Ambiguous: targetResolution.Ambiguous})
-			tools.EmitEvent(toolCtx, tools.Event{
-				Type:    tools.EventToolCallStarted,
-				Success: true,
-			})
-			payload, _ := json.Marshal(map[string]any{"tool_name": call.Function.Name})
-			_ = telemetry.Record(toolCtx, telemetry.Event{
-				Type:       telemetry.EventToolStarted,
-				ToolCallID: call.ID,
-				TargetID:   targetResolution.TargetID,
-				Payload:    payload,
-			})
-			resultStr, toolErr := a.opts.ToolRegistry.ExecuteTool(toolCtx, call)
-			durationMs := time.Since(toolStart).Milliseconds()
-
-			outcome := state.ToolOutcome{
-				Phase:      core.PhaseExecution,
-				Provider:   selection.Requested.Provider,
-				Model:      actualModel,
-				ToolName:   call.Function.Name,
-				Toolset:    core.ToolsetKey(toolNames),
-				Arguments:  call.Function.Arguments,
-				Command:    command,
-				Success:    toolErr == nil,
-				DurationMs: durationMs,
-			}
-
-			if toolErr != nil {
-				failuresByTool[call.Function.Name]++
-				outcome.ErrorMessage = toolErr.Error()
-				outcome.PolicyDenied, outcome.DenialClass = classifyPolicyDenial(toolErr)
-				resultStr = fmt.Sprintf("Error executing tool: %v", toolErr)
-
-				if approvalErr, ok := tools.IsApprovalRequired(toolErr); ok {
-					phaseRecord.Success = false
-					outcome.PolicyDenied = true
-					outcome.DenialClass = "approval_required"
-					workID, persistErr := a.persistBlockedWork(iterCtx, prompt, taskClass, targetResolution, chat.Messages(), call, approvalErr)
-					if persistErr != nil {
-						return output, phaseRecord, latestVerificationRecord, latestVerification, toolOutcomes, observedCalls, targetResolution, persistErr
-					}
-					tools.EmitEvent(toolCtx, tools.Event{
-						Type:            tools.EventApprovalRequired,
-						BlockedWorkID:   workID,
-						Command:         secrets.Mask(strings.TrimSpace(approvalErr.Request.Command)),
-						ApprovalReason:  secrets.Mask(strings.TrimSpace(approvalErr.Request.ValidationError)),
-						ApprovalEffects: redactedApprovalEffects(approvalErr.Request.Effects),
-						ApprovalAdvice:  approvalErr.Request.Advice,
-					})
-					outcome.OutputInline, outcome.OutputOriginalBytes, outcome.OutputStoredBytes, outcome.OutputTruncated, outcome.OutputDigest = state.SummarizeToolOutput(resultStr)
-					toolOutcomes = append(toolOutcomes, outcome)
-					observedCalls = append(observedCalls, memory.ObservedToolCall{
-						ToolName:             call.Function.Name,
-						Command:              command,
-						Result:               resultStr,
-						TargetID:             targetResolution.TargetID,
-						Success:              false,
-						PolicyDenied:         outcome.PolicyDenied,
-						DenialClass:          outcome.DenialClass,
-						DurationMs:           durationMs,
-						PrerequisiteRejected: tools.IsPrerequisiteError(toolErr),
-					})
-					_ = telemetry.Record(telemetry.WithFields(iterCtx, telemetry.Fields{TaskState: string(state.TaskStateBlockedWaitingUser)}), telemetry.Event{
-						Type:      telemetry.EventTaskBlocked,
-						TaskState: string(state.TaskStateBlockedWaitingUser),
-					})
-					return output, phaseRecord, latestVerificationRecord, latestVerification, toolOutcomes, observedCalls, targetResolution, blockedTaskError{
-						workID:  workID,
-						reason:  toolErr.Error(),
-						request: approvalErr.Request,
-					}
-				}
-
-				if !refreshed && (outcome.PolicyDenied || failuresByTool[call.Function.Name] >= 2) {
-					refreshed = true
-					refresh, refreshErr := a.retrieveMemory(ctx, core.RetrievalContext{
-						Task:          prompt,
-						TaskClass:     taskClass,
-						Phase:         core.PhaseExecution,
-						ActiveModel:   selection.Requested,
-						ActualModel:   core.NewModelRef(selection.Requested.Provider, actualModel),
-						RuntimeHostID: targetResolution.RuntimeHostID,
-						TargetID:      targetResolution.TargetID,
-						TargetKind:    targetResolution.TargetKind,
-						ToolNames:     toolNames,
-						Trouble: &core.ToolTrouble{
-							Tool:        call.Function.Name,
-							DenialClass: outcome.DenialClass,
-							Repeated:    failuresByTool[call.Function.Name] >= 2,
-						},
-					})
-					if refreshErr == nil {
-						emitMemoryInjection(ctx, core.PhaseExecution, refresh)
-						if refreshedText := retrievedBrief(refresh); strings.TrimSpace(refreshedText) != "" {
-							chat.AddSystem("Refreshed learned context after tool trouble:\n" + refreshedText)
-						}
-					}
-				}
-			}
-
-			tools.EmitEvent(toolCtx, tools.Event{
-				Type:         tools.EventToolCallFinished,
-				Success:      toolErr == nil,
-				Duration:     time.Duration(durationMs) * time.Millisecond,
-				ErrorMessage: outcome.ErrorMessage,
-				Output:       resultStr,
-			})
-			outcome.OutputInline, outcome.OutputOriginalBytes, outcome.OutputStoredBytes, outcome.OutputTruncated, outcome.OutputDigest = state.SummarizeToolOutput(resultStr)
-			payload, _ = json.Marshal(map[string]any{
-				"tool_name":             call.Function.Name,
-				"command":               command,
-				"success":               toolErr == nil,
-				"duration_ms":           durationMs,
-				"error":                 outcome.ErrorMessage,
-				"output_inline":         outcome.OutputInline,
-				"output_original_bytes": outcome.OutputOriginalBytes,
-				"output_stored_bytes":   outcome.OutputStoredBytes,
-				"output_truncated":      outcome.OutputTruncated,
-				"output_digest":         outcome.OutputDigest,
-			})
-			_ = telemetry.Record(toolCtx, telemetry.Event{
-				Type:       telemetry.EventToolFinished,
-				ToolCallID: call.ID,
-				TargetID:   targetResolution.TargetID,
-				Payload:    payload,
-			})
-			toolOutcomes = append(toolOutcomes, outcome)
-			observedCalls = append(observedCalls, memory.ObservedToolCall{
-				ToolName:             call.Function.Name,
-				Command:              command,
-				Result:               resultStr,
-				TargetID:             targetResolution.TargetID,
-				Success:              toolErr == nil,
-				PolicyDenied:         outcome.PolicyDenied,
-				DenialClass:          outcome.DenialClass,
-				DurationMs:           durationMs,
-				PrerequisiteRejected: tools.IsPrerequisiteError(toolErr),
-			})
-			chat.AddToolResult(call.ID, resultStr)
-		}
-	}
-
-	if latestVerification.Status == "" {
-		latestVerification = CompletionVerification{
-			Status:         "not_run",
-			Reason:         "iteration limit reached before a final answer could be verified",
-			RepairAttempts: repairAttempts,
-			RepairLimit:    repairLimit,
-		}
-	}
-	latestVerification.StopReason = tools.VerificationStopIterationLimit
-	emitVerificationActivity(ctx, latestVerification, tools.VerificationPhaseStopped, true)
-	return output, phaseRecord, latestVerificationRecord, latestVerification, toolOutcomes, observedCalls, targetResolution, fmt.Errorf("agent exceeded max iterations (%d) without completing the task", a.opts.MaxIterations)
-}
-
-func redactedBlockedApproval(request tools.ShellApprovalRequest) *BlockedApproval {
-	return &BlockedApproval{
-		Action:           secrets.Mask(strings.TrimSpace(request.Command)),
-		Reason:           secrets.Mask(strings.TrimSpace(request.ValidationError)),
-		ActionKind:       strings.TrimSpace(request.ActionKind),
-		Effects:          redactedApprovalEffects(request.Effects),
-		Host:             secrets.Mask(strings.TrimSpace(request.Grant.Host)),
-		Principal:        secrets.Mask(strings.TrimSpace(request.Grant.Principal)),
-		WorkingDirectory: secrets.Mask(strings.TrimSpace(request.Grant.WorkingDirectory)),
-	}
-}
-
-func redactedApprovalEffects(effects []tools.ShellEffect) []tools.ShellEffect {
-	redacted := make([]tools.ShellEffect, 0, len(effects))
-	for _, effect := range effects {
-		redacted = append(redacted, tools.ShellEffect{
-			Setting: strings.TrimSpace(effect.Setting),
-			Detail:  secrets.Mask(strings.TrimSpace(effect.Detail)),
-			Target:  secrets.Mask(strings.TrimSpace(effect.Target)),
-		})
-	}
-	return redacted
-}
-
-func (a *Agent) withRunTelemetry(ctx context.Context) context.Context {
-	if a == nil || a.opts.TelemetryWriter == nil {
-		return ctx
-	}
-	runID, err := newRunCorrelationID()
-	if err != nil {
-		return telemetry.WithWriter(ctx, a.opts.TelemetryWriter)
-	}
-	ctx = telemetry.WithWriter(ctx, a.opts.TelemetryWriter)
-	return telemetry.WithFields(ctx, telemetry.Fields{RunID: runID, JobID: scheduledJobIDFromContext(ctx)})
-}
-
-func (a *Agent) persistBlockedWork(ctx context.Context, prompt string, taskClass core.TaskClass, target memory.TargetResolution, messages []provider.Message, call provider.ToolCall, approvalErr tools.ApprovalRequiredError) (string, error) {
-	if a.opts.BlockedWorkStore == nil {
-		return "", nil
-	}
-	snapshot, _ := json.Marshal(messages)
-	continuation, _ := json.Marshal(map[string]any{
-		"target":    target,
-		"tool_call": call,
-	})
-	pendingType := "security_action"
-	pendingPayload := ""
-	if approvalErr.Request.Grant.Digest != "" {
-		encodedGrant, _ := json.Marshal(approvalErr.Request.Grant)
-		pendingPayload = string(encodedGrant)
-	}
-	if pendingPayload == "" {
-		pendingType = "shell_command"
-		pendingPayload = secrets.Mask(strings.TrimSpace(approvalErr.Request.Command))
-	}
-	work := state.BlockedWork{
-		Task:                   prompt,
-		TaskClass:              taskClass,
-		TaskState:              state.TaskStateBlockedWaitingUser,
-		BlockedReason:          approvalErr.Error(),
-		PendingApprovalType:    pendingType,
-		PendingApprovalPayload: pendingPayload,
-		ConversationSnapshot:   secrets.Mask(string(snapshot)),
-		ContinuationData:       secrets.Mask(string(continuation)),
-		ScheduledJobID:         scheduledJobIDFromContext(ctx),
-	}
-	return a.opts.BlockedWorkStore.SaveBlockedWork(ctx, work)
-}
-
-func (a *Agent) runCurationPhase(ctx context.Context, prompt string, taskClass core.TaskClass, output string, tools []state.ToolOutcome, execErr error) (core.RoutingSelection, state.PhaseRecord, []memory.Lesson, error) {
-	selection, err := a.opts.Router.Select(ctx, core.PhaseCuration, prompt, taskClass, nil)
-	if err != nil {
-		return core.RoutingSelection{}, state.PhaseRecord{}, nil, err
-	}
-
-	summary := map[string]any{
-		"task":        prompt,
-		"task_class":  taskClass,
-		"output":      output,
-		"run_error":   errString(execErr),
-		"tool_events": tools,
-	}
-	payload, _ := json.Marshal(summary)
-	curPrompt := "Review the run summary and return only concrete reusable lessons that are clearly worth remembering for future runs. Prefer verified environment facts, stable user preferences explicitly stated by the user, or narrow tool/model heuristics tied to an observed failure. Do not return generic advice, summaries of the task, or lessons that are only useful for this single run. It is valid to return zero lessons.\n\nReturn JSON with shape {\"lessons\":[{\"body\":\"...\",\"scope\":\"global|model|tool|model_tool|task_class\",\"tool_name\":\"\",\"confidence\":0.0}]}\n\nRun summary:\n" + string(payload)
-
-	content, record, actualModel, err := a.singleModelCall(ctx, core.PhaseCuration, selection, taskClass, nil, curPrompt)
-	if err != nil {
-		return selection, record, nil, err
-	}
-
-	var parsed struct {
-		Lessons []struct {
-			Body       string  `json:"body"`
-			Scope      string  `json:"scope"`
-			ToolName   string  `json:"tool_name"`
-			Confidence float64 `json:"confidence"`
-		} `json:"lessons"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(content)), &parsed); err != nil {
-		return selection, record, nil, err
-	}
-
-	var lessons []memory.Lesson
-	for _, item := range parsed.Lessons {
-		if strings.TrimSpace(item.Body) == "" {
-			continue
-		}
-		lessons = append(lessons, memory.Lesson{
-			Body:       item.Body,
-			Scope:      item.Scope,
-			Provider:   selection.Requested.Provider,
-			Model:      actualModel,
-			ToolName:   item.ToolName,
-			TaskClass:  taskClass,
-			Phase:      core.PhaseCuration,
-			Confidence: item.Confidence,
-		})
-	}
-	return selection, record, lessons, nil
-}
-
-func (a *Agent) singleModelCall(ctx context.Context, phase core.Phase, selection core.RoutingSelection, taskClass core.TaskClass, toolNames []string, userPrompt string) (string, state.PhaseRecord, string, error) {
-	targetResolution := a.resolveTarget(ctx, memory.TargetResolutionInput{Task: userPrompt})
-	retrieved, err := a.retrieveMemory(ctx, core.RetrievalContext{
-		Task:          userPrompt,
-		TaskClass:     taskClass,
-		Phase:         phase,
-		ActiveModel:   selection.Requested,
-		RuntimeHostID: targetResolution.RuntimeHostID,
-		TargetID:      targetResolution.TargetID,
-		TargetKind:    targetResolution.TargetKind,
-		ToolNames:     toolNames,
-	})
-	if err != nil {
-		return "", state.PhaseRecord{}, "", err
-	}
-	emitMemoryInjection(ctx, phase, retrieved)
-
-	p, err := a.resolveModelProvider(selection.Requested)
-	if err != nil {
-		return "", state.PhaseRecord{}, "", err
-	}
-
-	req := &provider.ChatRequest{
-		Model: selection.Requested.Model,
-		Messages: func() []provider.Message {
-			volatile := []provider.Message{{Role: "user", Content: userPrompt}}
-			plan := buildPromptPlan(retrieved, "", volatile, nil)
-			return append(append([]provider.Message(nil), plan.SystemMessages...), volatile...)
-		}(),
-		Temperature: 0.1,
-		MaxTokens:   minInt(a.opts.MaxTokens, 1024),
-	}
-	singlePlan := buildPromptPlan(retrieved, "", []provider.Message{{Role: "user", Content: userPrompt}}, nil)
-	singlePlan.PromptHash = hashJSON([]any{req.Messages, req.Tools})
-	emitPromptPlanned(ctx, phase, 0, selection.Requested.Provider, selection.Requested.Model, singlePlan, len(req.Messages), selection.Requested.Connection)
-	dump := a.dumpPrompt(ctx, promptdump.Metadata{
-		Phase:     phase,
-		Provider:  selection.Requested.Provider,
-		Model:     selection.Requested.Model,
-		TaskClass: taskClass,
-		Label:     "single-model-call",
-	}, req)
-
-	record := state.PhaseRecord{
-		Connection:     selection.Requested.Connection,
-		Phase:          phase,
-		Provider:       selection.Requested.Provider,
-		RequestedModel: selection.Requested.Model,
-		Confidence:     selection.Confidence,
-		Explanation:    selectionExplanation(selection),
-	}
-
-	start := time.Now()
-	resp, err := p.ChatCompletion(ctx, req)
-	a.finishPromptDump(dump, resp, err)
-	record.LatencyMs = time.Since(start).Milliseconds()
-	emitModelCallCompleted(ctx, phase, 0, selection.Requested.Provider, selection.Requested.Model, resp, record.LatencyMs, err)
-	if err != nil {
-		return "", record, "", err
-	}
-	record.Success = true
-	record.ActualModel = resp.Model
-	record.PromptTokens = resp.Usage.PromptTokens
-	record.CompletionTokens = resp.Usage.CompletionTokens
-	record.TotalTokens = resp.Usage.TotalTokens
-	if cachedTokens, ok := resp.Usage.CachedTokens(); ok {
-		record.CachedTokens = cachedTokens
-		record.CachedTokensKnown = true
-	}
-	return resp.Message.Content, record, resp.Model, nil
-}
-
-func (a *Agent) dumpPrompt(ctx context.Context, meta promptdump.Metadata, req *provider.ChatRequest) *promptdump.Handle {
-	if a == nil || a.opts.PromptDumper == nil || !a.opts.PromptDumper.Enabled() {
-		return nil
-	}
-	if meta.Model == "" && req != nil {
-		meta.Model = req.Model
-	}
-	handle, err := a.opts.PromptDumper.Begin(ctx, meta, req)
-	if err != nil {
-		log.FromContext(ctx).Warn("failed to dump prompt", "error", err, "phase", meta.Phase)
-	}
-	return handle
-}
-
-func (a *Agent) finishPromptDump(handle *promptdump.Handle, resp *provider.ChatResponse, callErr error) {
-	if a == nil || a.opts.PromptDumper == nil || handle == nil {
-		return
-	}
-	result := promptdump.Result{Err: callErr}
-	if resp != nil {
-		result.ActualModel = resp.Model
-		result.Usage = resp.Usage
-	}
-	_ = a.opts.PromptDumper.Finish(handle, result)
-}
-
-func (a *Agent) retrieveMemory(ctx context.Context, input core.RetrievalContext) (memory.RetrievalResult, error) {
-	if a.opts.MemoryRetriever == nil {
-		rules := `You are CvkeHarness.
-Before deciding to use a tool, think through the problem step-by-step.
-If you encounter an error using a tool, read the error message carefully and try a different approach or adjust your arguments.`
-		hostSummary := fmt.Sprintf("Runtime host summary:\n- active model: %s", input.ActiveModel.String())
-		return memory.RetrievalResult{
-			BuiltInRules:       rules,
-			RuntimeHostSummary: hostSummary,
-			Sources: []memory.InjectionSource{
-				{Name: "built-in rules", Origin: "harness fallback", Chars: len([]rune(rules)), Preview: compactMemoryPreview(rules)},
-				{Name: memory.TargetsFile, Origin: "runtime host summary", Chars: len([]rune(hostSummary)), Preview: compactMemoryPreview(hostSummary)},
-			},
-		}, nil
-	}
-	return a.opts.MemoryRetriever.Retrieve(ctx, input)
-}
-
-func (a *Agent) toolDefinitionsForTask(taskClass core.TaskClass, task string) []provider.ToolDef {
-	if a == nil || a.opts.ToolRegistry == nil {
-		return nil
-	}
-	return a.opts.ToolRegistry.DefinitionsForTask(taskClass, task)
-}
-
-func emitMemoryInjection(ctx context.Context, phase core.Phase, retrieved memory.RetrievalResult) {
-	sources := retrieved.Sources
-	if len(sources) == 0 {
-		sources = memorySourcesFromResult(retrieved)
-	}
-	if len(sources) == 0 {
-		return
-	}
-	var parts []string
-	var total int
-	eventSources := make([]tools.MemorySource, 0, len(sources))
-	for _, source := range sources {
-		total += source.Chars
-		label := source.Name
-		if source.Origin != "" {
-			label += " (" + source.Origin + ")"
-		}
-		parts = append(parts, fmt.Sprintf("%s: %d chars", label, source.Chars))
-		eventSources = append(eventSources, tools.MemorySource{
-			Name:    source.Name,
-			Origin:  source.Origin,
-			Chars:   source.Chars,
-			Preview: source.Preview,
-		})
-	}
-	summary := fmt.Sprintf("%s memory injected: %s", phase, strings.Join(parts, "; "))
-	log.FromContext(ctx).Info("memory injected", "phase", phase, "sections", len(sources), "chars", total, "summary", summary)
-	tools.EmitEvent(ctx, tools.Event{
-		Type:          tools.EventMemoryInjected,
-		Output:        summary,
-		MemorySources: eventSources,
-	})
-	payload, _ := json.Marshal(map[string]any{
-		"sections": len(sources),
-		"chars":    total,
-		"summary":  summary,
-	})
-	_ = telemetry.Record(telemetry.WithFields(ctx, telemetry.Fields{Phase: string(phase)}), telemetry.Event{
-		Type:    telemetry.EventMemoryRetrieved,
-		Phase:   string(phase),
-		Payload: payload,
-	})
-}
-
-func memorySourcesFromResult(result memory.RetrievalResult) []memory.InjectionSource {
-	sections := []struct {
-		name   string
-		origin string
-		text   string
-	}{
-		{name: "built-in rules", origin: "harness", text: result.BuiltInRules},
-		{name: memory.GuidanceFile, origin: "memory file", text: result.Guidance},
-		{name: memory.TargetsFile, origin: "runtime host summary", text: result.RuntimeHostSummary},
-		{name: memory.TargetsFile, origin: "target summary", text: result.TargetSummary},
-		{name: memory.PlaybooksFile, origin: "playbook match", text: result.PlaybookBrief},
-		{name: memory.CautionsFile, origin: "caution match", text: result.CautionBrief},
-		{name: memory.FindingsFile, origin: "fallback finding", text: result.FallbackBrief},
-	}
-	sources := make([]memory.InjectionSource, 0, len(sections))
-	for _, section := range sections {
-		text := strings.TrimSpace(section.text)
-		if text == "" {
-			continue
-		}
-		sources = append(sources, memory.InjectionSource{
-			Name:    section.name,
-			Origin:  section.origin,
-			Chars:   len([]rune(text)),
-			Preview: compactMemoryPreview(text),
-		})
-	}
-	return sources
-}
-
-func compactMemoryPreview(text string) string {
-	text = strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
-	runes := []rune(text)
-	if len(runes) <= 160 {
-		return text
-	}
-	return strings.TrimSpace(string(runes[:159])) + "…"
-}
-
-func (a *Agent) resolveProvider(providerName string) (provider.Provider, error) {
-	if providerName == "" || providerName == a.opts.ProviderName {
-		if a.opts.Provider != nil {
-			return a.opts.Provider, nil
-		}
-	}
-	if a.opts.ProviderResolver == nil {
-		return nil, fmt.Errorf("no provider resolver configured for %q", providerName)
-	}
-	return a.opts.ProviderResolver.Resolve(providerName)
-}
-
-func (a *Agent) resolveModelProvider(ref core.ModelRef) (provider.Provider, error) {
-	if resolver, ok := a.opts.ProviderResolver.(ModelProviderResolver); ok {
-		return resolver.ResolveModel(ref)
-	}
-	if ref.Connection != "" {
-		return nil, fmt.Errorf("no connection resolver configured for %q", ref.Connection)
-	}
-	return a.resolveProvider(ref.Provider)
-}
-
-func selectionExplanation(selection core.RoutingSelection) string {
-	if selection.Requested.Connection == "" {
-		return selection.Reason
-	}
-	return selection.Reason + " (connection: " + selection.Requested.Connection + ")"
-}
-
-func classifyPolicyDenial(err error) (bool, string) {
-	if err == nil {
-		return false, ""
-	}
-	lower := strings.ToLower(err.Error())
+func New(opts Options) (*Agent, error) {
 	switch {
-	case strings.Contains(lower, "user denied command execution"):
-		return true, "user_denial"
-	case strings.Contains(lower, "deemed this command dangerous"):
-		return true, "judge_denial"
-	case strings.Contains(lower, "safety constraint violated"):
-		return true, "safety_denial"
-	case strings.Contains(lower, "security violation"):
-		return true, "allowlist_denial"
-	case strings.Contains(lower, "blocked shell syntax"):
-		return true, "syntax_denial"
-	default:
-		return false, ""
+	case opts.Model.Provider == nil || opts.Model.ID == "":
+		return nil, errors.New("agent: a Primary model is required")
+	case opts.Registry == nil:
+		return nil, errors.New("agent: a tool registry is required")
+	case opts.Authority == nil:
+		return nil, errors.New("agent: an Authority is required")
+	case opts.Broker == nil:
+		return nil, errors.New("agent: an approval broker is required")
+	case opts.Authority.Policy().AutoReview() && (opts.Reviewer.Provider == nil || opts.Reviewer.ID == ""):
+		return nil, errors.New("agent: the auto profile requires a reviewer model")
 	}
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
+	switch {
+	case opts.NoTaintLock && opts.TaintLock != nil:
+		return nil, errors.New("agent: NoTaintLock and TaintLock are mutually exclusive")
+	case !opts.NoTaintLock && opts.TaintLock == nil:
+		opts.TaintLock = postTaintLock{}
 	}
-	return err.Error()
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
+	if opts.Host == "" {
+		opts.Host = "localhost"
 	}
-	return b
-}
-
-func (a *Agent) resolveTarget(ctx context.Context, input memory.TargetResolutionInput) memory.TargetResolution {
-	resolver, ok := a.opts.MemoryRetriever.(memoryTargetResolver)
-	if !ok {
-		return memory.TargetResolution{}
+	if opts.WorkDir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("agent: working directory: %w", err)
+		}
+		opts.WorkDir = wd
 	}
-	resolution, err := resolver.ResolveTarget(ctx, input)
-	if err != nil {
-		return memory.TargetResolution{Ambiguous: true, UnresolvedName: memory.RemoteEndpointName(input.Task)}
+	if opts.Principal == "" {
+		u, err := user.Current()
+		if err != nil || u.Username == "" {
+			return nil, fmt.Errorf("agent: no principal configured and the OS user is unknown: %v", err)
+		}
+		opts.Principal = u.Username
 	}
-	return resolution
-}
-
-func retrievedBrief(retrieved memory.RetrievalResult) string {
-	var parts []string
-	for _, section := range []string{
-		retrieved.RuntimeHostSummary,
-		retrieved.TargetSummary,
-		retrieved.PlaybookBrief,
-		retrieved.CautionBrief,
-		retrieved.FallbackBrief,
-	} {
-		section = strings.TrimSpace(section)
-		if section != "" {
-			parts = append(parts, section)
+	def := func(v *int, d int) {
+		if *v <= 0 {
+			*v = d
 		}
 	}
-	return strings.Join(parts, "\n\n")
+	def(&opts.MaxSteps, DefaultMaxSteps)
+	def(&opts.MaxToolCalls, DefaultMaxToolCalls)
+	def(&opts.MaxOutputBytes, DefaultMaxOutputBytes)
+	def(&opts.MaxContextBytes, DefaultMaxContextBytes)
+	defDur := func(v *time.Duration, d time.Duration) {
+		if *v <= 0 {
+			*v = d
+		}
+	}
+	defDur(&opts.ToolTimeout, DefaultToolTimeout)
+	defDur(&opts.ModelTimeout, DefaultModelTimeout)
+	defDur(&opts.AdvisorTimeout, defaultAdvisorTimeout)
+	defDur(&opts.ReviewerTimeout, defaultReviewerTimeout)
+	defDur(&opts.GrantTTL, DefaultGrantTTL)
+	opts.GrantTTL = min(opts.GrantTTL, authority.MaxGrantTTL)
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Observer == nil {
+		opts.Observer = ObserverFunc(func(Event) {})
+	}
+	a := &Agent{opts: opts}
+	if opts.SystemPrompt == "" {
+		opts.SystemPrompt = SystemPrompt(opts.Registry, opts.Host, opts.WorkDir) + a.autoPrompt()
+		a.opts.SystemPrompt = opts.SystemPrompt
+	}
+	for _, t := range opts.Registry.Tools() {
+		a.specs = append(a.specs, provider.ToolSpec{Name: t.Name(), Description: t.Description(), Parameters: t.Schema()})
+	}
+	a.messages = []provider.Message{{Role: provider.RoleSystem, Content: opts.SystemPrompt}}
+	if opts.PromptDumpPath != "" {
+		set := opts.Protected
+		if set == nil {
+			host := protected.Host()
+			set = &host
+		}
+		f, err := openDump(opts.PromptDumpPath, opts.WorkDir, *set)
+		if err != nil {
+			return nil, err
+		}
+		a.dump = f
+	}
+	return a, nil
 }
 
-func commandForToolCall(call provider.ToolCall) string {
-	if call.Function.Name != "shell_execute" {
-		return ""
+func openDump(path, workDir string, set protected.Set) (*os.File, error) {
+	if set.Home() == "" {
+		return nil, errors.New("agent: prompt dump requires a protected home directory")
 	}
-	var payload struct {
-		Command string `json:"command"`
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("agent: prompt dump: %w", err)
 	}
-	if err := json.Unmarshal([]byte(call.Function.Arguments), &payload); err != nil {
-		return ""
+	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return nil, fmt.Errorf("agent: prompt dump directory: %w", err)
 	}
-	return strings.TrimSpace(payload.Command)
+	full := filepath.Join(dir, filepath.Base(abs))
+	if wd, err := filepath.EvalSymlinks(workDir); err == nil {
+		workDir = wd
+	}
+	for _, p := range []string{abs, full} {
+		if within(p, workDir) {
+			return nil, fmt.Errorf("agent: prompt dump %s is inside the working directory %s, where tools could read it back; choose a path outside it", abs, workDir)
+		}
+		if reason, denied := set.Denied(p); denied {
+			return nil, fmt.Errorf("agent: prompt dump %s is in a protected location (%s); choose another path", abs, reason)
+		}
+	}
+	f, err := openPrivateAppend(full)
+	if err != nil {
+		return nil, fmt.Errorf("agent: prompt dump: %w", err)
+	}
+	return f, nil
+}
+
+func within(p, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func (a *Agent) Close() error {
+	a.dumpMu.Lock()
+	defer a.dumpMu.Unlock()
+	if a.dump == nil {
+		return nil
+	}
+	err := a.dump.Close()
+	a.dump = nil
+	return err
+}
+
+func (a *Agent) Taint() []approval.TaintSource { return a.taint.snapshot() }
+
+func (a *Agent) emit(e Event) { a.opts.Observer.OnEvent(e) }
+
+func (a *Agent) Run(ctx context.Context, userText string) (TurnResult, error) {
+	return a.run(ctx, userText, nil)
+}
+
+func (a *Agent) RunWithProbeObservation(ctx context.Context, userText, output string, truncated bool) (TurnResult, error) {
+	return a.run(ctx, userText, &probeObservation{output, truncated})
+}
+
+type probeObservation struct {
+	output    string
+	truncated bool
+}
+
+func (a *Agent) run(ctx context.Context, userText string, probe *probeObservation) (res TurnResult, _ error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ctx = tools.WithOutcomeAuditWarning(ctx, func(warning string) { a.emit(Event{Kind: EventNotice, Text: warning}) })
+	a.transcript.addUser(userText, OriginFrom(ctx))
+	content := secrets.Mask(userText)
+	if probe != nil {
+		a.taint.add(probeTaintSource, a.opts.Now())
+		body, cut := boundOutput(probe.output, a.opts.MaxOutputBytes)
+		content += "\n\n" + wrapResult(probeTaintSource, ToolFailed, probeTaintSource, cut || probe.truncated, body)
+	}
+	a.refreshReference(ctx)
+	a.messages = append(a.messages, provider.Message{Role: provider.RoleUser, Content: content})
+	userIdx := len(a.messages) - 1
+	a.replay = replayCursor{}
+	a.meter = turnMeter{budget: a.opts.TokenBudget, remaining: a.opts.TokenBudget}
+	defer func() { res.Usage, res.UsageUnreported = a.meter.usage, a.meter.unreported }()
+	for {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		if res.Steps >= a.opts.MaxSteps {
+			return res, fmt.Errorf("%w after %d requests", ErrStepLimit, res.Steps)
+		}
+		trimmed, ok := trimContext(a.messages, userIdx, a.opts.MaxContextBytes)
+		if !ok {
+			return res, ErrContextBudget
+		}
+		if trimmed.dropped > 0 || trimmed.elided > 0 {
+			a.messages, userIdx = trimmed.messages, trimmed.userIdx
+			a.emit(Event{Kind: EventNotice, Text: fmt.Sprintf("context trimmed: %d tool results elided, %d older messages dropped", trimmed.elided, trimmed.dropped)})
+		}
+		maxTokens, err := a.meter.allow(a.opts.MaxTokens)
+		if err != nil {
+			return res, err
+		}
+		resp, err := a.chat(ctx, maxTokens)
+		res.Steps++
+		if err != nil {
+			return res, err
+		}
+		a.meter.charge(resp.Usage, maxTokens)
+		if a.meter.overspent() || (a.meter.spent() && len(resp.Message.ToolCalls) > 0) {
+			return res, ErrTokenBudget
+		}
+		res.FinishReason = resp.FinishReason
+		usage := resp.Usage
+		a.emit(Event{Kind: EventUsage, Usage: &usage})
+
+		msg := resp.Message
+		msg.Role = provider.RoleAssistant
+		msg.Content = secrets.Mask(msg.Content)
+		calls := slices.Clone(msg.ToolCalls)
+		msg.ToolCalls = slices.Clone(msg.ToolCalls)
+		for i, call := range msg.ToolCalls {
+			if _, err := normalizeArgs(call.Arguments); err != nil {
+				msg.ToolCalls[i].Arguments = rejectedArgs(call.Arguments, err)
+			}
+		}
+		a.messages = append(a.messages, msg)
+		if len(calls) == 0 {
+			res.Text = msg.Content
+			return res, incomplete(resp.FinishReason)
+		}
+		for i, call := range calls {
+			if res.ToolCalls >= a.opts.MaxToolCalls {
+				for _, rest := range calls[i:] {
+					a.answer(rest, a.synthetic(rest, ToolSkipped, "the per-turn tool call limit was reached"))
+				}
+				return res, fmt.Errorf("%w after %d calls", ErrToolCallLimit, res.ToolCalls)
+			}
+			res.ToolCalls++
+			content, stop := a.dispatch(ctx, call)
+			a.answer(call, content)
+			if stop != nil {
+				status, detail := ToolSkipped, "an earlier tool in this turn crashed"
+				switch {
+				case errors.Is(stop, ErrApprovalDeferred), errors.Is(stop, ErrProbeActionDenied), errors.Is(stop, ErrTokenBudget):
+					detail = "an earlier tool ended this turn"
+				case errors.Is(stop, approval.ErrOperatorCancelled):
+					status, detail = ToolCancelled, "the operator cancelled the turn"
+					if ctx.Err() != nil {
+						stop = ctx.Err()
+					}
+				}
+				for _, rest := range calls[i+1:] {
+					a.answer(rest, a.synthetic(rest, status, detail))
+				}
+				return res, stop
+			}
+			if err := ctx.Err(); err != nil {
+				for _, rest := range calls[i+1:] {
+					a.answer(rest, a.synthetic(rest, ToolCancelled, "the turn was cancelled"))
+				}
+				return res, err
+			}
+		}
+	}
+}
+
+type turnMeter struct {
+	usage             provider.Usage
+	budget, remaining int
+	unreported        bool
+}
+
+func (m *turnMeter) allow(maxTokens int) (int, error) {
+	if m.budget <= 0 {
+		return maxTokens, nil
+	}
+	if m.spent() {
+		return 0, ErrTokenBudget
+	}
+	if maxTokens == 0 {
+		maxTokens = DefaultBudgetedMaxTokens
+	}
+	return min(maxTokens, m.remaining), nil
+}
+
+func (m *turnMeter) charge(u provider.Usage, maxTokens int) {
+	m.usage.InputTokens += u.InputTokens
+	m.usage.OutputTokens += u.OutputTokens
+	m.usage.CachedInputTokens += u.CachedInputTokens
+	if m.budget <= 0 {
+		return
+	}
+	charged := max(0, u.InputTokens) + max(0, u.OutputTokens)
+	if charged == 0 {
+		m.unreported = true
+		charged = maxTokens
+	}
+	m.remaining -= charged
+}
+
+func (m *turnMeter) spent() bool { return m.budget > 0 && m.remaining <= 0 }
+
+func (m *turnMeter) overspent() bool { return m.budget > 0 && m.remaining < 0 }
+
+func incomplete(reason string) error {
+	switch reason {
+	case "", "stop", "end_turn", "tool_calls":
+		return nil
+	case "length", "max_tokens":
+		return fmt.Errorf("%w: the model's answer was cut off at the output limit", ErrIncompleteAnswer)
+	default:
+		return fmt.Errorf("%w: the model stopped before finishing (finish reason %q)", ErrIncompleteAnswer, oneLine(reason, 64))
+	}
+}
+
+func (a *Agent) answer(call provider.ToolCall, content string) {
+	a.messages = append(a.messages, provider.Message{Role: provider.RoleTool, ToolCallID: call.ID, Content: content})
+}
+
+func (a *Agent) chat(ctx context.Context, maxTokens int) (provider.Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.opts.ModelTimeout)
+	defer cancel()
+	req := provider.Request{
+		Model: a.opts.Model.ID, Messages: append([]provider.Message(nil), a.messages...),
+		Tools: a.specs, MaxTokens: maxTokens,
+	}
+	stream := &textStream{emit: func(s string) { a.emit(Event{Kind: EventText, Text: s}) }}
+	resp, err := a.opts.Model.Provider.Chat(ctx, req, func(e provider.Event) {
+		if e.Kind == provider.EventText {
+			stream.write(e.Text)
+		}
+	})
+	stream.flush()
+	a.dumpRecord("primary", a.opts.Model.Provider.Name(), req, resp, err)
+	if err != nil {
+		return resp, fmt.Errorf("model %s: %w", a.opts.Model.ID, err)
+	}
+	return resp, nil
+}
+
+func (a *Agent) dumpRecord(role, providerName string, req provider.Request, resp provider.Response, callErr error) {
+	a.dumpMu.Lock()
+	defer a.dumpMu.Unlock()
+	if a.dump == nil {
+		return
+	}
+	rec := struct {
+		Time     time.Time          `json:"time"`
+		Role     string             `json:"role"`
+		Provider string             `json:"provider"`
+		Request  provider.Request   `json:"request"`
+		Response *provider.Response `json:"response,omitempty"`
+		Error    string             `json:"error,omitempty"`
+	}{Time: a.opts.Now().UTC(), Role: role, Provider: providerName, Request: req}
+	if callErr != nil {
+		rec.Error = callErr.Error()
+	} else {
+		rec.Response = &resp
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	if err := secrets.WriteMasked(a.dump, append(line, '\n')); err != nil {
+		a.emit(Event{Kind: EventNotice, Text: "prompt dump write failed; dump disabled"})
+		_ = a.dump.Close()
+		a.dump = nil
+	}
 }

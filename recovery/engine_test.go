@@ -1,3 +1,5 @@
+// Tests file replace, create, delete, rollback, stale plan checks, and tamper detection in Engine.
+
 package recovery
 
 import (
@@ -5,14 +7,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
-
-	"github.com/glebenator/cvkeharness/state"
 )
 
 func fixture(t *testing.T) (*Engine, string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -21,9 +25,8 @@ func fixture(t *testing.T) (*Engine, string) {
 	if err = os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	s := state.Open(filepath.Join(base, "state", "state.db"))
-	t.Cleanup(func() { s.Close() })
-	e, err := New(s, Options{Roots: []string{root}, Policy: "test-policy"})
+	s := openStore(t, filepath.Join(base, "state", "state.db"))
+	e, err := New(context.Background(), s, Options{Roots: []string{root}, Policy: "test-policy"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +76,7 @@ func TestReplaceCreateDeleteRecover(t *testing.T) {
 	}
 	content(t, old, "new config")
 	content(t, created, "created")
-	if _, err = os.Stat(deleted); !os.IsNotExist(err) {
+	if _, err = os.Stat(deleted); !isNotExist(err) {
 		t.Fatalf("deleted path still exists: %v", err)
 	}
 	op, err = e.Recover(ctx, op.ID, op.Digest)
@@ -85,7 +88,7 @@ func TestReplaceCreateDeleteRecover(t *testing.T) {
 	}
 	content(t, old, "old config")
 	content(t, deleted, "keep recoverable")
-	if _, err = os.Stat(created); !os.IsNotExist(err) {
+	if _, err = os.Stat(created); !isNotExist(err) {
 		t.Fatalf("created file still exists: %v", err)
 	}
 	if info, _ := os.Stat(old); info.Mode().Perm() != 0640 {
@@ -154,8 +157,7 @@ func TestCrashStagesReconcileWithoutRetryingMutation(t *testing.T) {
 			if !errors.Is(err, crash) {
 				t.Fatalf("fault did not fire: %v", err)
 			}
-			// A fresh executor has no in-memory progress or provider dependency.
-			fresh, err := New(e.store, Options{Roots: []string{root}, Policy: "test-policy"})
+			fresh, err := New(context.Background(), e.journal.store, Options{Roots: []string{root}, Policy: "test-policy"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -283,4 +285,17 @@ func TestByteBudgetAndPrivateArtifacts(t *testing.T) {
 	if strings.Contains(string(op.Manifest), "12345") {
 		t.Fatal("journal contains file contents")
 	}
+}
+
+func TestGrownFileRefusalSaysWhatToDo(t *testing.T) {
+	e, root := fixture(t)
+	p := filepath.Join(root, "config")
+	put(t, p, "old")
+	op := prepare(t, e, Change{Action: "replace", Path: p, Content: "new"})
+	put(t, p, "old, and then much longer")
+	_, err := e.Apply(context.Background(), op.ID, op.Digest)
+	if err == nil || !strings.Contains(err.Error(), "The file grew after preparation. Inspect the current file and prepare a new operation.") || strings.Contains(err.Error(), "byte limit") {
+		t.Fatalf("grown file: %v", err)
+	}
+	content(t, p, "old, and then much longer")
 }

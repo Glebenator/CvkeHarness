@@ -1,3 +1,5 @@
+// Captures SSH transport fingerprints, builds fixed ssh argv, and invokes remote fleet executors.
+
 package recovery
 
 import (
@@ -6,10 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
 func fleetAsset(path string, executable bool) (Fingerprint, error) {
@@ -53,71 +56,47 @@ func captureFleetHost(h FleetHost) (FleetHostPlan, error) {
 	return p, err
 }
 
-// Every session ignores ambient SSH configuration/agents, refuses unknown or
-// changed keys, and uses one operator-owned key. No local command, proxy,
-// forwarding, multiplexing, TOFU or model-supplied shell text is admitted.
-// HostKeyAlias is the enrolled expected executor identity, independent of IP/port.
-func fleetSSHArguments(h FleetHost, action, id, digest string) ([]string, error) {
-	if !hexID(id, 32) || !hexID(digest, 64) || !hexID(h.ExpectedTarget, 64) {
-		return nil, fmt.Errorf("invalid remote operation reference")
+const FleetExitAnswer = 3
+
+func fleetSSHArguments(h FleetHost, c FleetCommand) ([]string, error) {
+	if c.validate() != nil || (c.Verb != FleetIdentity && c.Target != h.ExpectedTarget) {
+		return nil, fmt.Errorf("invalid remote fleet request")
 	}
-	if action != "inspect" && action != "apply" && action != "recover" {
-		return nil, fmt.Errorf("unsupported remote recovery action")
-	}
-	if !fleetPath(h.Executor) || !fleetPath(h.StatePath) {
-		return nil, fmt.Errorf("invalid remote executor paths")
-	}
-	remote := h.Executor + " recovery --state " + h.StatePath + " --expect-target " + h.ExpectedTarget + " " + action + " " + id
-	if action != "inspect" {
-		remote += " --confirm " + digest
-	}
-	args := []string{"-F", "none", "-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "VerifyHostKeyDNS=no", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=" + h.KnownHostsFile, "-o", "HostKeyAlias=" + h.ExpectedTarget, "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes", "-o", "CertificateFile=none", "-o", "PreferredAuthentications=publickey", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ConnectionAttempts=1", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "-i", h.IdentityFile, "-p", strconv.Itoa(h.Port), "-l", h.User, "--", h.Address, remote}
+	args := []string{"-F", "none", "-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "VerifyHostKeyDNS=no", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=" + h.KnownHostsFile, "-o", "HostKeyAlias=" + h.ExpectedTarget, "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes", "-o", "CertificateFile=none", "-o", "PreferredAuthentications=publickey", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ConnectionAttempts=1", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "-i", h.IdentityFile, "-p", strconv.Itoa(h.Port), "-l", h.User, "--", h.Address, c.String()}
 	return args, nil
 }
 
-type fleetOutput struct {
-	bytes.Buffer
-	limit int
-}
-
-func (w *fleetOutput) Write(p []byte) (int, error) {
-	if len(p) > w.limit-w.Len() {
-		return 0, fmt.Errorf("remote recovery output limit exceeded")
-	}
-	return w.Buffer.Write(p)
-}
-func callFleetSSH(ctx context.Context, h FleetHostPlan, action, id, digest string) (Operation, error) {
+func callFleetSSH(ctx context.Context, private string, h FleetHostPlan, c FleetCommand, payload []byte) (FleetResponse, error) {
 	current, err := captureFleetHost(h.Config)
 	if err != nil {
-		return Operation{}, err
+		return FleetResponse{}, err
 	}
 	if current != h {
-		return Operation{}, fmt.Errorf("fleet transport executable, key or known-hosts changed")
+		return FleetResponse{}, fmt.Errorf("fleet transport executable, key or known-hosts changed")
 	}
-	args, err := fleetSSHArguments(h.Config, action, id, digest)
+	args, err := fleetSSHArguments(h.Config, c)
 	if err != nil {
-		return Operation{}, err
+		return FleetResponse{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(h.Config.TimeoutSeconds)*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, h.Config.SSHBinary, args...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "SSH_ASKPASS_REQUIRE=never"}
-	cmd.WaitDelay = time.Second
-	stdout := &fleetOutput{limit: 16 << 20}
-	cmd.Stdout = stdout
-	// Do not reflect arbitrary remote login banners, secrets or SSH diagnostics
-	// into model-visible records. Operators can diagnose the fixed transport.
-	cmd.Stderr = io.Discard
-	if err = cmd.Run(); err != nil {
-		return Operation{}, fmt.Errorf("fixed SSH recovery %s failed or disconnected: %w", action, err)
+	if len(payload) > FleetMaxPayload {
+		return FleetResponse{}, fmt.Errorf("fleet request payload exceeds %d bytes", FleetMaxPayload)
 	}
-	var op Operation
-	d := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
-	if err = d.Decode(&op); err != nil {
-		return op, fmt.Errorf("invalid target executor response: %w", err)
+	run := fixedCommand{tier: proc.TierB, timeout: time.Duration(h.Config.TimeoutSeconds) * time.Second, private: private, stdoutCap: FleetMaxResponse, extraEnv: []string{"SSH_ASKPASS_REQUIRE=never"}, answerCodes: []int{FleetExitAnswer}}
+	if payload != nil {
+		run.stdin = payload
+	}
+	stdout, err := run.run(ctx, h.Config.SSHBinary, args...)
+	if err != nil {
+		return FleetResponse{}, fmt.Errorf("fixed SSH fleet %s failed or disconnected: %w", c.Verb, err)
+	}
+	var r FleetResponse
+	d := json.NewDecoder(bytes.NewReader(stdout))
+	d.DisallowUnknownFields()
+	if err = d.Decode(&r); err != nil {
+		return FleetResponse{}, fmt.Errorf("invalid target executor response")
 	}
 	if err = d.Decode(new(any)); err != io.EOF {
-		return op, fmt.Errorf("unexpected trailing target response")
+		return FleetResponse{}, fmt.Errorf("unexpected trailing target response")
 	}
-	return op, nil
+	return r, nil
 }

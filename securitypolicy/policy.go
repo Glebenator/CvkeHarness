@@ -1,18 +1,15 @@
-// Package securitypolicy resolves named security bundles and per-setting
-// overrides into one immutable runtime policy.
+// Package securitypolicy resolves profiles and overrides and evaluates classified tool effects.
 package securitypolicy
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 type Profile string
 
@@ -20,20 +17,33 @@ const (
 	ProfileExtraStrict Profile = "extra_strict"
 	ProfileReasonable  Profile = "reasonable"
 	ProfileLLMAdvisor  Profile = "llm_advisor"
-	ProfileLLMJudge    Profile = "llm_judge"
 	ProfileLessStrict  Profile = "less_strict"
 	ProfileMinimal     Profile = "minimal"
-	ProfileYOLO        Profile = "yolo"
+	ProfileAuto        Profile = "auto"
 )
 
 type Decision string
 
 const (
-	DecisionAllow     Decision = "allow"
-	DecisionLLMReview Decision = "llm_review"
-	DecisionAsk       Decision = "ask"
-	DecisionDeny      Decision = "deny"
+	DecisionAllow Decision = "allow"
+	DecisionAsk   Decision = "ask"
+	DecisionDeny  Decision = "deny"
 )
+
+func (d Decision) rank() int {
+	switch d {
+	case DecisionAllow:
+		return 0
+	case DecisionAsk:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func (d Decision) Valid() bool {
+	return d == DecisionAllow || d == DecisionAsk || d == DecisionDeny
+}
 
 const (
 	SettingReadCommands        = "commands.read"
@@ -48,19 +58,26 @@ const (
 	SettingPackageChanges      = "system.package_changes"
 	SettingRawDeviceAccess     = "system.raw_devices"
 	SettingNetworkAccess       = "network.outbound"
+	SettingRemoteRead          = "remote.read"
 	SettingRemoteMutation      = "remote.mutations"
 	SettingCloudChanges        = "remote.cloud_changes"
 	SettingContainerChanges    = "remote.container_changes"
 	SettingDatabaseDestructive = "remote.database_destructive"
 	SettingScheduledChanges    = "autonomy.scheduled_changes"
 	SettingCredentialAccess    = "data.credential_access"
-	SettingRememberApprovals   = "approval.reuse_this_session"
+	SettingMemoryWrite         = "memory.write"
 	SettingProtectCritical     = "filesystem.protect_critical_paths"
 	SettingProtectCredentials  = "filesystem.protect_credential_paths"
 	SettingMaxCommandBytes     = "limits.command_bytes"
 	SettingMaxSegments         = "limits.command_segments"
 	SettingTimeoutSeconds      = "limits.timeout_seconds"
 	SettingMaxOutputBytes      = "limits.output_bytes"
+	SettingAllowedChanges      = "approval.allowed_changes"
+)
+
+const (
+	AllowedChangesAsk = "ask"
+	AllowedChangesRun = "run"
 )
 
 type ValueKind string
@@ -69,6 +86,7 @@ const (
 	KindDecision ValueKind = "decision"
 	KindBool     ValueKind = "bool"
 	KindInt      ValueKind = "int"
+	KindChoice   ValueKind = "choice"
 )
 
 type Setting struct {
@@ -79,31 +97,6 @@ type Setting struct {
 	Kind        ValueKind
 	Min         int
 	Max         int
-}
-
-// Selection is the durable user choice. Overrides contain only values that
-// differ from (or intentionally restate) the selected profile.
-type Selection struct {
-	Version   int               `yaml:"version,omitempty" json:"version"`
-	Profile   Profile           `yaml:"profile" json:"profile"`
-	Overrides map[string]string `yaml:"overrides,omitempty" json:"overrides,omitempty"`
-}
-
-// EffectivePolicy is a fully resolved snapshot used by one runtime session.
-// Values is intentionally unexported through YAML so execution never consults
-// a partly resolved persisted structure.
-type EffectivePolicy struct {
-	Profile Profile
-	Values  map[string]string
-	Origins map[string]string
-	Hash    string
-}
-
-type Bundle struct {
-	ID          Profile
-	Label       string
-	Description string
-	Values      map[string]string
 }
 
 var settings = []Setting{
@@ -120,30 +113,104 @@ var settings = []Setting{
 	{SettingServiceChanges, "System", "Service changes", "Start, stop, restart, enable, or disable services", KindDecision, 0, 0},
 	{SettingPackageChanges, "System", "Package changes", "Install, remove, upgrade, or publish packages", KindDecision, 0, 0},
 	{SettingRawDeviceAccess, "System", "Raw device access", "Format, wipe, mount, or write block devices", KindDecision, 0, 0},
-	{SettingNetworkAccess, "Network and remote", "Outbound network", "Network probes, downloads, and remote reads", KindDecision, 0, 0},
-	{SettingRemoteMutation, "Network and remote", "Remote mutations", "Commands that can change a remote system", KindDecision, 0, 0},
+	{SettingNetworkAccess, "Network and remote", "Outbound network", "Network probes and downloads", KindDecision, 0, 0},
+	{SettingRemoteRead, "Network and remote", "Remote reads", "One allowlisted read-only command over SSH, including the connection itself", KindDecision, 0, 0},
+	{SettingRemoteMutation, "Network and remote", "Remote mutations", "Any other command run on a remote system", KindDecision, 0, 0},
 	{SettingCloudChanges, "Network and remote", "Cloud changes", "AWS, Azure, GCP, Terraform, and Kubernetes resource changes", KindDecision, 0, 0},
 	{SettingContainerChanges, "Network and remote", "Container changes", "Docker, Podman, and Kubernetes workload mutations", KindDecision, 0, 0},
 	{SettingDatabaseDestructive, "Network and remote", "Destructive database", "DROP, TRUNCATE, and unbounded DELETE operations", KindDecision, 0, 0},
 	{SettingScheduledChanges, "Autonomy", "Scheduled changes", "Cron, at, timers, and durable background-job mutations", KindDecision, 0, 0},
 	{SettingCredentialAccess, "Data", "Credential access", "Read or expose secret-bearing files, environment, or process data", KindDecision, 0, 0},
-	{SettingRememberApprovals, "Approvals", "Reuse approvals", "Reuse an exact human-approved command during this process only", KindBool, 0, 0},
+	{SettingMemoryWrite, "Data", "Record operational memory", "Write target-scoped reference data", KindDecision, 0, 0},
 	{SettingMaxCommandBytes, "Limits", "Command bytes", "Maximum UTF-8 command size before execution", KindInt, 256, 65536},
 	{SettingMaxSegments, "Limits", "Command segments", "Maximum commands in one chained shell action", KindInt, 1, 64},
 	{SettingTimeoutSeconds, "Limits", "Command timeout", "Maximum wall-clock seconds for one shell action", KindInt, 1, 3600},
 	{SettingMaxOutputBytes, "Limits", "Captured output", "Maximum combined stdout and stderr retained or emitted", KindInt, 512, 1048576},
+	{SettingAllowedChanges, "Approval", "Allowed changes", "ask: a change the policy allows still needs single-use approval; run: it runs without one (floors still ask)", KindChoice, 0, 0},
 }
 
-func Catalog() []Setting {
-	out := make([]Setting, len(settings))
-	copy(out, settings)
-	return out
+var settingChoices = map[string][]string{
+	SettingAllowedChanges: {AllowedChangesAsk, AllowedChangesRun},
+}
+
+func (s Setting) Choices() []string { return slices.Clone(settingChoices[s.ID]) }
+
+const (
+	ListServiceAllow          = "services.allow"
+	ListServiceDeny           = "services.deny"
+	ListComposePrivileged     = "compose.allow_privileged"
+	ListComposeHostNamespaces = "compose.allow_host_namespaces"
+	ListComposeCapAdd         = "compose.allow_cap_add"
+	ListComposeHostMounts     = "compose.allow_host_mounts"
+	ListComposeDevices        = "compose.allow_devices"
+	ListComposeProjectRoots   = "compose.allow_project_roots"
+)
+
+type ListSpec struct {
+	ID          string
+	Label       string
+	Description string
+}
+
+var lists = []ListSpec{
+	{ListServiceAllow, "Allowed units", "Service units service_manage may act on (glob patterns)"},
+	{ListServiceDeny, "Denied units", "Service units service_manage must never act on (glob patterns)"},
+	{ListComposePrivileged, "Privileged services", "Exact Compose services allowed to disable container confinement"},
+	{ListComposeHostNamespaces, "Host namespaces", "Exact Compose services allowed to use host namespaces"},
+	{ListComposeCapAdd, "Container capabilities", "Exact Linux capability names allowed in Compose cap_add"},
+	{ListComposeHostMounts, "Container host mounts", "Exact critical host paths allowed as Compose mount sources"},
+	{ListComposeDevices, "Container devices", "Exact host devices allowed in Compose devices"},
+	{ListComposeProjectRoots, "Container project roots", "Exact Compose project directories (for example under /opt or /var) whose project may bind-mount its own subdirectories"},
+}
+
+const (
+	maxListEntries   = 256
+	maxListEntryByte = 256
+)
+
+func Catalog() []Setting { return slices.Clone(settings) }
+
+func Lists() []ListSpec { return slices.Clone(lists) }
+
+func SettingByID(id string) (Setting, bool) {
+	for _, setting := range settings {
+		if setting.ID == id {
+			return setting, true
+		}
+	}
+	return Setting{}, false
+}
+
+func listByID(id string) bool {
+	for _, spec := range lists {
+		if spec.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+type Bundle struct {
+	ID          Profile
+	Label       string
+	Description string
+	Values      map[string]string
+}
+
+var profileOrder = []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLessStrict, ProfileMinimal, ProfileAuto}
+
+var profileLabels = map[Profile][2]string{
+	ProfileExtraStrict: {"Extra strict", "Known local reads run; opaque and destructive actions are denied"},
+	ProfileReasonable:  {"Reasonable", "Reads run; every change needs single-use approval; credentials and raw devices stay blocked"},
+	ProfileLLMAdvisor:  {"LLM advisor", "Reasonable policy plus plain-language advice on each approval; you decide"},
+	ProfileLessStrict:  {"Less strict", "Reads run; every change needs single-use approval; credential access can be approved instead of being blocked; larger limits"},
+	ProfileMinimal:     {"Minimal", "For disposable machines and labs: changes the policy allows run without asking (floors still ask); nothing is blocked outright (raw devices and credentials can be approved); largest limits"},
+	ProfileAuto:        {"Auto", "Runs project work in a sandbox without asking; a second model approves or blocks other actions and asks when unsure; home wipes and disk erasure are always blocked"},
 }
 
 func Profiles() []Bundle {
-	ids := []Profile{ProfileExtraStrict, ProfileReasonable, ProfileLLMAdvisor, ProfileLLMJudge, ProfileLessStrict, ProfileMinimal, ProfileYOLO}
-	out := make([]Bundle, 0, len(ids))
-	for _, id := range ids {
+	out := make([]Bundle, 0, len(profileOrder))
+	for _, id := range profileOrder {
 		bundle, _ := BundleFor(id)
 		out = append(out, bundle)
 	}
@@ -155,20 +222,15 @@ func BundleFor(profile Profile) (Bundle, bool) {
 	if !ok {
 		return Bundle{}, false
 	}
-	labels := map[Profile][2]string{
-		ProfileExtraStrict: {"Extra strict", "Known reads run; opaque and destructive actions are denied"},
-		ProfileReasonable:  {"Reasonable", "Reads run; mutations ask; credentials and raw devices stay blocked"},
-		ProfileLLMAdvisor:  {"LLM advisor", "Reasonable policy with plain-language explanations and approve/reject advice; you decide"},
-		ProfileLLMJudge:    {"LLM judge", "Known reads run; most other actions need judge review then human approval; credentials and raw devices stay blocked"},
-		ProfileLessStrict:  {"Less strict", "Routine recoverable changes run; destructive and remote changes still ask"},
-		ProfileMinimal:     {"Minimal", "Most actions run; critical paths and credentials still interrupt"},
-		ProfileYOLO:        {"YOLO", "No CvkeHarness approval gates; operating-system protections still apply"},
-	}
-	copyValues := make(map[string]string, len(values))
-	for key, value := range values {
-		copyValues[key] = value
-	}
-	return Bundle{ID: profile, Label: labels[profile][0], Description: labels[profile][1], Values: copyValues}, true
+	labels := profileLabels[profile]
+	return Bundle{ID: profile, Label: labels[0], Description: labels[1], Values: values}, true
+}
+
+type Selection struct {
+	Version   int                 `yaml:"version" json:"version"`
+	Profile   Profile             `yaml:"profile" json:"profile"`
+	Overrides map[string]string   `yaml:"overrides,omitempty" json:"overrides,omitempty"`
+	Lists     map[string][]string `yaml:"lists,omitempty" json:"lists,omitempty"`
 }
 
 func DefaultSelection() *Selection {
@@ -181,23 +243,39 @@ func (s *Selection) Clone() *Selection {
 	}
 	out := *s
 	if s.Overrides != nil {
-		out.Overrides = make(map[string]string, len(s.Overrides))
-		for key, value := range s.Overrides {
-			out.Overrides[key] = value
+		out.Overrides = copyValues(s.Overrides)
+	}
+	if s.Lists != nil {
+		out.Lists = make(map[string][]string, len(s.Lists))
+		for id, entries := range s.Lists {
+			out.Lists[id] = slices.Clone(entries)
 		}
 	}
 	return &out
 }
 
 func (s *Selection) Normalize() {
-	if s.Version == 0 {
-		s.Version = SchemaVersion
-	}
 	if s.Profile == "" {
 		s.Profile = ProfileReasonable
 	}
+	s.Profile = Profile(strings.ToLower(strings.TrimSpace(string(s.Profile))))
 	for key, value := range s.Overrides {
 		s.Overrides[key] = strings.ToLower(strings.TrimSpace(value))
+	}
+	for id, entries := range s.Lists {
+		cleaned := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if entry = strings.TrimSpace(entry); entry != "" {
+				cleaned = append(cleaned, entry)
+			}
+		}
+		slices.Sort(cleaned)
+		cleaned = slices.Compact(cleaned)
+		if len(cleaned) == 0 {
+			delete(s.Lists, id)
+			continue
+		}
+		s.Lists[id] = cleaned
 	}
 }
 
@@ -206,7 +284,7 @@ func (s *Selection) Validate() error {
 		return fmt.Errorf("security selection is required")
 	}
 	if s.Version != SchemaVersion {
-		return fmt.Errorf("unsupported security schema version %d", s.Version)
+		return fmt.Errorf("unsupported security schema version %d (expected %d)", s.Version, SchemaVersion)
 	}
 	if _, ok := BundleFor(s.Profile); !ok {
 		return fmt.Errorf("unknown security profile %q", s.Profile)
@@ -214,86 +292,39 @@ func (s *Selection) Validate() error {
 	for id, value := range s.Overrides {
 		setting, ok := SettingByID(id)
 		if !ok {
-			return fmt.Errorf("unknown security setting %q", id)
+			return unknownSetting(id)
 		}
 		if err := validateValue(setting, value); err != nil {
 			return fmt.Errorf("security setting %s: %w", id, err)
 		}
 	}
+	for id, entries := range s.Lists {
+		if !listByID(id) {
+			return fmt.Errorf("unknown security list %q", id)
+		}
+		if len(entries) > maxListEntries {
+			return fmt.Errorf("security list %s: more than %d entries", id, maxListEntries)
+		}
+		for _, entry := range entries {
+			if err := validateListEntry(entry); err != nil {
+				return fmt.Errorf("security list %s: %w", id, err)
+			}
+		}
+	}
 	return nil
 }
 
-func Resolve(selection *Selection) (EffectivePolicy, error) {
-	if selection == nil {
-		selection = DefaultSelection()
+func unknownSetting(id string) error {
+	if id == "approval.reuse_this_session" {
+		return fmt.Errorf("unknown security setting %q (removed because every approval is single-use)", id)
 	}
-	selection = selection.Clone()
-	selection.Normalize()
-	if err := selection.Validate(); err != nil {
-		return EffectivePolicy{}, err
-	}
-	bundle, _ := BundleFor(selection.Profile)
-	effective := EffectivePolicy{
-		Profile: selection.Profile,
-		Values:  make(map[string]string, len(bundle.Values)),
-		Origins: make(map[string]string, len(bundle.Values)),
-	}
-	for key, value := range bundle.Values {
-		effective.Values[key] = value
-		effective.Origins[key] = "profile"
-	}
-	for key, value := range selection.Overrides {
-		effective.Values[key] = value
-		effective.Origins[key] = "override"
-	}
-	payload, _ := json.Marshal(struct {
-		Version int               `json:"version"`
-		Profile Profile           `json:"profile"`
-		Values  map[string]string `json:"values"`
-	}{SchemaVersion, effective.Profile, effective.Values})
-	sum := sha256.Sum256(payload)
-	effective.Hash = hex.EncodeToString(sum[:8])
-	return effective, nil
-}
-
-func (p EffectivePolicy) Value(id string) string { return p.Values[id] }
-
-func (p EffectivePolicy) Decision(id string) Decision {
-	return Decision(p.Values[id])
-}
-
-func (p EffectivePolicy) Bool(id string) bool {
-	value, _ := strconv.ParseBool(p.Values[id])
-	return value
-}
-
-func (p EffectivePolicy) Int(id string) int {
-	value, _ := strconv.Atoi(p.Values[id])
-	return value
-}
-
-func (p EffectivePolicy) OverrideCount() int {
-	count := 0
-	for _, origin := range p.Origins {
-		if origin == "override" {
-			count++
-		}
-	}
-	return count
-}
-
-func (p EffectivePolicy) Summary() string {
-	label := strings.ReplaceAll(string(p.Profile), "_", " ")
-	if count := p.OverrideCount(); count > 0 {
-		return fmt.Sprintf("%s + %d override%s", label, count, plural(count))
-	}
-	return label
+	return fmt.Errorf("unknown security setting %q", id)
 }
 
 func (s *Selection) SetOverride(id, value string) error {
 	setting, ok := SettingByID(id)
 	if !ok {
-		return fmt.Errorf("unknown security setting %q", id)
+		return unknownSetting(id)
 	}
 	value = strings.ToLower(strings.TrimSpace(value))
 	if err := validateValue(setting, value); err != nil {
@@ -306,86 +337,138 @@ func (s *Selection) SetOverride(id, value string) error {
 	return nil
 }
 
-func (s *Selection) ClearOverride(id string) {
-	delete(s.Overrides, id)
-}
-
 func (s *Selection) ApplyProfile(profile Profile) error {
 	if _, ok := BundleFor(profile); !ok {
 		return fmt.Errorf("unknown security profile %q", profile)
 	}
-	s.Version = SchemaVersion
 	s.Profile = profile
 	s.Overrides = nil
 	return nil
 }
 
-func SettingByID(id string) (Setting, bool) {
-	for _, setting := range settings {
-		if setting.ID == id {
-			return setting, true
-		}
-	}
-	return Setting{}, false
+type Origin string
+
+const (
+	OriginProfile  Origin = "profile"
+	OriginOverride Origin = "override"
+)
+
+type EffectivePolicy struct {
+	Profile Profile
+	Hash    string
+
+	values         map[string]string
+	origins        map[string]Origin
+	lists          map[string][]string
+	untrustedRoots []string
 }
 
-func NextValue(setting Setting, current string, delta int) string {
-	var values []string
-	switch setting.Kind {
-	case KindDecision:
-		values = []string{string(DecisionAllow), string(DecisionLLMReview), string(DecisionAsk), string(DecisionDeny)}
-	case KindBool:
-		values = []string{"false", "true"}
-	case KindInt:
-		values = intSettingOptions(setting.ID)
-	}
-	for index, value := range values {
-		if value == current {
-			return values[(index+delta+len(values))%len(values)]
-		}
-	}
-	return values[0]
-}
-
-func intSettingOptions(id string) []string {
-	switch id {
-	case SettingMaxCommandBytes:
-		return []string{"1024", "4096", "8192", "16384", "32768", "65536"}
-	case SettingMaxSegments:
-		return []string{"1", "4", "8", "16", "24", "32", "64"}
-	case SettingTimeoutSeconds:
-		return []string{"5", "15", "30", "60", "120", "300", "900", "3600"}
-	case SettingMaxOutputBytes:
-		return []string{"512", "4096", "8192", "16384", "32768", "65536", "262144", "1048576"}
-	default:
-		return nil
-	}
-}
-
-func OverrideKeys(selection *Selection) []string {
+func Resolve(selection *Selection) (EffectivePolicy, error) {
 	if selection == nil {
-		return nil
+		selection = DefaultSelection()
 	}
-	keys := make([]string, 0, len(selection.Overrides))
-	for key := range selection.Overrides {
-		keys = append(keys, key)
+	selection = selection.Clone()
+	if err := validateRawLists(selection.Lists); err != nil {
+		return EffectivePolicy{}, err
 	}
-	sort.Strings(keys)
-	return keys
+	selection.Normalize()
+	if err := selection.Validate(); err != nil {
+		return EffectivePolicy{}, err
+	}
+	bundle, _ := BundleFor(selection.Profile)
+	effective := EffectivePolicy{
+		Profile: selection.Profile,
+		values:  bundle.Values,
+		origins: make(map[string]Origin, len(bundle.Values)),
+		lists:   selection.Lists,
+	}
+	for key := range bundle.Values {
+		effective.origins[key] = OriginProfile
+	}
+	for key, value := range selection.Overrides {
+		effective.values[key] = value
+		effective.origins[key] = OriginOverride
+	}
+	if _, set := selection.Overrides[SettingMemoryWrite]; !set {
+		effective.values[SettingMemoryWrite] = effective.values[SettingFileOverwrite]
+		effective.origins[SettingMemoryWrite] = effective.origins[SettingFileOverwrite]
+	}
+	effective.Hash = policyHash(selection)
+	return effective, nil
+}
+
+func (p EffectivePolicy) Value(id string) string { return p.values[id] }
+
+func (p EffectivePolicy) Origin(id string) Origin { return p.origins[id] }
+
+func (p EffectivePolicy) Decision(id string) Decision {
+	setting, ok := SettingByID(id)
+	if !ok || setting.Kind != KindDecision {
+		return DecisionDeny
+	}
+	if decision := Decision(p.values[id]); decision.Valid() {
+		return decision
+	}
+	return DecisionDeny
+}
+
+func (p EffectivePolicy) Bool(id string) bool {
+	value, _ := strconv.ParseBool(p.values[id])
+	return value
+}
+
+func (p EffectivePolicy) Int(id string) int {
+	value, _ := strconv.Atoi(p.values[id])
+	return value
+}
+
+func (p EffectivePolicy) List(id string) []string { return slices.Clone(p.lists[id]) }
+
+func (p EffectivePolicy) RunsAllowedChanges() bool {
+	return p.values[SettingAllowedChanges] == AllowedChangesRun && !p.AutoReview()
+}
+
+func (p EffectivePolicy) Advisor() bool { return p.Profile == ProfileLLMAdvisor }
+
+func (p EffectivePolicy) AutoReview() bool { return p.Profile == ProfileAuto }
+
+func (p EffectivePolicy) OverrideCount() int {
+	count := 0
+	for _, origin := range p.origins {
+		if origin == OriginOverride {
+			count++
+		}
+	}
+	return count
+}
+
+func (p EffectivePolicy) Summary() string {
+	label := strings.ReplaceAll(string(p.Profile), "_", " ")
+	if count := p.OverrideCount(); count > 0 {
+		suffix := "s"
+		if count == 1 {
+			suffix = ""
+		}
+		return fmt.Sprintf("%s + %d override%s", label, count, suffix)
+	}
+	return label
 }
 
 func validateValue(setting Setting, value string) error {
 	switch setting.Kind {
 	case KindDecision:
-		switch Decision(value) {
-		case DecisionAllow, DecisionLLMReview, DecisionAsk, DecisionDeny:
-			return nil
-		default:
-			return fmt.Errorf("must be allow, llm_review, ask, or deny")
+		if !Decision(value).Valid() {
+			return fmt.Errorf("must be allow, ask, or deny")
 		}
+		return nil
 	case KindBool:
 		if value != "true" && value != "false" {
 			return fmt.Errorf("must be true or false")
+		}
+		return nil
+	case KindChoice:
+		if !slices.Contains(settingChoices[setting.ID], value) {
+			return fmt.Errorf("must be one of %s", strings.Join(settingChoices[setting.ID], ", "))
 		}
 		return nil
 	case KindInt:
@@ -399,9 +482,28 @@ func validateValue(setting Setting, value string) error {
 	}
 }
 
-func plural(count int) string {
-	if count == 1 {
-		return ""
+func validateRawLists(lists map[string][]string) error {
+	for id, entries := range lists {
+		if !listByID(id) {
+			return fmt.Errorf("unknown security list %q", id)
+		}
+		for _, entry := range entries {
+			if strings.TrimSpace(entry) == "" {
+				return fmt.Errorf("security list %s: blank entry", id)
+			}
+		}
 	}
-	return "s"
+	return nil
+}
+
+func validateListEntry(entry string) error {
+	if entry == "" || len(entry) > maxListEntryByte || !utf8.ValidString(entry) {
+		return fmt.Errorf("entries must be 1 to %d bytes of UTF-8", maxListEntryByte)
+	}
+	for _, r := range entry {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("entry %q contains a control character", entry)
+		}
+	}
+	return nil
 }

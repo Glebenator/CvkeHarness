@@ -1,0 +1,30 @@
+ web-01 · Staging   ● Sandbox on   Profile Reasonable                                     ● Working 
+  1 Chat   2 Approvals   3 Jobs   4 Config                                         ◆ claude-sonnet  
+──────────────────────────────────━━━━━━━━──────────────────────────────────────────────────────────
+
+  Config › Connection › Anthropic API
+  API key
+
+  ▸ ◉ Paste key              •••••••••••••••••••••••••••••••▏                                       
+                            Kept in ~/.cvkeharness/keys, never in config.yaml.
+    ○ Environment variable  ANTHROPIC_API_KEY                            ● Not set in this process
+                            Variables exported after the TUI started aren't visible to it.
+    ○ File                  Absolute path, ~ allowed
+                            Must be readable only by the owner (chmod 600).
+
+     Save changes 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ↑↓  Choose   Enter  Save changes   Esc  Back                                                      

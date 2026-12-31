@@ -1,788 +1,787 @@
+// Implements the Tavily-backed web_search and web_fetch tools with URL and query checks.
+
 package tools
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"regexp"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/internal/httputil"
 	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/securitypolicy"
 )
+
+const DefaultTavilyBaseURL = "https://api.tavily.com"
 
 const (
-	WebSearchProviderTavily = "tavily"
-
-	defaultWebSearchBaseURL         = "https://api.tavily.com"
-	defaultWebSearchMaxResults      = 5
-	defaultWebSearchDepth           = "basic"
-	defaultWebSearchMaxFetchedChars = 12000
-	absoluteWebSearchMaxResults     = 10
-	absoluteWebFetchMaxChars        = 30000
-	maxSearchSnippetChars           = 800
+	defaultWebOutputBytes = 32 << 10
+	maxWebOutputBytes     = 1 << 20
+	maxTavilyResponse     = 4 << 20
+	maxQueryChars         = 400
+	maxDomainFilters      = 20
+	maxURLBytes           = 2048
+	maxDomainFilterBytes  = 1024
 )
 
-var (
-	validSearchDepths = map[string]bool{
-		"ultra-fast": true,
-		"fast":       true,
-		"basic":      true,
-		"advanced":   true,
-	}
-	validSearchTopics = map[string]bool{
-		"general": true,
-		"news":    true,
-		"finance": true,
-	}
-	validTimeRanges = map[string]bool{
-		"day":   true,
-		"week":  true,
-		"month": true,
-		"year":  true,
-	}
-	validExtractDepths = map[string]bool{
-		"basic":    true,
-		"advanced": true,
-	}
-	validExtractFormats = map[string]bool{
-		"markdown": true,
-		"text":     true,
-	}
-	internalHostnameSuffixes = []string{
-		".internal",
-		".local",
-		".lan",
-		".home",
-		".corp",
-	}
-	metadataHostnames = map[string]bool{
-		"metadata":                 true,
-		"metadata.google.internal": true,
-	}
-	metadataIPs = map[string]bool{
-		"169.254.169.254": true,
-		"100.100.100.200": true,
-	}
-	urlInTextPattern  = regexp.MustCompile(`https?://[^\s"'<>]+`)
-	siteFilterPattern = regexp.MustCompile(`(?i)\bsite:([A-Za-z0-9._-]+(?::\d+)?)`)
-	hostTokenPattern  = regexp.MustCompile(`\b([A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+)(?::\d+)?\b`)
-	alphaPattern      = regexp.MustCompile(`[A-Za-z]`)
-)
-
-// WebSearchOptions configures optional external web research tools.
-type WebSearchOptions struct {
-	Enabled         bool
-	Provider        string
-	APIKey          string
-	BaseURL         string
-	MaxResults      int
-	SearchDepth     string
-	MaxFetchedChars int
-	AllowedDomains  []string
-	BlockedDomains  []string
+type WebConfig struct {
+	APIKey         string
+	BaseURL        string
+	Client         *httputil.Client
+	MaxOutputBytes int
 }
 
-// NewWebSearchTools creates the configured web search and fetch tools.
-func NewWebSearchTools(opts WebSearchOptions) ([]Tool, error) {
-	normalized, err := normalizeWebSearchOptions(opts)
-	if err != nil {
-		return nil, err
+func NewWebTools(cfg WebConfig) ([]Tool, error) {
+	if strings.TrimSpace(cfg.APIKey) == "" {
+		return nil, errors.New("web tools: Tavily API key is required")
 	}
-	if !normalized.Enabled {
-		return nil, nil
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if base == "" {
+		base = DefaultTavilyBaseURL
 	}
-	client := newTavilyClient(normalized.APIKey, normalized.BaseURL)
-	return []Tool{
-		NewWebSearchTool(client, normalized),
-		NewWebFetchTool(client, normalized),
-	}, nil
+	client := cfg.Client
+	if client == nil {
+		client = httputil.New(httputil.Options{Timeout: 30 * time.Second, ReplaySafe: true})
+	}
+	limit := cfg.MaxOutputBytes
+	if limit <= 0 {
+		limit = defaultWebOutputBytes
+	}
+	limit = min(limit, maxWebOutputBytes)
+	tv := &tavily{base: base, key: strings.TrimSpace(cfg.APIKey), client: client, limit: limit}
+	return []Tool{&WebSearch{tv}, &WebFetch{tv}}, nil
 }
 
-func normalizeWebSearchOptions(opts WebSearchOptions) (WebSearchOptions, error) {
-	opts.Provider = strings.ToLower(strings.TrimSpace(opts.Provider))
-	if opts.Provider == "" {
-		opts.Provider = WebSearchProviderTavily
-	}
-	opts.APIKey = strings.TrimSpace(opts.APIKey)
-	opts.BaseURL = strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
-	if opts.BaseURL == "" {
-		opts.BaseURL = defaultWebSearchBaseURL
-	}
-	if opts.MaxResults <= 0 {
-		opts.MaxResults = defaultWebSearchMaxResults
-	}
-	if opts.MaxResults > absoluteWebSearchMaxResults {
-		opts.MaxResults = absoluteWebSearchMaxResults
-	}
-	opts.SearchDepth = strings.ToLower(strings.TrimSpace(opts.SearchDepth))
-	if opts.SearchDepth == "" {
-		opts.SearchDepth = defaultWebSearchDepth
-	}
-	if !validSearchDepths[opts.SearchDepth] {
-		return opts, fmt.Errorf("web_search.search_depth must be one of: ultra-fast, fast, basic, advanced")
-	}
-	if opts.MaxFetchedChars <= 0 {
-		opts.MaxFetchedChars = defaultWebSearchMaxFetchedChars
-	}
-	if opts.MaxFetchedChars > absoluteWebFetchMaxChars {
-		opts.MaxFetchedChars = absoluteWebFetchMaxChars
-	}
-	opts.AllowedDomains = normalizeDomains(opts.AllowedDomains)
-	opts.BlockedDomains = normalizeDomains(opts.BlockedDomains)
-
-	if !opts.Enabled {
-		return opts, nil
-	}
-	if err := validateDomainListPublic("web_search.allowed_domains", opts.AllowedDomains); err != nil {
-		return opts, err
-	}
-	if err := validateDomainListPublic("web_search.blocked_domains", opts.BlockedDomains); err != nil {
-		return opts, err
-	}
-	if opts.Provider != WebSearchProviderTavily {
-		return opts, fmt.Errorf("unsupported web_search provider %q", opts.Provider)
-	}
-	if opts.APIKey == "" {
-		return opts, fmt.Errorf("web_search is enabled but Tavily API key is missing; set api_keys.tavily or TAVILY_API_KEY")
-	}
-	return opts, nil
+type tavily struct {
+	base, key string
+	client    *httputil.Client
+	limit     int
 }
 
-type tavilyClient struct {
-	apiKey  string
-	baseURL string
-	http    *httputil.Client
-}
-
-func newTavilyClient(apiKey, baseURL string) *tavilyClient {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if baseURL == "" {
-		baseURL = defaultWebSearchBaseURL
-	}
-	return &tavilyClient{
-		apiKey:  strings.TrimSpace(apiKey),
-		baseURL: baseURL,
-		http: httputil.NewClient(20*time.Second, httputil.RetryConfig{
-			MaxAttempts: 1,
-		}),
-	}
-}
-
-type tavilySearchRequest struct {
-	Query             string   `json:"query"`
-	SearchDepth       string   `json:"search_depth"`
-	MaxResults        int      `json:"max_results"`
-	Topic             string   `json:"topic"`
-	TimeRange         string   `json:"time_range,omitempty"`
-	IncludeAnswer     bool     `json:"include_answer"`
-	IncludeRawContent bool     `json:"include_raw_content"`
-	IncludeImages     bool     `json:"include_images"`
-	IncludeDomains    []string `json:"include_domains,omitempty"`
-	ExcludeDomains    []string `json:"exclude_domains,omitempty"`
-	ExactMatch        bool     `json:"exact_match,omitempty"`
-	IncludeUsage      bool     `json:"include_usage"`
-}
-
-type tavilySearchResponse struct {
-	Query   string `json:"query"`
-	Results []struct {
-		Title   string  `json:"title"`
-		URL     string  `json:"url"`
-		Content string  `json:"content"`
-		Score   float64 `json:"score"`
-		Favicon string  `json:"favicon"`
-	} `json:"results"`
-	Usage struct {
-		Credits float64 `json:"credits"`
-	} `json:"usage"`
-	RequestID string `json:"request_id"`
-}
-
-func (c *tavilyClient) Search(ctx context.Context, req tavilySearchRequest) (tavilySearchResponse, error) {
-	var out tavilySearchResponse
-	if err := c.post(ctx, "/search", req, &out); err != nil {
-		return out, err
-	}
-	return out, nil
-}
-
-type tavilyExtractRequest struct {
-	URLs          []string `json:"urls"`
-	Query         string   `json:"query,omitempty"`
-	ExtractDepth  string   `json:"extract_depth"`
-	Format        string   `json:"format"`
-	IncludeImages bool     `json:"include_images"`
-	IncludeUsage  bool     `json:"include_usage"`
-}
-
-type tavilyExtractResponse struct {
-	Results []struct {
-		URL        string `json:"url"`
-		RawContent string `json:"raw_content"`
-	} `json:"results"`
-	FailedResults []map[string]any `json:"failed_results"`
-	Usage         struct {
-		Credits float64 `json:"credits"`
-	} `json:"usage"`
-	RequestID string `json:"request_id"`
-}
-
-func (c *tavilyClient) Extract(ctx context.Context, req tavilyExtractRequest) (tavilyExtractResponse, error) {
-	var out tavilyExtractResponse
-	if err := c.post(ctx, "/extract", req, &out); err != nil {
-		return out, err
-	}
-	return out, nil
-}
-
-func (c *tavilyClient) post(ctx context.Context, path string, payload any, out any) error {
+func (tv *tavily) post(ctx context.Context, path string, payload, out any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	endpoint := c.baseURL + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tv.base+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	req.Header.Set("Authorization", "Bearer "+tv.key)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.http.Do(req)
+	resp, err := tv.client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("tavily: %w", err)
 	}
 	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	raw, err := httputil.ReadAll(resp.Body, maxTavilyResponse)
 	if err != nil {
-		return err
+		return fmt.Errorf("tavily: read response: %w", err)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(respBody))
-		if msg == "" {
-			msg = resp.Status
-		}
-		return fmt.Errorf("Tavily request failed with HTTP %d: %s", resp.StatusCode, msg)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("tavily: HTTP %d: %s", resp.StatusCode, tv.redactBounded(string(raw)))
 	}
-	if err := json.Unmarshal(respBody, out); err != nil {
-		return fmt.Errorf("parse Tavily response: %w", err)
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("tavily: decode response: %w", err)
 	}
 	return nil
 }
 
-// WebSearchTool searches public web results through Tavily.
-type WebSearchTool struct {
-	client *tavilyClient
-	opts   WebSearchOptions
+const maxUpstreamError = 512
+
+func (tv *tavily) redact(s string) string {
+	return secrets.Mask(strings.ReplaceAll(s, tv.key, "[REDACTED]"))
 }
+
+func (tv *tavily) redactBounded(s string) string {
+	msg := tv.redact(strings.TrimSpace(s))
+	if len(msg) > maxUpstreamError {
+		msg = truncateBytes(msg, maxUpstreamError)
+	}
+	if msg == "" {
+		msg = "empty response body"
+	}
+	return msg
+}
+
+type WebSearch struct{ tv *tavily }
 
 type webSearchArgs struct {
 	Query          string   `json:"query"`
 	MaxResults     int      `json:"max_results,omitempty"`
-	SearchDepth    string   `json:"search_depth,omitempty"`
 	Topic          string   `json:"topic,omitempty"`
 	TimeRange      string   `json:"time_range,omitempty"`
+	SearchDepth    string   `json:"search_depth,omitempty"`
 	IncludeDomains []string `json:"include_domains,omitempty"`
 	ExcludeDomains []string `json:"exclude_domains,omitempty"`
-	ExactMatch     bool     `json:"exact_match,omitempty"`
 }
 
-// NewWebSearchTool creates a Tavily-backed web search tool.
-func NewWebSearchTool(client *tavilyClient, opts WebSearchOptions) *WebSearchTool {
-	return &WebSearchTool{client: client, opts: opts}
+func (*WebSearch) LocalReadOnly() bool { return false }
+
+func (*WebSearch) Name() string { return "web_search" }
+
+func (*WebSearch) Description() string {
+	return "Search the public web (via Tavily) for documentation, release notes, issues and error messages. " +
+		"Never include secrets, internal hostnames, private IP addresses or internal URLs in the query."
 }
 
-func (t *WebSearchTool) Name() string { return "web_search" }
-
-func (t *WebSearchTool) Description() string {
-	return "Searches the public web for current documentation, issues, release notes, and error context. Never send secrets, private hostnames, or internal URLs."
+func (*WebSearch) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["query"],"properties":{` +
+		`"query":{"type":"string","maxLength":400,"description":"Public search query; no secrets, internal hosts or private addresses."},` +
+		`"max_results":{"type":"integer","minimum":1,"maximum":10},` +
+		`"topic":{"type":"string","enum":["general","news"]},` +
+		`"time_range":{"type":"string","enum":["day","week","month","year"]},` +
+		`"search_depth":{"type":"string","enum":["basic","advanced"]},` +
+		`"include_domains":{"type":"array","items":{"type":"string"},"maxItems":20},` +
+		`"exclude_domains":{"type":"array","items":{"type":"string"},"maxItems":20}}}`)
 }
 
-func (t *WebSearchTool) Parameters() json.RawMessage {
-	return json.RawMessage(`{
-		"type": "object",
-		"properties": {
-			"query": {"type": "string", "description": "Public web search query. Do not include secrets, credentials, private hostnames, or internal URLs."},
-			"max_results": {"type": "number", "description": "Maximum results to return, capped at 10"},
-			"search_depth": {"type": "string", "enum": ["ultra-fast", "fast", "basic", "advanced"]},
-			"topic": {"type": "string", "enum": ["general", "news", "finance"]},
-			"time_range": {"type": "string", "enum": ["day", "week", "month", "year"]},
-			"include_domains": {"type": "array", "items": {"type": "string"}},
-			"exclude_domains": {"type": "array", "items": {"type": "string"}},
-			"exact_match": {"type": "boolean"}
-		},
-		"required": ["query"]
-	}`)
+func (t *WebSearch) parse(raw json.RawMessage) (webSearchArgs, error) {
+	var a webSearchArgs
+	if err := decodeReadArgs(raw, &a); err != nil {
+		return a, err
+	}
+	a.Query = strings.TrimSpace(a.Query)
+	if err := checkQuery(a.Query); err != nil {
+		return a, err
+	}
+	if a.MaxResults == 0 {
+		a.MaxResults = 5
+	}
+	if a.MaxResults < 1 || a.MaxResults > 10 {
+		return a, errors.New("max_results must be between 1 and 10")
+	}
+	if err := oneOf("topic", &a.Topic, "general", "general", "news"); err != nil {
+		return a, err
+	}
+	if err := oneOf("search_depth", &a.SearchDepth, "basic", "basic", "advanced"); err != nil {
+		return a, err
+	}
+	if err := oneOf("time_range", &a.TimeRange, "", "", "day", "week", "month", "year"); err != nil {
+		return a, err
+	}
+	filterBytes := 0
+	for _, list := range []*[]string{&a.IncludeDomains, &a.ExcludeDomains} {
+		if len(*list) > maxDomainFilters {
+			return a, fmt.Errorf("at most %d domain filters", maxDomainFilters)
+		}
+		for _, d := range *list {
+			filterBytes += len(d)
+		}
+		if filterBytes > maxDomainFilterBytes {
+			return a, fmt.Errorf("domain filters exceed %d bytes in total", maxDomainFilterBytes)
+		}
+		for i, d := range *list {
+			d = strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), "*."), ".")
+			host, err := checkHost(d)
+			if err != nil {
+				return a, fmt.Errorf("domain filter %q: %w", d, err)
+			}
+			(*list)[i] = host
+		}
+	}
+	return a, nil
 }
 
-func (t *WebSearchTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
-	var input webSearchArgs
-	if err := json.Unmarshal(args, &input); err != nil {
-		return "", fmt.Errorf("invalid arguments: %w", err)
-	}
-	query := strings.TrimSpace(input.Query)
-	if query == "" {
-		return "", fmt.Errorf("query is required")
-	}
-	if secrets.Contains(query) {
-		return "", fmt.Errorf("query appears to contain a secret or credential")
-	}
-	if err := validateSearchQuery(query, t.opts); err != nil {
-		return "", err
-	}
-
-	searchCap := t.opts.MaxResults
-	if searchCap <= 0 || searchCap > absoluteWebSearchMaxResults {
-		searchCap = absoluteWebSearchMaxResults
-	}
-	maxResults, err := boundedPositive(input.MaxResults, t.opts.MaxResults, searchCap, "max_results")
+func (t *WebSearch) Effects(raw json.RawMessage) ([]securitypolicy.Effect, error) {
+	a, err := t.parse(raw)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	searchDepth := firstNonEmpty(strings.ToLower(strings.TrimSpace(input.SearchDepth)), t.opts.SearchDepth)
-	if !validSearchDepths[searchDepth] {
-		return "", fmt.Errorf("search_depth must be one of: ultra-fast, fast, basic, advanced")
-	}
-	topic := firstNonEmpty(strings.ToLower(strings.TrimSpace(input.Topic)), "general")
-	if !validSearchTopics[topic] {
-		return "", fmt.Errorf("topic must be one of: general, news, finance")
-	}
-	timeRange := strings.ToLower(strings.TrimSpace(input.TimeRange))
-	if timeRange != "" && !validTimeRanges[timeRange] {
-		return "", fmt.Errorf("time_range must be one of: day, week, month, year")
-	}
-	includeDomains, excludeDomains, err := mergedDomainFilters(input.IncludeDomains, input.ExcludeDomains, t.opts)
-	if err != nil {
-		return "", err
-	}
+	return []securitypolicy.Effect{{Setting: securitypolicy.SettingNetworkAccess, Detail: "send a search query to Tavily", Target: a.Query}}, nil
+}
 
-	resp, err := t.client.Search(ctx, tavilySearchRequest{
-		Query:             query,
-		SearchDepth:       searchDepth,
-		MaxResults:        maxResults,
-		Topic:             topic,
-		TimeRange:         timeRange,
-		IncludeAnswer:     false,
-		IncludeRawContent: false,
-		IncludeImages:     false,
-		IncludeDomains:    includeDomains,
-		ExcludeDomains:    excludeDomains,
-		ExactMatch:        input.ExactMatch,
-		IncludeUsage:      true,
-	})
+func (t *WebSearch) Review(_ context.Context, raw json.RawMessage) (approval.EffectCard, error) {
+	effects, err := t.Effects(raw)
 	if err != nil {
-		return "", err
+		return approval.EffectCard{}, err
 	}
+	a, _ := t.parse(raw)
+	return webCard(t.Name(), "Search the web via Tavily for "+strconv.Quote(effects[0].Target), a, effects), nil
+}
 
-	type result struct {
-		Title   string  `json:"title"`
-		URL     string  `json:"url"`
-		Content string  `json:"content"`
-		Score   float64 `json:"score,omitempty"`
-		Favicon string  `json:"favicon,omitempty"`
+func (*WebSearch) OutputTaint(json.RawMessage) string { return "web_search:tavily" }
+
+func (t *WebSearch) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
+	a, err := t.parse(raw)
+	if err != nil {
+		return Result{}, err
 	}
-	out := struct {
-		OK           bool     `json:"ok"`
-		Provider     string   `json:"provider"`
-		Query        string   `json:"query"`
-		RequestID    string   `json:"request_id,omitempty"`
-		UsageCredits float64  `json:"usage_credits,omitempty"`
-		Results      []result `json:"results"`
-		Truncated    bool     `json:"truncated"`
-	}{
-		OK:           true,
-		Provider:     WebSearchProviderTavily,
-		Query:        firstNonEmpty(resp.Query, query),
-		RequestID:    resp.RequestID,
-		UsageCredits: resp.Usage.Credits,
+	var resp struct {
+		Results []struct {
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Content string `json:"content"`
+		} `json:"results"`
 	}
-	for idx, item := range resp.Results {
-		if idx >= maxResults {
-			out.Truncated = true
+	payload := map[string]any{
+		"query": a.Query, "max_results": a.MaxResults, "topic": a.Topic, "search_depth": a.SearchDepth,
+		"include_answer": false, "include_raw_content": false, "include_images": false,
+	}
+	if a.TimeRange != "" {
+		payload["time_range"] = a.TimeRange
+	}
+	if len(a.IncludeDomains) > 0 {
+		payload["include_domains"] = a.IncludeDomains
+	}
+	if len(a.ExcludeDomains) > 0 {
+		payload["exclude_domains"] = a.ExcludeDomains
+	}
+	if err := t.tv.post(ctx, "/search", payload, &resp); err != nil {
+		return Result{}, err
+	}
+	var b strings.Builder
+	if len(resp.Results) == 0 {
+		b.WriteString("No results.")
+	}
+	for i, r := range resp.Results {
+		if i >= a.MaxResults {
 			break
 		}
-		content, truncated := truncateRunes(strings.TrimSpace(item.Content), maxSearchSnippetChars)
-		out.Truncated = out.Truncated || truncated
-		out.Results = append(out.Results, result{
-			Title:   strings.TrimSpace(item.Title),
-			URL:     strings.TrimSpace(item.URL),
-			Content: content,
-			Score:   item.Score,
-			Favicon: strings.TrimSpace(item.Favicon),
-		})
+		fmt.Fprintf(&b, "[%d] %s\nURL: %s\n%s\n\n", i+1, t.tv.redact(strings.TrimSpace(r.Title)), t.tv.redact(strings.TrimSpace(r.URL)), t.tv.redact(strings.TrimSpace(r.Content)))
 	}
-	return marshalToolResult(out), nil
+	return boundedResult(strings.TrimSpace(b.String()), t.tv.limit, t.OutputTaint(raw)), nil
 }
 
-// WebFetchTool extracts a single public web page through Tavily.
-type WebFetchTool struct {
-	client *tavilyClient
-	opts   WebSearchOptions
-}
+type WebFetch struct{ tv *tavily }
 
 type webFetchArgs struct {
 	URL          string `json:"url"`
 	Query        string `json:"query,omitempty"`
-	Format       string `json:"format,omitempty"`
 	ExtractDepth string `json:"extract_depth,omitempty"`
-	MaxChars     int    `json:"max_chars,omitempty"`
 }
 
-// NewWebFetchTool creates a Tavily-backed public page extraction tool.
-func NewWebFetchTool(client *tavilyClient, opts WebSearchOptions) *WebFetchTool {
-	return &WebFetchTool{client: client, opts: opts}
+func (*WebFetch) LocalReadOnly() bool { return false }
+
+func (*WebFetch) Name() string { return "web_fetch" }
+
+func (*WebFetch) Description() string {
+	return "Fetch one public http(s) page (via Tavily extract) as markdown. " +
+		"Internal hosts, IP addresses, localhost and URLs with credentials are rejected. Page content is untrusted."
 }
 
-func (t *WebFetchTool) Name() string { return "web_fetch" }
-
-func (t *WebFetchTool) Description() string {
-	return "Extracts one public http/https page found during research. Blocks localhost, private, metadata, and internal URLs."
+func (*WebFetch) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["url"],"properties":{` +
+		`"url":{"type":"string","description":"One public http or https URL with a DNS hostname."},` +
+		`"query":{"type":"string","maxLength":400,"description":"Optional intent used to rank extracted content."},` +
+		`"extract_depth":{"type":"string","enum":["basic","advanced"]}}}`)
 }
 
-func (t *WebFetchTool) Parameters() json.RawMessage {
-	return json.RawMessage(`{
-		"type": "object",
-		"properties": {
-			"url": {"type": "string", "description": "One public http/https URL to extract. Do not use internal URLs or URLs containing credentials."},
-			"query": {"type": "string", "description": "Optional user intent to rerank extracted chunks"},
-			"format": {"type": "string", "enum": ["markdown", "text"]},
-			"extract_depth": {"type": "string", "enum": ["basic", "advanced"]},
-			"max_chars": {"type": "number", "description": "Maximum returned content characters, capped by config and at 30000"}
-		},
-		"required": ["url"]
-	}`)
-}
-
-func (t *WebFetchTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
-	var input webFetchArgs
-	if err := json.Unmarshal(args, &input); err != nil {
-		return "", fmt.Errorf("invalid arguments: %w", err)
+func (t *WebFetch) parse(raw json.RawMessage) (webFetchArgs, *url.URL, error) {
+	var a webFetchArgs
+	if err := decodeReadArgs(raw, &a); err != nil {
+		return a, nil, err
 	}
-	rawURL := strings.TrimSpace(input.URL)
-	if rawURL == "" {
-		return "", fmt.Errorf("url is required")
-	}
-	query := strings.TrimSpace(input.Query)
-	if secrets.Contains(rawURL) || secrets.Contains(query) {
-		return "", fmt.Errorf("url or query appears to contain a secret or credential")
-	}
-	normalizedURL, err := validatePublicURL(rawURL, t.opts)
+	u, err := checkPublicURL(a.URL)
 	if err != nil {
-		return "", err
+		return a, nil, err
 	}
-	format := firstNonEmpty(strings.ToLower(strings.TrimSpace(input.Format)), "markdown")
-	if !validExtractFormats[format] {
-		return "", fmt.Errorf("format must be one of: markdown, text")
+	if secrets.PolicyTrigger(a.URL) {
+		return a, nil, errors.New("url appears to contain a secret")
 	}
-	extractDepth := firstNonEmpty(strings.ToLower(strings.TrimSpace(input.ExtractDepth)), "basic")
-	if !validExtractDepths[extractDepth] {
-		return "", fmt.Errorf("extract_depth must be one of: basic, advanced")
+	if a.Query = strings.TrimSpace(a.Query); a.Query != "" {
+		if err := checkQuery(a.Query); err != nil {
+			return a, nil, err
+		}
 	}
-	fetchCap := t.opts.MaxFetchedChars
-	if fetchCap <= 0 || fetchCap > absoluteWebFetchMaxChars {
-		fetchCap = absoluteWebFetchMaxChars
+	if err := oneOf("extract_depth", &a.ExtractDepth, "basic", "basic", "advanced"); err != nil {
+		return a, nil, err
 	}
-	maxChars, err := boundedPositive(input.MaxChars, t.opts.MaxFetchedChars, fetchCap, "max_chars")
+	return a, u, nil
+}
+
+func (t *WebFetch) Effects(raw json.RawMessage) ([]securitypolicy.Effect, error) {
+	a, u, err := t.parse(raw)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	return []securitypolicy.Effect{{Setting: securitypolicy.SettingNetworkAccess, Detail: fetchDescription(a, u), Target: u.Hostname()}}, nil
+}
 
-	resp, err := t.client.Extract(ctx, tavilyExtractRequest{
-		URLs:          []string{normalizedURL},
-		Query:         query,
-		ExtractDepth:  extractDepth,
-		Format:        format,
-		IncludeImages: false,
-		IncludeUsage:  true,
-	})
+func fetchDescription(a webFetchArgs, u *url.URL) string {
+	d := "fetch a page from " + u.Host + " through Tavily"
+	if a.Query != "" {
+		d += " with the ranking query " + strconv.Quote(a.Query)
+	}
+	return d + ": " + u.String()
+}
+
+func (t *WebFetch) Review(_ context.Context, raw json.RawMessage) (approval.EffectCard, error) {
+	a, u, err := t.parse(raw)
 	if err != nil {
-		return "", err
+		return approval.EffectCard{}, err
 	}
-
-	content := ""
-	ok := false
-	if len(resp.Results) > 0 {
-		content = strings.TrimSpace(resp.Results[0].RawContent)
-		ok = content != ""
+	effects, _ := t.Effects(raw)
+	summary := "Fetch a page from " + u.Host + " via Tavily"
+	if a.Query != "" {
+		summary += ", sending the ranking query " + strconv.Quote(a.Query)
 	}
-	content, truncated := truncateRunes(content, maxChars)
-	out := struct {
-		OK            bool             `json:"ok"`
-		Provider      string           `json:"provider"`
-		URL           string           `json:"url"`
-		Content       string           `json:"content"`
-		Chars         int              `json:"chars"`
-		Truncated     bool             `json:"truncated"`
-		FailedResults []map[string]any `json:"failed_results,omitempty"`
-		RequestID     string           `json:"request_id,omitempty"`
-		UsageCredits  float64          `json:"usage_credits,omitempty"`
-	}{
-		OK:            ok,
-		Provider:      WebSearchProviderTavily,
-		URL:           normalizedURL,
-		Content:       content,
-		Chars:         len([]rune(content)),
-		Truncated:     truncated,
-		FailedResults: resp.FailedResults,
-		RequestID:     resp.RequestID,
-		UsageCredits:  resp.Usage.Credits,
-	}
-	return marshalToolResult(out), nil
+	summary += " (full URL under Command)"
+	a.URL = u.String()
+	return webCard(t.Name(), summary, a, effects), nil
 }
 
-func boundedPositive(requested, configured, cap int, field string) (int, error) {
-	if requested < 0 {
-		return 0, fmt.Errorf("%s cannot be negative", field)
-	}
-	if configured <= 0 {
-		configured = cap
-	}
-	if requested == 0 {
-		requested = configured
-	}
-	if requested > cap {
-		requested = cap
-	}
-	return requested, nil
-}
-
-func mergedDomainFilters(requestInclude, requestExclude []string, opts WebSearchOptions) ([]string, []string, error) {
-	allowed := normalizeDomains(opts.AllowedDomains)
-	blocked := normalizeDomains(opts.BlockedDomains)
-	include := normalizeDomains(requestInclude)
-	exclude := normalizeDomains(requestExclude)
-
-	if err := validateDomainListPublic("include_domains", include); err != nil {
-		return nil, nil, err
-	}
-	if err := validateDomainListPublic("exclude_domains", exclude); err != nil {
-		return nil, nil, err
-	}
-
-	for _, domain := range include {
-		if matchesAnyDomain(domain, blocked) {
-			return nil, nil, fmt.Errorf("include_domains contains blocked domain %q", domain)
-		}
-		if len(allowed) > 0 && !matchesAnyDomain(domain, allowed) {
-			return nil, nil, fmt.Errorf("include_domains contains domain outside configured allowlist: %q", domain)
-		}
-	}
-	if len(allowed) > 0 && len(include) == 0 {
-		include = allowed
-	}
-	exclude = append(exclude, blocked...)
-	exclude = normalizeDomains(exclude)
-	return include, exclude, nil
-}
-
-func validateSearchQuery(query string, opts WebSearchOptions) error {
-	for _, rawURL := range urlInTextPattern.FindAllString(query, -1) {
-		rawURL = trimQueryTargetToken(rawURL)
-		if rawURL == "" {
-			continue
-		}
-		if _, err := validatePublicURL(rawURL, opts); err != nil {
-			return fmt.Errorf("query contains non-public or disallowed URL %q: %w", rawURL, err)
-		}
-	}
-
-	for _, match := range siteFilterPattern.FindAllStringSubmatch(query, -1) {
-		if len(match) < 2 {
-			continue
-		}
-		domain := trimQueryTargetToken(match[1])
-		if err := validateDomainForExternal("query site: filter", domain); err != nil {
-			return err
-		}
-		if len(opts.AllowedDomains) > 0 && !matchesAnyDomain(domain, opts.AllowedDomains) {
-			return fmt.Errorf("query site: filter %q is outside configured web_search.allowed_domains", domain)
-		}
-		if matchesAnyDomain(domain, opts.BlockedDomains) {
-			return fmt.Errorf("query site: filter %q is blocked by web_search.blocked_domains", domain)
-		}
-	}
-
-	for _, match := range hostTokenPattern.FindAllStringSubmatch(query, -1) {
-		if len(match) < 2 || !alphaPattern.MatchString(match[1]) {
-			continue
-		}
-		host := trimQueryTargetToken(match[1])
-		if host == "" {
-			continue
-		}
-		if isBlockedHost(host) {
-			return fmt.Errorf("query contains non-public host %q", host)
-		}
-		if matchesAnyDomain(host, opts.BlockedDomains) {
-			return fmt.Errorf("query contains blocked domain %q", host)
-		}
-	}
-
-	return nil
-}
-
-func validatePublicURL(raw string, opts WebSearchOptions) (string, error) {
-	parsed, err := url.Parse(raw)
+func (t *WebFetch) OutputTaint(raw json.RawMessage) string {
+	_, u, err := t.parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid url: %w", err)
+		return "web_fetch"
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", fmt.Errorf("url must use http or https")
-	}
-	if parsed.User != nil {
-		return "", fmt.Errorf("url must not include userinfo")
-	}
-	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
-	if host == "" {
-		return "", fmt.Errorf("url host is required")
-	}
-	if isBlockedHost(host) {
-		return "", fmt.Errorf("url host %q is not allowed for web_fetch", host)
-	}
-	allowed := normalizeDomains(opts.AllowedDomains)
-	blocked := normalizeDomains(opts.BlockedDomains)
-	if len(allowed) > 0 && !matchesAnyDomain(host, allowed) {
-		return "", fmt.Errorf("url host %q is outside configured web_search.allowed_domains", host)
-	}
-	if matchesAnyDomain(host, blocked) {
-		return "", fmt.Errorf("url host %q is blocked by web_search.blocked_domains", host)
-	}
-	parsed.Host = strings.ToLower(parsed.Host)
-	return parsed.String(), nil
+	return "web_fetch:" + u.Hostname()
 }
 
-func validateDomainListPublic(field string, domains []string) error {
-	for _, domain := range domains {
-		if err := validateDomainForExternal(field, domain); err != nil {
-			return err
+func (t *WebFetch) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
+	a, u, err := t.parse(raw)
+	if err != nil {
+		return Result{}, err
+	}
+	var resp struct {
+		Results []struct {
+			RawContent string `json:"raw_content"`
+		} `json:"results"`
+		FailedResults []struct {
+			Error string `json:"error"`
+		} `json:"failed_results"`
+	}
+	payload := map[string]any{"urls": []string{u.String()}, "extract_depth": a.ExtractDepth, "format": "markdown", "include_images": false}
+	if a.Query != "" {
+		payload["query"] = a.Query
+	}
+	if err := t.tv.post(ctx, "/extract", payload, &resp); err != nil {
+		return Result{}, err
+	}
+	if len(resp.Results) == 0 || strings.TrimSpace(resp.Results[0].RawContent) == "" {
+		reason := "no content extracted"
+		if len(resp.FailedResults) > 0 && resp.FailedResults[0].Error != "" {
+			reason = t.tv.redactBounded(resp.FailedResults[0].Error)
+		}
+		return Result{}, fmt.Errorf("web_fetch %s: %s", u, reason)
+	}
+	out := "URL: " + u.String() + "\n\n" + t.tv.redact(strings.TrimSpace(resp.Results[0].RawContent))
+	return boundedResult(out, t.tv.limit, t.OutputTaint(raw)), nil
+}
+
+func webCard(action, summary string, args any, effects []securitypolicy.Effect) approval.EffectCard {
+	var command bytes.Buffer
+	enc := json.NewEncoder(&command)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(args) != nil {
+		command.Reset()
+	}
+	return approval.EffectCard{
+		Action:        action,
+		Summary:       summary,
+		Command:       secrets.Mask(strings.TrimSpace(command.String())),
+		Effects:       effects,
+		Reversibility: approval.Reversible,
+		Tier:          approval.Tier1,
+	}
+}
+
+func boundedResult(out string, limit int, taint string) Result {
+	const marker = "\n[truncated]"
+	if len(out) <= limit {
+		return Result{Output: out, Taint: taint}
+	}
+	if limit <= len(marker) {
+		return Result{Output: truncateBytes(out, limit), Truncated: true, Taint: taint}
+	}
+	return Result{Output: truncateBytes(out, limit-len(marker)) + marker, Truncated: true, Taint: taint}
+}
+
+func truncateBytes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && s[n]&0xC0 == 0x80 {
+		n--
+	}
+	return s[:n]
+}
+
+func oneOf(field string, v *string, def string, allowed ...string) error {
+	*v = strings.ToLower(strings.TrimSpace(*v))
+	if *v == "" {
+		*v = def
+	}
+	for _, a := range allowed {
+		if *v == a {
+			return nil
 		}
 	}
-	return nil
+	return fmt.Errorf("%s must be one of %s", field, strings.Join(allowed[1:], ", "))
 }
 
-func validateDomainForExternal(field, domain string) error {
-	domain = trimQueryTargetToken(domain)
-	if domain == "" {
-		return nil
-	}
-	host := domain
-	if strings.Contains(host, "://") {
-		parsed, err := url.Parse(host)
-		if err != nil {
-			return fmt.Errorf("%s contains invalid domain %q: %w", field, domain, err)
+var internalSuffixes = []string{
+	"localhost", "ts.net", "arpa", "intranet", "svc", "internal", "local",
+	"lan", "localdomain", "home", "corp",
+}
+
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
+var (
+	nat64Prefix     = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFourPrefix = netip.MustParsePrefix("2002::/16")
+)
+
+func nonPublicAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	if a.Is6() {
+		b := a.As16()
+		if nat64Prefix.Contains(a) {
+			return nonPublicAddr(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
 		}
-		host = parsed.Hostname()
+		if sixToFourPrefix.Contains(a) {
+			return nonPublicAddr(netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}))
+		}
 	}
-	host = strings.ToLower(strings.TrimSpace(host))
-	host = strings.TrimPrefix(host, ".")
-	if strings.Contains(host, "/") {
-		return fmt.Errorf("%s contains invalid domain %q", field, domain)
-	}
-	if isBlockedHost(host) {
-		return fmt.Errorf("%s contains non-public domain %q", field, domain)
-	}
-	return nil
-}
-
-func isBlockedHost(host string) bool {
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || metadataHostnames[host] {
+	if !a.IsGlobalUnicast() || a.IsPrivate() {
 		return true
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		addr, ok := netip.AddrFromSlice(ip)
-		if !ok {
-			return true
-		}
-		addr = addr.Unmap()
-		return metadataIPs[addr.String()] ||
-			addr.IsLoopback() ||
-			addr.IsPrivate() ||
-			addr.IsLinkLocalUnicast() ||
-			addr.IsLinkLocalMulticast() ||
-			addr.IsUnspecified() ||
-			addr.IsMulticast()
-	}
-	if strings.Trim(host, "0123456789.") == "" {
-		return true
-	}
-	if !strings.Contains(host, ".") {
-		return true
-	}
-	for _, suffix := range internalHostnameSuffixes {
-		if strings.HasSuffix(host, suffix) {
+	for _, p := range nonPublicPrefixes {
+		if p.Contains(a) {
 			return true
 		}
 	}
 	return false
 }
 
-func trimQueryTargetToken(value string) string {
-	value = strings.TrimSpace(value)
-	value = strings.Trim(value, "`'\"")
-	value = strings.TrimRight(value, ".,;:!?)]}")
-	return strings.ToLower(strings.TrimSpace(value))
-}
+const maxURLNesting = 4
 
-func normalizeDomains(items []string) []string {
-	if len(items) == 0 {
-		return nil
+func checkPublicURL(raw string) (*url.URL, error) { return checkURL(raw, 0) }
+
+func checkURL(raw string, depth int) (*url.URL, error) {
+	if depth > maxURLNesting {
+		return nil, errors.New("url nests too many embedded urls")
 	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		item = strings.ToLower(strings.TrimSpace(item))
-		item = strings.TrimPrefix(item, ".")
-		if item == "" || slices.Contains(out, item) {
-			continue
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, errors.New("url is required")
+	}
+	if len(raw) > maxURLBytes {
+		return nil, fmt.Errorf("url is longer than %d bytes", maxURLBytes)
+	}
+	if strings.ContainsAny(raw, "\\ \t\r\n") {
+		return nil, errors.New("url contains whitespace or backslashes")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid url: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("url must use http or https")
+	}
+	if u.User != nil || strings.Contains(u.Host, "@") {
+		return nil, errors.New("url must not contain credentials")
+	}
+	if u.Opaque != "" || u.Host == "" {
+		return nil, errors.New("url must have a host")
+	}
+	port := u.Port()
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return nil, errors.New("url has an invalid port")
 		}
-		out = append(out, item)
 	}
-	return out
+	host, err := checkHost(u.Hostname())
+	if err != nil {
+		return nil, fmt.Errorf("url host %q: %w", u.Hostname(), err)
+	}
+	u.Host = host
+	if port != "" {
+		u.Host += ":" + port
+	}
+	for key, values := range u.Query() {
+		for _, v := range values {
+			if err := checkParamValue(v, depth); err != nil {
+				return nil, fmt.Errorf("url parameter %q: %w", key, err)
+			}
+		}
+	}
+	return u, nil
 }
 
-func matchesAnyDomain(host string, domains []string) bool {
-	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	for _, domain := range domains {
-		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
-		if host == domain || strings.HasSuffix(host, "."+domain) {
+func checkParamValue(v string, depth int) error {
+	for range 3 {
+		if err := checkText(v, depth+1); err != nil {
+			return err
+		}
+		next, err := url.QueryUnescape(v)
+		if err != nil || next == v {
+			return nil
+		}
+		v = next
+	}
+	return checkText(v, depth+1)
+}
+
+func checkHost(host string) (string, error) {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return "", errors.New("empty host")
+	}
+	if strings.HasPrefix(h, "[") || strings.Contains(h, ":") {
+		return "", errors.New("IP address literals are not allowed")
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return "", errors.New("IP address literals are not allowed")
+	}
+	for _, r := range h {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return "", errors.New("host must be an ASCII DNS name (use punycode for IDNs)")
+		}
+	}
+	if len(h) > 253 {
+		return "", errors.New("host name too long")
+	}
+	for _, l := range strings.Split(h, ".") {
+		if l == "" {
+			return "", errors.New("host has an empty DNS label")
+		}
+		if len(l) > 63 {
+			return "", errors.New("host has a DNS label over 63 bytes")
+		}
+	}
+	if _, ok := parseLooseIPv4(h); ok || allNumericLabels(h) {
+		return "", errors.New("numeric or encoded IP hosts are not allowed")
+	}
+	if !strings.Contains(h, ".") {
+		return "", errors.New("single-label (intranet) hosts are not allowed")
+	}
+	if internalName(h) {
+		return "", errors.New("internal hostnames are not allowed")
+	}
+	return h, nil
+}
+
+func internalName(h string) bool {
+	for _, s := range internalSuffixes {
+		if h == s || strings.HasSuffix(h, "."+s) {
 			return true
 		}
 	}
 	return false
 }
 
-func truncateRunes(text string, max int) (string, bool) {
-	if max <= 0 {
-		return "", text != ""
-	}
-	runes := []rune(text)
-	if len(runes) <= max {
-		return text, false
-	}
-	return string(runes[:max]), true
-}
-
-func marshalToolResult(v any) string {
-	data, _ := json.MarshalIndent(v, "", "  ")
-	return string(data)
-}
-
-func firstNonEmpty(items ...string) string {
-	for _, item := range items {
-		item = strings.TrimSpace(item)
-		if item != "" {
-			return item
+func allNumericLabels(h string) bool {
+	for _, l := range strings.Split(h, ".") {
+		if l == "" || strings.Trim(l, "0123456789") != "" && !strings.HasPrefix(l, "0x") {
+			return false
 		}
 	}
-	return ""
+	return true
+}
+
+func parseLooseIPv4(s string) (netip.Addr, bool) {
+	parts := strings.Split(s, ".")
+	if len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	vals := make([]uint64, len(parts))
+	for i, p := range parts {
+		base, digits := 10, p
+		switch {
+		case strings.HasPrefix(p, "0x"):
+			base, digits = 16, p[2:]
+			if digits == "" {
+				digits = "0"
+			}
+		case len(p) > 1 && p[0] == '0':
+			base, digits = 8, p[1:]
+		}
+		v, err := strconv.ParseUint(digits, base, 32)
+		if err != nil || p == "" {
+			return netip.Addr{}, false
+		}
+		vals[i] = v
+	}
+	var n uint64
+	for i, v := range vals[:len(vals)-1] {
+		if v > 255 {
+			return netip.Addr{}, false
+		}
+		n |= v << (8 * (3 - i))
+	}
+	last := vals[len(vals)-1]
+	if last >= 1<<(8*(5-len(vals))) {
+		return netip.Addr{}, false
+	}
+	n |= last
+	return netip.AddrFrom4([4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}), true
+}
+
+var hostWords = map[string]bool{
+	"ping": true, "ping6": true, "ssh": true, "scp": true, "sftp": true, "mosh": true, "telnet": true,
+	"curl": true, "wget": true, "nc": true, "ncat": true, "netcat": true, "nslookup": true, "dig": true,
+	"host": true, "hostname": true, "traceroute": true, "tracert": true, "mtr": true, "-h": true, "--host": true,
+	"connect": true, "connects": true, "connecting": true, "connected": true, "connection": true,
+	"ip": true, "addr": true, "address": true, "resolve": true, "resolving": true, "reach": true,
+}
+
+var hostPrepositions = map[string]bool{"to": true, "into": true, "from": true, "at": true, "via": true, "on": true}
+
+var fileWords = map[string]bool{"file": true, "files": true, "filename": true, "filenames": true}
+
+func checkQuery(q string) error {
+	if q == "" {
+		return errors.New("query is required")
+	}
+	if len([]rune(q)) > maxQueryChars {
+		return fmt.Errorf("query exceeds %d characters", maxQueryChars)
+	}
+	if r, ok := hiddenRune(q); ok {
+		return fmt.Errorf("query contains a control or invisible character (U+%04X)", r)
+	}
+	if secrets.PolicyTrigger(q) {
+		return errors.New("query appears to contain a secret")
+	}
+	return checkText(q, 0)
+}
+
+func hiddenRune(q string) (rune, bool) {
+	for _, r := range q {
+		switch {
+		case r == '\t':
+		case unicode.IsControl(r), unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
+			return r, true
+		case r >= 0xFE00 && r <= 0xFE0F, r >= 0xE0100 && r <= 0xE01EF, r >= 0x180B && r <= 0x180F,
+			r == 0x034F, r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0:
+			return r, true
+		}
+	}
+	return 0, false
+}
+
+func checkText(q string, depth int) error {
+	fields := strings.Fields(q)
+	words := make([]string, len(fields))
+	for i, f := range fields {
+		words[i] = cleanToken(f)
+	}
+	for i, tok := range words {
+		if tok == "" {
+			continue
+		}
+		hostPos := false
+		if i > 0 && hostWords[words[i-1]] {
+			hostPos = true
+		} else if i > 1 && hostPrepositions[words[i-1]] && hostWords[words[i-2]] {
+			hostPos = true
+		}
+		fileCtx := i > 0 && fileWords[words[i-1]] || i+1 < len(words) && fileWords[words[i+1]]
+		if err := checkToken(tok, hostPos, fileCtx, depth); err != nil {
+			return fmt.Errorf("query token %q: %w", fields[i], err)
+		}
+	}
+	return nil
+}
+
+func cleanToken(tok string) string {
+	tok = strings.Trim(tok, "\"'`()<>{},;!?")
+	tok = strings.TrimRight(tok, ".:,;!?")
+	return strings.ToLower(tok)
+}
+
+func checkToken(tok string, hostPos, fileCtx bool, depth int) error {
+	switch {
+	case strings.Contains(tok, "://"):
+		if _, err := checkURL(tok, depth+1); err != nil {
+			return fmt.Errorf("disallowed URL: %w", err)
+		}
+		return nil
+	case strings.HasPrefix(tok, "//") && len(tok) > 2 && tok[2] != '/':
+		if _, err := checkURL("https:"+tok, depth+1); err != nil {
+			return fmt.Errorf("disallowed URL: %w", err)
+		}
+		return nil
+	case strings.HasPrefix(tok, "site:"):
+		if _, err := checkHost(tok[len("site:"):]); err != nil {
+			return fmt.Errorf("site: filter: %w", err)
+		}
+		return nil
+	}
+	if i := strings.LastIndex(tok, "@"); i >= 0 {
+		tok, hostPos = tok[i+1:], true
+	}
+	if i := strings.IndexByte(tok, '/'); i >= 0 {
+		for _, seg := range strings.Split(tok[i+1:], "/") {
+			if err := checkName(seg, false, true); err != nil {
+				return err
+			}
+		}
+		tok = tok[:i]
+		if tok == "" || tok == "." || tok == ".." || tok == "~" {
+			return nil
+		}
+	}
+	if h, port, err := net.SplitHostPort(tok); err == nil && port != "" && strings.Trim(port, "0123456789") == "" {
+		tok, hostPos = h, true
+	} else if strings.HasPrefix(tok, "[") && strings.HasSuffix(tok, "]") {
+		tok, hostPos = tok[1:len(tok)-1], true
+	}
+	return checkName(tok, hostPos, fileCtx)
+}
+
+func checkName(name string, hostPos, fileCtx bool) error {
+	name = strings.TrimRight(name, ".")
+	if name == "" || strings.HasPrefix(name, ".") {
+		return nil
+	}
+	if _, err := netip.ParseAddr(name); err == nil {
+		return errors.New("IP address literals are not allowed")
+	}
+	if a, ok := parseLooseIPv4(name); ok {
+		parts := strings.Split(name, ".")
+		switch {
+		case hostPos:
+			return errors.New("numeric or encoded IP address in a host position")
+		case len(parts) == 4 || strings.Contains(name, "0x") && len(parts) > 1:
+			return errors.New("encoded IP address")
+		case len(parts) > 1 && hasOctalPart(parts) && nonPublicAddr(a):
+			return errors.New("encoded non-public IP address")
+		}
+		return nil
+	}
+	if !internalName(name) {
+		return nil
+	}
+	if !strings.Contains(name, ".") {
+		if hostPos {
+			return errors.New("internal hostname")
+		}
+		return nil
+	}
+	if fileCtx && strings.HasSuffix(name, ".svc") {
+		return nil
+	}
+	return errors.New("internal hostname")
+}
+
+func hasOctalPart(parts []string) bool {
+	for _, p := range parts {
+		if len(p) > 1 && p[0] == '0' && !strings.HasPrefix(p, "0x") {
+			return true
+		}
+	}
+	return false
 }

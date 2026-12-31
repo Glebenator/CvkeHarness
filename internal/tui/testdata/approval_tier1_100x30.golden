@@ -1,0 +1,30 @@
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  [1 Chat]  2 Approvals  3 Jobs  4 Config                                             claude-sonnet 
+--========------------------------------------------------------------------------------------------
+
+    +------------------------------------------------------------------------------------------+
+    | Approval needed · approve once                                                  15m left |
+    | Target         web-01 · Staging (verified)                                               |
+    | Reversibility  Reversible (can be undone directly)                                       |
+    | ---------------------------------------------------------------------------------------- |
+    | Action         service_manage · Restart nginx service                                    |
+    | Reason         service.changes requires approval under reasonable profile                |
+    |                                                                                          |
+    | Command                                                                                  |
+    |   $ systemctl restart nginx                                                              |
+    |                                                                                          |
+    | Changes                                                                                  |
+    |   1. restart service nginx.service                                                       |
+    |      active (running, pid 1420) → active (restarted)                                     |
+    |                                                                                          |
+    | ▸ Effects (1) · Ctrl+E to expand                                                         |
+    |                                                                                          |
+    | Advisor note (model advice, untrusted)                                                   |
+    |   | Restarting nginx reloads the updated TLS certificate with brief worker handoff.      |
+    |                                                                                          |
+    | Single-use approval · binds a1b2c3d4e5f6...                                              |
+    | ---------------------------------------------------------------------------------------- |
+    | a approves once · r / n rejects · Esc cancels the turn                                   |
+    +------------------------------------------------------------------------------------------+
+
+ a Approve once | r Reject | Esc Cancel turn | ↑↓ Scroll | Ctrl+E Effects

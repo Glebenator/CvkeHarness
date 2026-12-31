@@ -1,0 +1,7 @@
+{
+  "formulae": [
+    {"name":"openssl@3","installed_versions":["3.6.0","3.6.1"],"current_version":"3.6.2","pinned":false,"pinned_version":null},
+    {"name":"jq","installed_versions":["1.7.1"],"current_version":"1.8.1","pinned":true,"pinned_version":"1.7.1"}
+  ],
+  "casks": []
+}

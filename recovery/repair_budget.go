@@ -1,3 +1,5 @@
+// Enforces and records the durable per-operation model repair-attempt limit in the journal.
+
 package recovery
 
 import (
@@ -6,10 +8,6 @@ import (
 	"fmt"
 )
 
-// ReserveModelRepair is called after the tool's exact scoped authorization but
-// before repair dispatch. Every failed/uncertain attempt consumes a durable
-// slot. CLI operator recovery stays available when this automation budget is
-// exhausted; models cannot raise it through tool arguments.
 func (e *Engine) ReserveModelRepair(ctx context.Context, id, digest string) error {
 	unlock, err := e.locked()
 	if err != nil {
@@ -43,6 +41,6 @@ func (e *Engine) ReserveModelRepair(ctx context.Context, id, digest string) erro
 		return fmt.Errorf("model repair-attempt budget exhausted; inspect and use the provider-independent operator recovery CLI")
 	}
 	evidence, _ := json.Marshal(struct{ Attempt, Limit int }{used + 1, ceiling})
-	_, err = e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "model_repair_attempt", evidence)
+	_, err = e.journal.recordCheck(ctx, op.OperationRecord, "model_repair_attempt", evidence)
 	return err
 }

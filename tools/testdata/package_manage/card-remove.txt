@@ -1,0 +1,28 @@
+========================================================================
+!! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!
+========================================================================
+Target:        debian-lab · unknown env (unverified)
+Reversibility: Cannot be undone automatically
+Undo:          Snapshot unavailable. Remove newly installed packages, reinstall prior versions from
+               a trusted archive, and restore configuration or data from backup.
+Why Tier 2:    destructive delete, privilege escalation
+Targets:       apt/nginx (re-type)
+Action:        package_manage — Remove 1 package with apt (0 install, 0 upgrade, 1 remove). Package
+               changes are not automatically reversible. systemd-inhibit is not available: shutdown
+               and sleep are not blocked during the transaction.
+Plan SHA-256:  269caafdc07dbabad4b180a1356cc9c0fcf6700d9e53c0169cbeaec9e662ff38
+
+Changes:
+  1. [package] remove apt/nginx
+     1.26.2 -> absent
+
+Command:
+  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
+  ↳ DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false remove nginx
+
+Effects:
+  1. system.package_changes: remove with apt (see change 1)
+  2. system.privilege_escalation: run the system package transaction with administrative privileges
+
+Scope:         Single-use approval.
+========================================================================

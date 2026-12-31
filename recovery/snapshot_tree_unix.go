@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Walks snapshot source trees, opens snapshot artifacts, and checks Btrfs capacity on Unix.
+
 package recovery
 
 import (
@@ -12,21 +14,17 @@ import (
 	"sort"
 	"syscall"
 
+	"github.com/glebenator/cvkeharness/internal/safefs"
 	"golang.org/x/sys/unix"
 )
 
-// Inventory stays bounded and never follows a symlink or crosses a nested
-// subvolume/mount. The first backend supports regular files/directories with
-// the same explicit metadata boundary as file recovery. Native snapshots are
-// atomic, but this precondition inventory is not application quiescence.
-func snapshotInventory(ctx context.Context, root *os.File, cfg SnapshotTarget) (SnapshotInventory, error) {
-	fd, err := unix.Openat(int(root.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+func snapshotInventory(ctx context.Context, root *safefs.Dir, cfg SnapshotTarget) (SnapshotInventory, error) {
+	fd, err := unix.Openat(dirFD(root), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return SnapshotInventory{}, err
 	}
-	owned := os.NewFile(uintptr(fd), root.Name())
-	defer owned.Close()
-	root = owned
+	listing := os.NewFile(uintptr(fd), root.RealPath())
+	defer listing.Close()
 	rootDevice, _, err := dirIdentity(root)
 	if err != nil {
 		return SnapshotInventory{}, err
@@ -40,15 +38,15 @@ func snapshotInventory(ctx context.Context, root *os.File, cfg SnapshotTarget) (
 	}
 	var nodes []node
 	var total int64
-	var walk func(*os.File, string, int) error
-	walk = func(dir *os.File, relative string, depth int) error {
+	var walk func(*safefs.Dir, *os.File, string, int) error
+	walk = func(dir *safefs.Dir, list *os.File, relative string, depth int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if depth > 64 || len(nodes) >= cfg.MaxEntries {
 			return fmt.Errorf("snapshot entry/depth budget exceeded")
 		}
-		i, err := dir.Stat()
+		i, err := dir.File().Stat()
 		if err != nil {
 			return err
 		}
@@ -57,19 +55,19 @@ func snapshotInventory(ctx context.Context, root *os.File, cfg SnapshotTarget) (
 			return fmt.Errorf("nested subvolume or mount is outside snapshot coverage")
 		}
 		if relative != "." {
-			if err := nativeSameMount(dir, root); err != nil {
+			if err := nativeSameMount(dir.File(), root.File()); err != nil {
 				return fmt.Errorf("nested mount is outside snapshot coverage: %w", err)
 			}
 		}
 		if i.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
 			return fmt.Errorf("snapshot directory has unsupported special mode bits")
 		}
-		if err = checkExtendedMetadata(int(dir.Fd())); err != nil {
+		if err = checkExtendedMetadata(dirFD(dir)); err != nil {
 			return err
 		}
 		nodes = append(nodes, node{Path: relative, Directory: true, Mode: uint32(i.Mode().Perm()), UID: st.Uid, GID: st.Gid, ModifiedNS: i.ModTime().UnixNano()})
 		for {
-			entries, readErr := dir.ReadDir(128)
+			entries, readErr := list.ReadDir(128)
 			for _, entry := range entries {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -83,39 +81,36 @@ func snapshotInventory(ctx context.Context, root *os.File, cfg SnapshotTarget) (
 					return err
 				}
 				if entry.IsDir() {
-					fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+					child, err := dir.OpenDir(name)
 					if err != nil {
 						return err
 					}
-					child := os.NewFile(uintptr(fd), name)
-					err = walk(child, path, depth+1)
+					err = walk(child, child.File(), path, depth+1)
 					child.Close()
 					if err != nil {
 						return err
 					}
-				} else {
-					// Same-filesystem file bind mounts retain st_dev; compare the
-					// kernel mount identity as well as the regular-file fingerprint.
-					fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-					if err != nil {
-						return err
-					}
-					file := os.NewFile(uintptr(fd), name)
-					err = nativeSameMount(file, root)
-					file.Close()
-					if err != nil {
-						return fmt.Errorf("mounted file is outside snapshot coverage: %w", err)
-					}
-					fp, _, err := readRegular(dir, name, min(cfg.MaxLogicalBytes-total, 64<<20))
-					if err != nil {
-						return err
-					}
-					if !fp.Exists || fp.Device != rootDevice {
-						return fmt.Errorf("snapshot file changed or crosses a mount")
-					}
-					total += fp.Bytes
-					nodes = append(nodes, node{Path: path, Mode: fp.Mode, UID: fp.UID, GID: fp.GID, ModifiedNS: fp.ModifiedNS, Bytes: fp.Bytes, Hash: fp.SHA256})
+					continue
 				}
+				file, err := dir.OpenFile(name)
+				if err != nil {
+					return err
+				}
+				err = nativeSameMount(file.File, root.File())
+				if err != nil {
+					file.Close()
+					return fmt.Errorf("mounted file is outside snapshot coverage: %w", err)
+				}
+				fp, _, err := fingerprintFile(file.File, min(cfg.MaxLogicalBytes-total, 64<<20))
+				file.Close()
+				if err != nil {
+					return err
+				}
+				if fp.Device != rootDevice {
+					return fmt.Errorf("snapshot file changed or crosses a mount")
+				}
+				total += fp.Bytes
+				nodes = append(nodes, node{Path: path, Mode: fp.Mode, UID: fp.UID, GID: fp.GID, ModifiedNS: fp.ModifiedNS, Bytes: fp.Bytes, Hash: fp.SHA256})
 			}
 			if readErr == io.EOF {
 				break
@@ -126,7 +121,7 @@ func snapshotInventory(ctx context.Context, root *os.File, cfg SnapshotTarget) (
 		}
 		return nil
 	}
-	if err = walk(root, ".", 0); err != nil {
+	if err = walk(root, listing, ".", 0); err != nil {
 		return SnapshotInventory{}, err
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Path < nodes[j].Path })
@@ -137,15 +132,14 @@ func snapshotInventory(ctx context.Context, root *os.File, cfg SnapshotTarget) (
 	return SnapshotInventory{Entries: len(nodes), LogicalBytes: total, Digest: sum(b)}, nil
 }
 
-func openSnapshotArtifact(parent *os.File, name string) (*os.File, SubvolumeIdentity, error) {
+func openSnapshotArtifact(parent *safefs.Dir, name string) (*safefs.Dir, SubvolumeIdentity, error) {
 	if filepath.Base(name) != name || name == "." || name == ".." || len(name) > 255 {
 		return nil, SubvolumeIdentity{}, fmt.Errorf("invalid snapshot artifact name")
 	}
-	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	d, err := parent.OpenDir(name)
 	if err != nil {
 		return nil, SubvolumeIdentity{}, err
 	}
-	d := os.NewFile(uintptr(fd), name)
 	id, err := nativeSubvolume(d)
 	if err != nil {
 		d.Close()
@@ -154,9 +148,9 @@ func openSnapshotArtifact(parent *os.File, name string) (*os.File, SubvolumeIden
 	return d, id, nil
 }
 
-func (e *Engine) checkSnapshotCapacity(ctx context.Context, op *Operation, dir *os.File) error {
+func (e *Engine) checkSnapshotCapacity(ctx context.Context, op *Operation, dir *safefs.Dir) error {
 	var fs unix.Statfs_t
-	if err := unix.Fstatfs(int(dir.Fd()), &fs); err != nil {
+	if err := unix.Fstatfs(dirFD(dir), &fs); err != nil {
 		return err
 	}
 	available, err := checkedProduct(uint64(fs.Bavail), uint64(fs.Bsize))
@@ -168,9 +162,6 @@ func (e *Engine) checkSnapshotCapacity(ctx context.Context, op *Operation, dir *
 	if err != nil {
 		return err
 	}
-	// A conservative logical-copy allowance plus metadata floor; snapshots
-	// share extents, but later CoW writes and metadata exhaustion still need
-	// space. This is never described as a reservation or an external backup.
 	required := max(p.Before.LogicalBytes, p.Desired.LogicalBytes) + metadata + (8 << 20)
 	reserve := max(e.limits.MinFreeBytes, op.Plan.Limits.MinFreeBytes)
 	dev, _, err := dirIdentity(dir)
@@ -180,7 +171,7 @@ func (e *Engine) checkSnapshotCapacity(ctx context.Context, op *Operation, dir *
 	passed := available >= reserve && required <= available-reserve
 	evidence := CapacityEvidence{Passed: passed, Filesystems: []FilesystemCapacity{{Path: p.Config.Store, Device: dev, AvailableBytes: available, RequiredBytes: required, ReserveBytes: reserve, BlockBytes: int64(fs.Bsize)}}}
 	b, _ := json.Marshal(evidence)
-	check, err := e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "snapshot_capacity", b)
+	check, err := e.journal.recordCheck(ctx, op.OperationRecord, "snapshot_capacity", b)
 	if err != nil {
 		return err
 	}

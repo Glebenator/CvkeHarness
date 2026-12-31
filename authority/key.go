@@ -1,0 +1,90 @@
+// Loads or creates the signing key and cleans up temporary key files.
+
+package authority
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/glebenator/cvkeharness/internal/privfile"
+)
+
+const keyFile = "authority.key"
+
+const staleKeyTempAge = time.Minute
+
+func loadOrCreateKey(path string) ([32]byte, error) {
+	key, err := loadKey(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := publishKey(path); err != nil && !errors.Is(err, os.ErrExist) {
+			return key, err
+		}
+		key, err = loadKey(path)
+	}
+	if err == nil {
+		removeStaleKeyTemps(path)
+	}
+	return key, err
+}
+
+func removeStaleKeyTemps(path string) {
+	dir, prefix := filepath.Dir(path), filepath.Base(path)+"."
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok || len(suffix) != 32 || strings.Trim(suffix, "0123456789abcdef") != "" || !entry.Type().IsRegular() {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > staleKeyTempAge {
+			os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
+func loadKey(path string) ([32]byte, error) {
+	var key [32]byte
+	file, err := privfile.Open(path, os.O_RDONLY)
+	if err != nil {
+		return key, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, int64(len(key)+1)))
+	if err != nil {
+		return key, err
+	}
+	if len(data) != len(key) {
+		return key, errors.New("grant key must contain exactly 32 bytes")
+	}
+	copy(key[:], data)
+	return key, nil
+}
+
+func publishKey(path string) error {
+	var key [32]byte
+	rand.Read(key[:])
+	var suffix [16]byte
+	rand.Read(suffix[:])
+	temp := path + "." + hex.EncodeToString(suffix[:])
+	file, err := privfile.Open(temp, privfile.CreateNew)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp)
+	_, err = file.Write(key[:])
+	if err == nil {
+		err = file.Sync()
+	}
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	return os.Link(temp, path)
+}

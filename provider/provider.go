@@ -1,86 +1,107 @@
+// Defines the shared model interface and its messages, tool calls, usage, and events.
+
 package provider
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 )
 
-// Provider abstracts the underlying LLM API.
-type Provider interface {
-	// ChatCompletion sends a request and gets a full structured response.
-	ChatCompletion(ctx context.Context, req *ChatRequest) (*ChatResponse, error)
-}
+type Role string
 
-// ChatRequest is the structured request to the model.
-type ChatRequest struct {
-	Model       string
-	Messages    []Message
-	Tools       []ToolDef
-	Temperature float64
-	MaxTokens   int
-}
+const (
+	RoleSystem    Role = "system"
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+	RoleTool      Role = "tool"
+)
 
-// Message represents a single turn in the conversation.
 type Message struct {
-	Role          string            `json:"role"` // "system", "user", "assistant", "tool"
-	Content       string            `json:"content,omitempty"`
-	ToolCalls     []ToolCall        `json:"tool_calls,omitempty"`   // populated when model returns tools
-	ToolCallID    string            `json:"tool_call_id,omitempty"` // used when role is "tool"
-	ResponseItems []json.RawMessage `json:"-"`                      // provider-native response items to preserve reasoning/tool-call state
+	Role       Role              `json:"role"`
+	Content    string            `json:"content,omitempty"`
+	ToolCalls  []ToolCall        `json:"tool_calls,omitempty"`
+	ToolCallID string            `json:"tool_call_id,omitempty"`
+	Native     []json.RawMessage `json:"-"`
 }
 
-// ToolCall represents a specific tool invocation requested by the model.
 type ToolCall struct {
-	ID       string       `json:"id"`
-	Type     string       `json:"type"` // usually "function"
-	Function ToolFunction `json:"function"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
 }
 
-// ToolFunction holds the parsed name and raw JSON arguments of a requested tool.
-type ToolFunction struct {
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-}
-
-// ToolDef defines a tool available to the model.
-type ToolDef struct {
-	Type     string      `json:"type"` // "function"
-	Function ToolFuncDef `json:"function"`
-}
-
-// ToolFuncDef describes a specific function's schema.
-type ToolFuncDef struct {
+type ToolSpec struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"` // JSON Schema
+	Parameters  json.RawMessage `json:"parameters"`
 }
 
-// ChatResponse is the response from the provider.
-type ChatResponse struct {
-	Message      Message
-	FinishReason string
-	Usage        Usage
-	Model        string
+type Request struct {
+	Model       string     `json:"model"`
+	Messages    []Message  `json:"messages"`
+	Tools       []ToolSpec `json:"tools,omitempty"`
+	MaxTokens   int        `json:"max_tokens,omitempty"`
+	Temperature *float64   `json:"temperature,omitempty"`
+	RequireTool string     `json:"require_tool,omitempty"`
+	Effort      string     `json:"effort,omitempty"`
 }
 
-// Usage tracking for tokens.
-type Usage struct {
-	PromptTokens       int                 `json:"prompt_tokens"`
-	CompletionTokens   int                 `json:"completion_tokens"`
-	TotalTokens        int                 `json:"total_tokens"`
-	PromptTokenDetails *PromptTokenDetails `json:"prompt_tokens_details,omitempty"`
-}
-
-// PromptTokenDetails captures optional provider-specific prompt token details.
-type PromptTokenDetails struct {
-	CachedTokens int `json:"cached_tokens,omitempty"`
-}
-
-// CachedTokens returns the number of cached prompt tokens when the provider
-// reports them.
-func (u Usage) CachedTokens() (int, bool) {
-	if u.PromptTokenDetails == nil {
-		return 0, false
+func (r Request) checkRequiredTool() error {
+	if r.RequireTool == "" || slices.ContainsFunc(r.Tools, func(t ToolSpec) bool { return t.Name == r.RequireTool }) {
+		return nil
 	}
-	return u.PromptTokenDetails.CachedTokens, true
+	return fmt.Errorf("required tool %q is not among the request's tools", r.RequireTool)
+}
+
+type Usage struct {
+	InputTokens       int `json:"input_tokens"`
+	OutputTokens      int `json:"output_tokens"`
+	CachedInputTokens int `json:"cached_input_tokens,omitempty"`
+}
+
+type Response struct {
+	Message      Message `json:"message"`
+	FinishReason string  `json:"finish_reason,omitempty"`
+	Usage        Usage   `json:"usage"`
+	Model        string  `json:"model,omitempty"`
+}
+
+type EventKind string
+
+const (
+	EventText      EventKind = "text"
+	EventReasoning EventKind = "reasoning"
+	EventToolCall  EventKind = "tool_call"
+)
+
+type Event struct {
+	Kind     EventKind
+	Text     string
+	ToolCall *ToolCall
+}
+
+type Provider interface {
+	Name() string
+	Chat(ctx context.Context, req Request, onEvent func(Event)) (Response, error)
+}
+
+type Binding string
+
+const (
+	Primary  Binding = "primary"
+	Fast     Binding = "fast"
+	Reviewer Binding = "reviewer"
+)
+
+type Model struct {
+	Provider Provider
+	ID       string
+}
+
+type Bindings struct {
+	Primary  Model
+	Fast     Model
+	Reviewer Model
 }

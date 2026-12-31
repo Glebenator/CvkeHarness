@@ -1,0 +1,2 @@
+default x;
+server { listen 9999; }

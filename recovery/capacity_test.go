@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Tests capacity block rounding, overflow checks, and persisting capacity refusal evidence.
+
 package recovery
 
 import (
@@ -28,8 +30,6 @@ func TestFreshCapacityRefusalPersistsEvidenceBeforeMutation(t *testing.T) {
 	path := filepath.Join(root, "settings")
 	put(t, path, "original")
 	op := prepare(t, e, Change{Action: "replace", Path: path, Content: "changed"})
-	// Inject an impossible reserve after preparation. This isolates the fresh
-	// apply-time check from unrelated host filesystem size or free space.
 	e.limits.MinFreeBytes = math.MaxInt64
 	op, err := e.Apply(context.Background(), op.ID, op.Digest)
 	if err == nil || op.Status != Ready {
@@ -47,7 +47,6 @@ func TestFreshCapacityRefusalPersistsEvidenceBeforeMutation(t *testing.T) {
 	if evidence.Passed || len(evidence.Filesystems) != 1 || evidence.Filesystems[0].AvailableBytes < 0 || evidence.Filesystems[0].RequiredBytes <= 0 {
 		t.Fatalf("invalid fresh evidence: %#v", evidence)
 	}
-	// A new measurement is made on the next explicitly requested application.
 	e.limits.MinFreeBytes = DefaultLimits().MinFreeBytes
 	applied, err := e.Apply(context.Background(), op.ID, op.Digest)
 	if err != nil || applied.Status != Committed || len(applied.Checks) != 2 {

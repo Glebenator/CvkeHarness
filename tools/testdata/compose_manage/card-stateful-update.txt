@@ -1,0 +1,28 @@
+========================================================================
+!! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!
+========================================================================
+Target:        lab1 · unknown env (unverified)
+Reversibility: Irreversible (cannot be undone)
+Undo:          On failure use the reported rollback command to restore prior images. Restore volume
+               data separately from backup.
+Why Tier 2:    stateful change, irreversible action
+Targets:       shop/db (re-type)
+Action:        compose_manage — Update shop/db to the reviewed image digest. db has writable data
+               volume pgdata; a failed upgrade will NOT be rolled back automatically.
+Plan SHA-256:  <reviewed digest>
+
+Changes:
+  1. [container] update shop/db (STATEFUL)
+     running on postgres@sha256:3333333333333333333333333333333333333333333333333333333333333333 ->
+       running on postgres@sha256:4444444444444444444444444444444444444444444444444444444444444444
+
+Command:
+  /usr/bin/docker compose --project-directory /srv/shop --env-file /dev/null -f - up -d --wait
+  ↳ --wait-timeout 30 --no-deps -- db
+
+Effects:
+  1. remote.container_changes: up service (see change 1)
+  2. network.outbound: resolve image digests from their registries and pull the pinned images
+
+Scope:         Single-use approval.
+========================================================================

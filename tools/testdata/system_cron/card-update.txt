@@ -1,0 +1,34 @@
+========================================================================
+!! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!
+========================================================================
+Target:        ops-box · unknown env (unverified)
+Reversibility: Cannot be undone automatically
+Undo:          Update ffffffffffff back to the Before line to restore it. Runs of the new command
+               that already happened are not undone.
+Why Tier 2:    scheduled change
+Targets:       nightly-backup (re-type), ffffffffffff
+Action:        system_cron_manage — Replace a command in your crontab, run daily at 03:30. cron runs
+               it as you UNATTENDED and UNCONFINED, with no further approval, until it is removed.
+               Tier 2: the crontab sets PATH (non-default), changing what it runs. Classifier:
+               Unknown com… (166 more characters)
+Plan SHA-256:  68af9acb6e3fd0790ad5b15e5544ad58977baa45e6f6bcb2f357d27f2beb3716
+
+Changes:
+  1. [schedule] update nightly-backup
+     0 3 * * * /usr/local/bin/backup --dir /srv/app -> 30 3 * * * /usr/local/bin/backup --dir
+       /srv/app --verify
+
+Command:
+  30 3 * * * /usr/local/bin/backup --dir /srv/app --verify
+  # crontab environment in effect for this entry (set above it):
+  #   MAILTO=ops@example.com
+  #   PATH=/usr/local/bin:/usr/bin:/bin   <- non-default: changes what the command runs
+
+Effects:
+  1. autonomy.scheduled_changes: update entry in your crontab (runs unattended after this session)
+     (ffffffffffff)
+  2. commands.unknown: unclassified command or options for backup
+  3. commands.unknown: runs unconfined (not a sandboxed read)
+
+Scope:         Single-use approval.
+========================================================================

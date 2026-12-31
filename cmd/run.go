@@ -1,437 +1,398 @@
+// Runs interactive or one-shot model sessions from the command line.
+
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
-	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"golang.org/x/term"
 
 	"github.com/glebenator/cvkeharness/agent"
+	"github.com/glebenator/cvkeharness/approval"
 	"github.com/glebenator/cvkeharness/config"
-	"github.com/glebenator/cvkeharness/core"
-	"github.com/glebenator/cvkeharness/internal/cli"
-	"github.com/glebenator/cvkeharness/internal/log"
-	"github.com/glebenator/cvkeharness/internal/promptdump"
-	"github.com/glebenator/cvkeharness/internal/termui"
-	"github.com/glebenator/cvkeharness/memory"
-	"github.com/glebenator/cvkeharness/router"
-	"github.com/glebenator/cvkeharness/state"
-	"github.com/glebenator/cvkeharness/tools"
-	"github.com/spf13/cobra"
-	"golang.org/x/term"
+	"github.com/glebenator/cvkeharness/internal/httputil"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/provider"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-var explainRouting bool
-var streamShell bool
-var streamMode string
+const (
+	ExitOK             = 0
+	ExitError          = 1
+	ExitUsage          = 2
+	ExitPolicyTripwire = 78
+)
 
-type runOutcome struct {
-	result agent.RunResult
-	err    error
+const maxPromptBytes = 1 << 20
+
+type exitError struct {
+	code int
+	err  error
 }
 
-var runCmd = &cobra.Command{
-	Use:   "run [task]",
-	Short: "Run one bounded agent task and exit",
-	Args:  cobra.ExactArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
-		task := args[0]
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
+func (e *exitError) ExitCode() int { return e.code }
 
-		cfg, err := config.LoadConfig()
-		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
-		}
+func usageError(format string, args ...any) error {
+	return &exitError{code: ExitUsage, err: fmt.Errorf(format, args...)}
+}
 
-		console := streamConsole()
-		if console != nil {
-			log.InitWithWriter(cfg.LogLevel, "text", console)
-		} else {
-			log.Init(cfg.LogLevel, "text")
-		}
-		ctx := context.Background()
-		logger := log.FromContext(ctx)
-		logger.Debug("CvkeHarness starting up", "default_model", cfg.PrimaryModel())
+type runOptions struct {
+	file       string
+	workDir    string
+	maxSteps   int
+	unattended bool
+	promptDump string
+}
 
-		models, err := resolveRuntimeModels(cfg)
-		if err != nil {
-			fmt.Printf("Error: %v\n", err)
-			os.Exit(1)
-		}
+func init() { rootCmd.AddCommand(newRunCmd()) }
 
-		store := state.Open(cfg.StateDBPath)
-		if store.Err() != nil {
-			fmt.Printf("Warning: state DB unavailable; operational memory will fail closed (%v)\n", store.Err())
-		}
-		defer store.Close()
+func newRunCmd() *cobra.Command {
+	var o runOptions
+	c := &cobra.Command{
+		Use:   "run [prompt]",
+		Short: "Run the agent on one prompt, or interactively",
+		Long: `Run the agent on one prompt and stream its answer:
 
-		mem := memory.NewManager(cfg.MemoryDir, store)
-		if err := mem.EnsureFiles(); err != nil {
-			fmt.Printf("Error: %v\n", err)
-			os.Exit(1)
-		}
-		promptDumper := promptdump.NewWithRetentionDays(cfg.DebugPromptDumps, cfg.PromptDumpDir, cfg.PromptDumpRetentionDays)
-		telemetryWriter := telemetryWriterFromConfig(cfg, store)
-		registry, err := defaultRegistryFromConfig(cfg, store, mem, models.Judge, promptDumper, false)
-		if err != nil {
-			fmt.Printf("Error: %v\n", err)
-			os.Exit(1)
-		}
+  cvkeharness run "why is the disk full?"
+  cvkeharness run --file task.txt
+  echo "check nginx" | cvkeharness run
 
-		routingCfg := routingConfigFromConfig(cfg, store)
-		r := router.New(routingCfg, store, func(ctx context.Context, selection core.RoutingSelection) (bool, error) {
-			if selection.Recommendation == nil {
-				return false, nil
+With no prompt on a terminal it starts a simple interactive session (type
+/exit or press Ctrl-D to leave; Ctrl-C cancels the current turn, a second
+Ctrl-C exits).
+
+Actions that need approval are shown as an Effect Card on the terminal.
+When stdin is not a terminal, or with --unattended, they are skipped
+and never approved automatically. To queue approvals for later review, schedule
+the prompt with "cvkeharness jobs add".`,
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) > 1 {
+				return usageError("run takes at most one prompt argument (quote it); got %d", len(args))
 			}
-			return promptModelApproval(*selection.Recommendation, selection.RecommendationReason)
-		})
-
-		a := agent.New(agent.Options{
-			Provider:           models.Primary,
-			ProviderName:       models.PrimaryModel.Connection.Provider,
-			ProviderResolver:   providerResolver{cfg: cfg},
-			ToolRegistry:       registry,
-			EventObserver:      console,
-			DefaultModel:       models.PrimaryModel.Model,
-			MaxIterations:      cfg.MaxIterations,
-			MaxTokens:          cfg.MaxTokens,
-			RoutingConfig:      routingCfg,
-			Router:             r,
-			MemoryRetriever:    mem,
-			MemoryCurator:      mem,
-			RunRecorder:        store,
-			BlockedWorkStore:   store,
-			PromptDumper:       promptDumper,
-			TelemetryWriter:    telemetryWriter,
-			SafetyMode:         cfg.SafetyMode,
-			SafetyModel:        models.JudgeModel.Model,
-			ClassifierProvider: models.Classifier,
-			ClassifierModel:    models.ClassifierModel.Model,
-			VerifierModel:      models.Verifier,
-		})
-
-		initialTarget, targetErr := mem.ResolveTarget(ctx, memory.TargetResolutionInput{Task: task})
-		if targetErr != nil {
-			logger.Warn("failed to resolve initial run target", "error", targetErr)
-		}
-		ui := runSurfaceForOutput(os.Stdout)
-		signals := make(chan os.Signal, 2)
-		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-		defer signal.Stop(signals)
-
-		ui.PrintRunHeader(cli.RunHeader{
-			Task:   task,
-			Target: runTargetLabel(initialTarget),
-			Model:  routingCfg.PhaseModels[core.PhaseExecution].String(),
-		})
-
-		runCtx, cancelRun := context.WithCancel(ctx)
-		defer cancelRun()
-
-		outcomeCh := make(chan runOutcome, 1)
-		go func() {
-			result, runErr := a.Run(tools.WithDirectEndpointMessage(runCtx, task), task)
-			outcomeCh <- runOutcome{result: result, err: runErr}
-		}()
-
-		var result agent.RunResult
-		interrupted := false
-		exitReason := ""
-		select {
-		case sig := <-signals:
-			interrupted = true
-			exitReason = signalExitReason(sig)
-			cancelRun()
-			fmt.Println()
-			ui.PrintInfo("Interrupt", []string{"Stopping the current run and waiting for cleanup..."})
-			select {
-			case outcome := <-outcomeCh:
-				result = outcome.result
-				err = outcome.err
-			case sig := <-signals:
-				exitReason = signalExitReason(sig)
-				err = context.Canceled
-			}
-		case outcome := <-outcomeCh:
-			result = outcome.result
-			err = outcome.err
-		}
-		if interrupted && exitReason == "" {
-			exitReason = "interrupt"
-		}
-
-		if explainRouting {
-			printRoutingExplanation(result.Routing)
-		}
-		summary := summarizeRunResult(result, exitReason)
-		if err != nil {
-			if interrupted || errors.Is(err, context.Canceled) {
-				ui.PrintRunSummary(summary)
-			} else if result.Run.TaskState == state.TaskStateBlockedWaitingUser {
-				ui.PrintApprovalRequired(blockedRunNotice(result))
-				ui.PrintRunSummary(summary)
-			} else {
-				ui.PrintInfo("Failure", []string{err.Error()})
-				ui.PrintRunSummary(summary)
-			}
-			if result.Output != "" {
-				ui.PrintAnswer(result.Output, true)
-			}
-			ui.PrintRunReceipt(summary)
-			os.Exit(1)
-		}
-
-		ui.PrintRunSummary(summary)
-		ui.PrintAnswer(result.Output, false)
-		ui.PrintRunReceipt(summary)
-	},
-}
-
-func blockedRunNotice(result agent.RunResult) cli.ApprovalNotice {
-	notice := cli.ApprovalNotice{
-		Action: "Protected action",
-		Reason: "The current safety policy requires explicit operator approval.",
-		Scope:  approvalScope(result),
-		Effect: "Approve once + retry. No action has run.",
-	}
-	if approval := result.BlockedApproval; approval != nil {
-		if strings.TrimSpace(approval.Action) != "" {
-			notice.Action = approval.Action
-		}
-		if strings.TrimSpace(approval.Reason) != "" {
-			notice.Reason = approval.Reason
-		}
-	}
-	if result.BlockedWorkID != "" {
-		notice.Approve = fmt.Sprintf("cvkeharness commands approve-work %s", result.BlockedWorkID)
-	}
-	return notice
-}
-
-func init() {
-	runCmd.Flags().BoolVar(&explainRouting, "explain-routing", false, "show why each phase/model choice was made")
-	runCmd.Flags().BoolVar(&streamShell, "stream-shell", true, "stream shell tool output to stderr while commands run")
-	runCmd.Flags().StringVar(&streamMode, "stream-mode", "auto", "shell transcript rendering mode: auto, plain, or rich")
-	rootCmd.AddCommand(runCmd)
-}
-
-func promptModelApproval(ref core.ModelRef, reason string) (bool, error) {
-	if !shouldPromptModelApproval(
-		term.IsTerminal(int(os.Stdin.Fd())),
-		term.IsTerminal(int(os.Stdout.Fd())),
-	) {
-		return false, nil
-	}
-	return promptModelApprovalWithIO(os.Stdin, os.Stdout, ref, reason)
-}
-
-func shouldPromptModelApproval(stdinTTY, stdoutTTY bool) bool {
-	return stdinTTY && stdoutTTY
-}
-
-func promptModelApprovalWithIO(in io.Reader, out io.Writer, ref core.ModelRef, reason string) (bool, error) {
-	details := []string{
-		fmt.Sprintf("Recommended model: %s", ref.String()),
-	}
-	if trimmed := strings.TrimSpace(reason); trimmed != "" {
-		details = append(details, "Reason: "+trimmed)
-	}
-
-	idx, err := termui.Select(termui.SelectOptions{
-		Title:   "Routing recommendation",
-		Details: details,
-		Choices: []termui.Choice{
-			{Label: "Stay on approved model", Description: "Reject this recommendation for now"},
-			{Label: "Approve model for this run", Description: "Use the recommended model once"},
+			return nil
 		},
-		InitialIndex: 0,
-		In:           in,
-		Out:          out,
+		RunE: func(c *cobra.Command, args []string) error {
+			defer resetFlags(c.Flags())
+			opts := o
+			return runAgent(c, args, opts)
+		},
+	}
+	c.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return &exitError{code: ExitUsage, err: err} })
+	f := c.Flags()
+	f.StringVarP(&o.file, "file", "f", "", "read the prompt from this file")
+	f.StringVar(&o.workDir, "workdir", "", "working directory for tools (default: current directory)")
+	f.IntVar(&o.maxSteps, "max-steps", agent.DefaultMaxSteps, "maximum primary model requests per turn (reviewer and advisor calls and HTTP retries are not counted)")
+	f.BoolVar(&o.unattended, "unattended", false, "no operator present: require the sandbox and skip actions that need approval")
+	f.StringVar(&o.promptDump, "prompt-dump", "", "append every model request and response, primary, reviewer and advisor (masked), to this private file outside the working directory")
+	return c
+}
+
+func resetFlags(fs *pflag.FlagSet) {
+	fs.VisitAll(func(f *pflag.Flag) {
+		_ = f.Value.Set(f.DefValue)
+		f.Changed = false
+	})
+}
+
+func isTerminal(v any) bool {
+	f, ok := v.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+func runAgent(c *cobra.Command, args []string, o runOptions) error {
+	in, out, errOut := c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()
+	interactiveIn := isTerminal(in)
+	if o.maxSteps <= 0 {
+		return usageError("--max-steps must be positive")
+	}
+	if len(args) == 1 && o.file != "" {
+		return usageError("give the prompt as an argument or with --file, not both")
+	}
+	var prompt string
+	origin := agent.OriginPiped
+	switch {
+	case len(args) == 1:
+		prompt, origin = args[0], agent.OriginTyped
+	case o.file != "":
+		data, err := readCapped(o.file)
+		if err != nil {
+			return err
+		}
+		prompt = data
+	case o.unattended && interactiveIn:
+		return usageError("--unattended needs a prompt: pass it as an argument, with --file, or on stdin")
+	case !interactiveIn:
+		data, err := io.ReadAll(io.LimitReader(in, maxPromptBytes+1))
+		if err != nil {
+			return fmt.Errorf("read prompt from stdin: %w", err)
+		}
+		if len(data) > maxPromptBytes {
+			return usageError("prompt on stdin is larger than %d bytes", maxPromptBytes)
+		}
+		prompt = string(data)
+	}
+	repl := len(args) == 0 && o.file == "" && interactiveIn
+	if !repl && strings.TrimSpace(prompt) == "" {
+		return usageError("the prompt is empty; pass it as an argument, with --file, or on stdin")
+	}
+
+	ctx := c.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	r := newRenderer(out, errOut)
+	switch {
+	case o.unattended:
+		r.skipped = "Skipped. This action requires approval."
+	case !interactiveIn:
+		r.noTerminal = true
+	}
+	sess, err := openSession(ctx, o, in, errOut, interactiveIn, r)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if warning := sess.close(); warning != "" {
+			r.notice(warning)
+		}
+	}()
+	r.status("%s", statusHeader(sess.sandbox, sess.mode, sess.policy, sess.model, sess.target.Host))
+	for _, n := range sess.notices {
+		r.notice(n)
+	}
+
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, os.Interrupt)
+	defer signal.Stop(sig)
+	if !repl {
+		err := sess.runTurn(agent.WithOrigin(ctx, origin), prompt, sig, r)
+		r.finish()
+		sess.reportAuditFailures(r)
+		return turnError(err, o.maxSteps)
+	}
+	return runREPL(ctx, sess, in, out, sig, r, o.maxSteps)
+}
+
+func readCapped(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", usageError("read --file: %v", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxPromptBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read --file: %w", err)
+	}
+	if len(data) > maxPromptBytes {
+		return "", usageError("--file is larger than %d bytes", maxPromptBytes)
+	}
+	return string(data), nil
+}
+
+var errExit = errors.New("interrupted")
+
+func (s *session) runTurn(parent context.Context, prompt string, sig <-chan os.Signal, r *renderer) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	done := make(chan error, 1)
+	s.turns.Add(1)
+	go func() {
+		defer s.turns.Done()
+		_, err := s.agent.Run(ctx, prompt)
+		done <- err
+	}()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-sig:
+			if ctx.Err() == nil {
+				cancel()
+				r.notice("cancelling the turn (press Ctrl-C again to exit)")
+				continue
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+			}
+			return errExit
+		}
+	}
+}
+
+func turnError(err error, maxSteps int) error {
+	var apiErr *provider.APIError
+	var netErr *net.OpError
+	var urlErr *url.Error
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errExit), errors.Is(err, context.Canceled), errors.Is(err, approval.ErrOperatorCancelled):
+		return errors.New("interrupted; the turn was cancelled")
+	case errors.Is(err, agent.ErrStepLimit):
+		return fmt.Errorf("%s; raise --max-steps (now %d) or narrow the request", capitalize(err.Error()), maxSteps)
+	case errors.Is(err, agent.ErrToolCallLimit):
+		return fmt.Errorf("%s; narrow the request or split it into several turns", capitalize(err.Error()))
+	case errors.Is(err, agent.ErrIncompleteAnswer):
+		_, why, _ := strings.Cut(err.Error(), ": ")
+		return fmt.Errorf("%s; ask for a shorter answer or raise the model's output limit", capitalize(why))
+	case errors.Is(err, agent.ErrToolCrashed):
+		return errors.New("A tool crashed and the turn was stopped; its outcome is unknown, so check what it was doing before retrying")
+	case errors.Is(err, agent.ErrContextBudget):
+		return fmt.Errorf("%v; start a new session or ask for less output", err)
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("The model provider did not answer in time")
+	case errors.As(err, &apiErr):
+		return providerError(apiErr)
+	case errors.As(err, &netErr), errors.As(err, &urlErr):
+		return fmt.Errorf("Could not reach the model provider: %s; check the connection's base_url with \"cvkeharness doctor\"", safeLine(err.Error()))
+	default:
+		return errors.New(safeLine(err.Error()))
+	}
+}
+
+func providerError(e *provider.APIError) error {
+	var b strings.Builder
+	if e.Status == 0 {
+		b.WriteString("The model provider reported an error while streaming its answer.")
+	} else {
+		fmt.Fprintf(&b, "The model provider returned HTTP %d", e.Status)
+		if e.Status == http.StatusTooManyRequests || e.Status >= 500 {
+			fmt.Fprintf(&b, " after %d attempts", httputil.DefaultRetryPolicy().MaxAttempts)
+		}
+		b.WriteString(".")
+	}
+	if msg := strings.TrimSpace(e.Message); msg != "" && !strings.HasPrefix(msg, "<") && !strings.Contains(strings.ToLower(msg), "<html") &&
+		msg != "empty response body" {
+		b.WriteString(" It said: " + clipRunes(safeLine(msg), 200))
+	}
+	switch e.Status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		b.WriteString(" Check the connection's api_key with \"cvkeharness doctor\".")
+	case http.StatusNotFound:
+		b.WriteString(" Check the connection's base_url and the model name with \"cvkeharness doctor\".")
+	}
+	return errors.New(b.String())
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func runREPL(ctx context.Context, s *session, in io.Reader, out io.Writer, sig <-chan os.Signal, r *renderer, maxSteps int) error {
+	r.status("Interactive session. Type /exit or press Ctrl-D to leave; Ctrl-C cancels a turn.")
+	reader := bufio.NewReader(in)
+	type lineResult struct {
+		line string
+		err  error
+	}
+	for {
+		_, _ = io.WriteString(out, "› ")
+		lines := make(chan lineResult, 1)
+		go func() {
+			line, err := reader.ReadString('\n')
+			lines <- lineResult{line, err}
+		}()
+		var lr lineResult
+		select {
+		case lr = <-lines:
+		case <-sig:
+			_, _ = io.WriteString(out, "\n")
+			return nil
+		}
+		line := strings.TrimSpace(lr.line)
+		switch {
+		case line == "/exit" || line == "/quit":
+			return nil
+		case line == "" && lr.err != nil:
+			_, _ = io.WriteString(out, "\n")
+			return nil
+		case line == "":
+			continue
+		}
+		err := s.runTurn(agent.WithOrigin(ctx, agent.OriginTyped), line, sig, r)
+		r.finish()
+		s.reportAuditFailures(r)
+		if errors.Is(err, errExit) {
+			return nil
+		}
+		if err != nil {
+			r.notice(turnError(err, maxSteps).Error())
+		}
+		if lr.err != nil {
+			return nil
+		}
+	}
+}
+
+func (s *session) reportAuditFailures(r *renderer) {
+	for _, msg := range s.collectAuditFailures() {
+		r.notice(msg)
+	}
+}
+
+func openSession(ctx context.Context, o runOptions, in io.Reader, errOut io.Writer, interactiveIn bool, obs agent.Observer) (*session, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, fmt.Errorf("%w\nCreate one with \"cvkeharness config init\", add a connection and models.primary, then check it with \"cvkeharness doctor\"", err)
+	}
+	var broker approval.Broker
+	var notice string
+	if o.unattended {
+		broker = approval.NewDeferredBroker()
+		notice = "unattended: actions that need approval are skipped, not queued; nothing is approved automatically"
+	} else {
+		broker = approval.NewCLIBroker(in, errOut)
+		if !interactiveIn {
+			notice = "stdin is not a terminal: actions that need approval are skipped, never approved automatically"
+		}
+	}
+	s, err := openAgentSession(ctx, cfg, sessionOptions{
+		workDir: o.workDir, promptDump: o.promptDump, maxSteps: o.maxSteps,
+		unattended: o.unattended, noOperator: !interactiveIn, observer: obs, broker: broker,
 	})
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return idx == 1, nil
+	if notice != "" {
+		s.notices = append(s.notices, notice)
+	}
+	return s, nil
 }
 
-func printRoutingExplanation(selections []core.RoutingSelection) {
-	if len(selections) == 0 {
-		return
+func statusHeader(st sandbox.Status, mode config.SandboxMode, policy sp.EffectivePolicy, model, host string) string {
+	box := "sandbox " + st.Mechanism
+	if st.Version != "" {
+		box += " " + st.Version
 	}
-
-	fmt.Println("\nRouting:")
-	for _, selection := range selections {
-		modelID := selection.Requested.String()
-		if modelID == "" {
-			modelID = "(none)"
-		}
-		fmt.Printf("- %s: %s", selection.Phase, modelID)
-		if selection.Confidence > 0 {
-			fmt.Printf(" (confidence %.2f)", selection.Confidence)
-		}
-		fmt.Println()
-		if selection.Reason != "" {
-			fmt.Printf("  %s\n", selection.Reason)
-		}
-		if selection.Recommendation != nil && selection.RecommendationReason != "" {
-			fmt.Printf("  Recommendation: %s\n", selection.RecommendationReason)
+	if !st.Available {
+		box = "sandbox UNCONFINED"
+		switch {
+		case mode == config.SandboxRequired:
+			box += " (required: confined reads are refused)"
+		case policy.AutoReview():
+			box += " (local reads run unconfined)"
+		default:
+			box += " (reads need approval)"
 		}
 	}
-}
-
-func summarizeRunResult(result agent.RunResult, exitReason string) cli.RunSummary {
-	run := result.Run
-	modelCounts := make(map[string]int)
-	summary := cli.RunSummary{
-		ExitReason:         summarizeRunExit(run.TaskState, exitReason),
-		VerificationStatus: strings.TrimSpace(result.Verification.Status),
-	}
-	if strings.TrimSpace(result.Target.PrimaryName) != "" || strings.TrimSpace(result.Target.TargetID) != "" {
-		summary.Target = runTargetLabel(result.Target)
-	}
-	if summary.ExitReason != "Completed" {
-		summary.ExitCode = 1
-	}
-	if summary.VerificationStatus == "" && run.TaskState == state.TaskStateBlockedWaitingUser {
-		summary.VerificationStatus = "stopped safely"
-	}
-
-	if !run.StartedAt.IsZero() && !run.FinishedAt.IsZero() && !run.FinishedAt.Before(run.StartedAt) {
-		summary.Duration = run.FinishedAt.Sub(run.StartedAt)
-	}
-
-	for _, phase := range run.Phases {
-		summary.PromptTokens += phase.PromptTokens
-		summary.CompletionTokens += phase.CompletionTokens
-		summary.TotalTokens += phase.TotalTokens
-		if phase.CachedTokensKnown {
-			summary.CachedTokensKnown = true
-			summary.CachedTokens += phase.CachedTokens
-		}
-		if label := phaseModelLabel(phase); label != "" {
-			modelCounts[label]++
-		}
-	}
-
-	summary.ModelsUsed = summarizeModelCounts(modelCounts)
-	summary.ToolCalls = len(run.Tools)
-	for _, tool := range run.Tools {
-		if tool.Success {
-			summary.SuccessfulTools++
-			continue
-		}
-		if tool.DenialClass == "approval_required" {
-			summary.BlockedTools++
-			continue
-		}
-		summary.FailedTools++
-	}
-
-	return summary
-}
-
-func streamConsole() *cli.TranscriptRenderer {
-	if !streamShell {
-		return nil
-	}
-
-	mode, ok := resolveStreamMode(streamMode)
-	if !ok {
-		fmt.Fprintf(os.Stderr, "Warning: unsupported stream mode %q, falling back to auto\n", streamMode)
-		mode, ok = resolveStreamMode("auto")
-	}
-	if !ok {
-		return nil
-	}
-
-	return cli.NewTranscriptRenderer(os.Stderr, mode)
-}
-
-func runSurfaceForOutput(out *os.File) *cli.RunSurface {
-	mode := "plain"
-	width := 80
-	if out != nil && term.IsTerminal(int(out.Fd())) {
-		if terminalWidth, _, err := term.GetSize(int(out.Fd())); err == nil && terminalWidth > 0 {
-			width = terminalWidth
-		}
-		if strings.TrimSpace(os.Getenv("NO_COLOR")) == "" && !strings.EqualFold(os.Getenv("TERM"), "dumb") {
-			mode = "rich"
-		}
-	}
-	return cli.NewRunSurfaceWithOptions(out, cli.RunSurfaceOptions{Mode: mode, Width: width})
-}
-
-func runTargetLabel(target memory.TargetResolution) string {
-	name := strings.TrimSpace(target.PrimaryName)
-	if name == "" {
-		name = strings.TrimSpace(target.TargetID)
-	}
-	if name == "" {
-		return "unresolved"
-	}
-	switch target.TargetKind {
-	case memory.TargetKindSSH:
-		return name + " | remote via ssh"
-	case memory.TargetKindLocalContainer:
-		return name + " | local container"
-	case memory.TargetKindRuntime:
-		return name + " | runtime host"
-	default:
-		kind := strings.ReplaceAll(strings.TrimSpace(target.TargetKind), "_", " ")
-		if kind == "" {
-			return name
-		}
-		return name + " | " + kind
-	}
-}
-
-func approvalScope(result agent.RunResult) string {
-	approval := result.BlockedApproval
-	var parts []string
-	if approval != nil && strings.TrimSpace(approval.Host) != "" {
-		parts = append(parts, approval.Host)
-	} else if target := strings.TrimSpace(result.Target.PrimaryName); target != "" {
-		parts = append(parts, target)
-	} else if target := strings.TrimSpace(result.Target.TargetID); target != "" {
-		parts = append(parts, target)
-	}
-	actionKind := "action"
-	if approval != nil && strings.TrimSpace(approval.ActionKind) != "" {
-		actionKind = strings.ReplaceAll(strings.TrimSpace(approval.ActionKind), "_", " ")
-	}
-	if actionKind == "shell execute" {
-		actionKind = "command"
-	}
-	parts = append(parts, "exact "+actionKind)
-	if approval != nil && strings.TrimSpace(approval.Principal) != "" {
-		parts = append(parts, "principal "+approval.Principal)
-	}
-	if approval != nil && strings.TrimSpace(approval.WorkingDirectory) != "" {
-		parts = append(parts, "cwd "+approval.WorkingDirectory)
-	}
-	parts = append(parts, "approve once")
-	return strings.Join(parts, " | ")
-}
-
-func resolveStreamMode(raw string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "plain":
-		return "plain", true
-	case "rich":
-		return "rich", true
-	case "", "auto":
-		if !term.IsTerminal(int(os.Stderr.Fd())) {
-			return "", false
-		}
-		if strings.TrimSpace(os.Getenv("NO_COLOR")) != "" || strings.EqualFold(os.Getenv("TERM"), "dumb") {
-			return "plain", true
-		}
-		return "rich", true
-	default:
-		return "", false
-	}
+	return safeLine(fmt.Sprintf("cvkeharness run · host %s (this machine) · %s · profile %s · model %s", host, box, policy.Profile, model))
 }

@@ -1,3 +1,5 @@
+// Implements the core recovery Engine for preparing, applying, reconciling, and restoring files.
+
 package recovery
 
 import (
@@ -9,10 +11,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/protected"
+	"github.com/glebenator/cvkeharness/internal/safefs"
+	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/shell"
 	"github.com/glebenator/cvkeharness/state"
 )
 
@@ -24,13 +31,11 @@ type Options struct {
 	Snapshots   []SnapshotTarget
 	SSHServices []SSHService
 	Fleet       FleetConfig
-	// Fault is an injected interruption hook for tests. It is never configured
-	// from model arguments or environment variables in production builds.
-	Fault func(stage string, index int) error
+	Fault       func(stage string, index int) error
 }
 
 type Engine struct {
-	store       *state.Store
+	journal     *journal
 	assets      string
 	executable  string
 	roots       []string
@@ -38,19 +43,20 @@ type Engine struct {
 	policy      string
 	target      string
 	fault       func(string, int) error
+	identityErr error
 	services    map[string]NGINXService
 	snapshots   map[string]SnapshotTarget
 	sshServices map[string]SSHService
 	fleet       FleetConfig
-	// Test-only transport substitution; production always invokes pinned SSH.
-	fleetCall func(context.Context, FleetHostPlan, string, string, string) (Operation, error)
+	fleetCall   func(context.Context, FleetHostPlan, FleetCommand, []byte) (FleetResponse, error)
+	fleetSleep  func(context.Context, time.Duration) error
 }
 
-func New(store *state.Store, opts Options) (*Engine, error) {
+func New(ctx context.Context, store *state.Store, opts Options) (*Engine, error) {
 	if !Supported() {
 		return nil, ErrUnsupportedPlatform
 	}
-	if !store.Available() || store.Path() == "" {
+	if store == nil || store.Path() == "" {
 		return nil, fmt.Errorf("recovery requires a persistent state database")
 	}
 	if opts.Limits == (Limits{}) {
@@ -63,7 +69,11 @@ func New(store *state.Store, opts Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{store: store, assets: filepath.Join(base, "recovery"), limits: opts.Limits, policy: opts.Policy, fault: opts.Fault}
+	j, err := newJournal(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{journal: j, assets: filepath.Join(base, "recovery"), limits: opts.Limits, policy: opts.Policy, fault: opts.Fault}
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("identify recovery executable: %w", err)
@@ -128,27 +138,21 @@ func New(store *state.Store, opts Options) (*Engine, error) {
 		e.roots = append(e.roots, canonical)
 	}
 	sort.Slice(e.roots, func(i, j int) bool { return len(e.roots[i]) > len(e.roots[j]) })
-	host, err := os.Hostname()
+	root, err := e.privateRoot()
 	if err != nil {
 		return nil, err
 	}
-	// Linux target-side executors include machine-id. A hostname alone is not
-	// sufficient to bind actions across machines sharing a host name.
-	machine, _ := os.ReadFile("/etc/machine-id")
-	if len(machine) == 0 {
-		machine, err = platformMachineID()
-		if err != nil {
-			return nil, err
-		}
+	defer root.Close()
+	if err = e.establishIdentity(root); err != nil {
+		return nil, err
 	}
-	e.target = sum([]byte(fmt.Sprintf("%s\x00%s\x00%d", host, strings.TrimSpace(string(machine)), os.Geteuid())))
 	return e, nil
 }
 
 func (e *Engine) Target() string { return e.target }
 
 func (e *Engine) noArmedSSH(ctx context.Context) error {
-	armed, err := e.store.RecoveryGuardArmed(ctx, e.target)
+	armed, err := e.journal.guardArmed(ctx, e.target)
 	if err != nil {
 		return err
 	}
@@ -159,7 +163,7 @@ func (e *Engine) noArmedSSH(ctx context.Context) error {
 }
 
 func (e *Engine) locked() (func(), error) {
-	d, err := privateDirectory(e.assets)
+	d, err := e.privateRoot()
 	if err != nil {
 		return nil, err
 	}
@@ -171,31 +175,33 @@ func (e *Engine) locked() (func(), error) {
 	return func() { unlock(); d.Close() }, nil
 }
 
+var recoveryProtected = protected.New("")
+
+var identityFiles = []string{"/etc/passwd", "/etc/group", "/etc/master.passwd"}
+
+var credentialComponents = [][]string{
+	{".git"}, {".ssh"}, {".gnupg"}, {".aws"}, {".azure"}, {".codex"}, {".cvkeharness"}, {".kube"}, {".docker"},
+	{".colima"}, {".orbstack"}, {".lima"}, {".config", "gcloud"}, {"library", "keychains"},
+	{".local", "share", "containers", "podman", "machine"},
+}
+
+func startupPath(path string) bool { return shell.StartupPath(path) }
+
+var ErrProtectedPath = errors.New("path is protected")
+
+type protectedPathError struct{ error }
+
+func (p protectedPathError) Is(target error) bool { return target == ErrProtectedPath }
+func (p protectedPathError) Unwrap() error        { return p.error }
+
+var errFileGrew = errors.New("file grew beyond its reviewed size")
+
 func (e *Engine) checkPath(path string) (string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\n\r") {
 		return "", fmt.Errorf("path must be clean, absolute and contain no control separators")
 	}
-	if path == e.executable {
-		return "", fmt.Errorf("running recovery executable is protected")
-	}
-	for _, protected := range []string{filepath.Dir(e.assets), "/proc", "/sys", "/dev", "/boot"} {
-		if within(path, protected) {
-			return "", fmt.Errorf("path is protected: %s", path)
-		}
-	}
-	for _, part := range strings.Split(path, "/") {
-		switch part {
-		case ".git", ".ssh", ".gnupg", ".aws", ".azure", ".codex", ".cvkeharness", ".kube", ".docker":
-			return "", fmt.Errorf("credential/repository/recovery path is protected: %s", path)
-		}
-		if strings.HasPrefix(part, ".cvkeharness-") {
-			return "", fmt.Errorf("recovery artifact path is protected")
-		}
-	}
-	for _, p := range []string{"/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow", "/etc/sudoers"} {
-		if within(path, p) {
-			return "", fmt.Errorf("identity configuration is protected: %s", path)
-		}
+	if err := e.protectedPath(path); err != nil {
+		return "", protectedPathError{err}
 	}
 	for _, root := range e.roots {
 		if path != root && within(path, root) {
@@ -203,6 +209,55 @@ func (e *Engine) checkPath(path string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("path is outside operator-configured recovery roots: %s", path)
+}
+
+func (e *Engine) protectedPath(path string) error {
+	key := secrets.PathKey(path)
+	if path == e.executable || key == secrets.PathKey(e.executable) {
+		return fmt.Errorf("running recovery executable is protected")
+	}
+	for _, protected := range []string{filepath.Dir(e.assets), "/proc", "/sys", "/dev", "/boot"} {
+		if within(key, secrets.PathKey(protected)) {
+			return fmt.Errorf("path is protected: %s", path)
+		}
+	}
+	if hasCredentialComponent(path) {
+		return fmt.Errorf("credential/repository/recovery path is protected: %s", path)
+	}
+	if startupPath(path) {
+		return fmt.Errorf("shell or session startup path is protected (a login shell would run it before any forced command): %s", path)
+	}
+	for _, part := range strings.Split(key, "/") {
+		if strings.HasPrefix(part, ".cvkeharness-") {
+			return fmt.Errorf("recovery artifact path is protected")
+		}
+	}
+	for _, p := range identityFiles {
+		if within(key, p) {
+			return fmt.Errorf("identity configuration is protected: %s", path)
+		}
+	}
+	if entry, ok := recoveryProtected.Contains(path); ok {
+		return fmt.Errorf("privilege, private key or engine socket path is protected (%s): %s", entry, path)
+	}
+	if secrets.IsCredentialTarget(path) {
+		return fmt.Errorf("credential or private key file is protected: %s (recovery never writes files named like private keys or secrets: *.pem and *.key may hold keys and .env files usually hold credentials, so even a public certificate chain or plain app settings under such a name are refused; change them outside the harness, or keep settings under another name)", path)
+	}
+	return nil
+}
+
+func hasCredentialComponent(path string) bool { return hasComponent(path, credentialComponents) }
+
+func hasComponent(path string, components [][]string) bool {
+	parts := strings.Split(secrets.PathKey(path), "/")
+	for i := range parts {
+		for _, c := range components {
+			if i+len(c) <= len(parts) && slices.Equal(parts[i:i+len(c)], c) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func within(path, root string) bool {
@@ -215,21 +270,21 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return Operation{}, err
 	}
-	if req.Service != "" && req.SSHService != "" {
-		return Operation{}, fmt.Errorf("one service adapter may be selected per operation")
-	}
-	if len(req.Changes) == 0 || len(req.Changes) > e.limits.MaxFiles {
-		return Operation{}, fmt.Errorf("request must contain 1..%d exact file changes", e.limits.MaxFiles)
+	if err = e.CheckRequest(req); err != nil {
+		return Operation{}, err
 	}
 	idBytes := make([]byte, 16)
 	if _, err = rand.Read(idBytes); err != nil {
 		return Operation{}, err
 	}
-	op := Operation{RecoveryOperation: state.RecoveryOperation{ID: hex.EncodeToString(idBytes), Target: e.target, Policy: e.policy, Status: Preparing}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits}}
-	seen := map[string]bool{}
+	op := Operation{OperationRecord: OperationRecord{ID: hex.EncodeToString(idBytes), Target: e.target, Policy: e.policy, Status: Preparing}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits}}
+	ids := e.protectedIDs()
 	original := make([][]byte, 0, len(req.Changes))
 	candidates := make([][]byte, 0, len(req.Changes))
 	var total int64
@@ -237,29 +292,9 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 		if err = ctx.Err(); err != nil {
 			return Operation{}, err
 		}
-		selected := req.Service
-		if req.SSHService != "" {
-			selected = "ssh:" + req.SSHService
-		}
-		if err = e.checkServiceScope(ch.Path, selected); err != nil {
-			return Operation{}, err
-		}
 		root, err := e.checkPath(ch.Path)
 		if err != nil {
 			return Operation{}, err
-		}
-		if seen[ch.Path] {
-			return Operation{}, fmt.Errorf("duplicate path")
-		}
-		seen[ch.Path] = true
-		if ch.Action != "replace" && ch.Action != "create" && ch.Action != "delete" {
-			return Operation{}, fmt.Errorf("unsupported file action %q", ch.Action)
-		}
-		if ch.Mode > 0777 || (ch.Action != "create" && ch.Mode != 0) {
-			return Operation{}, fmt.Errorf("mode is only supported for create, without special bits")
-		}
-		if ch.Action == "delete" && ch.Content != "" {
-			return Operation{}, fmt.Errorf("delete cannot contain replacement content")
 		}
 		parent, err := parentFor(ch.Path)
 		if err != nil {
@@ -282,6 +317,9 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 			return Operation{}, fmt.Errorf("operation crosses a mount boundary")
 		}
 		before, b, err := readRegular(parent, filepath.Base(ch.Path), e.limits.MaxFileBytes)
+		if err == nil {
+			err = e.verifyHandle(ids, parent, ch.Path, before)
+		}
 		parent.Close()
 		if err != nil {
 			return Operation{}, fmt.Errorf("inspect %s: %w", ch.Path, err)
@@ -294,9 +332,6 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 		}
 		if ch.ExpectedSHA256 != "" && ch.ExpectedSHA256 != before.SHA256 {
 			return Operation{}, fmt.Errorf("expected hash differs at %s", ch.Path)
-		}
-		if int64(len(ch.Content)) > e.limits.MaxFileBytes {
-			return Operation{}, fmt.Errorf("candidate exceeds per-file byte limit")
 		}
 		cost := int64(len(b)) + int64(len(ch.Content))
 		if cost > e.limits.MaxBytes-total {
@@ -349,7 +384,12 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 	if err = e.checkpoint("preparing", -1); err != nil {
 		return op, err
 	}
-	assets, err := privateDirectory(filepath.Join(e.assets, op.ID))
+	root, err := e.privateRoot()
+	if err != nil {
+		return op, e.preparationFailed(ctx, &op, err)
+	}
+	assets, err := childPrivateDirectory(root, op.ID, true)
+	root.Close()
 	if err != nil {
 		return op, e.preparationFailed(ctx, &op, err)
 	}
@@ -378,13 +418,63 @@ func (e *Engine) Prepare(ctx context.Context, req Request) (Operation, error) {
 	return op, e.checkpoint("ready", -1)
 }
 
-func (e *Engine) save(ctx context.Context, op *Operation, status, problem string) error {
-	op.Status = status
-	op.Problem = problem
-	if err := encodePlan(op); err != nil {
-		return err
+func (e *Engine) CheckRequest(req Request) error {
+	if req.Service != "" && req.SSHService != "" {
+		return fmt.Errorf("one service adapter may be selected per operation")
 	}
-	return e.store.SaveRecoveryOperation(ctx, &op.RecoveryOperation)
+	if _, ok := e.services[req.Service]; req.Service != "" && !ok {
+		return fmt.Errorf("service is not operator-configured")
+	}
+	if _, ok := e.sshServices[req.SSHService]; req.SSHService != "" && !ok {
+		return fmt.Errorf("managed SSH service is not operator-configured")
+	}
+	if len(req.Changes) == 0 || len(req.Changes) > e.limits.MaxFiles {
+		return fmt.Errorf("request must contain 1..%d exact file changes", e.limits.MaxFiles)
+	}
+	selected := req.Service
+	if req.SSHService != "" {
+		selected = "ssh:" + req.SSHService
+	}
+	seen := map[string]bool{}
+	for _, ch := range req.Changes {
+		if err := e.checkServiceScope(ch.Path, selected); err != nil {
+			return err
+		}
+		if _, err := e.checkPath(ch.Path); err != nil {
+			return err
+		}
+		if seen[ch.Path] {
+			return fmt.Errorf("duplicate path")
+		}
+		seen[ch.Path] = true
+		if ch.Action != "replace" && ch.Action != "create" && ch.Action != "delete" {
+			return fmt.Errorf("unsupported file action %q", ch.Action)
+		}
+		if ch.Mode > 0777 || (ch.Action != "create" && ch.Mode != 0) {
+			return fmt.Errorf("mode is only supported for create, without special bits")
+		}
+		if ch.Action == "delete" && ch.Content != "" {
+			return fmt.Errorf("delete cannot contain replacement content")
+		}
+		if ch.ExpectedSHA256 != "" && (len(ch.ExpectedSHA256) != 64 || strings.Trim(ch.ExpectedSHA256, "0123456789abcdef") != "") {
+			return fmt.Errorf("expected_sha256 must be 64 lowercase hex digits")
+		}
+		if int64(len(ch.Content)) > e.limits.MaxFileBytes {
+			return fmt.Errorf("candidate exceeds per-file byte limit")
+		}
+	}
+	return nil
+}
+
+func (e *Engine) SnapshotConfigured(name string) bool { _, ok := e.snapshots[name]; return ok }
+
+func (e *Engine) save(ctx context.Context, op *Operation, status, problem string) error {
+	if op.Revision == 0 {
+		if err := encodePlan(op); err != nil {
+			return err
+		}
+	}
+	return e.journal.save(ctx, &op.OperationRecord, status, problem)
 }
 
 func (e *Engine) checkpoint(stage string, index int) error {
@@ -401,11 +491,11 @@ func (e *Engine) preparationFailed(ctx context.Context, op *Operation, cause err
 }
 
 func (e *Engine) Inspect(ctx context.Context, id string) (Operation, error) {
-	r, err := e.store.GetRecoveryOperation(ctx, id)
+	r, err := e.journal.get(ctx, id)
 	if err != nil {
 		return Operation{}, err
 	}
-	op := Operation{RecoveryOperation: r}
+	op := Operation{OperationRecord: r}
 	if err = json.Unmarshal(r.Manifest, &op.Plan); err != nil {
 		return op, err
 	}
@@ -415,24 +505,21 @@ func (e *Engine) Inspect(ctx context.Context, id string) (Operation, error) {
 	if op.Target != e.target {
 		return op, fmt.Errorf("operation belongs to a different machine or principal")
 	}
-	op.Checks, err = e.store.RecoveryChecks(ctx, id)
+	op.Checks, err = e.journal.checks(ctx, id)
 	if err != nil {
 		return op, err
 	}
 	return op, nil
 }
 
-// List returns summaries including the immutable manifests, never file bytes.
-func (e *Engine) List(ctx context.Context) ([]state.RecoveryOperation, error) {
-	return e.store.ListRecoveryOperations(ctx)
+func (e *Engine) List(ctx context.Context) ([]OperationRecord, error) {
+	return e.journal.list(ctx)
 }
 
 func (e *Engine) Apply(ctx context.Context, id, digest string) (Operation, error) {
 	return e.apply(ctx, id, digest, false)
 }
 
-// ApplyService includes validation, reload, verified worker health and one
-// deterministic rollback attempt in the same locked, journaled operation.
 func (e *Engine) ApplyService(ctx context.Context, id, digest string) (Operation, error) {
 	return e.apply(ctx, id, digest, true)
 }
@@ -443,6 +530,9 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return Operation{}, err
 	}
@@ -471,12 +561,11 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 	if time.Since(op.Plan.CreatedAt) > time.Duration(op.Plan.Limits.MaxAgeSeconds)*time.Second {
 		return op, fmt.Errorf("prepared operation expired; prepare a fresh plan")
 	}
-	// Re-enforce current operator limits/roots; a stored plan cannot authorize a
-	// mutation after the operator has reduced its permitted scope.
 	if len(op.Plan.Entries) > e.limits.MaxFiles {
 		return op, fmt.Errorf("current file budget exceeded")
 	}
 	var total int64
+	ids := e.protectedIDs()
 	for _, en := range op.Plan.Entries {
 		serviceName := ""
 		if op.Plan.Service != nil {
@@ -486,6 +575,9 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 			return op, err
 		}
 		if _, err = e.checkPath(en.Path); err != nil {
+			return op, err
+		}
+		if err = e.verifyEntry(ids, en); err != nil {
 			return op, err
 		}
 		cost := en.Before.Bytes + en.After.Bytes
@@ -522,8 +614,6 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 			if service {
 				return e.serviceFailure(ctx, op, err)
 			}
-			// Preserve the ambiguous outcome. A later explicit recovery reconciles
-			// each entry; never rerun a partially completed batch automatically.
 			saveErr := e.save(context.WithoutCancel(ctx), &op, Unknown, "apply interrupted; inspect and recover")
 			return op, errors.Join(err, saveErr)
 		}
@@ -545,8 +635,8 @@ func (e *Engine) apply(ctx context.Context, id, digest string, service bool) (Op
 			if service {
 				return e.serviceFailure(ctx, op, err)
 			}
-			_ = e.save(context.WithoutCancel(ctx), &op, Unknown, "postcondition failed")
-			return op, err
+			saveErr := e.save(context.WithoutCancel(ctx), &op, Unknown, "postcondition failed")
+			return op, errors.Join(err, saveErr)
 		}
 	}
 	if service {
@@ -576,7 +666,7 @@ func matches(actual, want Fingerprint, identity bool) bool {
 	return !identity || (actual.Device == want.Device && actual.Inode == want.Inode && actual.ModifiedNS == want.ModifiedNS)
 }
 
-func (e *Engine) entryParent(en Entry) (*os.File, error) {
+func (e *Engine) entryParent(en Entry) (*safefs.Dir, error) {
 	p, err := parentFor(en.Path)
 	if err != nil {
 		return nil, err
@@ -595,9 +685,13 @@ func (e *Engine) readMatching(en Entry, want Fingerprint, identity bool) (Finger
 		return Fingerprint{}, err
 	}
 	defer p.Close()
-	// Restoration remains bounded by the prepared manifest even if an
-	// operator subsequently lowers limits for new mutations.
 	got, _, err := readRegular(p, filepath.Base(en.Path), max(en.Before.Bytes, en.After.Bytes, 1))
+	if errors.Is(err, errFileGrew) {
+		if want == en.Before {
+			return got, fmt.Errorf("%s: The file grew after preparation. Inspect the current file and prepare a new operation.", en.Path)
+		}
+		return got, fmt.Errorf("file conflict: %s grew since this operation recorded it; inspect it (recovery never overwrites a conflicting file)", en.Path)
+	}
 	if err != nil {
 		return got, err
 	}
@@ -672,20 +766,90 @@ func (e *Engine) applyEntry(op Operation, en Entry, index int) error {
 	if err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf(".cvkeharness-%s-%04d.pending", op.ID, index)
+	tmp := pendingName(op.ID, index)
 	if err = writeAt(p, tmp, b, en.After); err != nil {
 		return err
 	}
-	// Recheck after staging, immediately before replacing the reviewed path.
-	actual, _, err = readRegular(p, filepath.Base(en.Path), e.limits.MaxFileBytes)
+	if err = e.commitStaged(p, tmp, en, index); err != nil {
+		return discardStaged(p, tmp, err)
+	}
+	return nil
+}
+
+func (e *Engine) commitStaged(p *safefs.Dir, tmp string, en Entry, index int) error {
+	if err := e.checkpoint("staged", index); err != nil {
+		return err
+	}
+	actual, _, err := readRegular(p, filepath.Base(en.Path), e.limits.MaxFileBytes)
 	if err != nil || !matches(actual, en.Before, true) {
 		return errors.Join(fmt.Errorf("file changed while staging: %s", en.Path), err)
+	}
+	if err = e.checkpoint("rechecked", index); err != nil {
+		return err
 	}
 	return renameAt(p, tmp, filepath.Base(en.Path))
 }
 
-// Recover only restores entries which still match this operation's output.
-// It never force-overwrites a conflicting destination or invents compensations.
+func pendingName(id string, index int) string {
+	return fmt.Sprintf(".cvkeharness-%s-%04d.pending", id, index)
+}
+
+func discardStaged(p *safefs.Dir, name string, cause error) error {
+	if err := removeAt(p, name); err != nil && !isNotExist(err) {
+		return errors.Join(cause, fmt.Errorf("remove staging file %s: %w", name, err))
+	}
+	return cause
+}
+
+func (e *Engine) removeOrphans(op Operation) error {
+	var c CleanupError
+	for i, en := range op.Plan.Entries {
+		if en.Action == "delete" {
+			continue
+		}
+		names := []string{pendingName(op.ID, i)}
+		if op.Plan.Service != nil && i == 0 {
+			names = append(names, validateName(op.ID))
+		}
+		p, err := e.entryParent(en)
+		if err != nil {
+			if _, statErr := os.Lstat(filepath.Dir(en.Path)); isNotExist(statErr) {
+				continue
+			}
+			c.Skipped = append(c.Skipped, fmt.Sprintf("%s (%s)", filepath.Join(filepath.Dir(en.Path), strings.Join(names, ", ")), err))
+			continue
+		}
+		for _, name := range names {
+			if err = removeAt(p, name); err != nil && !isNotExist(err) {
+				c.Failed = append(c.Failed, fmt.Errorf("remove orphaned staging file %s beside %s: %w", name, en.Path, err))
+			}
+		}
+		p.Close()
+	}
+	if len(c.Skipped) == 0 && len(c.Failed) == 0 {
+		return nil
+	}
+	return &c
+}
+
+type CleanupError struct {
+	Failed  []error
+	Skipped []string
+}
+
+func (c *CleanupError) Error() string {
+	var parts []string
+	for _, err := range c.Failed {
+		parts = append(parts, err.Error())
+	}
+	for _, s := range c.Skipped {
+		parts = append(parts, "not checked, directory identity changed: "+s)
+	}
+	return "staging cleanup incomplete: " + strings.Join(parts, "; ")
+}
+
+func (c *CleanupError) Unwrap() []error { return c.Failed }
+
 func (e *Engine) Recover(ctx context.Context, id, digest string) (Operation, error) {
 	return e.recover(ctx, id, digest, false)
 }
@@ -728,10 +892,6 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 		return op, nil
 	}
 	if op.Status == Ready {
-		// A remote controller can die after recording dispatch but before the
-		// command arrives. Under this same target lock, verify the unchanged
-		// original then make the plan terminal. A delayed Apply sees Recovered
-		// and cannot run later. No target file is written by this cancellation.
 		for _, en := range op.Plan.Entries {
 			if _, err = e.readMatching(en, en.Before, true); err != nil {
 				return op, err
@@ -759,6 +919,7 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 	if err = e.save(ctx, &op, RollingBack, ""); err != nil {
 		return op, err
 	}
+	orphans := e.removeOrphans(op)
 	if err = e.checkpoint("rolling_back", -1); err != nil {
 		return op, err
 	}
@@ -777,12 +938,12 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 	}
 	if len(failures) > 0 {
 		err = e.save(context.WithoutCancel(ctx), &op, RecoveryFailed, "restoration incomplete; destination conflict or recovery artifact unavailable")
-		return op, errors.Join(append(failures, err)...)
+		return op, errors.Join(append(failures, err, orphans)...)
 	}
 	for _, en := range op.Plan.Entries {
 		if _, err = e.readMatching(en, en.Before, false); err != nil {
-			_ = e.save(context.WithoutCancel(ctx), &op, RecoveryFailed, "restoration verification failed")
-			return op, err
+			saveErr := e.save(context.WithoutCancel(ctx), &op, RecoveryFailed, "restoration verification failed")
+			return op, errors.Join(err, saveErr)
 		}
 	}
 	if op.Plan.Service != nil {
@@ -793,6 +954,9 @@ func (e *Engine) recoverLocked(ctx context.Context, op Operation) (Operation, er
 	}
 	if err = e.save(ctx, &op, Recovered, ""); err != nil {
 		return op, err
+	}
+	if orphans != nil {
+		return op, orphans
 	}
 	return op, e.checkpoint("recovered", -1)
 }
@@ -822,7 +986,7 @@ func (e *Engine) restoreEntry(op Operation, en Entry, index int) error {
 	}
 	if en.Action == "delete" {
 		qd, qerr := childPrivateDirectory(p, en.Quarantine, false)
-		if qerr != nil && !os.IsNotExist(qerr) {
+		if qerr != nil && !isNotExist(qerr) {
 			return qerr
 		}
 		if qerr == nil {
@@ -840,8 +1004,6 @@ func (e *Engine) restoreEntry(op Operation, en Entry, index int) error {
 		}
 	}
 	tmp := fmt.Sprintf(".cvkeharness-%s-%04d.restore", op.ID, index)
-	// A prior crash may have left a fully written staging file. Verify its
-	// content and metadata before reusing it, never truncate it in place.
 	staged, _, err := readRegular(p, tmp, op.Plan.Limits.MaxFileBytes)
 	if err != nil {
 		return err
@@ -860,8 +1022,6 @@ func (e *Engine) restoreEntry(op Operation, en Entry, index int) error {
 	return renameAt(p, tmp, filepath.Base(en.Path))
 }
 
-// Reconcile performs no target mutations and never interprets an incomplete
-// operation as success. Explicit recovery remains available for interrupted work.
 func (e *Engine) Reconcile(ctx context.Context, id string) (Operation, error) {
 	unlock, err := e.locked()
 	if err != nil {
@@ -877,6 +1037,9 @@ func (e *Engine) Reconcile(ctx context.Context, id string) (Operation, error) {
 		err = e.save(ctx, &op, PreparationFailed, "preparation interrupted; create a fresh plan")
 	case Validating, Applying, Verifying, RollingBack:
 		err = e.save(ctx, &op, Unknown, "execution interrupted; compare target state and recover explicitly")
+	}
+	if err == nil && op.Status != Ready {
+		err = e.removeOrphans(op)
 	}
 	return op, err
 }

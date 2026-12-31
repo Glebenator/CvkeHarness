@@ -1,0 +1,30 @@
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  [1 Chat]  2 Approvals  3 Jobs  4 Config                                             claude-sonnet 
+--========------------------------------------------------------------------------------------------
+  You
+    Check files in /etc/nginx
+
+  ▸ ✓  shell  ls -la /etc/nginx                warning: untrusted · confined · 42 lines, truncated
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ +------------------------------------------------------------------------------------------------+
+ | › e                                                                                            |
+ +- Col 2 ----------------------------------------------------------------------------------------+
+ Enter Send | Ctrl+J Newline | Esc Browse | Tab Tabs | /help Help

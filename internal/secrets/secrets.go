@@ -1,33 +1,177 @@
+// Implements Mask, PolicyTrigger, and IsCredentialTarget across tokens, headers, URIs, and paths.
+
 package secrets
 
-import "regexp"
+import (
+	"path"
+	"regexp"
+	"runtime"
+	"strings"
+)
 
-var likelySecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`sk-or-v1-[A-Za-z0-9_-]{40,}`),
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
-	regexp.MustCompile(`tvly-[A-Za-z0-9_-]{16,}`),
-	regexp.MustCompile(`(?i)authorization\s*:\s*bearer\s+[A-Za-z0-9._~+/=-]{12,}`),
-	regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|password|secret)\s*[:=]\s*[^\s&]{8,}`),
-	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
+const redacted = "REDACTED"
+
+const providerLiteral = `((?:AKIA|ASIA)[A-Z0-9]{16}\b|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox(?:[aboprs]|e(?:\.xox[aboprs])?)-[A-Za-z0-9-]{12,}|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{35,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|sk-(?:or-v1-)?[A-Za-z0-9_-]{20,}|tvly-[A-Za-z0-9_-]{16,})`
+
+var (
+	providerToken        = regexp.MustCompile(`\b` + providerLiteral)
+	encodedBoundaryToken = regexp.MustCompile(`(?:\b|\\[nrt]|%[0-9A-Fa-f]{2})` + providerLiteral)
+	uriCredentials       = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://([^:/@?#\s"'<>]*:[^/?#\s"'<>]*)@`)
+	authHeader           = regexp.MustCompile(`(?i)\bauthorization[ \t]*[:=][ \t]*(?:basic|bearer|token)[ \t]+([a-z0-9._~+/=-]+)`)
+	cookieHeader         = regexp.MustCompile(`(?i)\bset-cookie[ \t]*:[ \t]*([^\r\n]+)`)
+)
+
+func Mask(s string) string {
+	snapshot := literals.Load()
+	if looksLikeJSON(s) {
+		if snapshot.contains(s) {
+			return `"` + redacted + `"`
+		}
+		return maskJSON(s, snapshot)
+	}
+	return maskText(s, snapshot)
 }
 
-// Contains reports whether text appears to contain an obvious credential.
-func Contains(text string) bool {
-	for _, pattern := range likelySecretPatterns {
-		if pattern.MatchString(text) {
+func PolicyTrigger(s string) bool {
+	if strings.Contains(s, "-----BEGIN ") {
+		var confident bool
+		walkPrivateKeys(s, func(_, _ int, key bool) bool {
+			confident = key
+			return !confident
+		})
+		if confident {
 			return true
 		}
+	}
+	for _, match := range tokenPattern(s).FindAllStringSubmatchIndex(s, -1) {
+		token := s[match[2]:match[3]]
+		if (strings.HasPrefix(token, "AKIA") || strings.HasPrefix(token, "ASIA")) && strings.HasSuffix(token, "EXAMPLE") {
+			continue
+		}
+		return true
 	}
 	return false
 }
 
-// Mask redacts obvious credentials from user- or tool-controlled strings.
-func Mask(text string) string {
-	if text == "" {
-		return text
+func maskText(s string, snapshot *literalSet) string {
+	if snapshot != nil {
+		s = snapshot.replacer.Replace(s)
 	}
-	for _, pattern := range likelySecretPatterns {
-		text = pattern.ReplaceAllString(text, "[REDACTED]")
+	if strings.Contains(s, "-----BEGIN ") {
+		var out replacements
+		walkPrivateKeys(s, func(start, end int, _ bool) bool {
+			out.add(s, start, end, redacted)
+			return true
+		})
+		s = out.finish(s)
 	}
-	return text
+	if strings.Contains(s, "://") {
+		s = redactCapture(s, uriCredentials)
+	}
+	if strings.IndexAny(s, ":=") >= 0 {
+		s = redactCapture(s, cookieHeader)
+		s = redactCapture(s, authHeader)
+		s = maskAssignments(s, true)
+	}
+	return redactCapture(s, tokenPattern(s))
+}
+
+func tokenPattern(s string) *regexp.Regexp {
+	if strings.ContainsAny(s, `\%`) {
+		return encodedBoundaryToken
+	}
+	return providerToken
+}
+
+func redactCapture(s string, pattern *regexp.Regexp) string {
+	var out replacements
+	for _, match := range pattern.FindAllStringSubmatchIndex(s, -1) {
+		out.add(s, match[2], match[3], redacted)
+	}
+	return out.finish(s)
+}
+
+const PublicCertificates = "cacert.pem"
+
+func IsCredentialTarget(target string) bool {
+	normalized := FoldName(strings.ReplaceAll(target, `\`, "/"))
+	drive := len(normalized) >= 2 && normalized[0] >= 'a' && normalized[0] <= 'z' && normalized[1] == ':'
+	if drive {
+		normalized = normalized[2:]
+	} else if prefix, _, _ := strings.Cut(normalized, "/"); prefix != "" {
+		hostEnd := strings.IndexByte(prefix, ':')
+		if bracket := strings.IndexByte(prefix, ']'); bracket >= 0 {
+			hostEnd = -1
+			if bracket+1 < len(prefix) && prefix[bracket+1] == ':' {
+				hostEnd = bracket + 1
+			}
+		}
+		if hostEnd > 0 {
+			normalized = normalized[hostEnd+1:]
+		}
+	}
+	if drive || runtime.GOOS == "windows" || strings.Contains(target, `\`) {
+		parts := strings.Split(normalized, "/")
+		for i, part := range parts {
+			part = strings.TrimRight(part, " ")
+			if part != "." && part != ".." {
+				part = strings.TrimRight(part, " .")
+			}
+			parts[i] = part
+		}
+		normalized = strings.Join(parts, "/")
+	}
+	normalized = macAliases(path.Clean(normalized))
+	parts := strings.Split(strings.TrimPrefix(normalized, "/"), "/")
+	for i, part := range parts {
+		if (part == "gcloud" || part == "gh") && i > 0 && parts[i-1] == ".config" {
+			return true
+		}
+		switch part {
+		case ".ssh", ".aws", ".azure", ".kube", ".gnupg", ".codex", ".cvkeharness", ".docker":
+			return true
+		}
+	}
+	base := parts[len(parts)-1]
+	switch base {
+	case ".netrc", ".pgpass", ".npmrc", ".pypirc", ".curlrc", ".wgetrc", ".env", ".git-credentials", ".vault-token",
+		"id_rsa", "id_ed25519", "id_ecdsa", ".bash_history", ".zsh_history":
+		return true
+	}
+	if strings.HasPrefix(base, ".env.") {
+		switch path.Ext(base) {
+		case ".example", ".sample", ".template":
+			return false
+		default:
+			return true
+		}
+	}
+	switch path.Ext(base) {
+	case ".pem", ".key", ".p12", ".pfx":
+		return true
+	}
+	return (len(parts) == 2 && parts[0] == "etc" && (base == "shadow" || base == "gshadow")) ||
+		(parts[0] == "proc" && base == "environ" && (len(parts) == 3 || len(parts) == 5 && parts[2] == "task"))
+}
+
+type replacements struct {
+	out  strings.Builder
+	last int
+}
+
+func (r *replacements) add(s string, start, end int, value string) {
+	if s[start:end] == value {
+		return
+	}
+	r.out.WriteString(s[r.last:start])
+	r.out.WriteString(value)
+	r.last = end
+}
+
+func (r *replacements) finish(s string) string {
+	if r.last == 0 {
+		return s
+	}
+	r.out.WriteString(s[r.last:])
+	return r.out.String()
 }

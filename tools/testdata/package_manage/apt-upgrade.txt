@@ -1,0 +1,19 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages will be REMOVED:
+  obsolete
+The following NEW packages will be installed:
+  fresh
+The following packages have been kept back:
+  held
+The following packages will be upgraded:
+  openssl
+1 upgraded, 1 newly installed, 1 to remove and 1 not upgraded.
+Need to get 112 kB of archives.
+Remv obsolete [1.2]
+Inst fresh (1.0 Debian:13/stable [arm64]) []
+Inst openssl [3.0.0] (3.0.1 Debian:13/stable, Debian-Security:13/stable-security [arm64])
+Conf fresh (1.0 Debian:13/stable [arm64])
+Conf openssl (3.0.1 Debian:13/stable [arm64])

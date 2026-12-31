@@ -1,0 +1,33 @@
+========================================================================
+!! HIGH-RISK APPROVAL REQUIRED  [Tier 2 · Re-type target to confirm] !!
+========================================================================
+Target:        debian-lab · unknown env (unverified)
+Reversibility: Cannot be undone automatically
+Undo:          Snapshot unavailable. Remove newly installed packages, reinstall prior versions from
+               a trusted archive, and restore configuration or data from backup.
+Why Tier 2:    destructive delete, privilege escalation
+Targets:       apt/obsolete (re-type), apt/fresh, apt/openssl, apt/all upgradable
+Action:        package_manage — Upgrade 3 packages with apt (1 install, 1 upgrade, 1 remove).
+               Package changes are not automatically reversible. Download 112 kB. Expect a reboot or
+               service restarts after core package updates. systemd-inhibit is not available:
+               shutdown and … (45 more characters)
+Plan SHA-256:  72bcaeb99045751b52051553b04c7e15e228d4ecdea43091a34597bf4b79eecb
+
+Changes:
+  1. [package] install apt/fresh
+     absent -> 1.0
+  2. [package] remove apt/obsolete
+     1.2 -> absent
+  3. [package] upgrade apt/openssl
+     3.0.0 -> 3.0.1
+
+Command:
+  /usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
+  ↳ DPkg::Lock::Timeout=120 -o APT::Get::allow-remove-essential=false dist-upgrade
+
+Effects:
+  1. system.package_changes: upgrade with apt (apt/all upgradable)
+  2. system.privilege_escalation: run the system package transaction with administrative privileges
+
+Scope:         Single-use approval.
+========================================================================

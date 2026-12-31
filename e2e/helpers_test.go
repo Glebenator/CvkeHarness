@@ -1,0 +1,58 @@
+//go:build e2e && !windows
+
+// Package e2e_test exercises the compiled CvkeHarness binary and builds test environments.
+package e2e_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+var repositoryRoot = func() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		panic("e2e: resolve test file path")
+	}
+	return filepath.Dir(filepath.Dir(file))
+}()
+
+func envWith(base []string, overrides map[string]string) []string {
+	result := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		key := entry
+		if index := strings.IndexByte(entry, '='); index >= 0 {
+			key = entry[:index]
+		}
+		if _, replaced := overrides[key]; !replaced {
+			result = append(result, entry)
+		}
+	}
+	for key, value := range overrides {
+		result = append(result, key+"="+value)
+	}
+	return result
+}
+
+func buildBinary(t *testing.T, goos string, tags ...string) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "cvkeharness")
+	args := []string{"build"}
+	if len(tags) > 0 {
+		args = append(args, "-tags="+strings.Join(tags, ","))
+	}
+	build := exec.Command("go", append(args, "-o", out, ".")...)
+	build.Dir = repositoryRoot
+	env := map[string]string{"CGO_ENABLED": "0"}
+	if goos != "" {
+		env["GOOS"], env["GOARCH"] = goos, runtime.GOARCH
+	}
+	build.Env = envWith(os.Environ(), env)
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build %s binary: %v\n%s", goos, err, b)
+	}
+	return out
+}

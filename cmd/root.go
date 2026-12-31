@@ -1,67 +1,36 @@
+// Defines the root command and executes the selected command.
+
 package cmd
 
 import (
+	"errors"
 	"fmt"
-	"os"
 
-	"github.com/glebenator/cvkeharness/config"
-	"github.com/glebenator/cvkeharness/internal/log"
-	"github.com/glebenator/cvkeharness/internal/setupflow"
 	"github.com/spf13/cobra"
 )
 
 var rootCmd = &cobra.Command{
 	Use:   "cvkeharness",
 	Short: "CvkeHarness is a local-first operations agent",
-	Long: `Run one bounded operations task and exit, or open the interactive console
-for ongoing chat, approvals, tool activity, verification, history, and jobs.`,
+	Long: `CvkeHarness runs DevOps and shell tools for an LLM agent under an immutable
+security policy, OS-backed confinement for reads, and explicit human approval
+for mutations.`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		// Initialize default logger just in case, setup/run commands will re-init with config
-		log.Init("info", "text")
-		return requireSetup(cmd)
+	Args:          cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return cmd.Help()
 	},
-	RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 }
 
-func requireSetup(cmd *cobra.Command) error {
-	top := cmd
-	for top.Parent() != nil && top.Parent() != cmd.Root() {
-		top = top.Parent()
-	}
-	switch top.Name() {
-	case "setup", "settings", "help", "completion", "__complete", "__completeNoDesc", "recovery":
-		// Bootstrap, help, and model-independent recovery must stay available.
-		return nil
-	case "console":
-		if view, _ := top.Flags().GetString("view"); view == "settings" {
-			return nil
-		}
-	case "daemon":
-		if cmd.Name() == "stop" || cmd.Name() == "status" || cmd.Name() == "uninstall" {
-			return nil
-		}
-	}
-	cfg, err := config.LoadConfig()
-	if err == nil {
-		err = setupflow.ValidateReady(cfg)
-	}
-	if err != nil {
-		return fmt.Errorf("setup required: %w\nComplete onboarding with 'cvkeharness setup' before using %s", err, cmd.CommandPath())
-	}
-	return nil
-}
-
-// Execute adds all child commands to the root command and sets flags appropriately.
-// This is called by main.main(). It only needs to happen once to the rootCmd.
-func Execute() {
+func Execute() int {
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		fmt.Fprintln(rootCmd.ErrOrStderr(), "Error:", safeText(err.Error()))
+		var coded interface{ ExitCode() int }
+		if errors.As(err, &coded) {
+			return coded.ExitCode()
+		}
+		return 1
 	}
-}
-
-func init() {
-	// Add global flags here if needed in the future
+	return 0
 }

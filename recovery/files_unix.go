@@ -1,49 +1,52 @@
 //go:build linux || darwin
 
+// Implements Unix file-descriptor-relative reads, writes, locks, renames, and metadata checks.
+
 package recovery
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
+	"github.com/glebenator/cvkeharness/internal/safefs"
 	"golang.org/x/sys/unix"
 )
 
-// Each ancestor is opened independently without following symlinks. Holding
-// the resulting directory descriptor prevents a swapped symlink redirecting
-// a later open/rename. Parent identity is also bound into the plan.
-func openDirectory(path string) (*os.File, error) {
+var dirs = func() *safefs.FS {
+	fsys, err := safefs.New(safefs.Options{Unguarded: true, RefuseSymlinks: true})
+	if err != nil {
+		panic(err)
+	}
+	return fsys
+}()
+
+func openDirectory(path string) (*safefs.Dir, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, fmt.Errorf("expected clean absolute directory")
 	}
-	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	d, err := dirs.OpenDir(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open directory without symlinks: %w", err)
 	}
-	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
-		if part == "" {
-			continue
-		}
-		next, e := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		unix.Close(fd)
-		if e != nil {
-			return nil, fmt.Errorf("open directory without symlinks: %w", e)
-		}
-		fd = next
-	}
-	return os.NewFile(uintptr(fd), path), nil
+	return d, nil
 }
 
-func parentFor(path string) (*os.File, error) { return openDirectory(filepath.Dir(path)) }
+func parentFor(path string) (*safefs.Dir, error) { return openDirectory(filepath.Dir(path)) }
 
-func dirIdentity(dir *os.File) (uint64, uint64, error) {
-	i, e := dir.Stat()
+func osFile(d *safefs.Dir) *os.File { return d.File() }
+
+func dirFD(d *safefs.Dir) int { return int(d.File().Fd()) }
+
+func dirIdentity(dir *safefs.Dir) (uint64, uint64, error) {
+	i, e := dir.File().Stat()
 	if e != nil {
 		return 0, 0, e
 	}
@@ -51,16 +54,19 @@ func dirIdentity(dir *os.File) (uint64, uint64, error) {
 	return uint64(s.Dev), uint64(s.Ino), nil
 }
 
-func readRegular(parent *os.File, name string, max int64) (Fingerprint, []byte, error) {
-	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
+func readRegular(parent *safefs.Dir, name string, max int64) (Fingerprint, []byte, error) {
+	f, err := parent.OpenFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
 		return Fingerprint{}, nil, nil
 	}
 	if err != nil {
 		return Fingerprint{}, nil, err
 	}
-	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
+	return fingerprintFile(f.File, max)
+}
+
+func fingerprintFile(f *os.File, max int64) (Fingerprint, []byte, error) {
 	i, err := f.Stat()
 	if err != nil {
 		return Fingerprint{}, nil, err
@@ -69,20 +75,18 @@ func readRegular(parent *os.File, name string, max int64) (Fingerprint, []byte, 
 	if !i.Mode().IsRegular() || i.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || s.Nlink != 1 {
 		return Fingerprint{}, nil, fmt.Errorf("only regular files with one link and no special mode bits are supported")
 	}
-	// ACLs on supported Linux filesystems are represented as xattrs; macOS ACL
-	// support is checked separately because it is not an xattr there.
-	if err := checkExtendedMetadata(fd); err != nil {
+	if err := checkExtendedMetadata(int(f.Fd())); err != nil {
 		return Fingerprint{}, nil, err
 	}
 	if i.Size() > max {
-		return Fingerprint{}, nil, fmt.Errorf("file exceeds %d-byte limit", max)
+		return Fingerprint{}, nil, fmt.Errorf("%w: file exceeds %d-byte limit", errFileGrew, max)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {
 		return Fingerprint{}, nil, err
 	}
 	if int64(len(b)) > max {
-		return Fingerprint{}, nil, fmt.Errorf("file grew beyond limit")
+		return Fingerprint{}, nil, fmt.Errorf("%w: file grew beyond limit", errFileGrew)
 	}
 	after, err := f.Stat()
 	if err != nil {
@@ -94,8 +98,12 @@ func readRegular(parent *os.File, name string, max int64) (Fingerprint, []byte, 
 	return Fingerprint{Exists: true, SHA256: sum(b), Bytes: int64(len(b)), Mode: uint32(i.Mode().Perm()), UID: s.Uid, GID: s.Gid, Device: uint64(s.Dev), Inode: uint64(s.Ino), ModifiedNS: i.ModTime().UnixNano()}, b, nil
 }
 
-func lockDirectory(dir *os.File) (func(), error) {
-	fd, err := unix.Openat(int(dir.Fd()), "executor.lock", unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+func lockDirectory(dir *safefs.Dir) (func(), error) {
+	return lockDirectoryEntry(dir, "executor.lock")
+}
+
+func lockDirectoryEntry(dir *safefs.Dir, name string) (func(), error) {
+	fd, err := unix.Openat(dirFD(dir), name, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -106,8 +114,11 @@ func lockDirectory(dir *os.File) (func(), error) {
 	return func() { unix.Flock(fd, unix.LOCK_UN); unix.Close(fd) }, nil
 }
 
-func writeAt(dir *os.File, name string, b []byte, fp Fingerprint) error {
-	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+var unlinkAt = unix.Unlinkat
+
+func writeAt(dir *safefs.Dir, name string, b []byte, fp Fingerprint) (err error) {
+	dfd := dirFD(dir)
+	fd, err := unix.Openat(dfd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if err != nil {
 		return err
 	}
@@ -116,7 +127,9 @@ func writeAt(dir *os.File, name string, b []byte, fp Fingerprint) error {
 	defer func() {
 		f.Close()
 		if !ok {
-			unix.Unlinkat(int(dir.Fd()), name, 0)
+			if uerr := unlinkAt(dfd, name, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
+				err = errors.Join(err, fmt.Errorf("remove partial file %s (remove it by hand): %w", name, uerr))
+			}
 		}
 	}()
 	if _, err = f.Write(b); err != nil {
@@ -151,42 +164,38 @@ func writeAt(dir *os.File, name string, b []byte, fp Fingerprint) error {
 		return err
 	}
 	ok = true
-	return dir.Sync()
+	return dir.File().Sync()
 }
 
-func renameAt(dir *os.File, old, new string) error {
-	if err := unix.Renameat(int(dir.Fd()), old, int(dir.Fd()), new); err != nil {
+func renameAt(dir *safefs.Dir, old, new string) error {
+	if err := unix.Renameat(dirFD(dir), old, dirFD(dir), new); err != nil {
 		return err
 	}
-	return dir.Sync()
+	return dir.File().Sync()
 }
 
-func childPrivateDirectory(parent *os.File, name string, create bool) (*os.File, error) {
-	if filepath.Base(name) != name {
+func childPrivateDirectory(parent *safefs.Dir, name string, create bool) (*safefs.Dir, error) {
+	if filepath.Base(name) != name || name == "." || name == ".." {
 		return nil, fmt.Errorf("invalid private directory name")
 	}
+	created := false
 	if create {
-		if err := unix.Mkdirat(int(parent.Fd()), name, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
+		err := unix.Mkdirat(dirFD(parent), name, 0700)
+		if err != nil && !errors.Is(err, unix.EEXIST) {
 			return nil, err
 		}
+		created = err == nil
 	}
-	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	d, err := parent.OpenDir(name)
 	if err != nil {
 		return nil, err
 	}
-	d := os.NewFile(uintptr(fd), name)
-	i, err := d.Stat()
-	if err != nil {
+	if err = privateOwned(d); err != nil {
 		d.Close()
 		return nil, err
 	}
-	s := i.Sys().(*syscall.Stat_t)
-	if i.Mode().Perm() != 0700 || int(s.Uid) != os.Geteuid() {
-		d.Close()
-		return nil, fmt.Errorf("quarantine directory is not private")
-	}
-	if create {
-		if err = parent.Sync(); err != nil {
+	if created {
+		if err = parent.File().Sync(); err != nil {
 			d.Close()
 			return nil, err
 		}
@@ -194,41 +203,138 @@ func childPrivateDirectory(parent *os.File, name string, create bool) (*os.File,
 	return d, nil
 }
 
-func moveAt(from *os.File, old string, to *os.File, name string) error {
-	if err := unix.Renameat(int(from.Fd()), old, int(to.Fd()), name); err != nil {
+func privateOwned(d *safefs.Dir) error {
+	i, err := d.File().Stat()
+	if err != nil {
 		return err
 	}
-	if err := from.Sync(); err != nil {
-		return err
+	s := i.Sys().(*syscall.Stat_t)
+	if i.Mode().Perm() != 0700 || int(s.Uid) != os.Geteuid() {
+		return fmt.Errorf("recovery private directory %s must be owned by the executor with mode 0700", d.RealPath())
 	}
-	return to.Sync()
+	return nil
 }
 
-func removeAt(dir *os.File, name string) error {
-	if err := unix.Unlinkat(int(dir.Fd()), name, 0); err != nil {
+func secureParent(d *safefs.Dir) error {
+	i, err := d.File().Stat()
+	if err != nil {
 		return err
 	}
-	return dir.Sync()
+	s := i.Sys().(*syscall.Stat_t)
+	if i.Mode().Perm()&0022 != 0 || int(s.Uid) != os.Geteuid() {
+		return fmt.Errorf("state directory %s must be owned by the executor and not group/other-writable", d.RealPath())
+	}
+	return nil
 }
 
-func privateDirectory(path string) (*os.File, error) {
-	// New recovery trees are created underneath an already secured state parent.
-	if err := os.MkdirAll(path, 0700); err != nil {
-		return nil, err
-	}
+func openPrivateDirectory(path string) (*safefs.Dir, error) {
 	d, err := openDirectory(path)
 	if err != nil {
 		return nil, err
 	}
-	i, err := d.Stat()
-	if err != nil {
+	if err = privateOwned(d); err != nil {
 		d.Close()
 		return nil, err
 	}
-	s := i.Sys().(*syscall.Stat_t)
-	if i.Mode().Perm() != 0700 || int(s.Uid) != os.Geteuid() {
-		d.Close()
-		return nil, fmt.Errorf("recovery directory must be owned by executor and mode 0700")
-	}
 	return d, nil
 }
+
+func privateRunTemp(private string) (string, func(), error) {
+	root, err := openPrivateDirectory(private)
+	if err != nil {
+		return "", nil, err
+	}
+	defer root.Close()
+	tmp, err := childPrivateDirectory(root, "tmp", true)
+	if err != nil {
+		return "", nil, err
+	}
+	defer tmp.Close()
+	random := make([]byte, 8)
+	if _, err = rand.Read(random); err != nil {
+		return "", nil, err
+	}
+	name := "run-" + hex.EncodeToString(random)
+	run, err := childPrivateDirectory(tmp, name, true)
+	if err != nil {
+		return "", nil, err
+	}
+	run.Close()
+	parent := tmp.RealPath()
+	cleanup := func() {
+		if r, err := os.OpenRoot(parent); err == nil {
+			_ = r.RemoveAll(name)
+			r.Close()
+		}
+	}
+	return filepath.Join(parent, name), cleanup, nil
+}
+
+func moveAt(from *safefs.Dir, old string, to *safefs.Dir, name string) error {
+	if err := unix.Renameat(dirFD(from), old, dirFD(to), name); err != nil {
+		return err
+	}
+	if err := from.File().Sync(); err != nil {
+		return err
+	}
+	return to.File().Sync()
+}
+
+func removeAt(dir *safefs.Dir, name string) error {
+	if err := unix.Unlinkat(dirFD(dir), name, 0); err != nil {
+		return err
+	}
+	return dir.File().Sync()
+}
+
+type fileKey struct{ dev, ino uint64 }
+
+func keyOfInfo(fi os.FileInfo) fileKey {
+	s := fi.Sys().(*syscall.Stat_t)
+	return fileKey{uint64(s.Dev), uint64(s.Ino)}
+}
+
+func ownerOf(fi os.FileInfo) (uint32, bool) {
+	s, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return s.Uid, true
+}
+
+func keyOfStat(s *unix.Stat_t) fileKey { return fileKey{uint64(s.Dev), uint64(s.Ino)} }
+
+const maxAncestors = 2048
+
+func ancestorIDs(d *safefs.Dir) ([]fileKey, error) {
+	fd, err := unix.Dup(dirFD(d))
+	if err != nil {
+		return nil, err
+	}
+	var out []fileKey
+	seen := map[fileKey]bool{}
+	for range maxAncestors {
+		var st unix.Stat_t
+		if err = unix.Fstat(fd, &st); err != nil {
+			unix.Close(fd)
+			return nil, err
+		}
+		key := keyOfStat(&st)
+		if seen[key] {
+			unix.Close(fd)
+			return out, nil
+		}
+		seen[key] = true
+		out = append(out, key)
+		parent, err := unix.Openat(fd, "..", ancestorOpenFlags, 0)
+		unix.Close(fd)
+		if err != nil {
+			return nil, fmt.Errorf("verify directory location: %w", err)
+		}
+		fd = parent
+	}
+	unix.Close(fd)
+	return nil, fmt.Errorf("directory nesting exceeds %d levels", maxAncestors)
+}
+
+func handleRealPath(d *safefs.Dir) string { return kernelPath(dirFD(d)) }

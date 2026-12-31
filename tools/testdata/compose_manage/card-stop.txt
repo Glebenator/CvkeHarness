@@ -1,0 +1,27 @@
+------------------------------------------------------------------------
+APPROVAL REQUIRED  [Tier 1 · Single-use]
+------------------------------------------------------------------------
+Target:        lab1 · unknown env (unverified)
+Reversibility: Reversible (can be undone directly)
+Undo:          Start the listed containers in this Compose project.
+Targets:       shop/db, shop/web
+Action:        compose_manage — Stop shop/db, shop/web.
+Plan SHA-256:  <reviewed digest>
+
+Command:
+  /usr/bin/docker compose --project-directory /srv/shop --env-file /dev/null -f - stop
+
+Changes:
+  1. [container] stop shop/db
+     running on postgres@sha256:3333333333333333333333333333333333333333333333333333333333333333 ->
+       stopped on postgres@sha256:3333333333333333333333333333333333333333333333333333333333333333
+  2. [container] stop shop/web
+     running on nginx@sha256:1111111111111111111111111111111111111111111111111111111111111111 ->
+       stopped on nginx@sha256:1111111111111111111111111111111111111111111111111111111111111111
+
+Effects:
+  1. remote.container_changes: stop service (see change 1)
+  2. remote.container_changes: stop service (see change 2)
+
+Scope:         Single-use approval.
+------------------------------------------------------------------------

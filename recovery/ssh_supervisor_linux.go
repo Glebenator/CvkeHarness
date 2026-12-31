@@ -1,5 +1,7 @@
 //go:build linux && (amd64 || arm64)
 
+// Runs the Linux SSH rollback supervisor loop that enforces timed leases and restores configs.
+
 package recovery
 
 import (
@@ -8,19 +10,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
+
+	"github.com/glebenator/cvkeharness/internal/proc"
 )
 
-// SuperviseSSH owns one dedicated foreground sshd. An init manager must restart
-// this supervisor and start it on boot. Its startup path reconciles a pending
-// operation before launching the listener; it never relies on an SSH session,
-// an in-memory timer from a prior process, or a provider to do the restoration.
 func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("managed SSH supervisor requires root")
@@ -31,7 +29,12 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	if _, _, err := sshClock(); err != nil {
 		return err
 	}
-	dir, err := privateDirectory(filepath.Join(e.assets, "ssh-guard-"+s.Name))
+	root, err := e.privateRoot()
+	if err != nil {
+		return err
+	}
+	dir, err := childPrivateDirectory(root, "ssh-guard-"+s.Name, true)
+	root.Close()
 	if err != nil {
 		return err
 	}
@@ -64,7 +67,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 			unlock()
 		}
 	}()
-	_, pendingRaw, err := e.store.RecoveryGuard(ctx, e.target, s.Name)
+	_, pendingRaw, err := e.journal.guard(ctx, e.target, s.Name)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -82,7 +85,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 			return fmt.Errorf("pending SSH plan does not match this supervisor")
 		}
 		if op.Status == Committed || op.Status == Recovered {
-			if err = e.store.ClearRecoveryGuard(ctx, e.target, s.Name, pendingRaw); err != nil {
+			if err = e.journal.clearGuard(ctx, e.target, s.Name, pendingRaw); err != nil {
 				return err
 			}
 			pendingRaw = nil
@@ -108,27 +111,29 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 	if err != nil {
 		return err
 	}
-	if err = validateSSHConfig(ctx, s, s.ConfigPath); err != nil {
+	if err = e.validateSSHConfig(ctx, s, s.ConfigPath); err != nil {
 		return err
 	}
-	// Linux's parent-death signal is bound to the creating thread. Pin this
-	// goroutine for the lifetime of the child instead of assuming Go preserves
-	// that thread while an arbitrary goroutine migrates between OS threads.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	command := exec.Command(s.Binary, "-D", "-e", "-f", s.ConfigPath)
-	command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-	command.Stdout, command.Stderr = io.Discard, io.Discard
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
-	if err = command.Start(); err != nil {
+	env, cleanupTemp, err := subprocessEnv(proc.TierB, e.assets)
+	if err != nil {
+		return err
+	}
+	defer cleanupTemp()
+	command := exec.CommandContext(ctx, s.Binary, "-D", "-e", "-f", s.ConfigPath)
+	command.Env = env.Vars
+	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	listener := proc.Harden(proc.TierB, command)
+	if err = listener.Start(); err != nil {
 		return err
 	}
 	exited := make(chan error, 1)
-	go func() { exited <- command.Wait() }()
+	go func() { exited <- listener.Wait() }()
 	reaped := false
 	defer func() {
 		if !reaped {
-			_ = command.Process.Kill()
+			_ = listener.Kill()
 			select {
 			case <-exited:
 			case <-time.After(3 * time.Second):
@@ -149,7 +154,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 		if err = e.save(ctx, restoring, Recovered, ""); err != nil {
 			return err
 		}
-		if err = e.store.ClearRecoveryGuard(ctx, e.target, s.Name, pendingRaw); err != nil {
+		if err = e.journal.clearGuard(ctx, e.target, s.Name, pendingRaw); err != nil {
 			return err
 		}
 	}
@@ -163,7 +168,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 		if err != nil {
 			return err
 		}
-		return e.store.PutRecoveryGuard(ctx, e.target, s.Name, data)
+		return e.journal.putGuard(ctx, e.target, s.Name, data)
 	}
 	if err = heartbeat(); err != nil {
 		return err
@@ -180,10 +185,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 			reaped = true
 			return fmt.Errorf("managed SSH listener exited; init must restart supervisor for pending recovery: %v", err)
 		case <-ticker.C:
-			// Heartbeats only update the lease column. Take the executor
-			// lock when a deadline actually needs reconciliation, avoiding
-			// contention with ordinary file operations while SSH is idle.
-			_, raw, err := e.store.RecoveryGuard(ctx, e.target, s.Name)
+			_, raw, err := e.journal.guard(ctx, e.target, s.Name)
 			if err != nil {
 				return err
 			}
@@ -215,7 +217,7 @@ func (e *Engine) SuperviseSSH(ctx context.Context, s SSHService) error {
 }
 
 func (e *Engine) sshGuardTick(ctx context.Context, lease *SSHLease) error {
-	_, raw, err := e.store.RecoveryGuard(ctx, e.target, lease.Config.Name)
+	_, raw, err := e.journal.guard(ctx, e.target, lease.Config.Name)
 	if err != nil {
 		return err
 	}
@@ -234,10 +236,8 @@ func (e *Engine) sshGuardTick(ctx context.Context, lease *SSHLease) error {
 		return fmt.Errorf("SSH watchdog pending binding changed")
 	}
 	if op.Status == Committed || op.Status == Recovered {
-		return e.store.ClearRecoveryGuard(ctx, e.target, lease.Config.Name, raw)
+		return e.journal.clearGuard(ctx, e.target, lease.Config.Name, raw)
 	}
-	// Failed automatic restoration is sticky. Do not keep repairing or
-	// overwriting a conflicting writer every time the watchdog wakes up.
 	if op.Status == RecoveryFailed {
 		return nil
 	}
@@ -250,8 +250,6 @@ func (e *Engine) sshGuardTick(ctx context.Context, lease *SSHLease) error {
 		defer cancel()
 		_, err := e.rollbackSSH(recoveryCtx, op, lease)
 		if err != nil {
-			// The journal records the failure. Keep the existing listener and
-			// watchdog alive for explicit operator recovery when possible.
 			return nil
 		}
 	}

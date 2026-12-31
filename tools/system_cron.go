@@ -1,181 +1,707 @@
+// Implements the system_cron_manage tool for listing and updating user crontab entries.
+
 package tools
 
 import (
+	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/glebenator/cvkeharness/approval"
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/osroot"
+	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/protected"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
+	"github.com/glebenator/cvkeharness/internal/secrets"
+	"github.com/glebenator/cvkeharness/internal/shell"
 	"github.com/glebenator/cvkeharness/internal/termui"
-	"github.com/glebenator/cvkeharness/state"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
 	"github.com/glebenator/cvkeharness/systemcron"
 )
 
-// SystemCronManageTool manages the current user's crontab.
-type SystemCronManageTool struct {
-	store  *state.Store
-	client *systemcron.Client
-	in     io.Reader
-	out    io.Writer
+const SystemCronManageName = "system_cron_manage"
+
+const cronReviewTTL = authority.MaxGrantTTL + time.Minute
+
+const cronTaint = "system_cron_manage:crontab"
+
+var (
+	errCronCommandDenied = errors.New("scheduled command is denied by security policy")
+	errCronRecursion     = errors.New("scheduled command would start the harness itself")
+	errCronUnreviewed    = errors.New("crontab mutation was not reviewed or its review expired; review it again")
+	errCronChanged       = errors.New("the crontab changed after review; installation refused without merging; review again")
+	errCronNotApproved   = errors.New("system_cron_manage not run: every crontab call needs a consumed operator approval and this call was not approved; nothing was read or changed")
+)
+
+type SystemCronConfig struct {
+	Authority     authority.Authority
+	Home, WorkDir string
+	Protected     *protected.Set
+	Host, Binary  string
+	OutputBytes   int
+	TrustedPath   []string
+	Env           proc.EnvOptions
+	GOOS          string
+	Timeout       time.Duration
+	Mode          config.SandboxMode
+	Self          []string
+	geteuid       func() int
 }
 
-// NewSystemCronManageTool creates a current-user crontab management tool.
-func NewSystemCronManageTool(store *state.Store) *SystemCronManageTool {
-	return &SystemCronManageTool{
-		store:  store,
-		client: systemcron.New(nil),
-		in:     os.Stdin,
-		out:    os.Stdout,
+type CronEntryView struct {
+	ID            string `json:"id,omitempty"`
+	Name          string `json:"name,omitempty"`
+	Line          int    `json:"line"`
+	Managed       bool   `json:"managed"`
+	Schedule      string `json:"schedule"`
+	SchedulePlain string `json:"schedule_plain"`
+	Command       string `json:"command"`
+	Hash          string `json:"hash"`
+}
+
+type systemCronArgs struct {
+	Action           string `json:"action"`
+	ID               string `json:"id,omitempty"`
+	Hash             string `json:"hash,omitempty"`
+	Line             *int   `json:"line,omitempty"`
+	CrontabDigest    string `json:"crontab_digest,omitempty"`
+	Name             string `json:"name,omitempty"`
+	Schedule         string `json:"schedule,omitempty"`
+	Command          string `json:"command,omitempty"`
+	IncludeUnmanaged bool   `json:"include_unmanaged,omitempty"`
+}
+
+type systemCronTool struct {
+	planReviews
+	authority authority.Authority
+	client    *systemcron.Client
+	shellOpts shell.Options
+	host      string
+	outputCap int
+	mode      config.SandboxMode
+	self      []string
+	geteuid   func() int
+	apply     chan struct{}
+}
+
+var (
+	_ Tool       = (*systemCronTool)(nil)
+	_ Reviewer   = (*systemCronTool)(nil)
+	_ Prechecker = (*systemCronTool)(nil)
+)
+
+var harnessSelf = sync.OnceValue(func() []string {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return nil
 	}
-}
+	return withResolved([]string{exe})
+})
 
-func (t *SystemCronManageTool) Name() string { return "system_cron_manage" }
-
-func (t *SystemCronManageTool) Description() string {
-	return "Manages the current user's OS crontab. Use only when the user explicitly asks for system, OS, user, or crontab-level scheduling. Writes arbitrary cron commands but always requires user confirmation."
-}
-
-func (t *SystemCronManageTool) Parameters() json.RawMessage {
-	return json.RawMessage(`{
-		"type": "object",
-		"properties": {
-			"action": {"type": "string", "enum": ["list", "show", "add", "update", "remove", "enable", "disable", "dry_run"]},
-			"target": {"type": "string", "description": "Managed id, line number, or hash"},
-			"schedule": {"type": "string", "description": "Five-field cron schedule"},
-			"command": {"type": "string", "description": "Command string to place in crontab; not executed by CvkeHarness"},
-			"name": {"type": "string"}
-		},
-		"required": ["action"]
-	}`)
-}
-
-func (t *SystemCronManageTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
-	var req struct {
-		Action   string `json:"action"`
-		Target   string `json:"target"`
-		Schedule string `json:"schedule"`
-		Command  string `json:"command"`
-		Name     string `json:"name"`
+func withResolved(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		out = append(out, filepath.Clean(p))
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != filepath.Clean(p) {
+			out = append(out, real)
+		}
 	}
-	if err := json.Unmarshal(args, &req); err != nil {
-		return "", err
+	return out
+}
+
+func NewSystemCronManage(cfg SystemCronConfig) (Tool, error) {
+	if cfg.Authority == nil {
+		return nil, errors.New("system_cron_manage: Authority is required")
 	}
-	switch req.Action {
+	home, wd := cfg.Home, cfg.WorkDir
+	if home == "" {
+		home, _ = osroot.Home()
+	}
+	if wd == "" {
+		wd, _ = os.Getwd()
+	}
+	if !filepath.IsAbs(wd) {
+		return nil, errors.New("system_cron_manage: working directory must be absolute")
+	}
+	wd = filepath.Clean(wd)
+	if filepath.IsAbs(home) {
+		home = filepath.Clean(home)
+	}
+	var set protected.Set
+	if cfg.Protected != nil {
+		set = *cfg.Protected
+	} else if filepath.IsAbs(home) {
+		set = protected.New(home)
+	}
+	if set.Home() == "" {
+		return nil, errors.New("system_cron_manage: protected set with home directory is required")
+	}
+	client, err := systemcron.New(systemcron.Config{TrustedPath: cfg.TrustedPath, Binary: cfg.Binary, Env: cfg.Env, Timeout: cfg.Timeout, GOOS: cfg.GOOS,
+		StateDir: filepath.Join(home, config.DirName)})
+	if err != nil {
+		return nil, err
+	}
+	h, _ := os.Hostname()
+	euidFn := cfg.geteuid
+	if euidFn == nil {
+		euidFn = os.Geteuid
+	}
+	self := withResolved(cfg.Self)
+	if cfg.Self == nil {
+		self = harnessSelf()
+	}
+	return &systemCronTool{
+		authority: cfg.Authority, client: client, shellOpts: shell.Options{Dir: wd, Home: home, Protected: set, GOOS: cfg.GOOS},
+		host: cmp.Or(strings.TrimSpace(cfg.Host), strings.TrimSpace(h), "localhost"), outputCap: cfg.OutputBytes,
+		mode: cfg.Mode, self: self, geteuid: euidFn, apply: make(chan struct{}, 1),
+	}, nil
+}
+
+func (*systemCronTool) LocalReadOnly() bool { return false }
+
+func (*systemCronTool) Name() string { return SystemCronManageName }
+func (*systemCronTool) Description() string {
+	return "Manage entries in the invoking user's OS crontab (current user only). Use only when the operator explicitly asks for OS/system crontab scheduling. " +
+		"Every call needs operator approval (crontab runs unconfined); add, update and remove need typed confirmation. A scheduled command must not run cvkeharness. " +
+		"Actions: list (managed entries + unmanaged line count; include_unmanaged=true shows masked unmanaged lines), show (id, hash prefix >=8 hex, or 1-based line + crontab_digest), " +
+		"add (name, schedule, single-line command without unescaped %), update (target + schedule + command, optional name), remove (target)."
+}
+func (*systemCronTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["action"],"properties":{` +
+		`"action":{"type":"string","enum":["list","show","add","update","remove"]},` +
+		`"id":{"type":"string","pattern":"^[0-9a-f]{12}$"},"hash":{"type":"string","pattern":"^[0-9a-f]{8,64}$"},` +
+		`"line":{"type":"integer","minimum":1},"crontab_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},` +
+		`"name":{"type":"string","minLength":3,"maxLength":64},"schedule":{"type":"string"},"command":{"type":"string"},"include_unmanaged":{"type":"boolean"}}}`)
+}
+
+func (t *systemCronTool) parse(raw json.RawMessage) (systemCronArgs, systemcron.Target, error) {
+	var a systemCronArgs
+	if err := decodeRecoveryStrict(raw, 64<<10, &a); err != nil {
+		return a, systemcron.Target{}, fmt.Errorf("system_cron_manage arguments: %w", err)
+	}
+	target := systemcron.Target{ID: a.ID, Hash: a.Hash, CrontabDigest: a.CrontabDigest}
+	if a.Line != nil {
+		if *a.Line < 1 {
+			return a, target, errors.New("line must be a 1-based line number (>= 1)")
+		}
+		target.Line = *a.Line
+	}
+	hasTarget := a.ID != "" || a.Hash != "" || a.Line != nil || a.CrontabDigest != ""
+	switch a.Action {
 	case "list":
-		entries, _, err := t.client.List(ctx)
-		if err != nil {
-			return "", err
+		if hasTarget || a.Name != "" || a.Schedule != "" || a.Command != "" {
+			return a, target, errors.New("list accepts only include_unmanaged")
 		}
-		return marshalJSON(entries), nil
-	case "show":
-		entries, content, err := t.client.List(ctx)
-		if err != nil {
-			return "", err
+	case "show", "remove":
+		if a.Name != "" || a.Schedule != "" || a.Command != "" || a.IncludeUnmanaged {
+			return a, target, fmt.Errorf("%s accepts only a target selector", a.Action)
 		}
-		if strings.TrimSpace(req.Target) == "" {
-			return content, nil
+		return a, target, systemcron.ValidateTarget(target)
+	case "add":
+		if hasTarget || a.IncludeUnmanaged {
+			return a, target, errors.New("add accepts only name, schedule, and command")
 		}
-		for _, entry := range entries {
-			if entry.ID == req.Target || entry.Hash == req.Target || fmt.Sprint(entry.Line+1) == req.Target || fmt.Sprint(entry.Line) == req.Target {
-				return marshalJSON(entry), nil
+		return a, target, validateCronMutationArgs(a.Name, a.Schedule, a.Command, true)
+	case "update":
+		if a.IncludeUnmanaged {
+			return a, target, errors.New("update does not accept include_unmanaged")
+		}
+		if err := systemcron.ValidateTarget(target); err != nil {
+			return a, target, err
+		}
+		return a, target, validateCronMutationArgs(a.Name, a.Schedule, a.Command, false)
+	default:
+		return a, target, fmt.Errorf("unknown action %q", a.Action)
+	}
+	return a, target, nil
+}
+
+func validateCronMutationArgs(name, schedule, command string, nameReq bool) error {
+	if nameReq || name != "" {
+		if err := systemcron.ValidateName(name); err != nil {
+			return err
+		}
+	}
+	if _, err := systemcron.ValidateSchedule(schedule); err != nil {
+		return err
+	}
+	_, err := systemcron.ValidateCommand(command)
+	return err
+}
+
+func ClassifySystemCron(policy sp.EffectivePolicy, opts shell.Options, action, subject, command string, isRoot bool) ([]sp.Effect, []string, error) {
+	return classifyCron(policy, opts, action, subject, command, isRoot, harnessSelf())
+}
+
+func classifyCron(policy sp.EffectivePolicy, opts shell.Options, action, subject, command string, isRoot bool, self []string) ([]sp.Effect, []string, error) {
+	effects := []sp.Effect{{Setting: sp.SettingScheduledChanges, Target: subject, Detail: action + " entry in " + cronOwner(isRoot) + " (runs unattended after this session)"}}
+	if action == "remove" {
+		effects = append(effects, sp.Effect{Setting: sp.SettingFileDelete, Target: subject, Detail: "removes an entry from " + cronOwner(isRoot)})
+	}
+	if isRoot {
+		effects = append(effects, sp.Effect{Setting: sp.SettingPrivilegeEscalation, Target: "root-crontab", Detail: "modifies root's crontab (scheduled commands run as root)"})
+	}
+	if command == "" {
+		return effects, nil, nil
+	}
+	a := shell.AssessShellCommand(systemcron.UnescapePercent(command), policy, opts)
+	for _, eff := range a.Effects {
+		eff.Detail, eff.Target = secrets.Mask(eff.Detail), secrets.Mask(eff.Target)
+		effects = append(effects, eff)
+	}
+	if exe, ok := invokesHarness(a.Executables(), opts.Home, self); ok {
+		return effects, a.Reasons, &RefusalError{Tool: SystemCronManageName, Cause: errCronRecursion,
+			Reason: "the scheduled command runs the harness itself (" + secrets.Mask(termui.SanitizeLine(exe)) + "); a crontab entry must not start cvkeharness (use `cvkeharness jobs` for scheduled agent runs)"}
+	}
+	if a.Blocked || a.Decision == sp.DecisionDeny {
+		return effects, a.Reasons, &RefusalError{Tool: SystemCronManageName, Reason: secrets.Mask(cmp.Or(strings.Join(a.Reasons, "; "), "scheduled command denied by policy")), Cause: errCronCommandDenied}
+	}
+	return effects, a.Reasons, nil
+}
+
+func invokesHarness(executables []string, home string, self []string) (string, bool) {
+	isHarness := func(p string) bool {
+		base := strings.ToLower(filepath.Base(p))
+		return strings.TrimSuffix(base, ".exe") == "cvkeharness"
+	}
+	for _, exe := range executables {
+		if isHarness(exe) {
+			return exe, true
+		}
+		if !strings.ContainsRune(exe, '/') {
+			continue
+		}
+		p := exe
+		if !filepath.IsAbs(p) {
+			if home == "" {
+				continue
+			}
+			p = filepath.Join(home, p)
+		}
+		candidates := []string{filepath.Clean(p)}
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			candidates = append(candidates, real)
+		}
+		for _, c := range candidates {
+			if isHarness(c) || slices.Contains(self, c) {
+				return exe, true
 			}
 		}
-		return "", fmt.Errorf("cron entry %q not found", req.Target)
-	case "dry_run":
-		mutation, err := t.prepare(ctx, req)
-		if err != nil {
-			return "", err
-		}
-		return systemcron.Diff(mutation.OldContent, mutation.NewContent), nil
-	case "add", "update", "remove", "enable", "disable":
-		mutation, err := t.prepare(ctx, req)
-		if err != nil {
-			t.audit(ctx, mutation, false, err)
-			return "", err
-		}
-		diff := systemcron.Diff(mutation.OldContent, mutation.NewContent)
-		fmt.Fprintln(t.out, diff)
-		// Registry authorization is intentionally not enough: the crontab may
-		// have changed since the tool call was proposed. Confirm the exact diff
-		// prepared from the current crontab immediately before applying it.
-		if !confirm(t.in, t.out, "Apply this crontab change?") {
-			err := fmt.Errorf("system crontab change was not approved")
-			t.audit(ctx, mutation, false, err)
-			return "", err
-		}
-		err = t.client.Apply(ctx, mutation)
-		t.audit(ctx, mutation, err == nil, err)
-		if err != nil {
-			return "", err
-		}
-		return marshalJSON(map[string]any{"ok": true, "action": mutation.Action, "target": mutation.Target}), nil
-	default:
-		return "", fmt.Errorf("unknown action %q", req.Action)
 	}
+	return "", false
 }
 
-func (t *SystemCronManageTool) prepare(ctx context.Context, req struct {
-	Action   string `json:"action"`
-	Target   string `json:"target"`
-	Schedule string `json:"schedule"`
-	Command  string `json:"command"`
-	Name     string `json:"name"`
-}) (systemcron.Mutation, error) {
-	switch req.Action {
-	case "add", "dry_run":
-		return t.client.Add(ctx, req.Schedule, req.Command, req.Name)
+func (t *systemCronTool) readGate() error {
+	if t.mode == config.SandboxPreferred {
+		return nil
+	}
+	return &RefusalError{Tool: SystemCronManageName, Cause: sandbox.ErrUnavailable,
+		Reason: "crontab is a set-ID program that cannot run under Tier A confinement and the sandbox mode is required, so the crontab is not read"}
+}
+
+func (t *systemCronTool) Precheck(raw json.RawMessage) error {
+	a, target, err := t.parse(raw)
+	if err != nil {
+		return err
+	}
+	if !t.client.Supported() {
+		return &RefusalError{Tool: SystemCronManageName, Reason: systemcron.ErrUnsupportedPlatform.Error(), Cause: systemcron.ErrUnsupportedPlatform}
+	}
+	if err := t.readGate(); err != nil {
+		return err
+	}
+	if a.Action == "add" || a.Action == "update" {
+		_, _, err = t.classify(a, target)
+		return err
+	}
+	return nil
+}
+
+func cronPreapprovalError(err error) error {
+	var refusal *RefusalError
+	switch {
+	case errors.As(err, &refusal), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, systemcron.ErrDigestMismatch), errors.Is(err, systemcron.ErrDigestRequired):
+		return err
+	case errors.Is(err, systemcron.ErrNotFound):
+		return fmt.Errorf("%w; list the crontab (with approval) to see its entries", systemcron.ErrNotFound)
+	case errors.Is(err, systemcron.ErrAmbiguous):
+		return fmt.Errorf("%w; list the crontab (with approval) and target the entry by id or line", systemcron.ErrAmbiguous)
+	case errors.Is(err, systemcron.ErrDuplicate):
+		return systemcron.ErrDuplicate
+	}
+	return errors.New("system_cron_manage: the crontab could not be read to prepare the change; nothing was changed")
+}
+
+func (t *systemCronTool) classify(a systemCronArgs, target systemcron.Target) ([]sp.Effect, []string, error) {
+	return classifyCron(t.authority.Policy(), t.shellOpts, a.Action, cmp.Or(a.Name, cronTargetLabel(target)), a.Command, t.geteuid() == 0, t.self)
+}
+
+func (t *systemCronTool) Effects(raw json.RawMessage) ([]sp.Effect, error) {
+	a, target, err := t.parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !t.client.Supported() {
+		return nil, &RefusalError{Tool: SystemCronManageName, Reason: systemcron.ErrUnsupportedPlatform.Error(), Cause: systemcron.ErrUnsupportedPlatform}
+	}
+	if a.Action == "list" || a.Action == "show" {
+		if err := t.readGate(); err != nil {
+			return nil, err
+		}
+		return []sp.Effect{
+			{Setting: sp.SettingReadCommands, Target: "crontab", Detail: "read " + cronOwner(t.geteuid() == 0) + " via crontab -l"},
+			{Setting: sp.SettingUnknownCommands, Target: "crontab", Detail: unconfinedDetail},
+		}, nil
+	}
+	effects, _, err := t.classify(a, target)
+	return effects, err
+}
+
+func (t *systemCronTool) Review(ctx context.Context, raw json.RawMessage) (approval.EffectCard, error) {
+	a, target, err := t.parse(raw)
+	if err != nil {
+		return approval.EffectCard{}, err
+	}
+	isRoot := t.geteuid() == 0
+	if a.Action == "list" || a.Action == "show" {
+		effects, err := t.Effects(raw)
+		if err != nil {
+			return approval.EffectCard{}, err
+		}
+		return approval.EffectCard{Action: SystemCronManageName, Command: "crontab -l",
+			Summary: "UNCONFINED read of " + cronOwner(isRoot) + " (crontab -l): " + unconfinedDetail,
+			Target:  approval.Target{Host: t.host}, Effects: effects, Reversibility: approval.Reversible, Tier: approval.Tier1}, nil
+	}
+	effects, reasons, err := t.classify(a, target)
+	if err != nil {
+		return approval.EffectCard{}, err
+	}
+	if err := t.readGate(); err != nil {
+		return approval.EffectCard{}, err
+	}
+	plan, err := t.prepare(ctx, a, target)
+	if err != nil {
+		return approval.EffectCard{}, cronPreapprovalError(err)
+	}
+	card := SystemCronCard(plan, effects, reasons, t.host, isRoot)
+	digest, err := cronPlanDigest(plan)
+	if err != nil {
+		return approval.EffectCard{}, err
+	}
+	t.recordReview(raw, digest, time.Now().Add(cronReviewTTL))
+	return card, nil
+}
+
+func (t *systemCronTool) prepare(ctx context.Context, a systemCronArgs, target systemcron.Target) (systemcron.Plan, error) {
+	switch a.Action {
+	case "add":
+		return t.client.PrepareAdd(ctx, a.Name, a.Schedule, a.Command)
 	case "update":
-		return t.client.Update(ctx, req.Target, req.Schedule, req.Command)
+		return t.client.PrepareUpdate(ctx, target, a.Schedule, a.Command, a.Name)
 	case "remove":
-		return t.client.Remove(ctx, req.Target)
-	case "enable":
-		return t.client.SetEnabled(ctx, req.Target, true)
-	case "disable":
-		return t.client.SetEnabled(ctx, req.Target, false)
-	default:
-		return systemcron.Mutation{}, fmt.Errorf("cannot prepare action %q", req.Action)
+		return t.client.PrepareRemove(ctx, target)
 	}
+	return systemcron.Plan{}, fmt.Errorf("unknown action %q", a.Action)
 }
 
-func (t *SystemCronManageTool) audit(ctx context.Context, mutation systemcron.Mutation, success bool, err error) {
-	if t.store == nil || !t.store.Available() {
-		return
+func cronPlanDigest(plan systemcron.Plan) ([32]byte, error) {
+	var out [32]byte
+	b, err := hex.DecodeString(plan.Digest())
+	if err != nil || len(b) != len(out) {
+		return out, errors.New("system_cron_manage: invalid plan digest")
 	}
-	msg := ""
+	copy(out[:], b)
+	return out, nil
+}
+
+func SystemCronCard(plan systemcron.Plan, effects []sp.Effect, reasons []string, host string, isRoot bool) approval.EffectCard {
+	owner, runsAs := cronOwner(isRoot), "you"
+	if isRoot {
+		runsAs = "root"
+	}
+	unattended := "cron runs it as " + runsAs + " UNATTENDED and UNCONFINED, with no further approval, until it is removed."
+	var subject, summary, line, undo string
+	var ch approval.Change
+	rev := approval.ReversibilityUnknown
+	switch plan.Action {
+	case "add":
+		subject, line = plan.Entry.Name, secrets.Mask(plan.Entry.Raw)
+		summary = fmt.Sprintf("Add to %s, run %s. %s", owner, systemcron.DescribeSchedule(plan.Entry.Schedule), unattended)
+		undo = fmt.Sprintf("Remove entry id %s to stop future runs. Removing it does not undo runs that already happened.", plan.Entry.ID)
+		ch = approval.Change{Kind: approval.ChangeSchedule, Subject: subject, Action: "add", After: line}
+	case "update":
+		subject, line = cronEntrySubject(plan.Entry), secrets.Mask(plan.Entry.Raw)
+		summary = fmt.Sprintf("Replace a command in %s, run %s. %s", owner, systemcron.DescribeSchedule(plan.Entry.Schedule), unattended)
+		undo = fmt.Sprintf("Update %s back to the Before line to restore it. Runs of the new command that already happened are not undone.", cmp.Or(plan.Entry.ID, fmt.Sprintf("line %d", plan.Entry.Line)))
+		ch = approval.Change{Kind: approval.ChangeSchedule, Subject: subject, Action: "update", Before: secrets.Mask(plan.Previous.Raw), After: line}
+	case "remove":
+		subject, line = cronEntrySubject(plan.Previous), secrets.Mask(plan.Previous.Raw)
+		summary = fmt.Sprintf("Remove scheduled command %s from %s (it ran %s).", subject, owner, systemcron.DescribeSchedule(plan.Previous.Schedule))
+		if line == plan.Previous.Raw {
+			rev = approval.Reversible
+			undo = "Add the Before line (also returned in the result) again to restore future runs. Runs missed while it was absent do not happen."
+		} else {
+			undo = "The removed line holds values masked here and in the result; re-adding it needs the original text from your own records."
+		}
+		ch = approval.Change{Kind: approval.ChangeSchedule, Subject: subject, Action: "remove", Before: line}
+	}
+	if risks := cronEnvRisks(plan.Env); len(risks) > 0 {
+		const shown = 5
+		names := strings.Join(risks[:min(len(risks), shown)], ", ")
+		if len(risks) > shown {
+			names += fmt.Sprintf(" +%d more", len(risks)-shown)
+		}
+		if plan.Action == "remove" {
+			summary += " The crontab sets " + names + " (non-default)."
+		} else {
+			summary += " Tier 2: the crontab sets " + names + " (non-default), changing what it runs."
+		}
+	}
+	if note := formatCronReasons(reasons); note != "" {
+		summary += " Classifier: " + note + "."
+	}
+	card := approval.EffectCard{
+		Action: SystemCronManageName, Summary: summary, Command: line + formatCronEnv(plan.Env), Undo: undo,
+		Target:  approval.Target{Host: cmp.Or(strings.TrimSpace(host), "localhost")},
+		Changes: []approval.Change{ch}, Effects: effects, Reversibility: rev, Tier: approval.Tier2,
+		PlanDigest: plan.Digest(),
+	}
+	card.SalientTarget = approval.SalientTarget(card)
+	card.Tier = max(approval.EffectiveTier(card), approval.Tier2)
+	return card
+}
+
+func cronEnvRisky(a systemcron.EnvAssignment) bool {
+	switch {
+	case a.Name == "SHELL":
+		return a.Value != "/bin/sh"
+	case a.Name == "PATH":
+		return a.Value != "/usr/bin:/bin"
+	case a.Name == "BASH_ENV", a.Name == "ENV", strings.HasPrefix(a.Name, "LD_"), strings.HasPrefix(a.Name, "DYLD_"):
+		return true
+	case a.Name == "MAILTO":
+		return strings.Contains(a.Value, "|")
+	}
+	return false
+}
+
+func cronEnvRisks(env []systemcron.EnvAssignment) []string {
+	var out []string
+	for _, a := range env {
+		if cronEnvRisky(a) {
+			out = append(out, secrets.Mask(termui.SanitizeLine(a.Name)))
+		}
+	}
+	return out
+}
+
+func formatCronEnv(env []systemcron.EnvAssignment) string {
+	if len(env) == 0 {
+		return ""
+	}
+	const maxShown, maxValue = 16, 160
+	var b strings.Builder
+	b.WriteString("\n# crontab environment in effect for this entry (set above it):")
+	for i, a := range env {
+		if i == maxShown {
+			fmt.Fprintf(&b, "\n#   (+%d more)", len(env)-maxShown)
+			break
+		}
+		v := secrets.Mask(termui.SanitizeLine(secrets.Mask(a.Value)))
+		if len(v) > maxValue {
+			v = clipHead(v, maxValue) + "…"
+		}
+		b.WriteString("\n#   " + secrets.Mask(termui.SanitizeLine(a.Name)) + "=" + v)
+		if cronEnvRisky(a) {
+			b.WriteString("   <- non-default: changes what the command runs")
+		}
+	}
+	return b.String()
+}
+
+func (t *systemCronTool) Run(ctx context.Context, raw json.RawMessage) (Result, error) {
+	a, target, err := t.parse(raw)
 	if err != nil {
-		msg = err.Error()
+		return Result{}, err
 	}
-	_ = t.store.RecordSystemCronAudit(ctx, state.SystemCronAudit{
-		Action:         mutation.Action,
-		Target:         mutation.Target,
-		OldSnippet:     mutation.OldContent,
-		NewSnippet:     mutation.NewContent,
-		Success:        success,
-		ErrorMessage:   msg,
-		InitiatingTool: t.Name(),
-		CreatedAt:      time.Now().UTC(),
+	if err := t.Precheck(raw); err != nil {
+		return Result{}, err
+	}
+	if !grantRequired(ctx) {
+		return Result{}, errCronNotApproved
+	}
+	if a.Action == "list" || a.Action == "show" {
+		snap, err := t.client.Read(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		if a.Action == "list" {
+			res, err := t.jsonResult(BuildCronList(snap, a.IncludeUnmanaged))
+			if a.IncludeUnmanaged && len(snap.UnmanagedLines) > 0 {
+				res.Taint = cronTaint
+			}
+			return res, err
+		}
+		entry, err := systemcron.ResolveTarget(snap, target)
+		if err != nil {
+			return Result{}, err
+		}
+		res, err := t.jsonResult(map[string]any{"entry": MaskCronEntry(entry), "crontab_digest": snap.Digest})
+		if !entry.Managed {
+			res.Taint = cronTaint
+		}
+		return res, err
+	}
+	review, ok := t.takeReview(ctx, raw)
+	if !ok {
+		return Result{}, errCronUnreviewed
+	}
+	select {
+	case t.apply <- struct{}{}:
+		defer func() { <-t.apply }()
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	}
+	plan, err := t.prepare(ctx, a, target)
+	if errors.Is(err, systemcron.ErrNotFound) || errors.Is(err, systemcron.ErrAmbiguous) || errors.Is(err, systemcron.ErrDigestMismatch) {
+		return Result{}, errCronChanged
+	}
+	if err != nil {
+		return Result{}, cronPreapprovalError(err)
+	}
+	if plan.Digest() != hex.EncodeToString(review.digest[:]) {
+		return Result{}, errCronChanged
+	}
+	if !review.live() {
+		return Result{}, errCronUnreviewed
+	}
+	err = t.client.Apply(ctx, plan)
+	auditErr := AuditSystemCronOutcome(ctx, t.authority, plan, err)
+	if errors.Is(err, systemcron.ErrVerifyFailed) {
+		res, mErr := t.jsonResult(map[string]any{"ok": false, "action": plan.Action, "error": secrets.Mask(err.Error())})
+		if mErr != nil {
+			return Result{}, mErr
+		}
+		res.Failed, res.FailDetail = true, secrets.Mask(err.Error())
+		return withAuditWarning(ctx, res, auditErr), nil
+	}
+	if err != nil {
+		return withAuditWarning(ctx, Result{}, auditErr), err
+	}
+	payload := map[string]any{"ok": true, "action": plan.Action, "crontab_digest": plan.NewDigest}
+	if plan.Action == "remove" {
+		payload["removed"] = MaskCronEntry(plan.Previous)
+	} else {
+		payload["entry"] = MaskCronEntry(plan.Entry)
+	}
+	res, err := t.jsonResult(payload)
+	if plan.Action == "remove" && !plan.Previous.Managed {
+		res.Taint = cronTaint
+	}
+	return withAuditWarning(ctx, res, auditErr), err
+}
+
+func AuditSystemCronOutcome(ctx context.Context, auth authority.Authority, plan systemcron.Plan, err error) error {
+	decision := "applied"
+	reason := fmt.Sprintf("crontab %s (%s)", plan.Action, secrets.Mask(cmp.Or(plan.Entry.Raw, plan.Previous.Raw)))
+	if err != nil {
+		decision = "failed"
+		if errors.Is(err, systemcron.ErrCrontabChanged) {
+			decision = "aborted"
+		}
+		reason += ": " + secrets.Mask(err.Error())
+	}
+	return auth.Audit(context.WithoutCancel(ctx), authority.AuditEvent{
+		Kind: authority.AuditSystemCronOutcome, ActionKind: SystemCronManageName,
+		Target:   secrets.Mask(cmp.Or(plan.Entry.ID, plan.Previous.ID, cronEntrySubject(plan.Entry), cronEntrySubject(plan.Previous))),
+		Decision: decision, Reason: reason,
 	})
 }
 
-func confirm(in io.Reader, out io.Writer, prompt string) bool {
-	idx, err := termui.Select(termui.SelectOptions{
-		Title: prompt,
-		Details: []string{
-			"Review the diff above before applying the change.",
-		},
-		Choices: []termui.Choice{
-			{Label: "Cancel", Description: "Leave the current crontab unchanged"},
-			{Label: "Apply change", Description: "Write the reviewed crontab update"},
-		},
-		InitialIndex: 0,
-		In:           in,
-		Out:          out,
-	})
+func (t *systemCronTool) jsonResult(v any) (Result, error) {
+	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return false
+		return Result{}, err
 	}
-	return idx == 1
+	text := secrets.Mask(string(b))
+	capBytes := cmp.Or(t.outputCap, t.authority.Policy().Int(sp.SettingMaxOutputBytes), 8192)
+	if len(text) > capBytes {
+		return Result{Output: clipHead(text, capBytes), Truncated: true}, nil
+	}
+	return Result{Output: text}, nil
+}
+
+func MaskCronEntry(e systemcron.Entry) CronEntryView {
+	return CronEntryView{
+		e.ID, secrets.Mask(termui.SanitizeLine(secrets.Mask(e.Name))), e.Line, e.Managed,
+		e.Schedule, systemcron.DescribeSchedule(e.Schedule),
+		secrets.Mask(termui.SanitizeLine(secrets.Mask(e.Command))), e.Hash,
+	}
+}
+
+func BuildCronList(snap systemcron.Snapshot, includeUnmanaged bool) map[string]any {
+	managed, unmanaged := make([]CronEntryView, 0), make([]CronEntryView, 0)
+	for _, e := range snap.Entries {
+		if e.Managed {
+			managed = append(managed, MaskCronEntry(e))
+		} else if includeUnmanaged {
+			unmanaged = append(unmanaged, MaskCronEntry(e))
+		}
+	}
+	out := map[string]any{"entries": managed, "unmanaged_line_count": len(snap.UnmanagedLines), "crontab_digest": snap.Digest}
+	if includeUnmanaged {
+		lines := make([]systemcron.UnmanagedLine, len(snap.UnmanagedLines))
+		for i, l := range snap.UnmanagedLines {
+			lines[i] = systemcron.UnmanagedLine{Line: l.Line, Text: secrets.Mask(termui.SanitizeLine(secrets.Mask(l.Text)))}
+		}
+		out["unmanaged_lines"], out["unmanaged_entries"] = lines, unmanaged
+	}
+	return out
+}
+
+func cronOwner(isRoot bool) string {
+	if isRoot {
+		return "root's crontab"
+	}
+	return "your crontab"
+}
+
+func cronTargetLabel(t systemcron.Target) string {
+	if t.Line > 0 {
+		return cmp.Or(t.ID, t.Hash, "line-"+strconv.Itoa(t.Line))
+	}
+	return cmp.Or(t.ID, t.Hash, "crontab")
+}
+
+func cronEntrySubject(e systemcron.Entry) string {
+	if e.Line > 0 {
+		return cmp.Or(e.Name, e.ID, "line-"+strconv.Itoa(e.Line))
+	}
+	return cmp.Or(e.Name, e.ID, "crontab")
+}
+
+func formatCronReasons(reasons []string) string {
+	var kept []string
+	for _, r := range reasons {
+		if r = strings.TrimSpace(secrets.Mask(r)); r != "" && !slices.Contains(kept, r) {
+			kept = append(kept, r)
+		}
+	}
+	return strings.Join(kept, "; ")
 }

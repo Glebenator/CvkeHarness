@@ -1,5 +1,7 @@
 //go:build linux || darwin
 
+// Measures Unix filesystem free space and records capacity evidence before staging changes.
+
 package recovery
 
 import (
@@ -27,10 +29,6 @@ type CapacityEvidence struct {
 	Filesystems []FilesystemCapacity `json:"filesystems"`
 }
 
-// checkCapacity samples the actual target filesystems immediately before
-// application. Candidate and restoration staging are both budgeted, without
-// crediting deletion/quarantine as free space. This is a conservative check,
-// not a reservation against other writers or a quota/disk-failure guarantee.
 func (e *Engine) checkCapacity(ctx context.Context, op *Operation) error {
 	grouped := map[uint64]*FilesystemCapacity{}
 	for _, en := range op.Plan.Entries {
@@ -39,7 +37,7 @@ func (e *Engine) checkCapacity(ctx context.Context, op *Operation) error {
 			return err
 		}
 		var fs unix.Statfs_t
-		err = unix.Fstatfs(int(d.Fd()), &fs)
+		err = unix.Fstatfs(dirFD(d), &fs)
 		d.Close()
 		if err != nil {
 			return fmt.Errorf("measure target capacity: %w", err)
@@ -83,7 +81,7 @@ func (e *Engine) checkCapacity(ctx context.Context, op *Operation) error {
 	if err != nil {
 		return err
 	}
-	check, err := e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "file_capacity", b)
+	check, err := e.journal.recordCheck(ctx, op.OperationRecord, "file_capacity", b)
 	if err != nil {
 		return err
 	}
@@ -98,8 +96,6 @@ func stagingCapacity(before, after, block int64) (int64, error) {
 	if before < 0 || after < 0 || block < 512 || block > 1<<20 {
 		return 0, fmt.Errorf("invalid capacity operands")
 	}
-	// Ceil each file independently to allocation blocks, then leave eight
-	// extra blocks per entry for directory/staging metadata. No truncation.
 	var total int64
 	for _, size := range []int64{before, after} {
 		blocks := size / block

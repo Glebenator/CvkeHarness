@@ -1,0 +1,554 @@
+== local=false loopback=false
+-D
+TMPDIR=/private/nonexistent/tmp
+-D
+TMPDIR_LEX=/nonexistent/tmp
+-D
+R0=/etc/shadow
+-D
+R1=/private/etc/shadow
+-D
+R2=/etc/gshadow
+-D
+R3=/private/etc/gshadow
+-D
+R4=/etc/sudoers
+-D
+R5=/private/etc/sudoers
+-D
+R6=/etc/sudoers.d
+-D
+R7=/private/etc/sudoers.d
+-D
+R8=/etc/letsencrypt
+-D
+R9=/private/etc/letsencrypt
+-D
+R10=/etc/wireguard
+-D
+R11=/private/etc/wireguard
+-D
+R12=/var/run/docker.sock
+-D
+R13=/private/var/run/docker.sock
+-D
+R14=/run/podman/podman.sock
+-D
+R15=/var/run/podman/podman.sock
+-D
+R16=/private/var/run/podman/podman.sock
+-D
+R17=/nonexistent/host/podman
+-D
+R18=/nonexistent/home/.cvkeharness
+-D
+R19=/nonexistent/home/.ssh
+-D
+R20=/nonexistent/home/.aws
+-D
+R21=/nonexistent/home/.codex
+-D
+R22=/nonexistent/home/.docker
+-D
+R23=/nonexistent/home/.gnupg
+-D
+R24=/nonexistent/home/.colima
+-D
+R25=/nonexistent/home/.orbstack
+-D
+R26=/nonexistent/home/.lima
+-D
+R27=/nonexistent/home/.local/share/containers/podman/machine
+-D
+R28=/nonexistent/home/Library/Keychains
+-D
+R29=/nonexistent/home/.kube
+-D
+R30=/nonexistent/home/.azure
+-D
+R31=/nonexistent/home/.config/gcloud
+-D
+R32=/nonexistent/home/.config/gh
+-D
+R33=/nonexistent/home/.rd
+-D
+R34=/nonexistent/home/Library/Containers/com.docker.docker/Data
+-D
+S0=/var/run/docker.sock
+-D
+S1=/private/var/run/docker.sock
+-D
+S2=/run/podman/podman.sock
+-D
+S3=/var/run/podman/podman.sock
+-D
+S4=/private/var/run/podman/podman.sock
+-D
+S5=/nonexistent/host/podman
+-D
+S6=/nonexistent/home/.docker
+-D
+S7=/nonexistent/home/.colima
+-D
+S8=/nonexistent/home/.orbstack
+-D
+S9=/nonexistent/home/.lima
+-D
+S10=/nonexistent/home/.local/share/containers/podman/machine
+-D
+S11=/nonexistent/home/.rd
+-D
+S12=/nonexistent/home/Library/Containers/com.docker.docker/Data
+-p
+(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write*
+  (subpath (param "TMPDIR"))
+  (subpath (param "TMPDIR_LEX"))
+  (literal "/dev/null")
+  (literal "/dev/tty")
+  (literal "/dev/dtracehelper"))
+(deny user-preference-write)
+(deny ipc-posix-shm-write-create)
+(deny lsopen)
+(deny appleevent-send)
+(deny job-creation)
+(deny system-fsctl)
+(deny file-mount)
+(deny process-info*)
+(allow process-info* (target self))
+(allow process-info* (target children))
+(deny signal)
+(allow signal (target self))
+(allow signal (target children))
+(deny mach-lookup
+  (global-name "com.apple.lsd.open")
+  (global-name "com.apple.lsd.mapdb")
+  (global-name "com.apple.coreservices.quarantine-resolver")
+  (global-name "com.apple.coreservices.appleevents")
+  (global-name "com.apple.secd")
+  (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.pasteboard.1")
+  (global-name "com.apple.sysmond")
+  (global-name-prefix "com.apple.SecurityServer"))
+(deny file-read-data
+  (regex #"/\.([sS][sS][hH]|[aA][wW][sS]|[aA][zZ][uU][rR][eE]|[kK][uU][bB][eE]|[gG][nN][uU][pP][gG]|[cC][oO][dD][eE][xX]|[cC][vV][kK][eE][hH][aA][rR][nN][eE][sS][sS]|[dD][oO][cC][kK][eE][rR])(/|$)")
+  (regex #"/\.[cC][oO][nN][fF][iI][gG]/([gG][cC][lL][oO][uU][dD]|[gG][hH])(/|$)")
+  (regex #"/(\.[nN][eE][tT][rR][cC]|\.[pP][gG][pP][aA][sS][sS]|\.[nN][pP][mM][rR][cC]|\.[pP][yY][pP][iI][rR][cC]|\.[cC][uU][rR][lL][rR][cC]|\.[wW][gG][eE][tT][rR][cC]|\.[eE][nN][vV]|\.[gG][iI][tT]-[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]|\.[vV][aA][uU][lL][tT]-[tT][oO][kK][eE][nN]|[iI][dD]_[rR][sS][aA]|[iI][dD]_[eE][dD]25519|[iI][dD]_[eE][cC][dD][sS][aA]|\.[bB][aA][sS][hH]_[hH][iI][sS][tT][oO][rR][yY]|\.[zZ][sS][hH]_[hH][iI][sS][tT][oO][rR][yY])$")
+  (regex #"/\.[eE][nN][vV]\.[^/]*$")
+  (regex #"\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX])$")
+)
+(allow file-read-data
+  (regex #"/\.[eE][nN][vV]\.([^/]*\.)?([eE][xX][aA][mM][pP][lL][eE]|[sS][aA][mM][pP][lL][eE]|[tT][eE][mM][pP][lL][aA][tT][eE])$")
+  (literal "/private/etc/ssl/cert.pem")
+  (literal "/etc/ssl/cert.pem")
+  (subpath "/private/etc/ssl/certs")
+  (regex #"^/(opt/homebrew|usr/local)/etc/(ca-certificates|openssl(@[0-9.]+)?)/cert\.pem$")
+  (regex #"^/(opt/homebrew|usr/local)/Cellar/ca-certificates/[^/]+/share/ca-certificates/cacert\.pem$")
+  (regex #"^/(opt/homebrew|usr/local)/(lib/python[0-9.]+|Cellar/(python(@[0-9.]+)?|python-certifi)/[^/]+/(lib(exec)?/python[0-9.]+|Frameworks/Python\.framework/Versions/[0-9.]+/lib/python[0-9.]+))/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")
+  (regex #"^/Library/Frameworks/Python\.framework/Versions/[0-9.]+/lib/python[0-9.]+/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")
+)
+(deny file-read*
+  (subpath (param "R0"))
+  (subpath (param "R1"))
+  (subpath (param "R2"))
+  (subpath (param "R3"))
+  (subpath (param "R4"))
+  (subpath (param "R5"))
+  (subpath (param "R6"))
+  (subpath (param "R7"))
+  (subpath (param "R8"))
+  (subpath (param "R9"))
+  (subpath (param "R10"))
+  (subpath (param "R11"))
+  (subpath (param "R12"))
+  (subpath (param "R13"))
+  (subpath (param "R14"))
+  (subpath (param "R15"))
+  (subpath (param "R16"))
+  (subpath (param "R17"))
+  (subpath (param "R18"))
+  (subpath (param "R19"))
+  (subpath (param "R20"))
+  (subpath (param "R21"))
+  (subpath (param "R22"))
+  (subpath (param "R23"))
+  (subpath (param "R24"))
+  (subpath (param "R25"))
+  (subpath (param "R26"))
+  (subpath (param "R27"))
+  (subpath (param "R28"))
+  (subpath (param "R29"))
+  (subpath (param "R30"))
+  (subpath (param "R31"))
+  (subpath (param "R32"))
+  (subpath (param "R33"))
+  (subpath (param "R34"))
+  (regex #"^/etc/ssh/ssh_host_[^/]*$")
+  (regex #"^/private/etc/ssh/ssh_host_[^/]*$")
+  (regex #"^/run/user/[^/]*/docker\.sock$")
+  (regex #"^/run/user/[^/]*/podman/podman\.sock$")
+  (regex #"^(/private)?/var/folders/[^/]+/[^/]+/T/podman(/|$)")
+)
+(deny network-outbound
+  (remote unix-socket (subpath (param "S0")))
+  (remote unix-socket (subpath (param "S1")))
+  (remote unix-socket (subpath (param "S2")))
+  (remote unix-socket (subpath (param "S3")))
+  (remote unix-socket (subpath (param "S4")))
+  (remote unix-socket (subpath (param "S5")))
+  (remote unix-socket (subpath (param "S6")))
+  (remote unix-socket (subpath (param "S7")))
+  (remote unix-socket (subpath (param "S8")))
+  (remote unix-socket (subpath (param "S9")))
+  (remote unix-socket (subpath (param "S10")))
+  (remote unix-socket (subpath (param "S11")))
+  (remote unix-socket (subpath (param "S12")))
+  (remote unix-socket (regex #"^/run/user/[^/]*/docker\.sock$"))
+  (remote unix-socket (regex #"^/run/user/[^/]*/podman/podman\.sock$"))
+  (remote unix-socket (regex #"^(/private)?/var/folders/[^/]+/[^/]+/T/podman(/|$)"))
+)
+
+--
+== local=true loopback=false
+-D
+TMPDIR=/private/nonexistent/tmp
+-D
+TMPDIR_LEX=/nonexistent/tmp
+-D
+R0=/etc/shadow
+-D
+R1=/private/etc/shadow
+-D
+R2=/etc/gshadow
+-D
+R3=/private/etc/gshadow
+-D
+R4=/etc/sudoers
+-D
+R5=/private/etc/sudoers
+-D
+R6=/etc/sudoers.d
+-D
+R7=/private/etc/sudoers.d
+-D
+R8=/etc/letsencrypt
+-D
+R9=/private/etc/letsencrypt
+-D
+R10=/etc/wireguard
+-D
+R11=/private/etc/wireguard
+-D
+R12=/var/run/docker.sock
+-D
+R13=/private/var/run/docker.sock
+-D
+R14=/run/podman/podman.sock
+-D
+R15=/var/run/podman/podman.sock
+-D
+R16=/private/var/run/podman/podman.sock
+-D
+R17=/nonexistent/host/podman
+-D
+R18=/nonexistent/home/.cvkeharness
+-D
+R19=/nonexistent/home/.ssh
+-D
+R20=/nonexistent/home/.aws
+-D
+R21=/nonexistent/home/.codex
+-D
+R22=/nonexistent/home/.docker
+-D
+R23=/nonexistent/home/.gnupg
+-D
+R24=/nonexistent/home/.colima
+-D
+R25=/nonexistent/home/.orbstack
+-D
+R26=/nonexistent/home/.lima
+-D
+R27=/nonexistent/home/.local/share/containers/podman/machine
+-D
+R28=/nonexistent/home/Library/Keychains
+-D
+R29=/nonexistent/home/.kube
+-D
+R30=/nonexistent/home/.azure
+-D
+R31=/nonexistent/home/.config/gcloud
+-D
+R32=/nonexistent/home/.config/gh
+-D
+R33=/nonexistent/home/.rd
+-D
+R34=/nonexistent/home/Library/Containers/com.docker.docker/Data
+-p
+(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write*
+  (subpath (param "TMPDIR"))
+  (subpath (param "TMPDIR_LEX"))
+  (literal "/dev/null")
+  (literal "/dev/tty")
+  (literal "/dev/dtracehelper"))
+(deny user-preference-write)
+(deny ipc-posix-shm-write-create)
+(deny lsopen)
+(deny appleevent-send)
+(deny job-creation)
+(deny system-fsctl)
+(deny file-mount)
+(deny process-info*)
+(allow process-info* (target self))
+(allow process-info* (target children))
+(deny signal)
+(allow signal (target self))
+(allow signal (target children))
+(deny mach-lookup
+  (global-name "com.apple.lsd.open")
+  (global-name "com.apple.lsd.mapdb")
+  (global-name "com.apple.coreservices.quarantine-resolver")
+  (global-name "com.apple.coreservices.appleevents")
+  (global-name "com.apple.secd")
+  (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.pasteboard.1")
+  (global-name "com.apple.sysmond")
+  (global-name-prefix "com.apple.SecurityServer"))
+(deny file-read-data
+  (regex #"/\.([sS][sS][hH]|[aA][wW][sS]|[aA][zZ][uU][rR][eE]|[kK][uU][bB][eE]|[gG][nN][uU][pP][gG]|[cC][oO][dD][eE][xX]|[cC][vV][kK][eE][hH][aA][rR][nN][eE][sS][sS]|[dD][oO][cC][kK][eE][rR])(/|$)")
+  (regex #"/\.[cC][oO][nN][fF][iI][gG]/([gG][cC][lL][oO][uU][dD]|[gG][hH])(/|$)")
+  (regex #"/(\.[nN][eE][tT][rR][cC]|\.[pP][gG][pP][aA][sS][sS]|\.[nN][pP][mM][rR][cC]|\.[pP][yY][pP][iI][rR][cC]|\.[cC][uU][rR][lL][rR][cC]|\.[wW][gG][eE][tT][rR][cC]|\.[eE][nN][vV]|\.[gG][iI][tT]-[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]|\.[vV][aA][uU][lL][tT]-[tT][oO][kK][eE][nN]|[iI][dD]_[rR][sS][aA]|[iI][dD]_[eE][dD]25519|[iI][dD]_[eE][cC][dD][sS][aA]|\.[bB][aA][sS][hH]_[hH][iI][sS][tT][oO][rR][yY]|\.[zZ][sS][hH]_[hH][iI][sS][tT][oO][rR][yY])$")
+  (regex #"/\.[eE][nN][vV]\.[^/]*$")
+  (regex #"\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX])$")
+)
+(allow file-read-data
+  (regex #"/\.[eE][nN][vV]\.([^/]*\.)?([eE][xX][aA][mM][pP][lL][eE]|[sS][aA][mM][pP][lL][eE]|[tT][eE][mM][pP][lL][aA][tT][eE])$")
+  (literal "/private/etc/ssl/cert.pem")
+  (literal "/etc/ssl/cert.pem")
+  (subpath "/private/etc/ssl/certs")
+  (regex #"^/(opt/homebrew|usr/local)/etc/(ca-certificates|openssl(@[0-9.]+)?)/cert\.pem$")
+  (regex #"^/(opt/homebrew|usr/local)/Cellar/ca-certificates/[^/]+/share/ca-certificates/cacert\.pem$")
+  (regex #"^/(opt/homebrew|usr/local)/(lib/python[0-9.]+|Cellar/(python(@[0-9.]+)?|python-certifi)/[^/]+/(lib(exec)?/python[0-9.]+|Frameworks/Python\.framework/Versions/[0-9.]+/lib/python[0-9.]+))/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")
+  (regex #"^/Library/Frameworks/Python\.framework/Versions/[0-9.]+/lib/python[0-9.]+/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")
+)
+(deny file-read*
+  (subpath (param "R0"))
+  (subpath (param "R1"))
+  (subpath (param "R2"))
+  (subpath (param "R3"))
+  (subpath (param "R4"))
+  (subpath (param "R5"))
+  (subpath (param "R6"))
+  (subpath (param "R7"))
+  (subpath (param "R8"))
+  (subpath (param "R9"))
+  (subpath (param "R10"))
+  (subpath (param "R11"))
+  (subpath (param "R12"))
+  (subpath (param "R13"))
+  (subpath (param "R14"))
+  (subpath (param "R15"))
+  (subpath (param "R16"))
+  (subpath (param "R17"))
+  (subpath (param "R18"))
+  (subpath (param "R19"))
+  (subpath (param "R20"))
+  (subpath (param "R21"))
+  (subpath (param "R22"))
+  (subpath (param "R23"))
+  (subpath (param "R24"))
+  (subpath (param "R25"))
+  (subpath (param "R26"))
+  (subpath (param "R27"))
+  (subpath (param "R28"))
+  (subpath (param "R29"))
+  (subpath (param "R30"))
+  (subpath (param "R31"))
+  (subpath (param "R32"))
+  (subpath (param "R33"))
+  (subpath (param "R34"))
+  (regex #"^/etc/ssh/ssh_host_[^/]*$")
+  (regex #"^/private/etc/ssh/ssh_host_[^/]*$")
+  (regex #"^/run/user/[^/]*/docker\.sock$")
+  (regex #"^/run/user/[^/]*/podman/podman\.sock$")
+  (regex #"^(/private)?/var/folders/[^/]+/[^/]+/T/podman(/|$)")
+)
+(deny network*)
+
+--
+== local=true loopback=true
+-D
+TMPDIR=/private/nonexistent/tmp
+-D
+TMPDIR_LEX=/nonexistent/tmp
+-D
+R0=/etc/shadow
+-D
+R1=/private/etc/shadow
+-D
+R2=/etc/gshadow
+-D
+R3=/private/etc/gshadow
+-D
+R4=/etc/sudoers
+-D
+R5=/private/etc/sudoers
+-D
+R6=/etc/sudoers.d
+-D
+R7=/private/etc/sudoers.d
+-D
+R8=/etc/letsencrypt
+-D
+R9=/private/etc/letsencrypt
+-D
+R10=/etc/wireguard
+-D
+R11=/private/etc/wireguard
+-D
+R12=/var/run/docker.sock
+-D
+R13=/private/var/run/docker.sock
+-D
+R14=/run/podman/podman.sock
+-D
+R15=/var/run/podman/podman.sock
+-D
+R16=/private/var/run/podman/podman.sock
+-D
+R17=/nonexistent/host/podman
+-D
+R18=/nonexistent/home/.cvkeharness
+-D
+R19=/nonexistent/home/.ssh
+-D
+R20=/nonexistent/home/.aws
+-D
+R21=/nonexistent/home/.codex
+-D
+R22=/nonexistent/home/.docker
+-D
+R23=/nonexistent/home/.gnupg
+-D
+R24=/nonexistent/home/.colima
+-D
+R25=/nonexistent/home/.orbstack
+-D
+R26=/nonexistent/home/.lima
+-D
+R27=/nonexistent/home/.local/share/containers/podman/machine
+-D
+R28=/nonexistent/home/Library/Keychains
+-D
+R29=/nonexistent/home/.kube
+-D
+R30=/nonexistent/home/.azure
+-D
+R31=/nonexistent/home/.config/gcloud
+-D
+R32=/nonexistent/home/.config/gh
+-D
+R33=/nonexistent/home/.rd
+-D
+R34=/nonexistent/home/Library/Containers/com.docker.docker/Data
+-p
+(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write*
+  (subpath (param "TMPDIR"))
+  (subpath (param "TMPDIR_LEX"))
+  (literal "/dev/null")
+  (literal "/dev/tty")
+  (literal "/dev/dtracehelper"))
+(deny user-preference-write)
+(deny ipc-posix-shm-write-create)
+(deny lsopen)
+(deny appleevent-send)
+(deny job-creation)
+(deny system-fsctl)
+(deny file-mount)
+(deny process-info*)
+(allow process-info* (target self))
+(allow process-info* (target children))
+(deny signal)
+(allow signal (target self))
+(allow signal (target children))
+(deny mach-lookup
+  (global-name "com.apple.lsd.open")
+  (global-name "com.apple.lsd.mapdb")
+  (global-name "com.apple.coreservices.quarantine-resolver")
+  (global-name "com.apple.coreservices.appleevents")
+  (global-name "com.apple.secd")
+  (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.pasteboard.1")
+  (global-name "com.apple.sysmond")
+  (global-name-prefix "com.apple.SecurityServer"))
+(deny file-read-data
+  (regex #"/\.([sS][sS][hH]|[aA][wW][sS]|[aA][zZ][uU][rR][eE]|[kK][uU][bB][eE]|[gG][nN][uU][pP][gG]|[cC][oO][dD][eE][xX]|[cC][vV][kK][eE][hH][aA][rR][nN][eE][sS][sS]|[dD][oO][cC][kK][eE][rR])(/|$)")
+  (regex #"/\.[cC][oO][nN][fF][iI][gG]/([gG][cC][lL][oO][uU][dD]|[gG][hH])(/|$)")
+  (regex #"/(\.[nN][eE][tT][rR][cC]|\.[pP][gG][pP][aA][sS][sS]|\.[nN][pP][mM][rR][cC]|\.[pP][yY][pP][iI][rR][cC]|\.[cC][uU][rR][lL][rR][cC]|\.[wW][gG][eE][tT][rR][cC]|\.[eE][nN][vV]|\.[gG][iI][tT]-[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]|\.[vV][aA][uU][lL][tT]-[tT][oO][kK][eE][nN]|[iI][dD]_[rR][sS][aA]|[iI][dD]_[eE][dD]25519|[iI][dD]_[eE][cC][dD][sS][aA]|\.[bB][aA][sS][hH]_[hH][iI][sS][tT][oO][rR][yY]|\.[zZ][sS][hH]_[hH][iI][sS][tT][oO][rR][yY])$")
+  (regex #"/\.[eE][nN][vV]\.[^/]*$")
+  (regex #"\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX])$")
+)
+(allow file-read-data
+  (regex #"/\.[eE][nN][vV]\.([^/]*\.)?([eE][xX][aA][mM][pP][lL][eE]|[sS][aA][mM][pP][lL][eE]|[tT][eE][mM][pP][lL][aA][tT][eE])$")
+  (literal "/private/etc/ssl/cert.pem")
+  (literal "/etc/ssl/cert.pem")
+  (subpath "/private/etc/ssl/certs")
+  (regex #"^/(opt/homebrew|usr/local)/etc/(ca-certificates|openssl(@[0-9.]+)?)/cert\.pem$")
+  (regex #"^/(opt/homebrew|usr/local)/Cellar/ca-certificates/[^/]+/share/ca-certificates/cacert\.pem$")
+  (regex #"^/(opt/homebrew|usr/local)/(lib/python[0-9.]+|Cellar/(python(@[0-9.]+)?|python-certifi)/[^/]+/(lib(exec)?/python[0-9.]+|Frameworks/Python\.framework/Versions/[0-9.]+/lib/python[0-9.]+))/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")
+  (regex #"^/Library/Frameworks/Python\.framework/Versions/[0-9.]+/lib/python[0-9.]+/site-packages/(pip/_vendor/)?certifi/cacert\.pem$")
+)
+(deny file-read*
+  (subpath (param "R0"))
+  (subpath (param "R1"))
+  (subpath (param "R2"))
+  (subpath (param "R3"))
+  (subpath (param "R4"))
+  (subpath (param "R5"))
+  (subpath (param "R6"))
+  (subpath (param "R7"))
+  (subpath (param "R8"))
+  (subpath (param "R9"))
+  (subpath (param "R10"))
+  (subpath (param "R11"))
+  (subpath (param "R12"))
+  (subpath (param "R13"))
+  (subpath (param "R14"))
+  (subpath (param "R15"))
+  (subpath (param "R16"))
+  (subpath (param "R17"))
+  (subpath (param "R18"))
+  (subpath (param "R19"))
+  (subpath (param "R20"))
+  (subpath (param "R21"))
+  (subpath (param "R22"))
+  (subpath (param "R23"))
+  (subpath (param "R24"))
+  (subpath (param "R25"))
+  (subpath (param "R26"))
+  (subpath (param "R27"))
+  (subpath (param "R28"))
+  (subpath (param "R29"))
+  (subpath (param "R30"))
+  (subpath (param "R31"))
+  (subpath (param "R32"))
+  (subpath (param "R33"))
+  (subpath (param "R34"))
+  (regex #"^/etc/ssh/ssh_host_[^/]*$")
+  (regex #"^/private/etc/ssh/ssh_host_[^/]*$")
+  (regex #"^/run/user/[^/]*/docker\.sock$")
+  (regex #"^/run/user/[^/]*/podman/podman\.sock$")
+  (regex #"^(/private)?/var/folders/[^/]+/[^/]+/T/podman(/|$)")
+)
+(deny network*)
+(allow network-outbound (remote ip "localhost:*"))
+
+--

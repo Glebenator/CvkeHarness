@@ -1,0 +1,79 @@
+name: Release verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  recovery-docker:
+    uses: ./.github/workflows/recovery-e2e.yml
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CVKE_DOCKER_E2E: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Run Compose tests
+        run: |
+          go test -json -count=1 -tags=e2e ./tools -run '^TestComposeManageDockerE2E$' | tee compose.json
+          jq -se 'all(.[]; .Action != "skip") and any(.[]; .Action == "pass" and .Test == "TestComposeManageDockerE2E")' compose.json
+
+  debian:
+    name: Systemd and Debian packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build the disposable Debian fixture
+        run: |
+          docker build -t cvke-release-debian - <<'DOCKERFILE'
+          FROM debian:bookworm-slim
+          ENV container=docker
+          RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus
+          STOPSIGNAL SIGRTMIN+3
+          CMD ["/sbin/init"]
+          DOCKERFILE
+          docker run -d --name cvke-release-debian --privileged --cgroupns=host \
+            --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw cvke-release-debian
+          timeout 60 bash -c 'until docker exec cvke-release-debian systemctl start systemd-logind.service; do sleep 1; done'
+      - name: Run systemd and Debian package tests
+        run: |
+          go test -c -tags=e2e -o "${RUNNER_TEMP}/tools.test" ./tools
+          docker cp "${RUNNER_TEMP}/tools.test" cvke-release-debian:/tools.test
+          docker exec -e CVKE_SYSTEMD_E2E=1 -e CVKE_PACKAGE_DEBIAN_E2E=1 cvke-release-debian \
+            /tools.test -test.v=test2json -test.count=1 -test.run '^(TestServiceManageSystemdE2E|TestPackageDebianContainer)$' |
+            go tool test2json -p github.com/glebenator/cvkeharness/tools | tee debian.json
+          jq -se '
+            all(.[]; .Action != "skip") and
+            ([.[] | select(.Action == "pass" and (.Test == "TestServiceManageSystemdE2E" or
+              .Test == "TestPackageDebianContainer"))] | length == 2)
+          ' debian.json
+      - name: Remove the disposable Debian container
+        if: always()
+        run: |
+          if docker container inspect cvke-release-debian >/dev/null 2>&1; then
+            docker rm -f -v cvke-release-debian
+          fi

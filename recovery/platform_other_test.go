@@ -1,5 +1,7 @@
 //go:build !linux && !darwin
 
+// Tests that filesystem recovery operations return ErrUnsupportedPlatform on unsupported OSes.
+
 package recovery
 
 import (
@@ -18,7 +20,9 @@ func TestRecoveryPlatformRefusesFilesystemOperations(t *testing.T) {
 			t.Fatalf("expected unsupported platform, got %v", err)
 		}
 	}
-	_, err := privateDirectory(path)
+	_, err := openPrivateDirectory(path)
+	check(err)
+	_, _, err = privateRunTemp(path)
 	check(err)
 	_, err = openDirectory(path)
 	check(err)
@@ -36,7 +40,7 @@ func TestRecoveryPlatformRefusesFilesystemOperations(t *testing.T) {
 	check(err)
 	check(moveAt(nil, "old", nil, "new"))
 	check(removeAt(nil, "target"))
-	_, err = platformMachineID()
+	_, err = platformMachineID(fixedCommand{})
 	check(err)
 	_, err = snapshotInventory(context.Background(), nil, SnapshotTarget{})
 	check(err)
@@ -45,7 +49,7 @@ func TestRecoveryPlatformRefusesFilesystemOperations(t *testing.T) {
 	engine := &Engine{}
 	check(engine.checkCapacity(context.Background(), nil))
 	check(engine.checkSnapshotCapacity(context.Background(), nil, nil))
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
+	if _, err := os.Stat(path); !isNotExist(err) {
 		t.Fatalf("unsupported operation created an artifact: %v", err)
 	}
 }

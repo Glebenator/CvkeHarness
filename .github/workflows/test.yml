@@ -2,7 +2,7 @@ name: Test
 
 on:
   push:
-    branches: [main]
+    branches: [main, harness-v2]
   pull_request:
   workflow_dispatch:
 
@@ -10,10 +10,10 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Format, vet and unit tests
+  format:
+    name: Format and module tidiness
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
       CGO_ENABLED: '0'
     steps:
@@ -32,9 +32,121 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
+      - name: Check go.mod and go.sum are tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+  test:
+    name: Unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
       - name: Vet
         run: go vet ./...
+      # The race detector needs cgo on the runner. Only this step enables it;
+      # shipped binaries are always built with CGO_ENABLED=0.
+      - name: Unit tests with race detector
+        if: runner.os != 'Windows'
+        env:
+          CGO_ENABLED: '1'
+          CVKE_REQUIRE_SANDBOX: '1'
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            go test -race -count=1 -timeout 20m -skip '^(TestDarwinTierABlocks(OpenLaunchServices|OsascriptFinder|LaunchctlSubmit)|TestIndirectInjectionMatrix)$' ./...
+          else
+            go test -race -count=1 -timeout 20m ./...
+          fi
+      # The race detector can crash or hang a forked child on macOS, and this
+      # test forks hundreds. Linux runs it with the race detector.
+      - name: Injection matrix without the race detector
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: go test -count=1 -timeout 10m ./agent -run '^TestIndirectInjectionMatrix$'
+      - name: Report macOS launch and AppleEvent denial checks
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          CGO_ENABLED: '1'
+          CVKE_REQUIRE_SANDBOX: '1'
+        run: go test -race -count=1 -v ./internal/sandbox -run '^TestDarwinTierABlocks(OpenLaunchServices|OsascriptFinder|LaunchctlSubmit)$'
+      - name: Build all packages
+        if: runner.os == 'Windows'
+        run: go build ./...
       - name: Unit tests
-        run: go test -count=1 ./...
-      - name: End-to-end journeys
-        run: go test -count=1 -tags=e2e ./e2e
+        if: runner.os == 'Windows'
+        run: go test -count=1 -timeout 20m ./...
+      - name: Check shell classifier safety
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: |
+          status=0
+          go run . safety scorecard || status=1
+          go run . safety redteam || status=1
+          go run . safety inventory || status=1
+          exit "$status"
+
+  # The Linux Tier A sandbox (Landlock + seccomp) has root-only code paths
+  # (capability reduction, /sys denies, bind-mount checks) and per-arch
+  # seccomp tables that the unprivileged unit-test job never reaches. Run
+  # the sandbox test binary both unprivileged and under sudo on a real
+  # amd64 kernel. ubuntu-latest has Landlock ABI 4-5; ABI 1-3 paths are
+  # still only emulated there by capping the ABI (testMaxABI), not run on
+  # an old kernel.
+  linux-sandbox:
+    name: Linux sandbox (unprivileged and root)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CVKE_REQUIRE_SANDBOX: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build sandbox and availability test binaries
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/sandbox.test" ./internal/sandbox
+          CGO_ENABLED=1 go test -race -c -o "$RUNNER_TEMP/sandbox-race.test" ./internal/sandbox
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/doctor.test" ./cmd
+      - name: Sandbox tests, unprivileged
+        working-directory: ${{ runner.temp }}
+        run: |
+          ./doctor.test -test.run '^TestRequiredPlatformSandbox$' -test.count=1 -test.v
+          ./sandbox.test -test.count=1 -test.v
+          ./sandbox-race.test -test.count=1
+      - name: Sandbox tests, root
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo env CVKE_REQUIRE_SANDBOX=1 ./doctor.test -test.run '^TestRequiredPlatformSandbox$' -test.count=1 -test.v
+          sudo env CVKE_REQUIRE_SANDBOX=1 ./sandbox.test -test.count=1 -test.v
+          sudo env CVKE_REQUIRE_SANDBOX=1 ./sandbox-race.test -test.count=1
+
+  # One required status check for branch protection: it passes only when
+  # every job above passed (a skipped or cancelled job fails it too).
+  gate:
+    name: Exit gate
+    if: always()
+    needs: [format, test, linux-sandbox]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ needs.format.result }} ${{ needs.test.result }} ${{ needs.linux-sandbox.result }}
+        run: |
+          echo "format, test, linux-sandbox: $RESULTS"
+          [ "$RESULTS" = "success success success" ]

@@ -1,0 +1,3 @@
+# Shared by every websocket location.
+default upgrade;
+''      close;

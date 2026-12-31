@@ -1,5 +1,7 @@
 //go:build linux && (amd64 || arm64)
 
+// Implements Linux Btrfs subvolume inspection, snapshotting, and atomic exchange via ioctl.
+
 package recovery
 
 import (
@@ -11,12 +13,10 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/glebenator/cvkeharness/internal/safefs"
 	"golang.org/x/sys/unix"
 )
 
-// Stable Linux UAPI layouts, without invoking a shell or external executable.
-// https://github.com/torvalds/linux/blob/v6.18/include/uapi/linux/btrfs.h
-// These ioctl encodings/layouts are restricted to Linux amd64/arm64.
 type btrfsSubvolArgs struct {
 	ID                                       uint64
 	Name                                     [256]byte
@@ -40,45 +40,43 @@ func btrfsIOCTL(fd uintptr, command uintptr, ptr unsafe.Pointer) error {
 	return nil
 }
 
-func nativeSubvolume(dir *os.File) (SubvolumeIdentity, error) {
+func nativeSubvolume(dir *safefs.Dir) (SubvolumeIdentity, error) {
 	var info btrfsSubvolArgs
 	if unsafe.Sizeof(info) != 504 {
 		return SubvolumeIdentity{}, fmt.Errorf("unsupported Btrfs UAPI layout")
 	}
-	if err := btrfsIOCTL(dir.Fd(), 0x80000000|(504<<16)|(0x94<<8)|60, unsafe.Pointer(&info)); err != nil {
+	if err := btrfsIOCTL(dir.File().Fd(), 0x80000000|(504<<16)|(0x94<<8)|60, unsafe.Pointer(&info)); err != nil {
 		return SubvolumeIdentity{}, fmt.Errorf("Btrfs subvolume information unavailable: %w", err)
 	}
 	var filesystem [1024]byte
-	if err := btrfsIOCTL(dir.Fd(), 0x80000000|(1024<<16)|(0x94<<8)|31, unsafe.Pointer(&filesystem[0])); err != nil {
+	if err := btrfsIOCTL(dir.File().Fd(), 0x80000000|(1024<<16)|(0x94<<8)|31, unsafe.Pointer(&filesystem[0])); err != nil {
 		return SubvolumeIdentity{}, err
 	}
-	stat, err := dir.Stat()
+	stat, err := dir.File().Stat()
 	if err != nil {
 		return SubvolumeIdentity{}, err
 	}
 	var st unix.Stat_t
-	if err = unix.Fstat(int(dir.Fd()), &st); err != nil {
+	if err = unix.Fstat(dirFD(dir), &st); err != nil {
 		return SubvolumeIdentity{}, err
 	}
 	if !stat.IsDir() || st.Ino != 256 || info.ID <= 5 {
 		return SubvolumeIdentity{}, fmt.Errorf("path must be a non-top-level Btrfs subvolume root")
 	}
-	// GET_SUBVOL_INFO exposes root-item flags (read-only bit 0), unlike
-	// SNAP_CREATE_V2's ioctl flags (read-only bit 1).
 	return SubvolumeIdentity{ID: info.ID, UUID: hex.EncodeToString(info.UUID[:]), ParentUUID: hex.EncodeToString(info.ParentUUID[:]), Filesystem: hex.EncodeToString(filesystem[16:32]), Generation: info.Generation, ReadOnly: info.Flags&1 != 0}, nil
 }
 
-func nativeFilesystem(dir *os.File) (string, error) {
+func nativeFilesystem(dir *safefs.Dir) (string, error) {
 	var data [1024]byte
-	if err := btrfsIOCTL(dir.Fd(), 0x80000000|(1024<<16)|(0x94<<8)|31, unsafe.Pointer(&data[0])); err != nil {
+	if err := btrfsIOCTL(dir.File().Fd(), 0x80000000|(1024<<16)|(0x94<<8)|31, unsafe.Pointer(&data[0])); err != nil {
 		return "", fmt.Errorf("native snapshots require Btrfs: %w", err)
 	}
 	return hex.EncodeToString(data[16:32]), nil
 }
 
-func nativeNamespace(dir *os.File) (SnapshotNamespace, error) {
+func nativeNamespace(dir *safefs.Dir) (SnapshotNamespace, error) {
 	var info btrfsSubvolArgs
-	if err := btrfsIOCTL(dir.Fd(), 0x80000000|(504<<16)|(0x94<<8)|60, unsafe.Pointer(&info)); err != nil {
+	if err := btrfsIOCTL(dir.File().Fd(), 0x80000000|(504<<16)|(0x94<<8)|60, unsafe.Pointer(&info)); err != nil {
 		return SnapshotNamespace{}, err
 	}
 	fs, err := nativeFilesystem(dir)
@@ -89,7 +87,7 @@ func nativeNamespace(dir *os.File) (SnapshotNamespace, error) {
 	return SnapshotNamespace{Filesystem: fs, RootID: info.ID, Inode: inode}, err
 }
 
-func nativeSnapshot(source, parent *os.File, name string, readOnly bool) error {
+func nativeSnapshot(source, parent *safefs.Dir, name string, readOnly bool) error {
 	if name == "" || len(name) > 255 || filepath.Base(name) != name || name == "." || name == ".." || strings.ContainsRune(name, 0) {
 		return fmt.Errorf("invalid snapshot name")
 	}
@@ -98,7 +96,7 @@ func nativeSnapshot(source, parent *os.File, name string, readOnly bool) error {
 		TransID, Flags uint64
 		Unused         [4]uint64
 		Name           [4040]byte
-	}{FD: int64(source.Fd())}
+	}{FD: int64(source.File().Fd())}
 	if unsafe.Sizeof(args) != 4096 {
 		return fmt.Errorf("unsupported snapshot UAPI layout")
 	}
@@ -106,20 +104,20 @@ func nativeSnapshot(source, parent *os.File, name string, readOnly bool) error {
 		args.Flags = 2
 	}
 	copy(args.Name[:], name)
-	if err := btrfsIOCTL(parent.Fd(), 0x40000000|(4096<<16)|(0x94<<8)|23, unsafe.Pointer(&args)); err != nil {
+	if err := btrfsIOCTL(parent.File().Fd(), 0x40000000|(4096<<16)|(0x94<<8)|23, unsafe.Pointer(&args)); err != nil {
 		return fmt.Errorf("native snapshot creation failed: %w", err)
 	}
-	return unix.Syncfs(int(parent.Fd()))
+	return unix.Syncfs(dirFD(parent))
 }
 
-func nativeExchange(parent *os.File, name string, private *os.File, staged string) error {
-	if err := unix.Renameat2(int(parent.Fd()), name, int(private.Fd()), staged, unix.RENAME_EXCHANGE); err != nil {
+func nativeExchange(parent *safefs.Dir, name string, private *safefs.Dir, staged string) error {
+	if err := unix.Renameat2(dirFD(parent), name, dirFD(private), staged, unix.RENAME_EXCHANGE); err != nil {
 		return err
 	}
-	return unix.Syncfs(int(parent.Fd()))
+	return unix.Syncfs(dirFD(parent))
 }
 
-func nativeSync(dir *os.File) error { return unix.Syncfs(int(dir.Fd())) }
+func nativeSync(dir *safefs.Dir) error { return unix.Syncfs(dirFD(dir)) }
 
 func nativeSameMount(source, parent *os.File) error {
 	var a, b unix.Statx_t

@@ -1,135 +1,164 @@
+// Builds the default tool registry with read, shell, DevOps, recovery, memory, and web tools.
+
 package tools
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
+	"time"
 
-	"github.com/glebenator/cvkeharness/internal/promptdump"
-	"github.com/glebenator/cvkeharness/memory"
-	"github.com/glebenator/cvkeharness/provider"
+	"github.com/glebenator/cvkeharness/authority"
+	"github.com/glebenator/cvkeharness/config"
+	"github.com/glebenator/cvkeharness/internal/osroot"
+	"github.com/glebenator/cvkeharness/internal/proc"
+	"github.com/glebenator/cvkeharness/internal/protected"
+	"github.com/glebenator/cvkeharness/internal/sandbox"
 	"github.com/glebenator/cvkeharness/recovery"
-	"github.com/glebenator/cvkeharness/securitypolicy"
-	"github.com/glebenator/cvkeharness/state"
+	sp "github.com/glebenator/cvkeharness/securitypolicy"
 )
 
-// DefaultRegistryOptions collects the standard runtime tool dependencies.
-type DefaultRegistryOptions struct {
-	AllowedCommands      []string
-	Store                *state.Store
-	Memory               *memory.Manager
-	Judge                provider.Provider
-	Advisor              provider.Provider
-	AdvisorModel         string
-	SafetyMode           string
-	SafetyModel          string
-	PrimaryModel         string
-	PromptDumper         *promptdump.Dumper
-	WebSearch            WebSearchOptions
-	BlockManualApprovals bool
-	SecurityPolicy       *securitypolicy.EffectivePolicy
-	Recovery             recovery.Options
+type DefaultsConfig struct {
+	Config        *config.Config
+	Authority     authority.Authority
+	Recovery      *recovery.Engine
+	Memory        MemoryToolsConfig
+	Sandbox       sandbox.Runner
+	Unattended    bool
+	Home, WorkDir string
+	Principal     string
+	Host          string
+	OutputBytes   int
+	ToolTimeout   time.Duration
+	TavilyBaseURL string
+	LogDir        string
+	TrustedPath   []string
 }
 
-// NewDefaultRegistry creates the standard tool registry used by the CLI.
-func NewDefaultRegistry(allowedCommands []string, judge provider.Provider, safetyMode, safetyModel, primaryModel string) *Registry {
-	return NewDefaultRegistryWithStoreAndMemory(allowedCommands, nil, nil, judge, safetyMode, safetyModel, primaryModel)
-}
-
-// NewDefaultRegistryWithStore creates the standard registry. Durable legacy
-// command approvals are quarantined; effect-policy runtimes consume only
-// exact, expiring, one-time action grants.
-func NewDefaultRegistryWithStore(allowedCommands []string, store *state.Store, judge provider.Provider, safetyMode, safetyModel, primaryModel string) *Registry {
-	return NewDefaultRegistryWithStoreAndMemory(allowedCommands, store, nil, judge, safetyMode, safetyModel, primaryModel)
-}
-
-// NewDefaultRegistryWithStoreAndMemory creates the standard registry with
-// shell access plus optional ad hoc memory recording.
-func NewDefaultRegistryWithStoreAndMemory(allowedCommands []string, store *state.Store, mem *memory.Manager, judge provider.Provider, safetyMode, safetyModel, primaryModel string) *Registry {
-	return NewDefaultRegistryWithStoreMemoryAndPromptDumper(allowedCommands, store, mem, judge, safetyMode, safetyModel, primaryModel, nil)
-}
-
-// NewDefaultRegistryWithStoreMemoryAndPromptDumper creates the standard
-// registry and optionally captures LLM judge prompts for debugging.
-func NewDefaultRegistryWithStoreMemoryAndPromptDumper(allowedCommands []string, store *state.Store, mem *memory.Manager, judge provider.Provider, safetyMode, safetyModel, primaryModel string, dumper *promptdump.Dumper) *Registry {
-	registry, _ := NewDefaultRegistryFromOptions(DefaultRegistryOptions{
-		AllowedCommands: allowedCommands,
-		Store:           store,
-		Memory:          mem,
-		Judge:           judge,
-		SafetyMode:      safetyMode,
-		SafetyModel:     safetyModel,
-		PrimaryModel:    primaryModel,
-		PromptDumper:    dumper,
-	})
-	return registry
-}
-
-// NewDefaultRegistryFromOptions creates the standard registry and can return
-// configuration errors for optional tools that require credentials.
-func NewDefaultRegistryFromOptions(opts DefaultRegistryOptions) (*Registry, error) {
-	registry := NewRegistry()
-	registry.Register(&CalculateTool{})
-
-	var approver ShellApprover
-	var humanApprover ShellApprover
-	if opts.BlockManualApprovals {
-		humanApprover = NewBlockingApprover()
-	} else {
-		humanApprover = NewUserPromptApprover(os.Stdin, os.Stdout)
+func NewDefaultRegistry(ctx context.Context, cfg DefaultsConfig) (*Registry, error) {
+	if cfg.Config == nil || cfg.Authority == nil {
+		return nil, errors.New("default tools: configuration and Authority are required")
 	}
-	llmApprover := NewLLMJudgeApproverWithPromptDumper(opts.Judge, opts.SafetyModel, opts.PromptDumper)
-	if opts.SafetyMode == SafetyModeLLMAdvisor || (opts.SecurityPolicy != nil && opts.SecurityPolicy.Profile == securitypolicy.ProfileLLMAdvisor) {
-		humanApprover = NewLLMAdvisorApprover(opts.Advisor, opts.AdvisorModel, humanApprover, opts.PromptDumper)
-		// The advisor supplies recommendations even for LLM-review controls;
-		// the old binary judge must not preempt the human's decision.
-		llmApprover = nil
+	policy := cfg.Authority.Policy()
+	if policy.Hash == "" {
+		return nil, errors.New("default tools: the Authority has no effective policy")
 	}
-	if opts.SecurityPolicy != nil {
-		registry.ConfigureSecurityWithStore(*opts.SecurityPolicy, humanApprover, llmApprover, opts.Store)
+	runner := cfg.Sandbox
+	if runner == nil {
+		runner = sandbox.Default()
 	}
-	switch opts.SafetyMode {
-	case "", SafetyModeLLMJudge:
-		approver = llmApprover
-	case SafetyModeUserConfirm, SafetyModeLLMAdvisor:
-		approver = humanApprover
-	case SafetyModeUserConfirmAll:
-		approver = humanApprover
+	if cfg.Home == "" {
+		home, err := osroot.Home()
+		if err != nil {
+			return nil, fmt.Errorf("default tools: home directory: %w", err)
+		}
+		cfg.Home = home
 	}
+	if cfg.WorkDir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("default tools: working directory: %w", err)
+		}
+		cfg.WorkDir = wd
+	}
+	if !filepath.IsAbs(cfg.Home) || !filepath.IsAbs(cfg.WorkDir) {
+		return nil, errors.New("default tools: home and working directory must be absolute")
+	}
+	cfg.Home, cfg.WorkDir = filepath.Clean(cfg.Home), filepath.Clean(cfg.WorkDir)
+	if cfg.Host == "" {
+		cfg.Host = "localhost"
+	}
+	outputBytes := cfg.OutputBytes
+	if outputBytes <= 0 {
+		outputBytes = policy.Int(sp.SettingMaxOutputBytes)
+	}
+	set := protected.New(cfg.Home)
+	mode := cfg.Config.EffectiveSandboxMode(cfg.Unattended)
+	scrub := cfg.Config.ReferencedEnvVars()
 
-	if opts.Memory != nil {
-		registry.Register(NewMemoryRecordFindingTool(opts.Memory))
-		registry.Register(NewMemoryRememberTargetTool(opts.Memory))
+	read := ReadConfig{
+		Home: cfg.Home, WorkDir: cfg.WorkDir, Protected: &set, OutputBytes: outputBytes, LogDir: cfg.LogDir,
+		Sandbox: runner, Mode: mode, Scrub: slices.Clone(scrub), UntrustedRoots: policy.UntrustedRoots(), TrustedPath: slices.Clone(cfg.TrustedPath),
 	}
-	if opts.Store != nil && opts.Store.Available() {
-		registry.Register(NewScheduleManageTool(opts.Store))
-		registry.Register(NewSystemCronManageTool(opts.Store))
-		if opts.SecurityPolicy != nil && recovery.Supported() {
-			opts.Recovery.Policy = opts.SecurityPolicy.Hash
-			engine, err := recovery.New(opts.Store, opts.Recovery)
-			if err != nil {
-				return nil, fmt.Errorf("initialize recovery: %w", err)
-			}
-			registry.Register(NewRecoveryManageTool(engine))
-			registry.Register(NewRecoveryFleetTool(engine))
+	reg := NewRegistry()
+	register := func(t Tool, err error) error {
+		if err != nil {
+			return fmt.Errorf("default tools: %w", err)
+		}
+		return reg.Register(t)
+	}
+	for _, build := range []func(ReadConfig) (Tool, error){NewFileRead, NewFileSearch, NewLogInspect, NewServiceInspect} {
+		if err := register(build(read)); err != nil {
+			return nil, err
 		}
 	}
-	if webTools, err := NewWebSearchTools(opts.WebSearch); err != nil {
+
+	env := proc.EnvOptions{Passthrough: cfg.Config.EnvPassthrough, Scrub: slices.Clone(scrub)}
+	if err := register(NewShellTool(ShellConfig{
+		Mode: mode, Sandbox: runner, Home: cfg.Home, WorkDir: cfg.WorkDir, Protected: &set, Env: env,
+		Authority: cfg.Authority, Principal: cfg.Principal, OutputBytes: outputBytes, Host: cfg.Host,
+	})); err != nil {
 		return nil, err
-	} else {
-		for _, tool := range webTools {
-			registry.Register(tool)
+	}
+	if err := register(NewServiceManage(ServiceManageConfig{Authority: cfg.Authority, OutputBytes: outputBytes, Host: cfg.Host, TrustedPath: slices.Clone(cfg.TrustedPath)})); err != nil {
+		return nil, err
+	}
+	if err := register(NewComposeManage(ComposeManageConfig{
+		Authority: cfg.Authority, Policy: policy, Home: cfg.Home, Protected: &set, OutputBytes: outputBytes,
+		Env: env, Allow: composeAllowlist(policy), Host: cfg.Host, TrustedPath: slices.Clone(cfg.TrustedPath),
+	})); err != nil {
+		return nil, err
+	}
+	var snapshotter Snapshotter
+	if cfg.Recovery != nil && cfg.Recovery.RootSnapshotAvailable() {
+		snapshotter = cfg.Recovery
+	}
+	if err := register(NewSystemCronManage(SystemCronConfig{
+		Authority: cfg.Authority, Home: cfg.Home, WorkDir: cfg.WorkDir, Protected: &set, Host: cfg.Host,
+		OutputBytes: outputBytes, Env: proc.EnvOptions{Scrub: slices.Clone(scrub)}, Mode: mode, TrustedPath: slices.Clone(cfg.TrustedPath),
+	})); err != nil {
+		return nil, err
+	}
+	if err := register(NewPackageManage(PackageManageConfig{OutputBytes: outputBytes, Host: cfg.Host, Snapshotter: snapshotter, Mode: mode, TrustedPath: slices.Clone(cfg.TrustedPath)}), nil); err != nil {
+		return nil, err
+	}
+	registerAll := func(built []Tool, err error) error {
+		if err != nil {
+			return fmt.Errorf("default tools: %w", err)
+		}
+		for _, tool := range built {
+			if err := reg.Register(tool); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if cfg.Recovery != nil {
+		if err := registerAll(NewRecoveryTools(RecoveryToolsConfig{
+			Engine: cfg.Recovery, Session: RecoverySession{Host: cfg.Host, Local: true, Home: cfg.Home, WorkDir: cfg.WorkDir},
+			Authority: cfg.Authority, OutputBytes: outputBytes, RunBudget: cfg.ToolTimeout,
+		})); err != nil {
+			return nil, err
 		}
 	}
-	shell := NewShellToolWithApprovals(opts.AllowedCommands, nil, approver, opts.PrimaryModel, opts.Store)
-	if opts.SecurityPolicy != nil {
-		shell.applySecurityPolicy(*opts.SecurityPolicy, humanApprover, llmApprover)
+	if cfg.Memory.Store != nil {
+		cfg.Memory.OutputBytes = outputBytes
+		if err := registerAll(NewMemoryTools(cfg.Memory)); err != nil {
+			return nil, err
+		}
 	}
-	switch opts.SafetyMode {
-	case SafetyModeUserConfirmAll:
-		shell.approvalRequired = true
-	case SafetyModeUnrestricted:
-		shell.unrestricted = true
+
+	if ref := cfg.Config.Tools.TavilyAPIKey; !ref.IsZero() {
+		key, err := cfg.Authority.ResolveSecret(ctx, string(ref))
+		if err != nil {
+			return nil, fmt.Errorf("default tools: resolve tools.tavily_api_key (%s): %w", ref.SafeDisplay(), err)
+		}
+		if err := registerAll(NewWebTools(WebConfig{APIKey: key, BaseURL: cfg.TavilyBaseURL, MaxOutputBytes: outputBytes})); err != nil {
+			return nil, err
+		}
 	}
-	registry.Register(shell)
-	return registry, nil
+	return reg, nil
 }

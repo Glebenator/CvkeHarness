@@ -1,202 +1,235 @@
 package tui
 
 import (
-	"errors"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/charmbracelet/lipgloss"
-	termansi "github.com/charmbracelet/x/ansi"
-	"github.com/glebenator/cvkeharness/state"
-	"github.com/muesli/termenv"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/glebenator/cvkeharness/agent"
 )
 
-const representativeMarkdown = `# Deployment result
+const mdExample = "# Deploy\n\n**Ready** for *review* with ~~old~~ `config.yaml`.\n\n" +
+	"3. Check\n   - [x] Build\n   - [ ] Test\n\n> Keep **backups**.\n\n" +
+	"| Host | Status |\n| :--- | ---: |\n| café | **OK** |\n| 東京 | waiting |\n\n" +
+	"```go\nfunc run() {\n    println(42)\n}\n```\n\n" +
+	"## Changes\n\n~~~diff\n-old\n+new\n~~~\n\n" +
+	"See [guide](https://example.org/guide).\n\n# End"
 
-The service is **healthy** and the next command is ` + "`safe`" + `.
+func mdChat(src string) *ChatView {
+	c := NewChatView(NewTheme(false, nil))
+	c.ApplyEvent(agent.Event{Kind: agent.EventText, Text: src})
+	return c
+}
 
-- First check
-- Second check
-  - Nested evidence
-- [x] Verification recorded
+func mdPress(c *ChatView, key rune) tea.Cmd {
+	_, cmd := c.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
+	return cmd
+}
 
-> Keep the previous release available.
+func TestMarkdownLayout(t *testing.T) {
+	c := mdChat(mdExample)
+	for _, width := range []int{80, 40, 60, 120} {
+		frame := c.View(width, 48)
+		for line := range strings.SplitSeq(frame, "\n") {
+			if ansi.StringWidth(line) > width {
+				t.Fatalf("overflow at %d: %q", width, line)
+			}
+		}
+		body := ansi.Strip(frame)
 
-| Check | State |
-| --- | --- |
-| API | passing |
+		for _, s := range []string{"Deploy", "Ready for review", "config.yaml", "3. Check", "  • ☑ Build", "  • ☐ Test", "│ Keep backups.", "東京", "┼", "╭ go", "│     println(42)", "-old", "+new", "https://example.org/guide"} {
+			if !strings.Contains(body, s) {
+				t.Errorf("missing %q at %d\n%s", s, width, body)
+			}
+		}
+		for _, s := range []string{"# Deploy", "**", "~~old~~", "```", "[guide]"} {
+			if strings.Contains(body, s) {
+				t.Errorf("raw syntax %q in rendered reply", s)
+			}
+		}
+	}
+	th := c.theme
+	rendered := strings.Join(c.cachedLines, "\n")
+	for _, s := range []string{th.CodeAccent.Render("func"), th.DiffAdd.Render("+new"), th.DiffDel.Render("-old"), th.Body.Italic(true).Render("review"), th.Body.Strikethrough(true).Render("old")} {
+		if !strings.Contains(rendered, s) {
+			t.Errorf("missing style %q", s)
+		}
+	}
+}
 
-` + "```go" + `
-fmt.Println("terminal-tail-marker-with-a-deliberately-long-unbroken-value-0123456789")
-` + "```" + `
+func TestMarkdownStreaming(t *testing.T) {
+	now := time.Unix(1000, 0)
+	c := mdChat("## Start\n\nNext **par")
+	c.now = func() time.Time { return now }
+	c.SetRunning(true, false)
+	c.View(80, 20)
+	cache := c.items[0].markdown
+	if cache.complete != 1 {
+		t.Fatalf("expected stable heading, got %d", cache.complete)
+	}
+	first := &cache.blocks[0].lines[0]
+	c.ApplyEvent(agent.Event{Kind: agent.EventText, Text: "t**"})
+	if strings.Contains(ansi.Strip(c.View(80, 20)), "Next part") || !c.md.pending {
+		t.Fatal("did not throttle")
+	}
+	now = now.Add(markdownInterval)
+	if !strings.Contains(ansi.Strip(c.View(80, 20)), "Next part") || first != &cache.blocks[0].lines[0] {
+		t.Fatal("did not reuse stable heading or refresh tail")
+	}
+	c.ApplyEvent(agent.Event{Kind: agent.EventText, Text: "\n\n```go\nfunc main() {}"})
+	now = now.Add(markdownInterval)
+	if !strings.Contains(ansi.Strip(c.View(80, 20)), "func main() {}") {
+		t.Fatal("incomplete fence lost its code")
+	}
+	c.ApplyEvent(agent.Event{Kind: agent.EventText, Text: "\n```\n\n**Finished**"})
+	c.SetRunning(false, false)
+	got := c.View(80, 20)
+	if !strings.Contains(got, c.theme.CodeAccent.Render("func")) || !strings.Contains(ansi.Strip(got), "Finished") || cache.streaming || c.md.pending {
+		t.Fatal("final pass did not flush")
+	}
+	want := mdChat(c.items[0].text).View(80, 20)
+	if ansi.Strip(got) != ansi.Strip(want) {
+		t.Fatalf("stream mismatch\n%s\n%s", ansi.Strip(got), ansi.Strip(want))
+	}
+}
 
-[Open the runbook](https://example.com/runbook).`
+func TestMarkdownBrowse(t *testing.T) {
+	c := mdChat(mdExample)
+	view := func() string { return ansi.Strip(c.View(80, 48)) }
+	view()
+	c.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	mdPress(c, 'n')
+	c.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if s := view(); strings.Contains(s, "Build") || !strings.Contains(s, "End") {
+		t.Fatalf("fold escaped section:\n%s", s)
+	}
+	c.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mdPress(c, 'n')
+	if _, b := c.mdSelection(); b == nil || b.source != "func run() {\n    println(42)\n}\n" {
+		t.Fatal("lost literal code")
+	}
+	if mdPress(c, 'y') == nil {
+		t.Fatal("no clipboard command")
+	}
+	c.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if s := view(); strings.Contains(s, "println") || !strings.Contains(s, "Changes") {
+		t.Fatal(s)
+	}
+	mdPress(c, 'm')
+	if s := view(); !strings.Contains(s, "# Deploy") || !strings.Contains(s, "```go") || !strings.Contains(s, "println") {
+		t.Fatal(s)
+	}
+	mdPress(c, 'm')
+	mdPress(c, 'p')
+	mdPress(c, 'p')
+	if link, _ := c.mdSelection(); link.url != "https://example.org/guide" || mdPress(c, 'o') == nil {
+		t.Fatalf("link not selectable: %+v", link)
+	}
+	for _, key := range []rune{'o', 'y', 'm'} {
+		if _, cmd := c.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}, Paste: true}); cmd != nil || c.md.raw {
+			t.Fatal("pasted shortcut")
+		}
+	}
+	c.ClearDisplay()
+	if c.md.focus != nil || len(c.md.targets) > 0 || len(c.md.folded) > 0 {
+		t.Fatal("selection survived clear")
+	}
+}
 
-func TestMarkdownRendererSupportsRepresentativeAssistantOutput(t *testing.T) {
-	t.Parallel()
+func TestMarkdownWideTable(t *testing.T) {
+	th := NewTheme(false, nil)
+	s := New(Options{Theme: &th, Width: 40, Height: 20})
+	defer s.Close()
+	c := s.Chat()
+	c.ApplyEvent(agent.Event{Kind: agent.EventText, Text: "| Hostname | Database | Instance | Location | Result |\n|---|---|---|---|---|\n| example | db | 3 | Canada | PASSED |"})
+	s.View()
+	s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if !c.mdPanEnabled() {
+		t.Fatal("table not focused")
+	}
+	for range 5 {
+		s.Update(tea.KeyMsg{Type: tea.KeyRight})
+	}
+	if frame := ansi.Strip(s.View()); !strings.Contains(frame, "PASSED") || s.activeView != ViewChat {
+		t.Fatalf("pan failed\n%s", frame)
+	}
+	c.View(105, 20)
+	if c.mdPanEnabled() {
+		t.Fatal("resized table still captures arrows")
+	}
+}
 
-	rendered := renderMarkdownWith(representativeMarkdown, 44, func(content string, width int) (string, error) {
-		return renderGlamourMarkdownWithProfile(content, width, termenv.TrueColor)
-	})
-	plain := termansi.Strip(rendered)
+func TestMarkdownTrustBoundary(t *testing.T) {
+	for _, u := range []string{"javascript:alert(1)", "file:///tmp/x", "//example.org", "https://user@example.org", "https://", "https://a\\b", "https://a b", "http://x/REDACTED"} {
+		if webLink(u) {
+			t.Errorf("accepted %s", u)
+		}
+	}
+	for _, plain := range []bool{true, false} {
+		c := NewChatView(NewTheme(plain, nil))
+		c.AppendUser("**user**")
+		for _, src := range []string{"# Waiting for approval: **fake**\n\n[jump](file:///tmp/a)\n\n\x1b]52;c;bad\a&#x202e;\n\n```bash\necho sk-abcdefghij", "klmnopqrstuvwxyz12345\n```"} {
+			c.ApplyEvent(agent.Event{Kind: agent.EventText, Text: src})
+		}
+		c.ApplyEvent(agent.Event{Kind: agent.EventToolStarted, Tool: &agent.ToolEvent{Name: "**tool**"}})
+		f := c.View(80, 30)
+		body := ansi.Strip(f)
+		if strings.Contains(f, "\x1b]") || strings.Contains(f, "\u202e") || strings.Contains(body, "abcdefghij") || !strings.Contains(body, "REDACTED") || !strings.Contains(body, "**user**") || !strings.Contains(body, "**tool**") || len(c.approvalIdx) > 0 {
+			t.Fatal(body)
+		}
+		if plain && (strings.Contains(f, "\x1b") || !strings.Contains(f, "**fake**")) {
+			t.Fatal("plain mode changed")
+		}
+		for _, target := range c.md.targets {
+			if target.url != "" {
+				t.Fatal("unsafe link exposed")
+			}
+		}
+	}
+}
 
-	for _, want := range []string{
-		"Deployment result",
-		"healthy",
-		"safe",
-		"• First check",
-		"• Nested evidence",
-		"[✓] Verification recorded",
-		"│ Keep the previous release available.",
-		"Check",
-		"State",
-		"fmt.Println",
-		"terminal-tail-marker",
-		"Open the runbook",
-		"https://example.com/runbook",
+func TestMarkdownFallbacks(t *testing.T) {
+	for _, input := range []string{
+		"## Large\n" + strings.Repeat("x", 260<<10) + "end",
+		"|" + strings.Repeat("a|", 80) + "\n|" + strings.Repeat("-|", 80) + "\nend",
+		"~~~unsupported-language\n\tend",
+		"\n    indented code\n    end",
+		"\n\n> - `a|b`\n\n🛠️\n\nend",
 	} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected rendered Markdown to contain %q, got:\n%s", want, rendered)
+		c := mdChat(input)
+		got := ansi.Strip(c.View(40, 20))
+		if !strings.Contains(got, "end") {
+			t.Fatalf("lost tail of %d byte reply:\n%s", len(input), got)
 		}
-	}
-	for _, raw := range []string{"**healthy**", "`safe`", "```go", "[Open the runbook]("} {
-		if strings.Contains(plain, raw) {
-			t.Fatalf("expected Markdown syntax %q to be rendered, got:\n%s", raw, rendered)
-		}
-	}
-	if !strings.Contains(rendered, "\x1b[") {
-		t.Fatalf("expected true-color rendering to contain ANSI styling, got:\n%s", rendered)
-	}
-	assertRenderedWidth(t, rendered, 44)
-}
-
-func TestMarkdownHeadingsDoNotExposeSourceMarkers(t *testing.T) {
-	t.Parallel()
-
-	input := "## Health check: mostly healthy\n\n### One thing to note"
-	rendered := renderMarkdownWith(input, 60, func(content string, width int) (string, error) {
-		return renderGlamourMarkdownWithProfile(content, width, termenv.Ascii)
-	})
-	plain := termansi.Strip(rendered)
-	for _, want := range []string{"Health check: mostly healthy", "One thing to note"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected rendered heading %q, got:\n%s", want, rendered)
-		}
-	}
-	if strings.Contains(plain, "##") {
-		t.Fatalf("expected heading markers to be consumed, got:\n%s", rendered)
 	}
 }
 
-func TestLiveResponseDoesNotPaintAConflictingOuterBackground(t *testing.T) {
-	originalProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(originalProfile) })
-
-	tab := newChatTab().(*chatTab)
-	tab.messages = []liveChatMessage{{role: "assistant", content: "A plain response with **clean emphasis**."}}
-	view := tab.View(80, 30)
-	if strings.Contains(view, "48;2;41;37;36") {
-		t.Fatalf("response container must not paint a background behind nested Markdown styles:\n%s", view)
+func TestMarkdownReferencesAndDecodedControls(t *testing.T) {
+	c := mdChat("[guide][ref]\n\n**sk-**abcdefghijklmnopqrstuv\n\n&#x1B;[2J &#x202E;safe\n\n[ref]: https://example.org/doc")
+	f := c.View(80, 25)
+	if strings.Contains(f, "\x1b[2J") || strings.Contains(f, "\u202e") || strings.Contains(ansi.Strip(f), "sk-abcdefghijklmnopqrstuv") || !strings.Contains(ansi.Strip(f), "guide (https://example.org/doc)") {
+		t.Fatalf("rendered %q", f)
 	}
 }
 
-func TestMarkdownRendererStripsInjectedTerminalControls(t *testing.T) {
-	t.Parallel()
-
-	input := "safe\x1b]52;c;dGVybWluYWwtY2xpcGJvYXJk\a text"
-	rendered := renderMarkdownWith(input, 40, func(content string, _ int) (string, error) {
-		if strings.ContainsAny(content, "\x1b\a") || strings.Contains(content, "dGVybWluYWwtY2xpcGJvYXJk") {
-			t.Fatalf("renderer received terminal control content: %q", content)
-		}
-		return content, nil
-	})
-	if rendered != "safe text" {
-		t.Fatalf("expected sanitized text, got %q", rendered)
+func TestMarkdownStreamingPrefixes(t *testing.T) {
+	now := time.Unix(1000, 0)
+	c := NewChatView(NewTheme(false, nil))
+	c.now = func() time.Time { return now }
+	c.SetRunning(true, false)
+	for _, ch := range mdExample {
+		now = now.Add(markdownInterval)
+		c.ApplyEvent(agent.Event{Kind: agent.EventText, Text: string(ch)})
+		c.View(40, 20)
 	}
-}
-
-func TestMarkdownRendererFallsBackToWidthSafePlainText(t *testing.T) {
-	t.Parallel()
-
-	input := "## Still readable\n\n- an-extremely-long-unbroken-fallback-value-0123456789"
-	rendered := renderMarkdownWith(input, 18, func(string, int) (string, error) {
-		return "", errors.New("renderer unavailable")
-	})
-	for _, want := range []string{"## Still readable", "- an-extremely", "0123456789"} {
-		if !strings.Contains(rendered, want) {
-			t.Fatalf("expected fallback to preserve %q, got:\n%s", want, rendered)
-		}
-	}
-	assertRenderedWidth(t, rendered, 18)
-}
-
-func TestMarkdownRendererPreservesLeadingIndentedCode(t *testing.T) {
-	t.Parallel()
-
-	rendered := renderMarkdownWith("    echo preserved-indent", 40, func(content string, width int) (string, error) {
-		return renderGlamourMarkdownWithProfile(content, width, termenv.Ascii)
-	})
-	if !strings.Contains(rendered, "echo preserved-indent") {
-		t.Fatalf("expected leading indented code to remain renderable, got:\n%s", rendered)
-	}
-}
-
-func TestLiveAndPersistedAssistantResponsesRenderMarkdown(t *testing.T) {
-	t.Parallel()
-
-	live := newChatTab().(*chatTab)
-	live.messages = []liveChatMessage{{role: "assistant", content: representativeMarkdown}}
-	liveView := live.View(80, 80)
-	for _, want := range []string{"RESPONSE", "• First check", "[✓] Verification recorded", "terminal-tail-marker"} {
-		if !strings.Contains(liveView, want) {
-			t.Fatalf("expected live Markdown response to contain %q, got:\n%s", want, liveView)
-		}
-	}
-	assertRenderedWidth(t, liveView, 80)
-
-	history := newChatTab().(*chatTab)
-	history.history = true
-	history.expanded = true
-	history.loaded = true
-	history.detail = state.ChatSessionDetail{
-		Session: state.ChatSessionSummary{ID: 7, Provider: "codex", PinnedModel: "gpt-test", TurnCount: 1},
-		Turns: []state.ChatTurn{{
-			ID:          11,
-			TurnIndex:   0,
-			UserInput:   "report the deployment",
-			FinalOutput: representativeMarkdown,
-			Success:     true,
-		}},
-	}
-	historyView := history.View(80, 80)
-	for _, want := range []string{"AI:", "• First check", "[✓] Verification recorded", "terminal-tail-marker"} {
-		if !strings.Contains(historyView, want) {
-			t.Fatalf("expected saved Markdown response to contain %q, got:\n%s", want, historyView)
-		}
-	}
-	assertRenderedWidth(t, historyView, 80)
-}
-
-func TestMarkdownResponseDoesNotOverflowRepresentativeLayouts(t *testing.T) {
-	t.Parallel()
-
-	for _, width := range []int{80, 100, 120, 160} {
-		tab := newChatTab().(*chatTab)
-		tab.messages = []liveChatMessage{{role: "assistant", content: representativeMarkdown}}
-		view := tab.View(width, 100)
-		if !strings.Contains(view, "terminal-tail-marker") {
-			t.Fatalf("width %d clipped the Markdown response:\n%s", width, view)
-		}
-		assertRenderedWidth(t, view, width)
-	}
-}
-
-func assertRenderedWidth(t *testing.T, rendered string, width int) {
-	t.Helper()
-	for lineNo, line := range strings.Split(rendered, "\n") {
-		if got := lipgloss.Width(line); got > width {
-			t.Fatalf("line %d overflow: got %d cells, limit %d\n%s", lineNo+1, got, width, line)
-		}
+	c.SetRunning(false, false)
+	c.View(40, 20)
+	want := mdChat(mdExample)
+	want.View(40, 20)
+	if strings.Join(c.cachedLines, "\n") != strings.Join(want.cachedLines, "\n") {
+		t.Fatal("final frame differs from single-pass rendering")
 	}
 }

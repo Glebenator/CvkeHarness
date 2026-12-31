@@ -1,0 +1,24 @@
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  [1 Chat]  2 Approvals  3 Jobs  4 Config                         claude-sonnet 
+--========----------------------------------------------------------------------
+  You
+    Check files in /etc/nginx
+
+  ▸ ✓  shell  ls -la /etc/nginx                            confined · 42 lines
+
+  Assistant
+    Found 42 entries in /etc/nginx.
+
+
+
+
+
+
+
+
+
+
+ +----------------------------------------------------------------------------+
+ | › Ask something... (/ for commands)                                        |
+ +----------------------------------------------------------------------------+
+ ↑↓ History | ←→ Tabs | Esc Browse | / Commands | ? Help

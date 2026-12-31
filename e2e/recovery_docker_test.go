@@ -1,5 +1,7 @@
 //go:build e2e && recoverydocker && !windows
 
+// Runs the recovery CLI through fault and recovery scenarios in Docker.
+
 package e2e_test
 
 import (
@@ -9,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,20 +18,11 @@ import (
 	"github.com/glebenator/cvkeharness/recovery"
 )
 
-// The explicitly selected Docker suite fails, rather than skips, when its
-// runtime is unavailable. Every target is disposable and has no host mounts,
-// published ports, network, Docker socket, or provider credentials.
 func TestRecoveryDockerFaultLab(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatal("Docker is required for this explicitly selected suite")
 	}
-	linuxBinary := filepath.Join(t.TempDir(), "cvkeharness-linux")
-	build := exec.Command("go", "build", "-tags=recoveryfault", "-o", linuxBinary, ".")
-	build.Dir = repositoryRoot
-	build.Env = envWith(os.Environ(), map[string]string{"GOOS": "linux", "GOARCH": runtime.GOARCH, "CGO_ENABLED": "0"})
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build Linux lab executable: %v\n%s", err, out)
-	}
+	linuxBinary := buildBinary(t, "linux", "recoveryfault")
 	container := fmt.Sprintf("cvkeharness-recovery-%d", time.Now().UnixNano())
 	docker := func(args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -45,7 +37,7 @@ func TestRecoveryDockerFaultLab(t *testing.T) {
 		}
 		return out
 	}
-	must("create", "--name", container, "--label", "cvkeharness.test=recovery", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/smallstate/recovery:rw,size=64k,mode=0700", "--tmpfs", "/smalltarget:rw,size=64k,mode=0700", "alpine:latest", "sleep", "600")
+	must("create", "--name", container, "--label", "cvkeharness.test=recovery", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/smallstate/recovery:rw,size=64k,mode=0700", "--tmpfs", "/smalltarget:rw,size=64k,mode=0700", "alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11", "sleep", "600")
 	t.Cleanup(func() {
 		if out, err := docker("rm", "-f", "-v", container); err != nil {
 			t.Errorf("remove owned test container: %v\n%s", err, out)
@@ -83,15 +75,12 @@ func TestRecoveryDockerFaultLab(t *testing.T) {
 	}
 	for _, stage := range []string{"preparing", "backup", "ready", "capacity_checked", "applying", "applied", "verifying", "committed", "rolling_back", "restored", "recovered"} {
 		t.Run(stage, func(t *testing.T) {
-			// Isolated names per case avoid changing another test's artifacts.
 			dir := "/lab/" + stage
 			must("exec", container, "mkdir", "-p", dir)
 			must("exec", container, "sh", "-c", "printf original > "+dir+"/config")
 			request := recovery.Request{Changes: []recovery.Change{{Action: "replace", Path: dir + "/config", Content: "changed"}}}
 			b, _ := json.Marshal(request)
 			requestFile := filepath.Join(t.TempDir(), "request.json")
-			// Synthetic fixture only; docker cp can preserve the host UID, and
-			// the cap-dropped container intentionally cannot bypass file modes.
 			if err := os.WriteFile(requestFile, b, 0644); err != nil {
 				t.Fatal(err)
 			}
@@ -223,7 +212,7 @@ func TestRecoveryDockerFaultLab(t *testing.T) {
 		}
 		must("cp", file, container+":/math.json")
 		out, err := docker("exec", container, "/cvkeharness", "recovery", "calculate", "--request", "/math.json")
-		if err == nil || !strings.Contains(string(out), `"value":"6144"`) || !strings.Contains(string(out), `"expected_matches":false`) {
+		if err == nil || !strings.Contains(string(out), `"value": "6144"`) || !strings.Contains(string(out), `"expected_matches": false`) {
 			t.Fatalf("mistaken arithmetic accepted: %v\n%s", err, out)
 		}
 	})

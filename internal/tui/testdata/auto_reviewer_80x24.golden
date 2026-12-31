@@ -1,0 +1,24 @@
+ web-01 · Staging   ● Sandbox on   Profile Reasonable                 ● Working 
+  1 Chat   2 Approvals   3 Jobs   4 Config                     ◆ claude-sonnet  
+──────────────────────────────────━━━━━━━━──────────────────────────────────────
+  Config › Connection
+  Connection
+
+    Provider          Anthropic API
+    API key           ANTHROPIC_API_KEY                  ● Set in this process
+    Primary model     claude-sonnet-4-20250514
+    Fast model        LM Studio · nova
+  ▸ Reviewer model    Uses Fast                                                 
+                      A different model family from Primary works best.
+    Security profile  Auto                                    Change in Config
+                      Runs project work in a sandbox without asking. A second
+                      model approves or blocks other actions and asks when
+                      unsure. Home wipes and disk erasure are always blocked.
+    Sandbox           ● On (Seatbelt) · routine reads run in a read-only sandbox
+
+     Save changes 
+
+
+
+
+ ↑↓ Move  Enter Edit  Esc Back                                                  

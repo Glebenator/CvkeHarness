@@ -1,0 +1,8 @@
+types {
+    text/html                html htm shtml;
+    text/css                 css;
+    application/javascript   js;
+    application/json         json;
+    image/svg+xml            svg svgz;
+    application/wasm         wasm;
+}

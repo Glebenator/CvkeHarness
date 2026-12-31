@@ -1,3 +1,5 @@
+// Plans, creates, restores, and recovers native Btrfs subvolume checkpoints for configured targets.
+
 package recovery
 
 import (
@@ -7,13 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/glebenator/cvkeharness/state"
+	"github.com/glebenator/cvkeharness/internal/safefs"
 )
 
 type SnapshotTarget struct {
@@ -24,8 +25,6 @@ type SnapshotTarget struct {
 	MaxLogicalBytes int64  `json:"max_logical_bytes" yaml:"max_logical_bytes"`
 }
 
-// SnapshotInventory is part of the persisted manifest schema on every platform,
-// even where snapshot execution is unavailable.
 type SnapshotInventory struct {
 	Entries      int    `json:"entries"`
 	LogicalBytes int64  `json:"logical_bytes"`
@@ -54,8 +53,6 @@ type SnapshotPlan struct {
 	Desired      SnapshotInventory `json:"desired"`
 }
 
-// Btrfs allocates synthetic st_dev values when subvolumes are mounted/opened.
-// Use the filesystem's persistent root ID and inode across a guest reboot.
 type SnapshotNamespace struct {
 	Filesystem string `json:"filesystem"`
 	RootID     uint64 `json:"root_id"`
@@ -63,7 +60,7 @@ type SnapshotNamespace struct {
 }
 
 type snapshotHandles struct {
-	source, parent, store *os.File
+	source, parent, store *safefs.Dir
 	identity              SubvolumeIdentity
 }
 
@@ -88,6 +85,13 @@ func (e *Engine) SnapshotTargets() []SnapshotTarget {
 	return out
 }
 
+func (cfg SnapshotTarget) validate() error {
+	if cfg.Name == "" || len(cfg.Name) > 64 || strings.Trim(cfg.Name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" || !filepath.IsAbs(cfg.Path) || filepath.Clean(cfg.Path) != cfg.Path || cfg.Path == "/" || strings.ContainsAny(cfg.Path, "\x00\n\r") || cfg.Store != filepath.Join(filepath.Dir(cfg.Path), ".cvkeharness-snapshots") || cfg.MaxEntries < 1 || cfg.MaxEntries > 10000 || cfg.MaxLogicalBytes < 1 || cfg.MaxLogicalBytes > 1<<30 {
+		return fmt.Errorf("invalid snapshot target (dedicated subvolume, private sibling store, at most 10000 entries/1 GiB)")
+	}
+	return protectedSnapshotEntry(cfg.Path)
+}
+
 func protectedSnapshotEntry(path string) error {
 	for _, part := range strings.Split(path, "/") {
 		switch part {
@@ -107,8 +111,8 @@ func protectedSnapshotEntry(path string) error {
 }
 
 func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
-	if cfg.Name == "" || len(cfg.Name) > 64 || strings.Trim(cfg.Name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" || !filepath.IsAbs(cfg.Path) || filepath.Clean(cfg.Path) != cfg.Path || cfg.Path == "/" || strings.ContainsAny(cfg.Path, "\x00\n\r") || cfg.Store != filepath.Join(filepath.Dir(cfg.Path), ".cvkeharness-snapshots") || cfg.MaxEntries < 1 || cfg.MaxEntries > 10000 || cfg.MaxLogicalBytes < 1 || cfg.MaxLogicalBytes > 1<<30 {
-		return nil, fmt.Errorf("invalid snapshot target (dedicated subvolume, private sibling store, at most 10000 entries/1 GiB)")
+	if err := cfg.validate(); err != nil {
+		return nil, err
 	}
 	for _, protected := range []string{filepath.Dir(e.assets), "/proc", "/sys", "/dev", "/boot"} {
 		if within(protected, cfg.Path) || within(cfg.Path, protected) {
@@ -150,6 +154,9 @@ func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = e.verifySnapshotSource(e.protectedIDs(), h.source); err != nil {
+		return nil, err
+	}
 	h.identity, err = nativeSubvolume(h.source)
 	if err != nil {
 		return nil, err
@@ -161,14 +168,14 @@ func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = nativeSameMount(h.source, h.parent); err != nil {
+	if err = nativeSameMount(osFile(h.source), osFile(h.parent)); err != nil {
 		return nil, err
 	}
 	fs, err := nativeFilesystem(h.parent)
 	if err != nil || fs != h.identity.Filesystem {
 		return nil, fmt.Errorf("snapshot source is a mount point or crosses a filesystem")
 	}
-	h.store, err = privateDirectory(cfg.Store)
+	h.store, err = childPrivateDirectory(h.parent, filepath.Base(cfg.Store), true)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +183,7 @@ func (e *Engine) snapshotHandles(cfg SnapshotTarget) (*snapshotHandles, error) {
 	if err != nil || fs != h.identity.Filesystem {
 		return nil, fmt.Errorf("snapshot store must use the same Btrfs filesystem")
 	}
-	if err = nativeSameMount(h.store, h.parent); err != nil {
+	if err = nativeSameMount(osFile(h.store), osFile(h.parent)); err != nil {
 		return nil, err
 	}
 	parentNS, err := nativeNamespace(h.parent)
@@ -196,7 +203,7 @@ func newSnapshotOperation(e *Engine, p SnapshotPlan) (Operation, error) {
 	if _, err := rand.Read(id); err != nil {
 		return Operation{}, err
 	}
-	op := Operation{RecoveryOperation: state.RecoveryOperation{ID: hex.EncodeToString(id), Target: e.target, Policy: e.policy}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits, Snapshot: &p}}
+	op := Operation{OperationRecord: OperationRecord{ID: hex.EncodeToString(id), Target: e.target, Policy: e.policy}, Plan: Manifest{Version: 1, CreatedAt: time.Now().UTC(), Limits: e.limits, Snapshot: &p}}
 	op.Digest = planDigest(op.Target, op.Policy, op.Plan)
 	return op, nil
 }
@@ -207,6 +214,9 @@ func (e *Engine) PrepareSnapshot(ctx context.Context, name string) (Operation, e
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return Operation{}, err
 	}
@@ -256,6 +266,9 @@ func (e *Engine) PrepareSnapshotRestore(ctx context.Context, id, digest string) 
 		return Operation{}, err
 	}
 	defer unlock()
+	if err = e.fresh(); err != nil {
+		return Operation{}, err
+	}
 	if err = e.noArmedSSH(ctx); err != nil {
 		return Operation{}, err
 	}
@@ -284,9 +297,6 @@ func (e *Engine) PrepareSnapshotRestore(ctx context.Context, id, digest string) 
 		return Operation{}, fmt.Errorf("checkpoint identity or read-only flag changed")
 	}
 	receipt, err := snapshotReceipt(checkpoint)
-	// Snapshot creation updates the source root item's generation even when
-	// that source is read-only. Pin native identity and the complete supported
-	// tree inventory; generation is diagnostic evidence, not a content hash.
 	if err != nil || bi.UUID != receipt.UUID || bi.Filesystem != receipt.Filesystem {
 		return Operation{}, errors.Join(fmt.Errorf("checkpoint no longer matches its committed native identity"), err)
 	}
@@ -318,14 +328,62 @@ func (e *Engine) PrepareSnapshotRestore(ctx context.Context, id, digest string) 
 	return op, err
 }
 
+type snapshotMode int
+
+const (
+	snapshotApply snapshotMode = iota
+	snapshotResume
+	snapshotRestoreOnly
+)
+
+var ErrForwardWork = errors.New("finishing this snapshot operation would complete forward work (create its checkpoint or exchange the subvolume namespace); resume it under apply authorization instead")
+
 func (e *Engine) ApplySnapshot(ctx context.Context, id, digest string) (Operation, error) {
-	return e.runSnapshot(ctx, id, digest, false)
-}
-func (e *Engine) RecoverSnapshot(ctx context.Context, id, digest string) (Operation, error) {
-	return e.runSnapshot(ctx, id, digest, true)
+	return e.runSnapshot(ctx, id, digest, snapshotApply)
 }
 
-func (e *Engine) runSnapshot(ctx context.Context, id, digest string, resume bool) (Operation, error) {
+func (e *Engine) RecoverSnapshot(ctx context.Context, id, digest string) (Operation, error) {
+	return e.runSnapshot(ctx, id, digest, snapshotRestoreOnly)
+}
+
+func (e *Engine) ResumeSnapshot(ctx context.Context, id, digest string) (Operation, error) {
+	return e.runSnapshot(ctx, id, digest, snapshotResume)
+}
+
+func (e *Engine) SnapshotResumeForward(ctx context.Context, id, digest string) (bool, error) {
+	unlock, err := e.locked()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	op, err := e.Inspect(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	p := op.Plan.Snapshot
+	if p == nil || op.Digest != digest {
+		return false, fmt.Errorf("invalid native snapshot action or digest")
+	}
+	if op.Status == Committed || op.Status == Recovered {
+		return false, nil
+	}
+	if p.Action != "restore" {
+		return true, nil
+	}
+	h, err := e.snapshotHandles(p.Config)
+	if err != nil {
+		return false, err
+	}
+	defer h.close()
+	return snapshotForward(p, h), nil
+}
+
+func snapshotForward(p *SnapshotPlan, h *snapshotHandles) bool {
+	return p.Action != "restore" || h.identity.UUID == p.Source.UUID
+}
+
+func (e *Engine) runSnapshot(ctx context.Context, id, digest string, mode snapshotMode) (Operation, error) {
+	resume := mode != snapshotApply
 	unlock, err := e.locked()
 	if err != nil {
 		return Operation{}, err
@@ -346,6 +404,9 @@ func (e *Engine) runSnapshot(ctx context.Context, id, digest string, resume bool
 		return op, nil
 	}
 	if !resume {
+		if err = e.fresh(); err != nil {
+			return op, err
+		}
 		if op.Status != Ready || op.Policy != e.policy || time.Since(op.Plan.CreatedAt) > time.Duration(op.Plan.Limits.MaxAgeSeconds)*time.Second {
 			return op, fmt.Errorf("snapshot plan is stale, already started or has a different policy")
 		}
@@ -355,11 +416,22 @@ func (e *Engine) runSnapshot(ctx context.Context, id, digest string, resume bool
 	} else if op.Status != Unknown && op.Status != Applying && op.Status != Verifying && op.Status != RecoveryFailed {
 		return op, fmt.Errorf("snapshot recovery requires an interrupted or failed action")
 	}
+	switch {
+	case mode == snapshotRestoreOnly && p.Action != "restore":
+		return op, ErrForwardWork
+	case mode == snapshotResume:
+		if err = e.fresh(); err != nil {
+			return op, err
+		}
+	}
 	h, err := e.snapshotHandles(p.Config)
 	if err != nil {
 		return op, err
 	}
 	defer h.close()
+	if mode == snapshotRestoreOnly && snapshotForward(p, h) {
+		return op, ErrForwardWork
+	}
 	ns, err := nativeNamespace(h.parent)
 	if err != nil || ns != p.Parent {
 		return op, fmt.Errorf("snapshot parent changed")
@@ -439,7 +511,7 @@ func (e *Engine) createCheckpoint(ctx context.Context, op *Operation, h *snapsho
 	p := op.Plan.Snapshot
 	name := snapshotArtifact(*op)
 	artifact, identity, err := openSnapshotArtifact(h.store, name)
-	if os.IsNotExist(err) {
+	if isNotExist(err) {
 		if err = matchingSnapshotSource(ctx, h, p); err != nil {
 			return err
 		}
@@ -462,8 +534,6 @@ func (e *Engine) createCheckpoint(ctx context.Context, op *Operation, h *snapsho
 	if err != nil || inventory != p.Desired {
 		return errors.Join(fmt.Errorf("checkpoint does not match reviewed contents"), err)
 	}
-	// A crash after recording the receipt but before committing the operation
-	// must not consume another evidence slot just to recognize the same clone.
 	for _, check := range op.Checks {
 		if check.Kind == "snapshot_identity" {
 			receipt, err := snapshotReceipt(*op)
@@ -474,7 +544,7 @@ func (e *Engine) createCheckpoint(ctx context.Context, op *Operation, h *snapsho
 		}
 	}
 	b, _ := json.Marshal(identity)
-	check, err := e.store.RecordRecoveryCheck(ctx, op.RecoveryOperation, "snapshot_identity", b)
+	check, err := e.journal.recordCheck(ctx, op.OperationRecord, "snapshot_identity", b)
 	if err != nil {
 		return err
 	}
@@ -511,7 +581,7 @@ func (e *Engine) restoreSnapshot(ctx context.Context, op *Operation, h *snapshot
 	}
 	name := snapshotArtifact(*op)
 	staged, si, err := openSnapshotArtifact(h.store, name)
-	if os.IsNotExist(err) {
+	if isNotExist(err) {
 		if err = matchingSnapshotSource(ctx, h, p); err != nil {
 			return err
 		}
@@ -541,8 +611,6 @@ func (e *Engine) restoreSnapshot(ctx context.Context, op *Operation, h *snapshot
 		if err = matchingSnapshotSource(ctx, h, p); err != nil {
 			return err
 		}
-		// Atomic namespace exchange retains the entire old tree. Open file
-		// descriptors held by other programs continue to refer to that tree.
 		if err = nativeExchange(h.parent, filepath.Base(p.Config.Path), h.store, name); err != nil {
 			return err
 		}

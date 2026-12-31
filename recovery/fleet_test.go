@@ -1,15 +1,17 @@
+// Tests fleet batch execution, lost-ack halts, repair budgets, crash stages, and transport binding.
+
 package recovery
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/glebenator/cvkeharness/state"
 )
 
 type fleetFixture struct {
@@ -20,13 +22,14 @@ type fleetFixture struct {
 	calls      []string
 	loseHost   string
 	failRepair bool
+	refuse     map[string]string
 }
 
 func makeFleet(t *testing.T, n int) *fleetFixture {
 	t.Helper()
 	c, _ := fixture(t)
 	f := &fleetFixture{controller: c}
-	dir := filepath.Dir(c.store.Path())
+	dir := filepath.Dir(c.journal.store.Path())
 	bin := filepath.Join(dir, "ssh-fixture")
 	if err := os.WriteFile(bin, []byte("fixture"), 0700); err != nil {
 		t.Fatal(err)
@@ -43,14 +46,14 @@ func makeFleet(t *testing.T, n int) *fleetFixture {
 				t.Fatal(err)
 			}
 		}
-		host := FleetHost{Name: fmt.Sprintf("host%d", i), Address: "127.0.0.1", Port: 22, User: "root", ExpectedTarget: e.target, SSHBinary: bin, IdentityFile: key, KnownHostsFile: known, Executor: "/cvkeharness", StatePath: "/state/state.db", TimeoutSeconds: 5}
+		host := FleetHost{Name: fmt.Sprintf("host%d", i), Address: "127.0.0.1", Port: 22, User: "root", ExpectedTarget: e.target, SSHBinary: bin, IdentityFile: key, KnownHostsFile: known, TimeoutSeconds: 5}
 		c.fleet.Hosts = append(c.fleet.Hosts, host)
 		f.targets = append(f.targets, e)
 		f.paths = append(f.paths, p)
 		f.refs = append(f.refs, FleetReference{Host: host.Name, ID: op.ID, Digest: op.Digest})
 	}
-	c.fleetCall = func(ctx context.Context, h FleetHostPlan, action, id, digest string) (Operation, error) {
-		f.calls = append(f.calls, h.Config.Name+":"+action)
+	c.fleetCall = func(ctx context.Context, h FleetHostPlan, cmd FleetCommand, payload []byte) (FleetResponse, error) {
+		f.calls = append(f.calls, h.Config.Name+":"+cmd.Verb)
 		var target *Engine
 		for _, e := range f.targets {
 			if e.target == h.Config.ExpectedTarget {
@@ -58,30 +61,42 @@ func makeFleet(t *testing.T, n int) *fleetFixture {
 			}
 		}
 		if target == nil {
-			return Operation{}, fmt.Errorf("wrong target")
+			return FleetResponse{}, fmt.Errorf("wrong target")
 		}
-		switch action {
-		case "inspect":
-			return target.Inspect(ctx, id)
-		case "apply":
-			op, err := target.Apply(ctx, id, digest)
-			if h.Config.Name == f.loseHost && err == nil {
-				return Operation{}, errors.New("lost acknowledgement after apply")
-			}
-			return op, err
-		case "recover":
-			if f.failRepair {
-				return Operation{}, errors.New("repair transport failed")
-			}
-			return target.Recover(ctx, id, digest)
+		if cmd.Verb == FleetRecover && f.failRepair {
+			return FleetResponse{}, errors.New("repair transport failed")
 		}
-		return Operation{}, errors.New("unexpected transport action")
+		authorize := func(_ context.Context, verb string, _ Operation) error {
+			if code := f.refuse[h.Config.Name+":"+verb]; code != "" {
+				return &FleetAuthError{Code: code, Reason: "target policy: " + code}
+			}
+			return nil
+		}
+		r := target.ServeFleet(ctx, cmd, bytes.NewReader(payload), authorize)
+		if cmd.Verb == FleetApply && h.Config.Name == f.loseHost && r.Status == FleetOK {
+			return FleetResponse{}, errors.New("lost acknowledgement after apply")
+		}
+		return wire(t, r), nil
 	}
 	return f
 }
+
+func wire(t *testing.T, r FleetResponse) FleetResponse {
+	t.Helper()
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out FleetResponse
+	if err = json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func (f *fleetFixture) prepare(t *testing.T) FleetBatch {
 	t.Helper()
-	b, err := f.controller.PrepareBatch(context.Background(), f.refs)
+	b, err := f.controller.PrepareBatch(context.Background(), f.refs, FleetRollout{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,9 +120,7 @@ func TestFleetLostAckStopsLaterHostAndOfflineRecovery(t *testing.T) {
 	if _, err = f.controller.ApplyBatch(ctx, b.ID, b.Digest); err == nil {
 		t.Fatal("uncertain apply retried")
 	}
-	// Reload the persisted controller without model/fleet config; saved identity
-	// bindings and exact target references still support inspection/restoration.
-	e, err := New(f.controller.store, Options{})
+	e, err := New(context.Background(), f.controller.journal.store, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +141,7 @@ func TestFleetLostAckStopsLaterHostAndOfflineRecovery(t *testing.T) {
 	if _, err = e.RecoverBatch(ctx, b.ID, b.Digest); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.controller.PrepareBatch(ctx, f.refs); err == nil {
+	if _, err = f.controller.PrepareBatch(ctx, f.refs, FleetRollout{}); err == nil {
 		t.Fatal("claimed target references reused")
 	}
 }
@@ -158,8 +171,7 @@ func TestFleetRepairBudgetDurableAndNoRewrap(t *testing.T) {
 			t.Fatal("budget exceeded")
 		}
 	}
-	// A different controller engine sharing the durable store cannot reset count.
-	e, err := New(f.controller.store, Options{})
+	e, err := New(context.Background(), f.controller.journal.store, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +266,7 @@ func TestFleetAggregateBoundsAndTargetClaims(t *testing.T) {
 			case "digest":
 				f.refs[0].Digest = strings.Repeat("0", 64)
 			}
-			if _, err := f.controller.PrepareBatch(context.Background(), f.refs); err == nil {
+			if _, err := f.controller.PrepareBatch(context.Background(), f.refs, FleetRollout{}); err == nil {
 				t.Fatal("invalid batch accepted")
 			}
 			for _, p := range f.paths {
@@ -264,10 +276,9 @@ func TestFleetAggregateBoundsAndTargetClaims(t *testing.T) {
 	}
 	f := makeFleet(t, 1)
 	b := f.prepare(t)
-	if _, err := f.controller.PrepareBatch(context.Background(), f.refs); err == nil || !strings.Contains(err.Error(), "already belongs") {
+	if _, err := f.controller.PrepareBatch(context.Background(), f.refs, FleetRollout{}); err == nil || !strings.Contains(err.Error(), "already belongs") {
 		t.Fatalf("claim not enforced: %v", err)
 	}
-	// A denied duplicate preparation must leave the original batch usable.
 	if _, err := f.controller.ApplyBatch(context.Background(), b.ID, b.Digest); err != nil {
 		t.Fatal(err)
 	}
@@ -300,19 +311,28 @@ func TestFleetCurrentPolicyAndTransportBinding(t *testing.T) {
 func TestFleetSSHFixedArgumentsAndAssetBinding(t *testing.T) {
 	f := makeFleet(t, 1)
 	h := f.controller.fleet.Hosts[0]
-	args, err := fleetSSHArguments(h, "apply", f.refs[0].ID, f.refs[0].Digest)
+	apply := FleetCommand{Verb: FleetApply, Target: h.ExpectedTarget, ID: f.refs[0].ID, Digest: f.refs[0].Digest}
+	args, err := fleetSSHArguments(h, apply)
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, " ")
-	for _, required := range []string{"-F none", "StrictHostKeyChecking=yes", "IdentityAgent=none", "ControlPath=none", "CertificateFile=none", "--expect-target " + h.ExpectedTarget} {
+	for _, required := range []string{"-F none", "StrictHostKeyChecking=yes", "IdentityAgent=none", "ControlPath=none", "CertificateFile=none"} {
 		if !strings.Contains(joined, required) {
 			t.Fatal(required)
 		}
 	}
-	h.Executor = "/bin/sh -c exploit"
-	if _, err = fleetSSHArguments(h, "apply", f.refs[0].ID, f.refs[0].Digest); err == nil {
-		t.Fatal("remote shell injection accepted")
+	if args[len(args)-1] != "cvke-fleet/1 apply "+h.ExpectedTarget+" "+f.refs[0].ID+" "+f.refs[0].Digest || args[len(args)-3] != "--" {
+		t.Fatalf("remote command is not one canonical protocol line: %q", args[len(args)-3:])
+	}
+	for _, bad := range []FleetCommand{
+		{Verb: FleetApply, Target: strings.Repeat("0", 64), ID: f.refs[0].ID, Digest: f.refs[0].Digest},
+		{Verb: FleetApply, Target: h.ExpectedTarget, ID: f.refs[0].ID + ";id", Digest: f.refs[0].Digest},
+		{Verb: "sh", Target: h.ExpectedTarget},
+	} {
+		if _, err = fleetSSHArguments(h, bad); err == nil {
+			t.Fatalf("remote request accepted: %+v", bad)
+		}
 	}
 	h = f.controller.fleet.Hosts[0]
 	p, err := captureFleetHost(h)
@@ -322,7 +342,7 @@ func TestFleetSSHFixedArgumentsAndAssetBinding(t *testing.T) {
 	if err = os.WriteFile(h.KnownHostsFile, []byte("replaced"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = callFleetSSH(context.Background(), p, "apply", f.refs[0].ID, f.refs[0].Digest); err == nil || !strings.Contains(err.Error(), "changed") {
+	if _, err = callFleetSSH(context.Background(), f.controller.assets, p, apply, nil); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Fatal(err)
 	}
 	if err = os.Remove(h.IdentityFile); err != nil {
@@ -339,26 +359,33 @@ func TestFleetSSHFixedArgumentsAndAssetBinding(t *testing.T) {
 func TestFleetStoreRejectsImmutableRewrite(t *testing.T) {
 	f := makeFleet(t, 1)
 	b := f.prepare(t)
+	ctx := context.Background()
 	b.Plan.Impact.Files++
-	if err := f.controller.saveBatch(context.Background(), &b, Applying, "", nil); err == nil {
-		t.Fatal("immutable plan rewritten")
+	if err := f.controller.saveBatch(ctx, &b, Applying, "", nil); err != nil {
+		t.Fatal(err)
 	}
-	r, err := f.controller.store.GetRecoveryBatch(context.Background(), b.ID)
+	persisted, err := f.controller.InspectBatch(ctx, b.ID)
+	if err != nil || persisted.Plan.Impact.Files != b.Plan.Impact.Files-1 {
+		t.Fatalf("immutable plan rewritten: %+v %v", persisted.Plan.Impact, err)
+	}
+	r, err := f.controller.journal.getBatch(ctx, b.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stale := r
-	r.Status = Applying
-	if err = f.controller.store.SaveRecoveryBatch(context.Background(), &r, nil); err != nil {
+	if err = f.controller.journal.saveBatch(ctx, &r, Verifying, "", r.Progress, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.controller.store.SaveRecoveryBatch(context.Background(), &stale, []state.RecoveryBatchClaim{}); err == nil {
+	if err = f.controller.journal.saveBatch(ctx, &stale, Verifying, "", stale.Progress, nil); err == nil {
 		t.Fatal("stale state update accepted")
+	}
+	if err = f.controller.journal.saveBatch(ctx, &r, Verifying, "", r.Progress, []BatchClaim{{Target: "t", OperationID: "o"}}); err == nil {
+		t.Fatal("claims altered after creation")
 	}
 }
 
 func TestFleetServiceCountAndCheckedByteTotals(t *testing.T) {
-	entries := []FleetEntry{{Operation: Operation{RecoveryOperation: state.RecoveryOperation{Target: "one"}, Plan: Manifest{Service: &ServicePlan{}, Entries: []Entry{{Before: Fingerprint{Bytes: 8}, After: Fingerprint{Bytes: 7}}}}}}, {Operation: Operation{RecoveryOperation: state.RecoveryOperation{Target: "two"}, Plan: Manifest{Service: &ServicePlan{}, Entries: []Entry{{Before: Fingerprint{Bytes: 8}, After: Fingerprint{Bytes: 7}}}}}}}
+	entries := []FleetEntry{{Operation: Operation{OperationRecord: OperationRecord{Target: "one"}, Plan: Manifest{Service: &ServicePlan{}, Entries: []Entry{{Before: Fingerprint{Bytes: 8}, After: Fingerprint{Bytes: 7}}}}}}, {Operation: Operation{OperationRecord: OperationRecord{Target: "two"}, Plan: Manifest{Service: &ServicePlan{}, Entries: []Entry{{Before: Fingerprint{Bytes: 8}, After: Fingerprint{Bytes: 7}}}}}}}
 	i, err := measureFleet(entries)
 	if err != nil || i.Services != 2 || i.Bytes != 30 {
 		t.Fatalf("%+v %v", i, err)
@@ -371,5 +398,120 @@ func TestFleetServiceCountAndCheckedByteTotals(t *testing.T) {
 	entries[0].Operation.Plan.Entries[0].Before.Bytes = 1 << 62
 	if _, err = measureFleet(entries); err == nil {
 		t.Fatal("overflowing target impact accepted")
+	}
+}
+
+func TestFleetStoppedBeforeDispatchIsNotRecovered(t *testing.T) {
+	f := makeFleet(t, 2)
+	b := f.prepare(t)
+	ctx := context.Background()
+	call, inspects := f.controller.fleetCall, 0
+	f.controller.fleetCall = func(ctx context.Context, h FleetHostPlan, c FleetCommand, payload []byte) (FleetResponse, error) {
+		if c.Verb == FleetInspect {
+			inspects++
+			if inspects == 3 {
+				return FleetResponse{}, errors.New("transport down")
+			}
+		}
+		return call(ctx, h, c, payload)
+	}
+	b, err := f.controller.ApplyBatch(ctx, b.ID, b.Digest)
+	if err == nil || b.Status != FleetStopped || b.Outcomes[0].Dispatched || b.Outcomes[1].Dispatched {
+		t.Fatalf("apply %s %v %+v", b.Status, err, b.Outcomes)
+	}
+	b, err = f.controller.ReconcileBatch(ctx, b.ID)
+	if err != nil || b.Status != FleetStopped {
+		t.Fatalf("reconcile of an undispatched batch: %s %v", b.Status, err)
+	}
+	if !strings.Contains(b.Problem, "still prepared") || !strings.Contains(b.Problem, "host0") || !strings.Contains(b.Problem, "host1") {
+		t.Fatalf("reconcile problem %q does not report the still-prepared operations", b.Problem)
+	}
+	b, err = f.controller.RecoverBatch(ctx, b.ID, b.Digest)
+	if err == nil || b.Status != FleetStopped {
+		t.Fatalf("recover of an undispatched batch: %s %v", b.Status, err)
+	}
+	for i, target := range f.targets {
+		op, err := target.Inspect(ctx, f.refs[i].ID)
+		if err != nil || op.Status != Ready {
+			t.Fatalf("target %d: %s %v", i, op.Status, err)
+		}
+	}
+}
+
+func TestFleetTargetPolicyRefusalStopsRollout(t *testing.T) {
+	for _, code := range []string{CodeLocalApproval, CodePolicyDenied} {
+		f := makeFleet(t, 2)
+		b := f.prepare(t)
+		ctx := context.Background()
+		f.refuse = map[string]string{"host1:" + FleetApply: code}
+		b, err := f.controller.ApplyBatch(ctx, b.ID, b.Digest)
+		if err == nil || b.Status != FleetStopped || !b.Outcomes[0].Dispatched || b.Outcomes[1].Dispatched || b.Outcomes[1].State != Ready {
+			t.Fatalf("%s: apply %s %v %+v", code, b.Status, err, b.Outcomes)
+		}
+		if !strings.Contains(err.Error(), code) || (code == CodeLocalApproval && !strings.Contains(err.Error(), "remote.mutations: allow")) {
+			t.Fatalf("%s: refusal not explained: %v", code, err)
+		}
+		content(t, f.paths[0], "changed")
+		content(t, f.paths[1], "original")
+		if b, err = f.controller.ReconcileBatch(ctx, b.ID); err != nil || b.Status != FleetStopped || !strings.Contains(b.Problem, "host1") {
+			t.Fatalf("%s: reconcile %s %q %v", code, b.Status, b.Problem, err)
+		}
+		if b, err = f.controller.RecoverBatch(ctx, b.ID, b.Digest); err != nil || b.Status != Recovered {
+			t.Fatalf("%s: recover %s %v", code, b.Status, err)
+		}
+		content(t, f.paths[0], "original")
+	}
+}
+
+func TestFleetTargetPolicyRefusesRecover(t *testing.T) {
+	f := makeFleet(t, 1)
+	b := f.prepare(t)
+	ctx := context.Background()
+	b, err := f.controller.ApplyBatch(ctx, b.ID, b.Digest)
+	if err != nil || b.Status != Committed {
+		t.Fatalf("apply %s %v", b.Status, err)
+	}
+	f.refuse = map[string]string{"host0:" + FleetRecover: CodeLocalApproval}
+	b, err = f.controller.RecoverBatch(ctx, b.ID, b.Digest)
+	if err == nil || !strings.Contains(err.Error(), "remote.mutations: allow") || b.Status != RecoveryFailed || b.Outcomes[0].State != Committed || b.Outcomes[0].Repairs != 0 {
+		t.Fatalf("recover %s %v %+v", b.Status, err, b.Outcomes)
+	}
+	content(t, f.paths[0], "changed")
+	f.refuse = nil
+	if b, err = f.controller.RecoverBatch(ctx, b.ID, b.Digest); err != nil || b.Status != Recovered {
+		t.Fatalf("recover after delegation %s %v", b.Status, err)
+	}
+}
+
+func TestFleetServePrepareIsAuthorized(t *testing.T) {
+	f := makeFleet(t, 1)
+	e := f.targets[0]
+	ctx := context.Background()
+	payload := `{"changes":[{"action":"replace","path":"` + f.paths[0] + `","content":"x"}],"service":""}`
+	var seen []Operation
+	refuse := func(_ context.Context, verb string, op Operation) error {
+		if verb != FleetPrepare {
+			t.Fatalf("verb %s", verb)
+		}
+		seen = append(seen, op)
+		return &FleetAuthError{Code: CodeLocalApproval, Reason: "needs local approval"}
+	}
+	r := e.ServeFleet(ctx, FleetCommand{Verb: FleetPrepare, Target: e.target}, strings.NewReader(payload), refuse)
+	if r.Status != FleetRefused || r.Code != CodeLocalApproval || r.Operation != nil || r.Detail != "needs local approval" {
+		t.Fatalf("refused prepare %+v", r)
+	}
+	if len(seen) != 1 || len(seen[0].Plan.Entries) != 1 || seen[0].Plan.Entries[0].Path != f.paths[0] || seen[0].Plan.Entries[0].Action != "replace" || seen[0].ID != "" {
+		t.Fatalf("authorizer saw %+v", seen)
+	}
+	r = e.ServeFleet(ctx, FleetCommand{Verb: FleetPrepare, Target: e.target}, strings.NewReader(payload), nil)
+	if r.Status != FleetRefused || r.Code != CodeNotAuthorized {
+		t.Fatalf("unauthorized prepare %+v", r)
+	}
+	r = e.ServeFleet(ctx, FleetCommand{Verb: FleetPrepare, Target: e.target}, strings.NewReader(payload), func(context.Context, string, Operation) error { return errors.New("untyped") })
+	if r.Code != CodeNotAuthorized {
+		t.Fatalf("untyped refusal %+v", r)
+	}
+	if ops, err := e.List(ctx); err != nil || len(ops) != 1 {
+		t.Fatalf("a refused prepare journaled an operation: %d %v", len(ops), err)
 	}
 }

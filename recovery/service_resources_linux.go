@@ -1,5 +1,7 @@
 //go:build linux
 
+// Measures NGINX master CPU affinity, descriptor limits, and active worker counts on Linux.
+
 package recovery
 
 import (
@@ -16,9 +18,6 @@ func measureServiceResources(p ServicePlan) (int, int, uint64, error) {
 		return 0, 0, 0, fmt.Errorf("measure master CPU affinity: %w", err)
 	}
 	var limit unix.Rlimit
-	// nil new-limit is a read. Never raise a target process limit to make an
-	// unsafe proposal pass. Workers inherit this soft limit in the supported
-	// grammar, which excludes worker_rlimit_nofile and privilege changes.
 	if err := unix.Prlimit(p.Master.PID, unix.RLIMIT_NOFILE, nil, &limit); err != nil {
 		return 0, 0, 0, fmt.Errorf("measure master descriptor limit: %w", err)
 	}

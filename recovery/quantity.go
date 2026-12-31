@@ -1,3 +1,5 @@
+// Performs exact rational unit conversions, checked arithmetic, and rounding for resource values.
+
 package recovery
 
 import (
@@ -6,8 +8,6 @@ import (
 	"strings"
 )
 
-// Quantity values are decimal strings, never binary floating point. Units are
-// explicit and case-sensitive: MB and MiB have different meanings.
 type Quantity struct {
 	Value string `json:"value"`
 	Unit  string `json:"unit"`
@@ -18,13 +18,13 @@ type Calculation struct {
 	Left       Quantity `json:"left"`
 	Right      Quantity `json:"right"`
 	OutputUnit string   `json:"output_unit"`
-	Rounding   string   `json:"rounding"` // exact, floor, ceil, nearest_even
+	Rounding   string   `json:"rounding"`
 	Expected   string   `json:"expected,omitempty"`
 }
 
 type CalculationResult struct {
-	Exact           string `json:"exact"` // exact rational in output units
-	Value           string `json:"value"` // integer after explicit rounding
+	Exact           string `json:"exact"`
+	Value           string `json:"value"`
 	Unit            string `json:"unit"`
 	Rounding        string `json:"rounding"`
 	ExpectedMatches *bool  `json:"expected_matches,omitempty"`
@@ -87,10 +87,6 @@ func quantityBase(q Quantity) (*big.Rat, string, error) {
 	return x, u.dimension, nil
 }
 
-// Calculate performs two-operand dimensional arithmetic. Compound units are
-// deliberately unsupported; multiplication/division may scale a quantity by a
-// scalar, and division of equal dimensions yields a scalar. The output has an
-// explicit integer rounding policy, suitable for executor resource limits.
 func Calculate(c Calculation) (CalculationResult, error) {
 	a, ad, err := quantityBase(c.Left)
 	if err != nil {

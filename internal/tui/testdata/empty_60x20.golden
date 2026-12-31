@@ -1,0 +1,20 @@
+ localhost | Sandbox: on | Profile: Reasonable | Not set up
+  [1 Chat]  2 Approvals  3 Jobs  4 Config     claude-sonnet 
+--========--------------------------------------------------
+
+  CvkeHarness
+
+  Quick starts    Choose a draft or type below    1–5 of 7
+    Project map    Structure, build and tests    /project 
+    Containers     Health, restarts, errors       /docker 
+    Host health    Load, RAM, failed services     /health 
+    Service logs   Failures and likely causes       /logs 
+    Change plan    Impact, checks, rollback         /plan 
+
+  Changes require approval
+
+
+ +--------------------------------------------------------+
+ | › Ask something... (/ for commands)                    |
+ +--------------------------------------------------------+
+ ↑↓ Choose | Enter Draft | ←→ Tabs | / Commands | ? Help

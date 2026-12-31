@@ -1,0 +1,26 @@
+------------------------------------------------------------------------
+APPROVAL REQUIRED  [Tier 1 · Single-use]
+------------------------------------------------------------------------
+Target:        lab1 · unknown env (unverified)
+Reversibility: Recoverable (snapshotted / journaled for rollback)
+Undo:          On failure the prior images are restored from the journal, new containers are removed
+               and newly started ones stopped.
+Action:        compose_manage — Update shop/web to the reviewed image digest. web mounts host path
+               /srv/shop/conf (read-only).
+Plan SHA-256:  <reviewed digest>
+
+Changes:
+  1. [container] update shop/web
+     running on nginx@sha256:1111111111111111111111111111111111111111111111111111111111111111 ->
+       running on nginx@sha256:2222222222222222222222222222222222222222222222222222222222222222
+
+Command:
+  /usr/bin/docker compose --project-directory /srv/shop --env-file /dev/null -f - up -d --wait
+  ↳ --wait-timeout 30 --no-deps -- web
+
+Effects:
+  1. remote.container_changes: up service (see change 1)
+  2. network.outbound: resolve image digests from their registries and pull the pinned images
+
+Scope:         Single-use approval.
+------------------------------------------------------------------------

@@ -1,0 +1,24 @@
+ web-01 · Staging | Sandbox: on | Profile: Reasonable | ok: Working
+  1 Chat  2 Approvals (1)  [3 Jobs]  4 Config                     claude-sonnet 
+---------------------------========---------------------------------------------
+ warning: Scheduler daemon is not running. Start with: cvkeharness daemon run
+
+  [Scheduled (1)]   Blocked (1)   Recovery (1)
+  ===============-------------------------------------------------------------
+  > check-nginx-health  [Waiting]     Every 15m        next in 15m (12:15 UTC)  
+  ----------------------------------------------------------------------------
+  check-nginx-health                   Every 15m · last waiting for approval  
+    Prompt        Verify nginx workers and TLS expiry
+    Policy pin    f4e3d2c1b0a9 · current
+    Tools         file_read, service_inspect
+    Probe         /usr/bin/systemctl is-active nginx · expect exit 0 ·…
+    Last probe    probe exit code differed from the expected code (exit 3) ·
+    Breaker       [###-------] 1/3 runs · 4.2k/50k tokens
+    Last summary  Operator approval required.
+
+
+
+
+
+
+ ←→ Navigate | ↑↓ Select | Enter Run job now | p Pause | r Refresh | ? Help
