@@ -667,3 +667,40 @@ func TestResolveMissingAcceptsBothSeparators(t *testing.T) {
 		}
 	}
 }
+
+func TestHardLinkedCommandNeedsSystemOwner(t *testing.T) {
+	e, _ := executionEngine(t, "ls")
+	system, err := proc.LookPath("ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := filepath.Join(realTempDir(t), "ls")
+	if err := os.WriteFile(tool, []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(tool, tool+"-twin"); err != nil {
+		t.Skip(err)
+	}
+	unverified := func(command string, owned bool) bool {
+		t.Helper()
+		e.Resolve = func(string) (proc.Resolved, error) {
+			return proc.Resolved{Path: system, RealPath: tool, SystemOwned: owned}, nil
+		}
+		x, err := e.Preflight(command)
+		if err != nil {
+			t.Fatalf("%q: %v", command, err)
+		}
+		return slices.ContainsFunc(x.Assessment().Effects, func(effect sp.Effect) bool {
+			return effect.Detail == errUnverifiable.Error() && effect.Target == tool
+		})
+	}
+	if unverified("'"+tool+"'", true) {
+		t.Error("a system command with several hard links was not verified")
+	}
+	if !unverified("'"+tool+"'", false) {
+		t.Error("a hard-linked command nobody vouches for was accepted")
+	}
+	if !unverified("cat '"+tool+"'", true) {
+		t.Error("a hard-linked operand was accepted")
+	}
+}

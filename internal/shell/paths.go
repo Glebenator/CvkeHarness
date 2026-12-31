@@ -54,6 +54,11 @@ func (x *Execution) checkPaths() []string {
 		if x.engine.Scene == nil {
 			res, err = resolveOperand(fsys, abs)
 		}
+		if errors.Is(err, safefs.ErrHardLink) && slices.Contains(a.executables, p) {
+			if r, rerr := x.engine.resolve(p); rerr == nil && r.SystemOwned {
+				res, err = resolution{real: r.RealPath}, nil
+			}
+		}
 		if err != nil {
 			x.addRuntimeEffect(sp.SettingUnknownCommands, errUnverifiable.Error(), p)
 			bindings = append(bindings, abs, "unverifiable")
