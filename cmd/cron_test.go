@@ -85,7 +85,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := authority.New(context.Background(), db, authority.Options{Policy: policy})
+	auth, err := authority.New(context.Background(), db, authority.Options{Policy: policy, AuditJSONLOnly: true})
 	if err != nil {
 		_ = db.Close()
 		t.Fatal(err)

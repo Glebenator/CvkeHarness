@@ -200,7 +200,8 @@ func TestResumedApprovalRechecksDigestBeforeConsumption(t *testing.T) {
 		t.Fatal(err)
 	}
 	local, err := authority.New(t.Context(), f.store, authority.Options{
-		PolicyLoader: func() sp.EffectivePolicy { return current },
+		PolicyLoader:   func() sp.EffectivePolicy { return current },
+		AuditJSONLOnly: true,
 	})
 	if err != nil {
 		t.Fatal(err)

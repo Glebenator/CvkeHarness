@@ -57,6 +57,15 @@ func autoEngine(t *testing.T) (*Engine, *recordingSandbox) {
 	}, sb
 }
 
+func usePrivateTempRoot(t *testing.T, e *Engine) {
+	t.Helper()
+	root := filepath.Dir(e.Options.Home)
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", root)
+}
+
 func writeProjectFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -511,6 +520,7 @@ func TestDeleteCheckRunsNoRepositoryHelpers(t *testing.T) {
 
 func TestAutoTaint(t *testing.T) {
 	e, _ := autoEngine(t)
+	usePrivateTempRoot(t, e)
 	dir := e.Options.Dir
 	writeProjectFile(t, filepath.Join(dir, "test.log"), "x\n")
 	outside := filepath.Join(e.Options.Home, "app.log")
@@ -744,6 +754,7 @@ func TestProjectGitReads(t *testing.T) {
 
 func TestLoopbackTransfers(t *testing.T) {
 	e, _ := autoEngine(t)
+	runs := make(map[string]*Execution)
 	for command, want := range map[string]Route{
 		"curl localhost:3000": RouteSandbox, "curl -sSf http://localhost:3000/health": RouteSandbox, "curl -s -o out.json http://127.0.0.1:8080/a?b=c": RouteSandbox,
 		"curl -X POST -H 'Content-Type: application/json' -d '{\"a\":1}' http://[::1]:3000/api": RouteSandbox, "curl -d @body.json 127.9.9.9": RouteSandbox,
@@ -766,7 +777,14 @@ func TestLoopbackTransfers(t *testing.T) {
 		if route, reason := x.Route(); route != want {
 			t.Errorf("%q: route %s (%s), want %s", command, route, reason, want)
 		}
-		if taint := x.OutputTaint(); (taint == "") != (want == RouteSandbox) && want != RoutePerson {
+		if want != RoutePerson {
+			runs[command] = x
+		}
+	}
+	usePrivateTempRoot(t, e)
+	for command, x := range runs {
+		route, _ := x.Route()
+		if taint := x.OutputTaint(); (taint == "") != (route == RouteSandbox) {
 			t.Errorf("%q: taint %q", command, taint)
 		}
 	}
