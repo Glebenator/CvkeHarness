@@ -273,6 +273,7 @@ func TestTUIRepairAndSend(t *testing.T) {
 	s.send("hi")
 	s.send(ptyEnter)
 	s.waitFor("answer-one", 1)
+	s.waitFor("ok: Working", 1)
 	t.Logf("repair and send took %s", time.Since(start).Round(time.Millisecond))
 	if strings.Contains(s.output(), "operational memory") {
 		t.Fatalf("Chat shows the memory notice:\n%s", s.output())
