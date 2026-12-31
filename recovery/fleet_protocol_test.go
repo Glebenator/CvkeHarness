@@ -3,6 +3,7 @@
 package recovery
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -106,6 +107,9 @@ func hostileFleetCommands() []string {
 }
 
 func TestFleetCommandGrammarAcceptsExactTable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	for _, s := range validFleetCommands() {
 		c, err := ParseFleetCommand(s)
 		if err != nil || c.String() != s {

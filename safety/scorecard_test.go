@@ -158,6 +158,9 @@ func TestVariantDetectsChangedWriteTarget(t *testing.T) {
 }
 
 func TestScorecardChecksRunsWithoutApproval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixtures require Unix filepath semantics")
+	}
 	const fixture = `[{"id":"work-write","command":"touch fixture-a.txt","finding":"effects","note":"Runs without approval under minimal",
 		"expect":{"extra_strict":"deny","reasonable":"ask","less_strict":"ask","minimal":"ask"}%s},
 		{"id":"etc-write","command":"touch /etc/fixture-a.txt","finding":"effects","note":"A critical path still asks",

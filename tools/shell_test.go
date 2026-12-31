@@ -392,6 +392,9 @@ func TestShellToolRefusalsNeverReachACard(t *testing.T) {
 }
 
 func TestShellToolChangeSubjects(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	f := newShellFixture(t, config.SandboxPreferred, false, nil)
 	long := filepath.Join(f.dir, "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc", "dddddddddddddddd", "project")
 	if err := os.MkdirAll(long, 0o700); err != nil {

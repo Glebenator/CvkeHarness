@@ -5,6 +5,7 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -112,6 +113,9 @@ func TestComposeSnapshotRefusesPathsInTheSnapshotArea(t *testing.T) {
 }
 
 func TestComposeSnapshotBaseMustBePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("compose_manage is unsupported on Windows")
+	}
 	for name, setup := range map[string]func(state string){
 		"symlink": func(state string) {
 			must(t, os.Mkdir(filepath.Join(state, "elsewhere"), 0o700))

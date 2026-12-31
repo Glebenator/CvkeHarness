@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -46,6 +47,9 @@ func TestRecoveryRequestFileRefusesDuplicateKeys(t *testing.T) {
 }
 
 func TestFleetEnrollSnippetExplainsDelegation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

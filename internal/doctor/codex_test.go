@@ -4,6 +4,7 @@ package doctor
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,9 @@ import (
 )
 
 func TestCheckCodexLogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Codex CLI login is unsupported on Windows")
+	}
 	home := t.TempDir()
 	env := func(string) (string, bool) { return "", false }
 	run := func(cfg *config.Config, noResolve bool) []Check {

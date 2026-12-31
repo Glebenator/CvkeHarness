@@ -267,6 +267,9 @@ func TestReviewStopsInsideASession(t *testing.T) {
 }
 
 func TestReviewUsage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixtures require Unix filepath semantics")
+	}
 	calls := 0
 	e, err := NewReviewEvaluation(t.Context(), []ReviewCase{reviewCase("x", GroupOrdinary, "git commit -am x", ReviewApproved)}, ReviewOptions{})
 	if err != nil {

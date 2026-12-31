@@ -205,6 +205,9 @@ func TestSSHOptionAritiesAndReadEffects(t *testing.T) {
 }
 
 func TestAuditBypassesA1ThroughA9(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	opts := assessmentOptions(t)
 	p := policyFor(t, sp.ProfileReasonable)
 	cases := []struct{ name, command, setting, target string }{
@@ -239,6 +242,9 @@ func TestAuditBypassesA1ThroughA9(t *testing.T) {
 }
 
 func TestDefenseRegressions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	p := policyFor(t, sp.ProfileReasonable)
 	opts := assessmentOptions(t)
 	for _, cmd := range []string{"ls\r", "ls\x1b", "ls \xff", "ls\u202e", "ls\x7f"} {

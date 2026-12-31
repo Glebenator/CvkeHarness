@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -90,6 +91,9 @@ func factsWith(facts []string, part string) []string {
 }
 
 func TestShellAccessArgument(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	plain := makeShellTool(t, config.SandboxRequired, true)
 	if strings.Contains(string(plain.Schema()), "access") || strings.Contains(plain.Description(), "access") {
 		t.Error("access is offered outside auto")

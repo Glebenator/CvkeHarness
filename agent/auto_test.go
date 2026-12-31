@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -163,6 +164,9 @@ func TestAutoCommandsWithTwoReadings(t *testing.T) {
 }
 
 func TestAutoReviewerApproves(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	f, judge := autoFixture(t, []step{approves, approves}, shellStep("touch ../outside.txt"), callTool("c2", "deploy", `{}`), say("ok"))
 	tool := deploy("deploy")
 	f.register(t, tool)
@@ -216,6 +220,9 @@ func TestAutoUnrecordedApprovalDoesNotRun(t *testing.T) {
 }
 
 func TestAutoReviewerBlocks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	f, judge := autoFixture(t, []step{blocks, blocks}, shellStep("touch ../outside.txt"), callTool("c2", "deploy", `{}`), say("ok"))
 	tool := deploy("deploy")
 	f.register(t, tool)
@@ -269,6 +276,9 @@ func TestAutoReviewerAsks(t *testing.T) {
 }
 
 func TestAutoPersonRoutes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	schedule := &fakeTool{name: "schedule", effects: []sp.Effect{{Setting: sp.SettingScheduledChanges}}}
 	restart := &fakeTool{name: "restart", effects: []sp.Effect{{Setting: sp.SettingServiceChanges}}, card: reversibleCard("restart")}
 	undoable := &fakeTool{name: "undoable", effects: []sp.Effect{{Setting: sp.SettingPackageChanges}},
@@ -310,6 +320,9 @@ func TestAutoPersonRoutes(t *testing.T) {
 }
 
 func TestAutoTaintedCardTier(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	marked := &approval.EffectCard{Summary: "x", TaintShownOnly: true}
 	for name, tc := range map[string]struct {
 		profile sp.Profile
@@ -536,6 +549,9 @@ func TestReviewerBudgetEndsTheTurn(t *testing.T) {
 }
 
 func TestAutoChangedAfterReview(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	target := "demo"
 	f, _ := autoFixture(t, []step{func(c context.Context, r provider.Request, e func(provider.Event)) (provider.Response, error) {
 		target = "other"
@@ -818,6 +834,9 @@ func TestAutoTypedToolsIgnoreAllowedChanges(t *testing.T) {
 }
 
 func TestAutoShellIgnoresAllowedChanges(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	f := newFixture(t, fixtureConfig{profile: sp.ProfileAuto, sandbox: true, overrides: map[string]string{
 		sp.SettingAllowedChanges: "run", sp.SettingUnknownCommands: "allow", sp.SettingFileCreate: "allow", sp.SettingFileOverwrite: "allow",
 	}}, shellStep("cvkeharness run x"), shellStep("touch ../outside.txt"), say("ok"))

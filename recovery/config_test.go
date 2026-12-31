@@ -5,6 +5,7 @@ package recovery
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -43,6 +44,9 @@ const validSection = `recovery:
 `
 
 func TestConfigValidatedWhenDecoded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	cfg, err := decodeDocument(t, validSection)
 	if err != nil || cfg == nil || len(cfg.Services) != 1 || cfg.Services[0].ContentDirectories[0] != "/srv/www" {
 		t.Fatalf("valid section: %+v %v", cfg, err)
@@ -79,6 +83,9 @@ func TestConfigValidatedWhenDecoded(t *testing.T) {
 }
 
 func TestConfigCloneIsDeep(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	cfg, err := decodeDocument(t, validSection)
 	if err != nil {
 		t.Fatal(err)

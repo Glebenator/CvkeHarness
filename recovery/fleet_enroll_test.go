@@ -10,6 +10,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/binary"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -32,6 +33,9 @@ func pubLine(t string, blob []byte, comment string) []byte {
 }
 
 func TestFleetEnrollLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

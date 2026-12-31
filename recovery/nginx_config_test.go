@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -206,6 +207,9 @@ var acceptedNGINX = map[string]string{
 }
 
 func TestNGINXAcceptsProductionConfigs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	s := prodNGINXService()
 	if err := s.validate(); err != nil {
 		t.Fatal(err)
@@ -233,6 +237,9 @@ func TestNGINXAcceptsProductionConfigs(t *testing.T) {
 }
 
 func TestNGINXRejectsWithDirectiveAndLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	s := prodNGINXService()
 	for _, tc := range []struct {
 		where, snippet, directive, reason string
@@ -419,6 +426,9 @@ func TestNGINXTokenizerMatchesNGINX(t *testing.T) {
 }
 
 func TestNGINXIncludesAreResolvedValidatedAndBound(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -487,6 +497,9 @@ func TestNGINXIncludesAreResolvedValidatedAndBound(t *testing.T) {
 }
 
 func TestNGINXServiceReferenceLists(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	if err := prodNGINXService().validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -722,6 +735,9 @@ func TestNGINXBlockDepthLimit(t *testing.T) {
 }
 
 func TestNGINXIncludePreviewsAreMarkedUntrusted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

@@ -192,6 +192,9 @@ func TestExecHelperTimeoutWithOrphanHoldingStdout(t *testing.T) {
 }
 
 func TestSecretRefDisplayAndErrorsCarryNoValues(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec:// references are refused on Windows")
+	}
 	const opaque = "opaque-vault-token-0123456789"
 	ref := SecretRef("exec:///usr/local/bin/vault-helper?arg=read&arg=" + opaque)
 	if err := ref.Validate(); err != nil {

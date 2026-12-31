@@ -307,6 +307,9 @@ func TestResolveFileWindowsOwnerOnly(t *testing.T) {
 }
 
 func TestResolveExecRef(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec:// references are refused on Windows")
+	}
 	testBin, err := filepath.Abs(os.Args[0])
 	if err != nil {
 		t.Fatal(err)

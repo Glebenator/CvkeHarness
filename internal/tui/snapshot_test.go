@@ -70,6 +70,9 @@ func assertGolden(t *testing.T, name, got string) {
 		t.Fatalf("read golden %s: %v (run with -update to generate)", path, err)
 	}
 	want := string(wantBytes)
+	if filepath.Separator == '\\' {
+		got = strings.ReplaceAll(got, `\`, "/")
+	}
 	if got != want {
 		t.Errorf("snapshot mismatch for %s\n--- WANT ---\n%s\n--- GOT ---\n%s", name, want, got)
 	}

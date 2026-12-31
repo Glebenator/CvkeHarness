@@ -22,6 +22,7 @@ import (
 	"github.com/glebenator/cvkeharness/config"
 	"github.com/glebenator/cvkeharness/internal/connection"
 	"github.com/glebenator/cvkeharness/internal/doctor"
+	"github.com/glebenator/cvkeharness/internal/privfile"
 	"github.com/glebenator/cvkeharness/internal/sandbox"
 )
 
@@ -290,15 +291,13 @@ func TestKeyFileProblemExpandsHomeAndChecksMode(t *testing.T) {
 	home := privateTempDir(t)
 	write := func(name, content string, mode os.FileMode) {
 		path := filepath.Join(home, name)
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeKeyFile(t, path, content)
 		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
 		}
 	}
 	const key = "sk-file-key-never-shown-0123456789"
-	write("key", key, 0o600)
+	writeKeyFile(t, filepath.Join(home, "key"), key)
 	cases := []struct{ raw, goos, want string }{
 		{"~/key", runtime.GOOS, ""},
 		{filepath.Join(home, "key"), runtime.GOOS, ""},
@@ -344,6 +343,18 @@ func TestKeyFileProblemExpandsHomeAndChecksMode(t *testing.T) {
 		if strings.Contains(got, "may read") || strings.Contains(got, key) || strings.Contains(got, home) {
 			t.Errorf("keyFileProblem(%q) = %q leaks a path or the key, or says other users may read it", c.raw, got)
 		}
+	}
+}
+
+func writeKeyFile(t *testing.T, path, key string) {
+	t.Helper()
+	f, err := privfile.Open(path, privfile.CreateNew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(key)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -459,7 +470,7 @@ func TestPastedKeyZeroedAfterStoring(t *testing.T) {
 	if cmd := p.save(); cmd == nil {
 		t.Fatalf("save did not start (err %q)", p.errNote)
 	}
-	ref := config.SecretRef("file://" + filepath.Join(t.TempDir(), "anthropic-20261202-150405"))
+	ref := fileRefFor(filepath.Join(t.TempDir(), "anthropic-20261202-150405"))
 	saved := savedTestConfig("claude-sonnet-4-20250514")
 	saved.Connections["anthropic"] = config.Connection{Provider: "anthropic", APIKey: ref}
 	p.Update(connSaveMsg{gen: p.saveGen, storedRef: ref, cfg: saved, check: connection.CheckResult{State: connection.KeyWorks}})
@@ -558,9 +569,7 @@ func TestFastListOffersEveryConfiguredConnection(t *testing.T) {
 
 func TestKeyFileReadyOnlyAfterCurrentCheck(t *testing.T) {
 	p := loadedTestPage(t)
-	if err := os.WriteFile(filepath.Join(p.opts.HomeDir, "key"), []byte("sk-file-key-not-read-0123"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeKeyFile(t, filepath.Join(p.opts.HomeDir, "key"), "sk-file-key-not-read-0123")
 	p.focus = rowKey
 	p, _ = p.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	p, _ = p.Update(tea.KeyMsg{Type: tea.KeyDown})
@@ -712,7 +721,7 @@ func TestOldRecheckDroppedAfterNewerSaveAndBackupNoteKept(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("Check again started no recheck")
 	}
-	if frame := p.View(100, 30); !strings.Contains(frame, "Checking the key…") || !strings.Contains(frame, "Backup: ~/config.yaml.bak-1") {
+	if frame := p.View(100, 30); !strings.Contains(frame, "Checking the key…") || !strings.Contains(frame, "Backup: "+filepath.FromSlash("~/config.yaml.bak-1")) {
 		t.Fatalf("checking state lost the backup note:\n%s", frame)
 	}
 	old := connRecheckMsg{gen: p.checkGen, res: connection.CheckResult{State: connection.Rejected, Detail: "401 invalid x-api-key"}}

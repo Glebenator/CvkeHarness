@@ -240,7 +240,7 @@ func TestConnectionSaveWritesBackupAndRebuilds(t *testing.T) {
 		t.Fatalf("conn = %v, view = %s", r.s.Status().Conn, r.s.ActiveView())
 	}
 	frame := r.frame()
-	for _, want := range []string{"✓ Saved. Chat is ready.", "1 Go to chat", "Rewrites config.yaml; comments aren't kept. Backup: ~/", "● Key works"} {
+	for _, want := range []string{"✓ Saved. Chat is ready.", "1 Go to chat", "Rewrites config.yaml; comments aren't kept. Backup: " + filepath.FromSlash("~/"), "● Key works"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("saved page lacks %q:\n%s", want, frame)
 		}
@@ -258,7 +258,7 @@ func TestConnectionSaveWritesBackupAndRebuilds(t *testing.T) {
 	pickPrimary(r.s, 2, "claude-haiku-4-5")
 	pressSave(r.s)
 	frame = r.frame()
-	if strings.Contains(frame, "Rewrites config.yaml") || !strings.Contains(frame, "Backup: ~/") {
+	if strings.Contains(frame, "Rewrites config.yaml") || !strings.Contains(frame, "Backup: "+filepath.FromSlash("~/")) {
 		t.Fatalf("second save repeats the rewrite note or drops the backup:\n%s", frame)
 	}
 	if len(r.got) != 2 {
@@ -1043,7 +1043,7 @@ func TestEditConfigInsteadShowsNote(t *testing.T) {
 			sendKey(r.s, runeKey("e"))
 			frame := r.frame()
 			assertFrameBounds(t, r.s.View(), 80, 24)
-			if !strings.Contains(flat(frame), "Edit ~/.cvkeharness/config.yaml, then press r on the Config tab.") {
+			if !strings.Contains(flat(frame), "Edit "+filepath.FromSlash("~/.cvkeharness/config.yaml")+", then press r on the Config tab.") {
 				t.Fatalf("no edit note:\n%s", frame)
 			}
 			if r.s.ActiveView() != tui.ViewChat || ran.Load() != 0 || r.s.HasModal() {

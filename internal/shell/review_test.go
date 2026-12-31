@@ -112,6 +112,9 @@ func assertNoProtectedNames(t *testing.T, command string, a Assessment) {
 }
 
 func TestReviewC3ProtectedGlobsNeverExpand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	opts, home := protectedHome(t)
 	if runtime.GOOS != "windows" {
 		if err := os.Symlink(filepath.Join(home, ".ssh"), filepath.Join(home, "keys")); err != nil {
@@ -199,6 +202,9 @@ func TestReviewI2GlobCharactersInHome(t *testing.T) {
 }
 
 func TestReviewI3WorkingDirectoryAndHomeRoots(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	opts, home := protectedHome(t)
 	inside := opts
 	inside.Dir = filepath.Join(home, ".ssh")
@@ -284,6 +290,9 @@ func TestReviewI4ParseDifferentialInNestedShell(t *testing.T) {
 }
 
 func TestReviewI4OpaqueInputsAssumeTheWrapperKind(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	opts := assessmentOptions(t)
 	p := policyFor(t, sp.ProfileReasonable)
 	code := []string{sp.SettingScriptExecution, sp.SettingUnknownCommands, sp.SettingFileCreate,
@@ -317,6 +326,9 @@ func TestReviewI4OpaqueInputsAssumeTheWrapperKind(t *testing.T) {
 }
 
 func TestReviewI5BracesDynamicSuffixesAndAssignments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	opts := assessmentOptions(t)
 	for _, tc := range []struct{ command, setting string }{
 		{"cat /dev/disk{0,1}", sp.SettingRawDeviceAccess}, {"dd of=/dev/disk{0,1}", sp.SettingRawDeviceAccess},

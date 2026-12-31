@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -213,6 +214,9 @@ func TestComposeManageProjectName(t *testing.T) {
 }
 
 func TestComposeResolveExisting(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("compose_manage is unsupported on Windows")
+	}
 	dir := t.TempDir()
 	link := filepath.Join(dir, "sym_etc")
 	must(t, os.Symlink("/etc", link))

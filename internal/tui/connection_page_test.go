@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -129,7 +131,11 @@ func TestConnectionPageProvidersFromEmpty(t *testing.T) {
 			t.Fatalf("provider list lacks %q:\n%s", want, frame)
 		}
 	}
-	for _, label := range []string{"ChatGPT plan   ", "OpenAI API", "Anthropic API", "OpenRouter", "LM Studio"} {
+	labels := []string{"OpenAI API", "Anthropic API", "OpenRouter", "LM Studio"}
+	if runtime.GOOS != "windows" {
+		labels = append(labels, "ChatGPT plan   ")
+	}
+	for _, label := range labels {
 		if n := strings.Count(frame, label); n != 1 {
 			t.Fatalf("%q appears %d times:\n%s", label, n, frame)
 		}
@@ -179,7 +185,7 @@ func TestKeyRowEnvNotSet(t *testing.T) {
 	if strings.Contains(frame, "keys/anthropic") {
 		t.Fatalf("key page names the key file:\n%s", frame)
 	}
-	for _, want := range []string{"Config › Connection › Anthropic API", "Paste key", "Environment variable", "Not set in this process", "Variables exported after the TUI started aren't visible to it.", "Absolute path, ~ allowed", "Must be readable only by the owner (chmod 600).", "Kept in ~/.cvkeharness/keys, never in config.yaml."} {
+	for _, want := range []string{"Config › Connection › Anthropic API", "Paste key", "Environment variable", "Not set in this process", "Variables exported after the TUI started aren't visible to it.", "Absolute path, ~ allowed", "Must be readable only by the owner (chmod 600).", "Kept in " + filepath.FromSlash("~/.cvkeharness/keys") + ", never in config.yaml."} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("key page lacks %q:\n%s", want, frame)
 		}
@@ -278,7 +284,7 @@ func TestRepairModeOnParseError(t *testing.T) {
 	}
 	sendKey(s, keyRight)
 	sendKey(s, keyEnter)
-	if f := frameOf(s); !strings.Contains(f, "Edit ~/.cvkeharness/config.yaml, then press r on the Config tab.") {
+	if f := frameOf(s); !strings.Contains(f, "Edit "+filepath.FromSlash("~/.cvkeharness/config.yaml")+", then press r on the Config tab.") {
 		t.Fatalf("edit note missing:\n%s", f)
 	}
 	sendKey(s, tea.KeyMsg{Type: tea.KeyLeft})

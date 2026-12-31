@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,9 @@ func TestFleetToolReadsAndRefusesUnknownBatch(t *testing.T) {
 }
 
 func TestFleetRemotePrepareAndDiagnosticArguments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	plan := `{"action":"prepare","requests":[{"host":"web1","changes":[{"action":"replace","path":"/srv/app.conf","content":"x"}]}]}`
 	for _, raw := range []string{
 		plan,

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -236,6 +237,9 @@ exec ` + orig + ` "$@"
 }
 
 func TestComposeSnapshotRebase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("compose_manage is unsupported on Windows")
+	}
 	s := &composeSnapshot{root: "/state/s-1", dir: "/state/s-1/shop"}
 	config := []byte(`{"name":"shop","services":{"web":{"image":"nginx","env_file":["/state/s-1/shop/conf/app.env",{"path":"/state/s-1/shop/x.env","required":false}],` +
 		`"volumes":[{"type":"bind","source":"/state/s-1/shop/data","target":"/data"}],"build":{"context":"/state/s-1/shop"},"command":["/state/s-1/shopx"]}},` +

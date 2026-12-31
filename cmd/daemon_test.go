@@ -174,6 +174,9 @@ func TestScheduledSessionOffersConfiguredMemoryTools(t *testing.T) {
 }
 
 func TestDaemonUnitDirectives(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("daemon service units are unsupported on Windows")
+	}
 	unit := systemdUnit("/usr/local/bin/cvkeharness", 1000)
 	expected := map[string]string{
 		"WorkingDirectory": "%h", "ExecStart": `"/usr/local/bin/cvkeharness" daemon run`,

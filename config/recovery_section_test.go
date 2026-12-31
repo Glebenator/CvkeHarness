@@ -3,11 +3,15 @@
 package config
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestRecoverySectionDecodesStrictlyAndClonesDeeply(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("recovery is unsupported on Windows")
+	}
 	data := []byte(`version: 2
 recovery:
   roots: [/srv/app]
