@@ -915,7 +915,7 @@ func (s *Shell) handleTurnFinished(m TurnFinishedMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.Err != nil {
 		switch {
-		case errors.Is(m.Err, context.Canceled):
+		case errors.Is(m.Err, context.Canceled), errors.Is(m.Err, approval.ErrOperatorCancelled):
 			s.chat.AppendNotice("Turn cancelled.")
 		case s.opts.FormatError != nil:
 			s.chat.AppendError(s.opts.FormatError(m.Err))

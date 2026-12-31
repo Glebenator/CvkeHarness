@@ -1092,3 +1092,14 @@ func TestEndToEndAgentApprovalApprovedAndRejected(t *testing.T) {
 		}
 	})
 }
+
+func TestOperatorCancelIsNotShownAsAnError(t *testing.T) {
+	th := plainTheme()
+	s := tui.New(tui.Options{Status: defaultStatus(), Theme: &th, Width: 100, Height: 30})
+	defer s.Close()
+	s.Init()
+	s.Update(tui.TurnFinishedMsg{Err: approval.ErrOperatorCancelled})
+	if frame := s.View(); !strings.Contains(frame, "Turn cancelled.") || strings.Contains(frame, "error:") {
+		t.Fatalf("a cancelled approval looks like a failure:\n%s", frame)
+	}
+}
