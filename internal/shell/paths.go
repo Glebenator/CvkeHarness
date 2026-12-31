@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 
 	"github.com/glebenator/cvkeharness/internal/safefs"
@@ -195,9 +194,11 @@ func resolveMissing(abs string) (string, []string, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", nil, err
 		}
-		abs = strings.TrimRight(abs, string(filepath.Separator))
+		for len(abs) > 0 && os.IsPathSeparator(abs[len(abs)-1]) {
+			abs = abs[:len(abs)-1]
+		}
 		dir, base := filepath.Split(abs)
-		if dir == "" || base == ".." {
+		if dir == "" || base == "" || base == ".." {
 			return "", nil, fmt.Errorf("%w: %s has no resolvable parent", errUnverifiable, abs)
 		}
 		suffix = append(suffix, base)

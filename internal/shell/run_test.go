@@ -136,7 +136,10 @@ func TestTrustedPATHRejectsCwdAndEnvironmentShadowing(t *testing.T) {
 		runner.specs[0].Argv[0] == fake {
 		t.Fatalf("planted binary ran: %+v, %v, %+v", out, err, runner.specs)
 	}
-	trusted := runner.specs[0].Argv[0]
+	trusted, err := proc.LookPath("ls")
+	if err != nil {
+		t.Fatal(err)
+	}
 	x, err = e.Preflight("'" + trusted + "'")
 	if err != nil || !x.Confined() {
 		t.Fatalf("trusted alias with the same identity did not qualify: %v", err)
@@ -414,6 +417,9 @@ func TestOutputTaintRule(t *testing.T) {
 }
 
 func TestPathTaintTable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the table uses POSIX paths")
+	}
 	for path, want := range map[string]string{
 		"/var/log/syslog":             TaintLog,
 		"/private/var/log/system.log": TaintLog,
@@ -649,5 +655,15 @@ func TestEchoRedirectsAreClassifiedAndWriteOnlyTargetsDoNotTaint(t *testing.T) {
 	x, err := e.Preflight("echo A >> \"$TARGET\"")
 	if err == nil && x.NeedsApproval() && x.OutputTaint() == "" {
 		t.Error("an approved write to a run-time target does not taint")
+	}
+}
+
+func TestResolveMissingAcceptsBothSeparators(t *testing.T) {
+	dir := realTempDir(t)
+	for _, rest := range []string{"sub/dir/x", filepath.Join("sub", "dir", "x"), "sub/dir/x/"} {
+		parent, suffix, err := resolveMissing(dir + string(filepath.Separator) + rest)
+		if err != nil || parent != dir || !slices.Equal(suffix, []string{"sub", "dir", "x"}) {
+			t.Errorf("%q: %q %q %v", rest, parent, suffix, err)
+		}
 	}
 }
