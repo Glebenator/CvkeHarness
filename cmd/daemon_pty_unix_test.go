@@ -125,8 +125,7 @@ func TestDaemonApprovalThroughCLIOnPTY(t *testing.T) {
 		t.Fatalf("pending: %+v, %v", pending, err)
 	}
 	term := startREPL(t, "jobs", "approve", pending[0].Request.ID)
-	term.waitFor("Press [a] to approve once", 1)
-	term.send("a")
+	term.approve()
 	if code := term.exitCode(); code != 0 {
 		t.Fatalf("approve exited %d: %s", code, term.output())
 	}

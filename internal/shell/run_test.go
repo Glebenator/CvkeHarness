@@ -142,7 +142,7 @@ func TestTrustedPATHRejectsCwdAndEnvironmentShadowing(t *testing.T) {
 	}
 	x, err = e.Preflight("'" + trusted + "'")
 	if err != nil || !x.Confined() {
-		t.Fatalf("trusted alias with the same identity did not qualify: %v", err)
+		t.Fatalf("trusted alias %s did not qualify: %+v, %v", trusted, x.Assessment(), err)
 	}
 }
 

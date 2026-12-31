@@ -96,8 +96,7 @@ func TestDaemonPolicyTripwireAndTerminalAcknowledgment(t *testing.T) {
 		t.Fatalf("nonterminal acknowledgment exited %d", code)
 	}
 	term := startREPL(t, "policy", "ack")
-	term.waitFor("Press [a] to approve once", 1)
-	term.send("a")
+	term.approve()
 	if code := term.exitCode(); code != 0 || !strings.Contains(term.output(), job.ID) {
 		t.Fatalf("policy ack exited %d: %s", code, term.output())
 	}
@@ -108,8 +107,7 @@ func TestDaemonPolicyTripwireAndTerminalAcknowledgment(t *testing.T) {
 		t.Fatalf("nonterminal repin exited %d", code)
 	}
 	term = startREPL(t, "jobs", "repin", job.ID, "--tools", "file_read")
-	term.waitFor("Press [a] to approve once", 1)
-	term.send("a")
+	term.approve()
 	if code := term.exitCode(); code != 0 || !strings.Contains(term.output(), "Repinned job") {
 		t.Fatalf("jobs repin exited %d: %s", code, term.output())
 	}

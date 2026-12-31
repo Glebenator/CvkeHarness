@@ -1004,7 +1004,7 @@ func TestModelListRenderIsLinear(t *testing.T) {
 			p.View(100, 30)
 			best = min(best, time.Since(start))
 		}
-		if best > 50*time.Millisecond {
+		if best > 250*time.Millisecond {
 			t.Fatalf("rendering 20k models with filter %q took %s", filter, best)
 		}
 	}

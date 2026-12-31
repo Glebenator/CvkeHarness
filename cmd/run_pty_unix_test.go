@@ -251,6 +251,21 @@ func (s *ptySession) send(text string) {
 	}
 }
 
+func (s *ptySession) approve() {
+	s.t.Helper()
+	s.waitFor("Press [a] to approve once", 1)
+	for range 12 {
+		s.send("a")
+		for range 100 {
+			if out := s.output(); strings.Contains(out, "Approved.") || strings.Contains(out, "Rejected") {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	s.t.Fatalf("the prompt took no answer; output:\n%s", s.output())
+}
+
 func (s *ptySession) exitCode() int {
 	s.t.Helper()
 	select {
