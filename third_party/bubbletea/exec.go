@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"time"
 )
 
 // execMsg is used internally to run an ExecCommand sent with Exec.
@@ -98,6 +99,9 @@ func (c *osExecCommand) SetStderr(w io.Writer) {
 	}
 }
 
+// interruptGrace is how long a late SIGINT is ignored after a command ends.
+const interruptGrace = time.Second
+
 // exec runs an ExecCommand and delivers the results to the program as a Msg.
 func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 	if err := p.ReleaseTerminal(); err != nil {
@@ -113,7 +117,9 @@ func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 	c.SetStderr(os.Stderr)
 
 	// Execute system command.
-	if err := c.Run(); err != nil {
+	runErr := c.Run()
+	p.ignoreInterrupts.Store(time.Now().Add(interruptGrace).UnixNano())
+	if err := runErr; err != nil {
 		p.renderer.resetLinesRendered()
 		_ = p.RestoreTerminal() // also try to restore the terminal.
 		if fn != nil {

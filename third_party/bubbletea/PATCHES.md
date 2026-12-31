@@ -2,7 +2,7 @@
 
 This directory is the upstream v1.3.10 module (non-test sources, `go.mod`,
 `LICENSE`, verified against the `go.sum` hash before copying), used through a
-`replace` directive in the root `go.mod`. One change:
+`replace` directive in the root `go.mod`. Two changes:
 
 - `tea_init.go` is removed. Upstream's package `init` calls
   `lipgloss.HasDarkBackground()`, which writes an OSC 11 background-colour
@@ -18,3 +18,9 @@ and sets the result on Lip Gloss explicitly so no later render queries.
 
 Upstream removes this workaround in v2. Drop the patch when moving to v2, or
 when a v1 release removes the init.
+
+- `exec.go` and `tea.go` ignore SIGINT for one second after a command started
+  with `Exec` ends. Ctrl+C in that command reaches the whole foreground
+  process group. Upstream listens again as soon as the command ends, so a
+  signal handled a moment late ended the TUI with "program was interrupted"
+  instead of returning to it. SIGTERM is not ignored.

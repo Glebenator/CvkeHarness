@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/muesli/cancelreader"
@@ -183,6 +184,7 @@ type Program struct {
 	// was the altscreen active before releasing the terminal?
 	altScreenWasActive bool
 	ignoreSignals      uint32
+	ignoreInterrupts   atomic.Int64 // CvkeHarness patch: see PATCHES.md
 
 	bpWasActive bool // was the bracketed paste mode active before releasing the terminal?
 	reportFocus bool // was focus reporting active before releasing the terminal?
@@ -296,6 +298,10 @@ func (p *Program) handleSignals() chan struct{} {
 
 			case s := <-sig:
 				if atomic.LoadUint32(&p.ignoreSignals) == 0 {
+					// Checked second: exec sets it before signals are listened to again.
+					if s == syscall.SIGINT && time.Now().UnixNano() < p.ignoreInterrupts.Load() {
+						continue
+					}
 					switch s {
 					case syscall.SIGINT:
 						p.msgs <- InterruptMsg{}
