@@ -670,10 +670,6 @@ func TestResolveMissingAcceptsBothSeparators(t *testing.T) {
 
 func TestHardLinkedCommandNeedsSystemOwner(t *testing.T) {
 	e, _ := executionEngine(t, "ls")
-	system, err := proc.LookPath("ls")
-	if err != nil {
-		t.Fatal(err)
-	}
 	tool := filepath.Join(realTempDir(t), "ls")
 	if err := os.WriteFile(tool, []byte("x"), 0o700); err != nil {
 		t.Fatal(err)
@@ -683,8 +679,11 @@ func TestHardLinkedCommandNeedsSystemOwner(t *testing.T) {
 	}
 	unverified := func(command string, owned bool) bool {
 		t.Helper()
-		e.Resolve = func(string) (proc.Resolved, error) {
-			return proc.Resolved{Path: system, RealPath: tool, SystemOwned: owned}, nil
+		e.Resolve = func(name string) (proc.Resolved, error) {
+			if name == tool {
+				return proc.Resolved{Path: tool, RealPath: tool, SystemOwned: owned}, nil
+			}
+			return proc.Resolve(name)
 		}
 		x, err := e.Preflight(command)
 		if err != nil {
@@ -694,13 +693,56 @@ func TestHardLinkedCommandNeedsSystemOwner(t *testing.T) {
 			return effect.Detail == errUnverifiable.Error() && effect.Target == tool
 		})
 	}
-	if unverified("'"+tool+"'", true) {
+	quoted := "'" + tool + "'"
+	if unverified(quoted, true) {
 		t.Error("a system command with several hard links was not verified")
 	}
-	if !unverified("'"+tool+"'", false) {
+	if !unverified(quoted, false) {
 		t.Error("a hard-linked command nobody vouches for was accepted")
 	}
-	if !unverified("cat '"+tool+"'", true) {
-		t.Error("a hard-linked operand was accepted")
+	for _, command := range []string{
+		"cat " + quoted,
+		quoted + " " + quoted,
+		quoted + "; cat " + quoted,
+		"cat " + quoted + "; " + quoted,
+		quoted + " > " + quoted,
+		quoted + "; rm " + quoted,
+	} {
+		if !unverified(command, true) {
+			t.Errorf("%q: a hard-linked operand was accepted", command)
+		}
+	}
+}
+
+func TestHardLinkedOperandNamedLikeCommand(t *testing.T) {
+	for _, profile := range []sp.Profile{sp.ProfileReasonable, sp.ProfileAuto} {
+		for _, command := range []string{"cat cat", "cat head | head", "tail tail", "ls; cat ls", "cp cp out.txt"} {
+			e, _ := executionEngine(t, "cat", "head", "tail", "ls", "cp")
+			e.Policy = policyFor(t, profile)
+			secret := filepath.Join(e.Options.Home, ".ssh", "id_rsa")
+			if err := os.MkdirAll(filepath.Dir(secret), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"cat", "head", "tail", "ls", "cp"} {
+				if err := os.Link(secret, filepath.Join(e.Options.Dir, name)); err != nil {
+					t.Skip(err)
+				}
+			}
+			x, err := e.Preflight(command)
+			if err != nil {
+				t.Fatalf("%q: %v", command, err)
+			}
+			if !slices.ContainsFunc(x.Assessment().Effects, func(effect sp.Effect) bool {
+				return effect.Detail == errUnverifiable.Error()
+			}) {
+				t.Errorf("%s %q: a hard-linked operand was accepted", profile, command)
+			}
+			if profile == sp.ProfileReasonable && !x.NeedsApproval() {
+				t.Errorf("%q runs without approval", command)
+			}
+		}
 	}
 }

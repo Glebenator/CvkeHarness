@@ -54,8 +54,8 @@ func (x *Execution) checkPaths() []string {
 		if x.engine.Scene == nil {
 			res, err = resolveOperand(fsys, abs)
 		}
-		if errors.Is(err, safefs.ErrHardLink) && slices.Contains(a.executables, p) {
-			if r, rerr := x.engine.resolve(p); rerr == nil && r.SystemOwned {
+		if errors.Is(err, safefs.ErrHardLink) && a.pathUse[p] == pathCommand {
+			if r, rerr := x.engine.resolve(abs); rerr == nil && r.SystemOwned {
 				res, err = resolution{real: r.RealPath}, nil
 			}
 		}

@@ -92,6 +92,7 @@ const (
 	pathRead pathUse = 1 << iota
 	pathWrite
 	pathFloating
+	pathCommand
 )
 
 func (a Assessment) writeOnly(operand string) bool {
@@ -217,6 +218,7 @@ type analyzer struct {
 	globbed            map[string]string
 	writing            bool
 	writeOnlyCall      bool
+	namingCommand      bool
 	vars               map[string]string
 	stableTopLevelCall bool
 	topLevelCommand    string

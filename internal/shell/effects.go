@@ -253,6 +253,8 @@ func (a *analyzer) inspectPath(value string, remote bool) {
 		use := pathRead
 		if a.writing || a.writeOnlyCall {
 			use = pathWrite
+		} else if a.namingCommand {
+			use = pathCommand
 		}
 		if a.writing && a.floating(value, false) {
 			use |= pathFloating
@@ -331,7 +333,9 @@ func (a *analyzer) command(argv []string, expanded []bool, remote bool, depth in
 	}
 	if remote || baseName(argv[0], false) != "ssh" {
 		if pathLike(argv[0]) || (len(expanded) != 0 && expanded[0]) {
+			a.namingCommand = true
 			a.inspectArg(argv[0], remote)
+			a.namingCommand = false
 			a.noteScript(argv[0])
 		}
 	}
