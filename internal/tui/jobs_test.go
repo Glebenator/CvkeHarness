@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -618,6 +619,10 @@ func TestJobsStoreBackendReportsIdleDaemonPinsProbeAndDrift(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		binary = `C:\bin\true.exe`
 	}
+	shown := binary
+	if runtime.GOOS == "windows" {
+		shown = strconv.Quote(binary)
+	}
 	probe := &scheduler.ProbeSpec{Argv: []string{binary}, Timeout: time.Second}
 	if _, err := sched.CreatePinnedProbe(ctx, scheduler.Definitions{Name: "probe-job", Schedule: "every 1h", Prompt: "check"}, []string{"file_read"}, probe, auth); err != nil {
 		t.Fatal(err)
@@ -662,7 +667,7 @@ func TestJobsStoreBackendReportsIdleDaemonPinsProbeAndDrift(t *testing.T) {
 	clk := newFakeClock()
 	s, _ := newJobsTestShell(clk, backend(strict, strictPol), 100, 30)
 	frame := s.View()
-	for _, want := range []string{"Scheduler daemon running", "Needs repin", "outdated, needs repin", binary + " · expect exit 0", "0/3 runs"} {
+	for _, want := range []string{"Scheduler daemon running", "Needs repin", "outdated, needs repin", shown + " · expect exit 0", "0/3 runs"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("Jobs view missing %q:\n%s", want, frame)
 		}

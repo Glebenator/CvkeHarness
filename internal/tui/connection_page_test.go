@@ -550,6 +550,9 @@ func TestConnectionPageGoldens(t *testing.T) {
 				if sc.plain {
 					th = plainTheme()
 				}
+				if runtime.GOOS == "windows" && sc.name == "connection_providers" {
+					t.Skip("ChatGPT plan is not offered on Windows")
+				}
 				raw := sc.build(t, th, w, h).View()
 				assertFrameBounds(t, raw, w, h)
 				if sc.plain && strings.Contains(raw, "\x1b") {

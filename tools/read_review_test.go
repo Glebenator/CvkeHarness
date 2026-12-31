@@ -267,6 +267,9 @@ func TestPrecheckRefusesBeforeApproval(t *testing.T) {
 	}
 	for _, tc := range cases {
 		tool := newTool(t, tc.ctor, f.cfg)
+		if runtime.GOOS == "windows" && tool.Name() == "log_inspect" {
+			continue
+		}
 		pc, ok := tool.(Prechecker)
 		if !ok {
 			t.Fatalf("%s does not implement Prechecker", tool.Name())

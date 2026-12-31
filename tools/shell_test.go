@@ -528,6 +528,9 @@ func TestShellToolOperationSubjects(t *testing.T) {
 }
 
 func TestShellToolReadOnlyUnconfinedCommandsAreTier1(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	f := newShellFixture(t, config.SandboxRequired, true, nil)
 	readOnlyCmds := []string{
 		"if command -v docker >/dev/null 2>&1; then docker --version; docker ps -a; else printf 'docker CLI not found\\n'; fi",
@@ -707,6 +710,9 @@ func TestShellToolResultFailed(t *testing.T) {
 }
 
 func TestShellToolCardRetypesTheRiskiestTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell tool cannot run commands on Windows")
+	}
 	f := newShellFixture(t, config.SandboxPreferred, false, nil)
 	outside := t.TempDir()
 	if real, err := filepath.EvalSymlinks(outside); err == nil {

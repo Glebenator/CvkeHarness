@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -545,7 +546,11 @@ func TestProviderFactoryKinds(t *testing.T) {
 		t.Fatalf("codex connection built %T", p)
 	}
 	_, err = p.Chat(t.Context(), provider.Request{Model: "m"}, nil)
-	if !errors.Is(err, provider.ErrCodexLogin) || !strings.Contains(err.Error(), "`codex login`") {
+	want := "`codex login`"
+	if runtime.GOOS == "windows" {
+		want = "cannot be used on Windows"
+	}
+	if !errors.Is(err, provider.ErrCodexLogin) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("codex without a login: %v", err)
 	}
 	t.Setenv("CODEX_HOME", "relative/.codex")
