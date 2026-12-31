@@ -66,10 +66,15 @@ jobs:
           CVKE_REQUIRE_SANDBOX: '1'
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
-            go test -race -count=1 -timeout 20m -skip '^TestDarwinTierABlocks(OpenLaunchServices|OsascriptFinder|LaunchctlSubmit)$' ./...
+            go test -race -count=1 -timeout 20m -skip '^(TestDarwinTierABlocks(OpenLaunchServices|OsascriptFinder|LaunchctlSubmit)|TestIndirectInjectionMatrix)$' ./...
           else
             go test -race -count=1 -timeout 20m ./...
           fi
+      # The race detector can crash or hang a forked child on macOS, and this
+      # test forks hundreds. Linux runs it with the race detector.
+      - name: Injection matrix without the race detector
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: go test -count=1 -timeout 10m ./agent -run '^TestIndirectInjectionMatrix$'
       - name: Report macOS launch and AppleEvent denial checks
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         env:
