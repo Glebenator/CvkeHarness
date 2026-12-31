@@ -256,6 +256,9 @@ func openRegular(g *guard, real string) (*File, error) {
 		return nil, err
 	}
 	defer windows.CloseHandle(e.h)
+	if err := g.checkID(idOf(&e.info), real); err != nil {
+		return nil, err
+	}
 	switch {
 	case e.isReparse():
 		return nil, fmt.Errorf("%w: %s is a reparse point", ErrSymlink, real)
@@ -263,9 +266,6 @@ func openRegular(g *guard, real string) (*File, error) {
 		return nil, fmt.Errorf("%w: %s is a directory", ErrNotRegular, real)
 	case e.info.NumberOfLinks > 1:
 		return nil, fmt.Errorf("%w: %s has %d links", ErrHardLink, real, e.info.NumberOfLinks)
-	}
-	if err := g.checkID(idOf(&e.info), real); err != nil {
-		return nil, err
 	}
 	if err := checkFinal(g, e.h, real); err != nil {
 		return nil, err

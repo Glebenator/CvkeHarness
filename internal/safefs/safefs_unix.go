@@ -262,6 +262,9 @@ func openRegular(g *guard, dirfd int, name, real string, st *unix.Stat_t) (*File
 	if err := g.checkPath(real); err != nil {
 		return nil, err
 	}
+	if err := g.checkID(idOf(st), real); err != nil {
+		return nil, err
+	}
 	if err := regularOnly(real, st); err != nil {
 		return nil, err
 	}

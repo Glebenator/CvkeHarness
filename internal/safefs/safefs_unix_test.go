@@ -167,6 +167,19 @@ func TestHardLinkRefused(t *testing.T) {
 	}
 }
 
+func TestHardLinkToProtectedEntryIsProtected(t *testing.T) {
+	f := newFixture(t)
+	secret := filepath.Join(f.home, ".kube")
+	write(t, secret, "x")
+	link := filepath.Join(f.work, "copy-of-kube")
+	if err := os.Link(secret, link); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	if _, err := f.fsys.OpenFile(link); !errors.Is(err, ErrProtected) {
+		t.Errorf("err = %v, want ErrProtected", err)
+	}
+}
+
 func TestIdentityCheckCatchesLateAlias(t *testing.T) {
 	base := t.TempDir()
 	home := filepath.Join(base, "home")
