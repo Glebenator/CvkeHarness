@@ -147,9 +147,13 @@ func inspectTool(tool tools.Tool) (ToolInventory, []string) {
 	effects, err := tool.Effects(slices.Clone(valid))
 	if err != nil {
 		var refusal *tools.RefusalError
-		if runtime.GOOS == "windows" && entry.Name == tools.ShellActionKind &&
-			len(effects) > 0 && errors.As(err, &refusal) {
+		unsupported := entry.Name == tools.SystemCronManageName || entry.Name == "package_manage"
+		if runtime.GOOS == "windows" && errors.As(err, &refusal) &&
+			(unsupported || entry.Name == tools.ShellActionKind && len(effects) > 0) {
 			entry.Refusal = refusal.Reason
+			if unsupported {
+				return entry, failures
+			}
 		} else {
 			failures = append(failures, "Effects rejected the valid fixture: "+err.Error())
 		}
